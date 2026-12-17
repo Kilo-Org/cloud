@@ -1,4 +1,5 @@
 import { stsBrokerProof } from './secrets.js';
+import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -314,13 +315,27 @@ export async function authorizeBotSession(input: {
   if ('requestId' in input.binding) {
     const binding = env.WEBHOOK_RUNTIME_ADMISSION;
     if (!binding) throw botDependencyUnavailable();
+    let admissionAuth: string | undefined;
+    if (env.STS !== undefined) {
+      const read = await readStsToken(
+        env.STS,
+        STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+        input.ctx,
+        { brokerProof: stsBrokerProof(env) }
+      );
+      if (read.kind !== 'token') throw botDependencyUnavailable();
+      admissionAuth = read.token;
+    }
     const allowed = await binding
-      .authorizeDispatch({
-        source: input.binding,
-        cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
-        phase: input.phase,
-        ...(input.repository === undefined ? {} : { repository: input.repository }),
-      })
+      .authorizeDispatch(
+        {
+          source: input.binding,
+          cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+          phase: input.phase,
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
+        },
+        admissionAuth
+      )
       .catch(() => {
         throw botDependencyUnavailable();
       });

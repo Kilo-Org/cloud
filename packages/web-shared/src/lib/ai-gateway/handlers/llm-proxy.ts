@@ -43,7 +43,10 @@ import {
   invalidPathResponse,
   paidModelAuthRequiredResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  freeAliasTargetMismatchResponse,
+  unknownModelResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
@@ -261,14 +264,9 @@ export async function handleLlmProxyRequest(
     settings: undefined,
     plan: undefined,
   };
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its
-  // target. Started here so the funding read overlaps authentication.
-  const balanceModel = resolveOpenRouterModelAlias(requestedModelLowerCased);
-  // Some early returns never await it, so keep those paths from surfacing a lookup failure.
-  void balanceModel.catch(() => {});
-  const balanceAndSettingsPromise = callerPromise.then(async caller =>
+  const balanceAndSettingsPromise = callerPromise.then(caller =>
     caller.kind === 'signed-in'
-      ? readGatewayBalance(caller.user, caller.organizationId, await balanceModel, {
+      ? readGatewayBalance(caller.user, caller.organizationId, requestedModelLowerCased, {
           // A benchmark case never initiates a purchase for its payer, and it reads the
           // primary: the same payer may have just been debited by an earlier case request.
           noAutoTopUp: Boolean(benchmark),
@@ -424,15 +422,11 @@ export async function handleLlmProxyRequest(
     });
   const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModelLowerCased = (
-    await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
-  ).toLowerCase();
   // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
   // neither are ids a BYOK key's owner pays for.
   const isPubliclyFreeModel =
     !isPrivateCustomLlm &&
-    (await isFreeModel(servedModelLowerCased)) &&
+    (await isFreeModel(effectiveModelIdLowerCased)) &&
     !(await isOwnerByokModelId(effectiveModelIdLowerCased));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
@@ -451,10 +445,14 @@ export async function handleLlmProxyRequest(
     if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
       return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
     }
+    const target = await resolveOpenRouterModelAlias(effectiveModelIdLowerCased);
+    if (target !== effectiveModelIdLowerCased && !(await isFreeModel(target))) {
+      return freeAliasTargetMismatchResponse();
+    }
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller: freeModelCaller,
-      model: servedModelLowerCased,
+      model: effectiveModelIdLowerCased,
       feature,
     });
     if (rateLimited) return rateLimited;

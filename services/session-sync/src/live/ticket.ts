@@ -10,8 +10,17 @@ import {
   sessionSyncRelayResource,
   type SessionSyncLiveRole,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
-import { isUtsTicket, redeemUtsTicket } from '@kilocode/worker-uts-auth/ticket';
-import { userBearerFamily } from '@kilocode/worker-uts-auth';
+import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
+import {
+  isUtsTicket,
+  redeemUtsTicket,
+  UTS_TICKET_REDEEM_TIMEOUT_MS,
+} from '@kilocode/worker-uts-auth/ticket';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -271,7 +280,8 @@ export async function redeemLiveTicket(
   token: string,
   audience: LiveAudience,
   role: LiveRole,
-  sessionID?: string
+  sessionID?: string,
+  ctx?: SecretsExecutionContext
 ): Promise<RedeemedLiveTicket> {
   if (!env.ENVIRONMENT || !isUtsTicket(token)) return { ok: false, retryable: false };
   const resource =
@@ -289,11 +299,34 @@ export async function redeemLiveTicket(
   // a redemption, and the legacy path is unchanged.
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
-  const check = await redeemUtsTicket(binding, token, {
-    audience: SESSION_SYNC_LIVE_AUDIENCE,
-    purpose: SESSION_SYNC_LIVE_PURPOSE,
-    resource,
-  });
+  // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'session-sync', STS_UTS_TICKETS_REDEEM);
+  let auth: string | undefined;
+  if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
+    try {
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
+    } catch {
+      return { ok: false, retryable: true };
+    }
+  }
+  const check = await redeemUtsTicket(
+    binding,
+    token,
+    {
+      audience: SESSION_SYNC_LIVE_AUDIENCE,
+      purpose: SESSION_SYNC_LIVE_PURPOSE,
+      resource,
+    },
+    auth
+  );
   if (check.kind === 'invalid') return { ok: false, retryable: false };
   if (check.kind === 'unavailable') return { ok: false, retryable: check.retryable };
   if (check.accountId.length > 255) return { ok: false, retryable: false };
@@ -334,7 +367,8 @@ export async function verifyLiveTicket(
     token,
     expected.aud,
     expected.role,
-    expected.sessionID
+    expected.sessionID,
+    ctx
   );
   if (!redeemed.ok || !sameTicket(expected, redeemed.ticket)) return undefined;
   const denied = await authorizeUtsAccount(env, redeemed.ticket);

@@ -514,7 +514,19 @@ describe('selectUsageCostFields', () => {
       expected: { cost_mUsd: 10000, market_cost: 10000, is_byok: false },
     },
     {
-      name: 'OpenCode Go separates the subscription debit from the list cost',
+      name: 'OpenCode Go reports zero even if the subscription debit is omitted',
+      usage: { opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
+      name: 'a real charge still takes precedence over an OpenCode Go list cost',
+      usage: { cost: 0.00002, opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 20, market_cost: 20, is_byok: null },
+    },
+    {
+      name: 'a list price remains a fallback without the OpenCode Go subscription marker',
       usage: { cost: 0, opencode: { list_cost: 0.00001215 } },
       provider: 'direct-byok',
       expected: { cost_mUsd: 12, market_cost: 12, is_byok: null },

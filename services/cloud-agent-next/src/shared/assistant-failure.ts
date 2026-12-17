@@ -636,6 +636,20 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
   if (/\b(service unavailable|temporarily unavailable|overloaded|502|503|504)\b/.test(message)) {
     return 'provider_unavailable';
   }
+  // The v2 runtime reports a model stream frame it could not decode with one
+  // sentence: `Invalid <route> stream event`. It is the v2 equivalent of the
+  // v1 `AI_InvalidResponseDataError` name rule above: the runtime failed to
+  // decode the model response, so the cause is the model-serving path, not the
+  // request. The runtime's error-class name may prefix the sentence. The whole
+  // sentence is matched, not a fragment, so a message that merely quotes it
+  // keeps its own cause.
+  if (
+    /^(?:(?:ai|llm)\.error\.invalidprovideroutput: )?invalid [a-z0-9][a-z0-9._/-]{0,99} stream event\s*$/.test(
+      canonicalMessage
+    )
+  ) {
+    return 'provider_unavailable';
+  }
   // Kilo v2 replaces a missing selected model with the catalog load failure that
   // caused it: one fixed sentence, a bounded detail (`network`, `schema`,
   // `unauthorized`, `http` or `HTTP <status>`) and one fixed tail. It may carry

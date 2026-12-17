@@ -261,8 +261,6 @@ function layers(): SandboxLayers {
     networkSecrets: undefined,
     setupCommands: ['pnpm install'],
     startCommands: ['pnpm start'],
-    launchCredential: 'git-token',
-    hostCredentials: [],
   };
 }
 
@@ -371,9 +369,8 @@ describe('starting a pinned environment or profile workspace', () => {
         setupCommands: ['pnpm install'],
         branch: 'main',
       }),
-      credentials: expect.objectContaining({
-        git: { token: 'git-token', platform: 'github' },
-      }),
+      // The Sandbox DO issues the repository's placeholder; the Worker sends no Git token.
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
     });
   });
 
@@ -411,11 +408,62 @@ describe('starting a pinned environment or profile workspace', () => {
         setupCommands: ['pnpm install'],
         startCommands: ['pnpm start'],
       }),
-      credentials: expect.objectContaining({
-        git: { token: 'git-token', platform: 'github' },
+      credentials: {
+        sessionId: `workspace_${workspaceId.slice('worktree_'.length)}`,
         networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
-      }),
+      },
     });
+  });
+
+  it('clears the network secrets a profile dropped when it rebuilds the preparation', async () => {
+    // The pinned profile no longer has a network secret, so the rebuilt layers carry none.
+    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: { code: 'layers_required', message: 'Needs its layers', retryable: true },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-4', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-4',
+      status: 'starting',
+    });
+
+    // Credentials with no secrets make the Sandbox DO replace the old network-secret grants with
+    // none. Without them, the alias of the dropped secret would stay usable.
+    expect(wake).toHaveBeenNthCalledWith(2, {
+      spec: expect.objectContaining({ env: { API_URL: 'https://api.example.com' } }),
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
+    });
+  });
+
+  it('reports a credential refusal of a repository workspace without sending a Git token', async () => {
+    const getTokenForRepo = vi.fn();
+    const getCloudAgentAuthForRepo = vi.fn();
+    const wake = vi.fn(async () => ({
+      generation: '',
+      preparing: false,
+      error: { code: 'credential_expired', message: 'Needs a credential', retryable: true },
+    }));
+    const handle = startHandle({ ...pinnedSpec({ environmentId: null }), environment: null }, wake);
+
+    await expect(
+      startSandbox(
+        {
+          ...managedEnv,
+          GIT_TOKEN_SERVICE: { getTokenForRepo, getCloudAgentAuthForRepo },
+        } as unknown as Env,
+        auth,
+        handle
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'credential_expired' });
+    // The Sandbox DO issues the clone credential itself, so a retry with a Worker token is gone.
+    expect(getTokenForRepo).not.toHaveBeenCalled();
+    expect(getCloudAgentAuthForRepo).not.toHaveBeenCalled();
+    expect(wake).toHaveBeenCalledExactlyOnceWith({});
   });
 
   it('rebuilds a mixed-platform environment with each member platform', async () => {

@@ -1,8 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { afterEach, describe, expect, test } from '@jest/globals';
-import { eq, inArray } from 'drizzle-orm';
-import { web_browser_authorities, web_browser_continuations } from '@kilocode/db/schema';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
+import { and, eq, inArray, sql } from 'drizzle-orm';
+import {
+  kilocode_users,
+  web_browser_authorities,
+  web_browser_continuations,
+} from '@kilocode/db/schema';
+import { Client, db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   consumeBrowserContinuation,
   createBrowserBindingWithContinuation,
@@ -13,17 +18,31 @@ import {
 } from './web-browser-authority';
 
 const createdBindings: string[] = [];
+const createdUsers: string[] = [];
 
 afterEach(async () => {
-  if (createdBindings.length === 0) return;
-  const hashes = createdBindings.splice(0, createdBindings.length);
-  await db
-    .delete(web_browser_continuations)
-    .where(inArray(web_browser_continuations.binding_hash, hashes));
-  await db
-    .delete(web_browser_authorities)
-    .where(inArray(web_browser_authorities.binding_hash, hashes));
+  if (createdBindings.length > 0) {
+    const hashes = createdBindings.splice(0, createdBindings.length);
+    await db
+      .delete(web_browser_continuations)
+      .where(inArray(web_browser_continuations.binding_hash, hashes));
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+  }
+  if (createdUsers.length > 0) {
+    const userIds = createdUsers.splice(0, createdUsers.length);
+    await db.delete(kilocode_users).where(inArray(kilocode_users.id, userIds));
+  }
 });
+
+async function seedUser(
+  overrides: Partial<typeof kilocode_users.$inferInsert> = {}
+): Promise<typeof kilocode_users.$inferSelect> {
+  const user = await insertTestUser({ id: `oauth-${randomUUID()}`, ...overrides });
+  createdUsers.push(user.id);
+  return user;
+}
 
 function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex');
@@ -241,5 +260,257 @@ describe('single-statement browser authority CTEs against PostgreSQL', () => {
       .where(eq(web_browser_authorities.binding_hash, rotatedAuth.binding_hash));
     expect(afterTakeover?.reservation_hash).toBe(hash(takeoverEndAll));
     expect(afterTakeover?.reservation_rotated).toBe(true);
+  });
+
+  test('storeBrowserContinuation sign_out locks then writes in two parameterized statements, enforces the live cap, and ignores expired or other kinds', async () => {
+    const user = await seedUser();
+    const authority = await seedLiveAuthority({ user_id: user.id });
+    const receipt = `sign-out-${randomUUID()}`;
+    const query = jest.spyOn(Client.prototype, 'query');
+    const before = query.mock.calls.length;
+    let statements: string[];
+    try {
+      await expect(
+        storeBrowserContinuation(receipt, authority, {
+          kind: 'sign_out',
+          user_id: user.id,
+          facts: 'end',
+        })
+      ).resolves.toBe(true);
+      statements = query.mock.calls
+        .slice(before)
+        .map(call => {
+          const config: unknown = call[0];
+          if (typeof config === 'string') return config;
+          if (config && typeof config === 'object' && 'text' in config) {
+            const text = (config as { text?: unknown }).text;
+            return typeof text === 'string' ? text : '';
+          }
+          return '';
+        })
+        .filter(text => !/^\s*(?:begin|commit|rollback)\b/i.test(text));
+    } finally {
+      query.mockRestore();
+    }
+    expect(statements).toHaveLength(2);
+    const stored = await readBrowserContinuation(receipt, 'sign_out');
+    expect(stored).toMatchObject({
+      proof_hash: hash(receipt),
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'sign_out',
+      user_id: user.id,
+      captcha_guid: null,
+      facts: 'end',
+    });
+
+    const capUser = await seedUser();
+    const capAuthority = await seedLiveAuthority({ user_id: capUser.id });
+    const future = new Date(Date.now() + 120_000).toISOString();
+    const past = new Date(Date.now() - 10_000).toISOString();
+    await db.insert(web_browser_continuations).values([
+      ...Array.from({ length: 3 }, (_, index) => ({
+        proof_hash: hash(`live-${index}-${randomUUID()}`),
+        binding_hash: capAuthority.binding_hash,
+        generation: capAuthority.generation,
+        kind: 'sign_out' as const,
+        user_id: capUser.id,
+        facts: 'end',
+        expires_at: future,
+      })),
+      {
+        proof_hash: hash(`expired-${randomUUID()}`),
+        binding_hash: capAuthority.binding_hash,
+        generation: capAuthority.generation,
+        kind: 'sign_out' as const,
+        user_id: capUser.id,
+        facts: 'end',
+        expires_at: past,
+      },
+      {
+        proof_hash: hash(`other-kind-${randomUUID()}`),
+        binding_hash: capAuthority.binding_hash,
+        generation: capAuthority.generation,
+        kind: 'oauth_start' as const,
+        user_id: capUser.id,
+        expires_at: future,
+      },
+    ]);
+
+    const underCap = `under-cap-${randomUUID()}`;
+    await expect(
+      storeBrowserContinuation(underCap, capAuthority, {
+        kind: 'sign_out',
+        user_id: capUser.id,
+        facts: 'end',
+      })
+    ).resolves.toBe(true);
+    const capped = `capped-${randomUUID()}`;
+    await expect(
+      storeBrowserContinuation(capped, capAuthority, {
+        kind: 'sign_out',
+        user_id: capUser.id,
+        facts: 'end',
+      })
+    ).resolves.toBe(false);
+    expect(await readBrowserContinuation(capped, 'sign_out')).toBeUndefined();
+  });
+
+  test('storeBrowserContinuation sign_out CTE serializes concurrent preparations at the live cap', async () => {
+    const user = await seedUser();
+    const authority = await seedLiveAuthority({ user_id: user.id });
+    const future = new Date(Date.now() + 120_000).toISOString();
+    await db.insert(web_browser_continuations).values(
+      Array.from({ length: 3 }, (_, index) => ({
+        proof_hash: hash(`race-seed-${index}-${randomUUID()}`),
+        binding_hash: authority.binding_hash,
+        generation: authority.generation,
+        kind: 'sign_out' as const,
+        user_id: user.id,
+        facts: 'end',
+        expires_at: future,
+      }))
+    );
+
+    // Hold the authority row lock so both concurrent preparations queue after taking their
+    // statement snapshots; the second must still observe the first's committed receipt.
+    const released = Promise.withResolvers<void>();
+    const blockerPid = Promise.withResolvers<number>();
+    const blocker = db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`
+        SELECT pg_backend_pid() AS pid
+        FROM web_browser_authorities
+        WHERE binding_hash = ${authority.binding_hash}
+        FOR NO KEY UPDATE
+      `);
+      if (!rows[0]) throw new Error('authority row missing for lock blocker');
+      blockerPid.resolve(rows[0].pid);
+      await released.promise;
+    });
+    const blockerFinished = blocker.then(() => {
+      throw new Error('blocker finished before concurrent preparations queued');
+    });
+    void blockerFinished.catch(() => undefined);
+
+    const proofs = [`race-a-${randomUUID()}`, `race-b-${randomUUID()}`];
+    let pending: Promise<boolean[]> | undefined;
+    try {
+      const pid = await Promise.race([blockerPid.promise, blockerFinished]);
+      pending = Promise.all(
+        proofs.map(proof =>
+          storeBrowserContinuation(proof, authority, {
+            kind: 'sign_out',
+            user_id: user.id,
+            facts: 'end',
+          })
+        )
+      );
+      const queued = (async () => {
+        const deadline = performance.now() + 5_000;
+        while (performance.now() < deadline) {
+          const { rows } = await db.execute<{ waiting: number }>(sql`
+            WITH RECURSIVE blocked AS (
+              SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))
+              UNION
+              SELECT a.pid FROM pg_stat_activity a
+              JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+            )
+            SELECT count(*)::int AS waiting FROM blocked
+          `);
+          if ((rows[0]?.waiting ?? 0) >= 2) return;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        throw new Error('concurrent preparations never queued behind the authority lock');
+      })();
+      await Promise.race([queued, blockerFinished]);
+      released.resolve();
+      await blocker;
+      const outcomes = await pending;
+      expect(outcomes.filter(Boolean)).toHaveLength(1);
+    } finally {
+      released.resolve();
+      await blocker.catch(() => undefined);
+      await pending?.catch(() => undefined);
+    }
+
+    const stored = await db
+      .select({ proof_hash: web_browser_continuations.proof_hash })
+      .from(web_browser_continuations)
+      .where(
+        and(
+          eq(web_browser_continuations.binding_hash, authority.binding_hash),
+          eq(web_browser_continuations.generation, authority.generation),
+          eq(web_browser_continuations.kind, 'sign_out')
+        )
+      );
+    expect(stored).toHaveLength(4);
+    expect(stored.filter(row => proofs.some(proof => hash(proof) === row.proof_hash))).toHaveLength(
+      1
+    );
+  });
+
+  test('storeBrowserContinuation sign_out CTE refuses stale or expired authority and missing, gone, or deleting users', async () => {
+    const user = await seedUser();
+    const authority = await seedLiveAuthority({ user_id: user.id });
+    const init = { kind: 'sign_out' as const, user_id: user.id, facts: 'end' };
+
+    await expect(
+      storeBrowserContinuation(
+        `stale-${randomUUID()}`,
+        { binding_hash: authority.binding_hash, generation: randomUUID() },
+        init
+      )
+    ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    const expiredAuth = await seedLiveAuthority({
+      user_id: user.id,
+      binding_expires_at: new Date(Date.now() - 10_000).toISOString(),
+    });
+    await expect(
+      storeBrowserContinuation(`expired-${randomUUID()}`, expiredAuth, init)
+    ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    await expect(
+      storeBrowserContinuation(`missing-user-${randomUUID()}`, authority, {
+        kind: 'sign_out',
+        user_id: `missing-${randomUUID()}`,
+        facts: 'end',
+      })
+    ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    const goneUser = await seedUser({
+      blocked_reason: 'soft-deleted at 2026-01-01T00:00:00.000Z',
+    });
+    const goneAuth = await seedLiveAuthority({ user_id: goneUser.id });
+    await expect(
+      storeBrowserContinuation(`gone-${randomUUID()}`, goneAuth, {
+        kind: 'sign_out',
+        user_id: goneUser.id,
+        facts: 'end',
+      })
+    ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    const deletingUser = await seedUser({
+      blocked_reason: 'deletion-in-progress at 2026-01-01T00:00:00.000Z',
+    });
+    const deletingAuth = await seedLiveAuthority({ user_id: deletingUser.id });
+    await expect(
+      storeBrowserContinuation(`deleting-${randomUUID()}`, deletingAuth, {
+        kind: 'sign_out',
+        user_id: deletingUser.id,
+        facts: 'end',
+      })
+    ).rejects.toThrow('Browser continuation authority is no longer current');
+
+    const blockedUser = await seedUser({ blocked_reason: 'abuse' });
+    const blockedAuth = await seedLiveAuthority({ user_id: blockedUser.id });
+    await expect(
+      storeBrowserContinuation(`blocked-${randomUUID()}`, blockedAuth, {
+        kind: 'sign_out',
+        user_id: blockedUser.id,
+        facts: 'end',
+      })
+    ).resolves.toBe(true);
   });
 });

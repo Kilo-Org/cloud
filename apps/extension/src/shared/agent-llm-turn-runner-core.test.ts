@@ -525,13 +525,13 @@ describe('stream delta coalescing', () => {
     vi.useFakeTimers();
     try {
       const encoder = new TextEncoder();
-      let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
       const fetch: FetchLike = () =>
         Promise.resolve(
           new Response(
             new ReadableStream<Uint8Array>({
               start(streamController) {
-                controller = streamController;
+                stream.controller = streamController;
               },
             }),
             { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
@@ -544,21 +544,29 @@ describe('stream delta coalescing', () => {
       });
 
       await vi.advanceTimersByTimeAsync(0);
-      controller?.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"A"}}]}\n\n'));
-      controller?.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"B"}}]}\n\n'));
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"A"}}]}\n\n')
+      );
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"B"}}]}\n\n')
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(updates).toStrictEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       expect(updates).toStrictEqual(['AB']);
 
-      controller?.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"C"}}]}\n\n'));
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"C"}}]}\n\n')
+      );
       await vi.advanceTimersByTimeAsync(0);
       expect(updates).toStrictEqual(['AB']);
 
-      controller?.enqueue(encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n'));
-      controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
-      controller?.close();
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n')
+      );
+      stream.controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
+      stream.controller?.close();
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
@@ -676,10 +684,12 @@ describe('stream delta coalescing', () => {
       await run;
 
       expect(calls).toBe(2);
-      expect(updates.map(update => update.text)).toStrictEqual(['Half way', 'Full answer.']);
-      expect(updates.some(update => update.text === '')).toBe(false);
       const firstAppendedMessage = appended.find(event => event.type === 'message');
-      expect(updates.every(update => update.id === firstAppendedMessage?.id)).toBe(true);
+      // Exact equality also proves no empty update slipped in between.
+      expect(updates).toStrictEqual([
+        { id: firstAppendedMessage?.id, text: 'Half way' },
+        { id: firstAppendedMessage?.id, text: 'Full answer.' },
+      ]);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

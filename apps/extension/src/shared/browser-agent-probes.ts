@@ -344,10 +344,10 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return JSON.stringify({ fields: fields, paymentFormSubmit: paymentFormSubmit });
 }`;
 
-const evaluatedObjectSchema = z.object({
-  result: z.object({ objectId: z.string().optional() }).optional(),
+const focusedEvaluateSchema = z.object({
+  exceptionDetails: z.unknown().optional(),
+  result: z.object({ objectId: z.string().optional(), value: z.unknown().optional() }).optional(),
 });
-
 const resolveObjectSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
 });
@@ -457,7 +457,10 @@ const focusedDescriptionSchema = z.object({ node: focusedNodeSchema.optional() }
  * frame the page cannot read is sensitive by itself, and any missing or unknown
  * shape is unknown (sensitive), never plain.
  */
-export const classifyFocusedElement = async (session: ProbeSession): Promise<SensitiveVerdict> => {
+export const classifyFocusedElement = async (
+  session: ProbeSession,
+  frameId?: string
+): Promise<SensitiveVerdict> => {
   if (session.isolatedProbe !== undefined) {
     const focus = await readIsolatedFocusProbe(session.isolatedProbe);
 
@@ -479,9 +482,11 @@ export const classifyFocusedElement = async (session: ProbeSession): Promise<Sen
   }
 
   try {
-    const frameId = await mainFrameId(session);
+    const resolvedFrameId = frameId ?? (await mainFrameId(session));
     const contextId =
-      frameId === undefined ? undefined : await frameExecutionContext(session, frameId);
+      resolvedFrameId === undefined
+        ? undefined
+        : await frameExecutionContext(session, resolvedFrameId);
 
     if (contextId === undefined) {
       return { cause: 'the main frame has no isolated world', kind: 'unknown' };
@@ -490,48 +495,54 @@ export const classifyFocusedElement = async (session: ProbeSession): Promise<Sen
     const expression = `(() => {
       var doc = document;
       var element = doc.activeElement;
-      while (element && (element.tagName === 'IFRAME' || element.tagName === 'FRAME')) {
+      while (element) {
+        var tag = String(element.tagName || '').toUpperCase();
+        if (tag !== 'IFRAME' && tag !== 'FRAME') {
+          return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+        }
         var child = null;
         try { child = element.contentDocument; } catch (error) { child = null; }
         if (!child) { return element; }
         doc = child;
         element = doc.activeElement;
       }
-      return element;
+      return null;
     })()`;
-    const evaluated = evaluatedObjectSchema.safeParse(
+    const evaluated = focusedEvaluateSchema.safeParse(
       await session.send('Runtime.evaluate', { contextId, expression, returnByValue: false })
     );
-    const objectId = evaluated.success ? evaluated.data.result?.objectId : undefined;
 
-    if (objectId === undefined) {
+    if (!evaluated.success || evaluated.data.exceptionDetails !== undefined) {
       return { cause: 'the focused element could not be read', kind: 'unknown' };
     }
 
+    const { result } = evaluated.data;
+    const objectId = result?.objectId;
+
+    if (objectId === undefined) {
+      return classifyProbeValue(result?.value);
+    }
+
+    // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
     const described = focusedDescriptionSchema.safeParse(
       await session.send('DOM.describeNode', { objectId })
     );
     const node = described.success ? described.data.node : undefined;
+    const nodeName = node?.nodeName?.toUpperCase();
 
-    if (node?.nodeName === undefined) {
-      return { cause: 'the focused node has no name', kind: 'unknown' };
+    if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
+      return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
     }
 
-    const nodeName = node.nodeName.toUpperCase();
-
-    if (nodeName === 'IFRAME' || nodeName === 'FRAME') {
-      if (node.backendNodeId === undefined) {
-        return { cause: 'the focused frame has no owner node', kind: 'unknown' };
-      }
-
-      return {
-        frameBackendNodeId: node.backendNodeId,
-        kind: 'sensitive',
-        reason: 'typing into a field inside a frame the page cannot read',
-      };
+    if (node?.backendNodeId === undefined) {
+      return { cause: 'the focused frame has no owner node', kind: 'unknown' };
     }
 
-    return await classifyObject(session, objectId);
+    return {
+      frameBackendNodeId: node.backendNodeId,
+      kind: 'sensitive',
+      reason: 'typing into a field inside a frame the page cannot read',
+    };
   } catch {
     return { cause: 'the focused element could not be inspected', kind: 'unknown' };
   }

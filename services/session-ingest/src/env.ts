@@ -51,6 +51,12 @@ export type Env = ProductionBindings &
      * anything else refuses it.
      */
     SESSION_INGEST_RUNTIME_WRITE?: string;
+    /**
+     * `expand` (default when absent) admits `session-ingest:rpc.cloud-agent` STS service tokens
+     * while logging tokenless legacy RPC calls; `enforce` requires a valid STS token; empty or
+     * unrecognized values fail closed as `unavailable`.
+     */
+    SESSION_INGEST_RPC_AUTH_MODE?: string;
 
     WORKER_ENV?: string;
     UTS_FEED?: UtsFeedBinding;

@@ -8,6 +8,7 @@ import {
   ModelTokenRatesSchema,
   ReasoningOptionSchema,
   type DirectByokModelEndpoint,
+  type ModelPricing,
   type ReasoningOption,
 } from '@kilocode/db/schema-types';
 import { toLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
@@ -19,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { modelsDevV2Pricing } from './models-dev-v2-pricing';
+import inclusiveTiers from './models-dev-inclusive-tiers.json';
 
 export const ModalitySchema = z
   .enum(['text', 'image', 'video', 'pdf', 'audio', 'unknown'])
@@ -33,19 +35,32 @@ const modelsDevPricing = ModelTokenRatesSchema.extend({
     )
     .optional(),
   context_over_200k: ModelTokenRatesSchema.optional().catch(undefined),
-})
-  .transform(({ tiers, context_over_200k, ...base }) => {
-    // The legacy field can mirror a tier whose actual threshold isn't 200k.
-    const longer = tiers?.length
-      ? tiers
-          .map(({ tier, ...rates }) => ({ start_context_length: tier.size, ...base, ...rates }))
-          .sort((a, b) => a.start_context_length - b.start_context_length)
-      : context_over_200k
-        ? [{ start_context_length: 200_001, ...base, ...context_over_200k }]
-        : [];
-    return [{ start_context_length: 0, ...base }, ...longer];
-  })
-  .pipe(ModelPricingSchema);
+});
+
+// models.dev's toCostV2 defaults to `context > size`. The reverse projection loses the
+// operator, so a new or changed inclusive tier can be off by one without usable v2 data.
+// Refresh the known exceptions from the v2 catalog with:
+// jq '[to_entries[] | .key as $p | .value.models[] | .id as $m | .cost.text |
+//   (.input,.output).overrides[]? | .when | select(keys == ["context"] and .context.gte != null) |
+//   "\($p)/\($m):\(.context.gte)"] | unique' api.json > models-dev-inclusive-tiers.json
+const inclusiveStarts = new Set(inclusiveTiers);
+
+function modelsDevV1Pricing(providerId: string, { id, cost }: ModelsDevModel) {
+  if (!cost) return undefined;
+  const { tiers, context_over_200k, ...base } = cost;
+  // The legacy field can mirror a tier whose actual threshold isn't 200k.
+  const longer = tiers?.length
+    ? tiers
+        .map(({ tier, ...rates }) => {
+          const inclusive = inclusiveStarts.has(`${providerId}/${id}:${tier.size}`);
+          return { start_context_length: inclusive ? tier.size : tier.size + 1, ...base, ...rates };
+        })
+        .sort((a, b) => a.start_context_length - b.start_context_length)
+    : context_over_200k
+      ? [{ start_context_length: 200_001, ...base, ...context_over_200k }]
+      : [];
+  return ModelPricingSchema.safeParse([{ start_context_length: 0, ...base }, ...longer]).data;
+}
 
 export const ModelsDevModelSchema = z.object({
   id: z.string(),
@@ -74,9 +89,10 @@ export const ModelsDevModelSchema = z.object({
   canonical_model_id: z.string().optional().catch(undefined),
 });
 
-export type ModelsDevModel = z.infer<typeof ModelsDevModelSchema>;
+export type ModelsDevModel = z.infer<typeof ModelsDevModelSchema> & { pricing?: ModelPricing };
 
 export const ModelsDevProviderSchema = z.object({
+  id: z.string().optional().catch(undefined),
   name: z.string().optional().catch(undefined),
   /** The AI SDK package that talks to the provider. */
   npm: z.string().optional().catch(undefined),
@@ -87,7 +103,9 @@ export const ModelsDevProviderSchema = z.object({
   models: z.record(z.string(), ModelsDevModelSchema),
 });
 
-export type ModelsDevProvider = z.infer<typeof ModelsDevProviderSchema>;
+export type ModelsDevProvider = Omit<z.infer<typeof ModelsDevProviderSchema>, 'models'> & {
+  models: Record<string, ModelsDevModel>;
+};
 
 export const ModelsDevCatalogSchema = z.record(z.string(), z.unknown());
 
@@ -140,11 +158,12 @@ export function applyModelsDevPricing(
         ? 'azure'
         : providerId;
   const entry = v2Provider.safeParse(catalog?.[pricingProviderId]);
-  if (!entry.success) return;
+  const models = entry.data?.models;
   const asOf = new Date();
   for (const model of Object.values(provider.models)) {
-    const v2 = v2Model.safeParse(entry.data.models[model.id]);
-    if (v2.success) model.cost = modelsDevV2Pricing(v2.data.cost, asOf) ?? model.cost;
+    const v2 = models && v2Model.safeParse(models[model.id]).data;
+    model.pricing =
+      (v2 && modelsDevV2Pricing(v2.cost, asOf)) ?? modelsDevV1Pricing(pricingProviderId, model);
   }
 }
 
@@ -216,7 +235,7 @@ export function isUsableModelsDevModel(model: ModelsDevModel) {
 export function toRawModel(model: ModelsDevModel): RawModel {
   return {
     id: model.id,
-    pricing: model.cost,
+    pricing: model.pricing,
     name: shortenDisplayName(model.name),
     context_length: model.limit?.context,
     max_completion_tokens: model.limit?.output,

@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { ByokPrivateProviderDefinitionSchema } from '@kilocode/db/schema-types';
+import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { createByokPrivateProviderDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
 import { getByokPrivateModelRoute } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import {
@@ -294,6 +295,57 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
 });
 
 describe('proposeByokPrivateProviderFromModelsDev', () => {
+  test.each([
+    { id: 'gpt-5.4', size: 272_000, inclusive: false },
+    { id: 'grok-4.7', size: 200_000, inclusive: true },
+  ])('prices Azure $id around its context boundary', async ({ id, size, inclusive }) => {
+    const providerId = 'azure-cognitive-services';
+    const cost = {
+      input: 1,
+      output: 3,
+      tiers: [{ tier: { type: 'context', size }, input: 2, output: 6 }],
+      context_over_200k: { input: 2, output: 6 },
+    };
+    const catalog = {
+      openrouter: { models: {} },
+      [providerId]: { npm: '@ai-sdk/azure', models: { [id]: { id, cost } } },
+    };
+    const v2 = (cost: unknown) => ({ azure: { models: { [id]: { cost } } } });
+    async function estimates(pricingCatalog: ReturnType<typeof v2> | null) {
+      const proposal = await proposeByokPrivateProviderFromModelsDev(catalog, providerId, {
+        ...noCatalogIds,
+        pricingCatalog,
+      });
+      const pricing = proposal?.definition.models[0].pricing;
+      if (!pricing) throw new Error('Expected imported rates');
+      return [size - 1, size, size + 1].map(inputTokens =>
+        calculateTieredCost_mUsd(pricing, id, {
+          inputTokens,
+          outputTokens: 0,
+          cacheWriteTokens: 0,
+          cacheHitTokens: 0,
+          cost_mUsd: 0,
+          is_byok: true,
+        })
+      );
+    }
+
+    const fallback = [size - 1, inclusive ? 2 * size : size, 2 * (size + 1)];
+    expect(await estimates(null)).toEqual(fallback);
+    expect(await estimates(v2({ text: { input: { price: 'bad' } } }))).toEqual(fallback);
+
+    // A newer v2 entry can change both the prices and the comparison.
+    const when = { context: inclusive ? { gt: size } : { gte: size } };
+    const updated = v2({
+      text: { input: { price: 3, overrides: [{ when, price: 4 }] }, output: { price: 5 } },
+    });
+    expect(await estimates(updated)).toEqual([
+      3 * (size - 1),
+      (inclusive ? 3 : 4) * size,
+      4 * (size + 1),
+    ]);
+  });
+
   test.each([
     ['openai', 'gpt-6', 'gpt-6'],
     ['amazon-bedrock', 'qwen.qwen3-32b-v1:0', 'qwen.qwen3-32b'],

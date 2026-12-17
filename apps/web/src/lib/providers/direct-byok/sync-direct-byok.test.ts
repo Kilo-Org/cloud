@@ -109,7 +109,7 @@ describe('parseModelsDevProviderModels', () => {
         cache_read: 0,
       },
       {
-        start_context_length: 256_000,
+        start_context_length: 256_001,
         input: 2,
         output: 6,
         cache_read: 0.2,

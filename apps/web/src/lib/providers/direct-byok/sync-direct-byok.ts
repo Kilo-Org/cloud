@@ -106,6 +106,7 @@ export function parseModelsDevProviderModels(
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
+  applyModelsDevPricing(provider, provider.id ?? '', undefined);
   return Object.values(provider.models)
     .filter(
       model =>
@@ -167,7 +168,7 @@ async function getModelsDevMetadata(
   if (!modelsDevId) return new Map();
   const entry = (await ctx.getModelsDevCatalog())[modelsDevId];
   if (!entry) return new Map();
-  const provider = ModelsDevProviderSchema.parse(entry);
+  const provider: ModelsDevProvider = ModelsDevProviderSchema.parse(entry);
   applyModelsDevPricing(provider, modelsDevId, await ctx.pricingCatalog);
   const ids = mapModelsDevModelsToCatalogIds(provider, await ctx.getCatalogModelIdsByCanonicalId());
   // Some providers list available models via their own API. Match their prices by upstream id,
@@ -175,7 +176,7 @@ async function getModelsDevMetadata(
   return new Map(
     Object.values(provider.models).map(model => [
       model.id,
-      { catalog_model_id: ids.get(model.id), pricing: model.cost },
+      { catalog_model_id: ids.get(model.id), pricing: model.pricing },
     ])
   );
 }

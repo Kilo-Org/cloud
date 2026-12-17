@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { createElement as h } from 'react';
 import type { JSX } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -228,6 +228,36 @@ describe('agents views render the signed-in identity data', () => {
     await waitFor(() => {
       expect(container.textContent).not.toContain('Alpha session');
     });
+  });
+
+  it('retries a failed repository query inline from the new-session notice', async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retry: false, retryDelay: 0 } },
+    });
+    handlers = {
+      ...alphaHandlers,
+      repositories: () => rejected('Network unavailable'),
+    };
+    const { container } = renderProbe(queryClient);
+
+    await waitFor(() => {
+      expect(container.textContent).toContain('Repositories did not load.');
+    });
+
+    const notice = [...container.querySelectorAll('p')].find(p =>
+      p.textContent?.includes('Repositories did not load.')
+    );
+    const retryButton = notice?.querySelector('button');
+    expect(retryButton?.textContent).toBe('Retry');
+    expect(container.textContent).not.toContain('Failed to load repositories');
+
+    handlers = alphaHandlers;
+    fireEvent.click(retryButton!);
+
+    await waitFor(() => {
+      expect(container.textContent).toContain('a-org/a-private-repo');
+    });
+    expect(container.textContent).not.toContain('Repositories did not load.');
   });
 
   it('renders query errors for the signed-in identity', async () => {

@@ -35,7 +35,6 @@ const baseInput = {
   memories: [] as AgentMemory[],
   pendingDraft: undefined as PendingAgentMemoryDraft | undefined,
   saveError: undefined as string | undefined,
-  savedConfirmation: false,
 };
 
 const fullMemories = (): AgentMemory[] =>
@@ -54,7 +53,7 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'hidden' });
   });
 
-  it('hides when there is no draft and no confirmation (branch 2)', () => {
+  it('hides when there is no draft (branch 2)', () => {
     expect(deriveSaveCardState(baseInput)).toStrictEqual({ kind: 'hidden' });
   });
 
@@ -143,44 +142,13 @@ describe('save card state machine', () => {
     ).toStrictEqual({ kind: 'draft' });
   });
 
-  it('shows confirmation when savedConfirmation is true and no draft (fallthrough)', () => {
+  it('hides when no draft remains after approval', () => {
     expect(
       deriveSaveCardState({
         ...baseInput,
-        savedConfirmation: true,
+        pendingDraft: undefined,
       })
-    ).toStrictEqual({ kind: 'confirmation' });
-  });
-
-  it('loadError + confirmation yields confirmation (no draft → branches 1–2 miss; 3 needs draft)', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        loadError: true,
-        savedConfirmation: true,
-      })
-    ).toStrictEqual({ kind: 'confirmation' });
-  });
-
-  it('draft wins over confirmation when both are present', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        pendingDraft: draft(),
-        savedConfirmation: true,
-      })
-    ).toStrictEqual({ kind: 'draft' });
-  });
-
-  it('encodes new-draft-wins after effect clears savedConfirmation', () => {
-    expect(
-      deriveSaveCardState({
-        ...baseInput,
-        pendingDraft: draft({ createdAt: 2 }),
-        // Effect clears confirmation when a new draft arrives.
-        savedConfirmation: false,
-      })
-    ).toStrictEqual({ kind: 'draft' });
+    ).toStrictEqual({ kind: 'hidden' });
   });
 });
 

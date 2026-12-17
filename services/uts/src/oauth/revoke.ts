@@ -45,7 +45,7 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
     return oauthError('invalid_request', 400, 'token and client_id are required once');
   }
   if (identifyClient(clientId.value).kind === 'unknown') {
-    return oauthError('invalid_client', 401, 'unknown client');
+    return oauthError('invalid_client', 400, 'unknown client');
   }
   if (JWT_SHAPE.test(token.value)) {
     return oauthError('unsupported_token_type', 400, 'revoke the refresh token instead');

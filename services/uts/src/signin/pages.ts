@@ -1257,6 +1257,8 @@ type ConfirmAppView = {
   signedInAs?: string | null;
   organizationName?: string | null;
   allowDenial?: boolean;
+  /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
+  formAction?: string;
 };
 
 export function confirmAppPage({
@@ -1269,6 +1271,7 @@ export function confirmAppPage({
   signedInAs,
   organizationName,
   allowDenial,
+  formAction,
 }: ConfirmAppView): Response {
   const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
@@ -1294,7 +1297,7 @@ export function confirmAppPage({
     'confirm-app',
     `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
 <details><summary>Sign-in destination: <code>${escapeHtml(redirectTargetSummary(redirectUri))}</code></summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
-${organization}${access}<form method="post" id="confirm-app-form">
+${organization}${access}<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`} id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
 ${allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
@@ -1311,7 +1314,8 @@ export function cliOrgSsoPage(
   organizationId: string,
   binding: string,
   redirectUri: string,
-  organizationName?: string | null
+  organizationName?: string | null,
+  formAction?: string
 ): Response {
   const organization =
     organizationName !== undefined && organizationName !== null && organizationName !== ''
@@ -1321,7 +1325,7 @@ export function cliOrgSsoPage(
     'Organization sign-in required',
     'cli-org-sso',
     `<p>To continue with Kilo CLI for organization ${organization}, sign in with that organization's single sign-on.</p>
-<form method="post">
+<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`}>
 ${confirmationField(binding)}
 <button type="submit">Continue with SSO</button>
 <button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
@@ -1343,6 +1347,7 @@ export function idpSsoPage(input: {
   binding: string;
   alternative: string;
   signedIn: boolean;
+  formAction?: string;
 }): Response {
   const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
   const lead = input.signedIn
@@ -1352,7 +1357,7 @@ export function idpSsoPage(input: {
     'Continue to Kilo',
     'idp-confirm',
     `${lead}
-<form method="post" id="idp-confirm-form">
+<form method="post"${input.formAction === undefined ? '' : ` action="${escapeHtml(input.formAction)}"`} id="idp-confirm-form">
 ${confirmationField(input.binding)}
 <button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
 </form>
@@ -1399,8 +1404,55 @@ export function unavailablePage(
  */
 function formActionFor(redirectUri: string): string {
   const url = new URL(redirectUri);
+  // CSP3 `host-source` has no IPv6 literal syntax; POST responses returning to `http://[::1]` use
+  // `ipv6LoopbackRedirectPage` instead of a 302 redirect, so `form-action` stays `'self'`.
+  if (url.protocol === 'http:' && url.hostname === '[::1]') return `'self'`;
   const target = url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : url.protocol;
   return `'self' ${target}`;
+}
+
+/**
+ * Minimal auto-redirect page for `http://[::1]:<port>` loopback callbacks after a confirm/consent
+ * POST. Keeps `form-action 'self'` strict on the form page (CSP3 cannot express IPv6 host
+ * sources) and strips `Referer` / prevents caching so the authorization code never leaks.
+ */
+export function ipv6LoopbackRedirectPage(location: URL): Response {
+  if (location.protocol !== 'http:' || location.hostname !== '[::1]') {
+    throw new Error('ipv6LoopbackRedirectPage accepts only http://[::1] destinations');
+  }
+  const href = escapeHtml(location.toString());
+  const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="refresh" content="0;url=${href}">
+<title>Returning to app</title>
+<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
+</head>
+<body data-page="loopback-redirect">
+<main>
+<h1>Returning to app</h1>
+<p>If the app does not open automatically, select Continue below.</p>
+<p><a class="button" href="${href}">Continue</a></p>
+</main>
+</body>
+</html>
+`;
+  return new Response(html, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      Pragma: 'no-cache',
+      'Referrer-Policy': 'no-referrer',
+      'X-Frame-Options': 'DENY',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy':
+        "default-src 'none'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    },
+  });
 }
 
 function thirdPartyClientDetails(clientId: string): string {
@@ -1513,6 +1565,8 @@ export type ConsentView = {
   /** Submitted Service Account ID preserved across form re-renders. */
   serviceAccountId?: string;
   newServiceAccountName?: string;
+  /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
+  formAction?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1669,7 +1723,7 @@ ${allowAction}
 ${thirdPartyClientDetails(view.clientId)}${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
 </dl>
-<form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
+<form method="post"${view.formAction === undefined ? '' : ` action="${escapeHtml(view.formAction)}"`} id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${formBody}
 </form>`,
     view.state === 'ask' ? 200 : view.state === 'untick' ? 400 : 403,

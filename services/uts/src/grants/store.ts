@@ -94,7 +94,8 @@ export type ExchangeCodeInput = TokenSelection & {
   environment: UtsEnvironment;
   codeHash: Uint8Array;
   clientId: string;
-  redirectUri: string;
+  /** Null only when a single-URI CIMD third-party client omitted `redirect_uri` (OAuth 2.1 §4.1.1). */
+  redirectUri: string | null;
   codeChallenge: string;
   binding:
     | {
@@ -205,8 +206,8 @@ export type RevokeResult = {
 export type IntrospectInput = {
   tokenHash: Uint8Array;
   clientId: string;
-  /** The verified DPoP proof of a first-party request; null for a third-party client. */
-  proof: DpopProof | null;
+  /** The verified DPoP proof of a first-party request (RFC 7662 section 2.1). */
+  proof: DpopProof;
 };
 export type ActiveRefreshToken = {
   kind: (typeof clientKind.enumValues)[number];
@@ -377,11 +378,7 @@ export function identityStoreGrants(
     revoke: input => store.transaction(tx => revokeRefresh(tx, input)),
 
     async introspect(input) {
-      const binding = await store.drizzle(db =>
-        input.proof === null
-          ? thirdPartyBindingByToken(db, input.tokenHash)
-          : grantBindingByToken(db, input.tokenHash)
-      );
+      const binding = await store.drizzle(db => grantBindingByToken(db, input.tokenHash));
       const [authority, personal] = await Promise.all([
         authorityOf(binding),
         personalSsoOf(binding),

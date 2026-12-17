@@ -2046,16 +2046,6 @@ describe('device grant', () => {
       { client_class: 'desktop', idle: 30, max: 180, platform: 'linux' },
     ]);
 
-    // The same proof again is a replay; a fresh proof of the same key retries.
-    expect((await signIn.exchangeDeviceCode(first)).outcome).toBe('dpop_replay');
-    const retry = exchangeInput(code, { proof: proofOf(jkt), grantId });
-    expect((await signIn.exchangeDeviceCode(retry)).outcome).toBe('issued');
-    const hash = await owner.query<{ token_hash: Buffer }>(
-      'SELECT token_hash FROM uts.refresh_grants WHERE id = $1',
-      [grantId]
-    );
-    expect(hash.rows[0].token_hash.equals(retry.refreshTokenHash)).toBe(true);
-
     // Another key presenting the consumed code proves nothing about the legitimate
     // exchange: whoever learned only the device code string cannot revoke the grant.
     expect((await signIn.exchangeDeviceCode(exchangeInput(code, { grantId }))).outcome).toBe(
@@ -2068,13 +2058,11 @@ describe('device grant', () => {
       [grantId]
     );
     expect(untouched.rows).toEqual([{ status: 'active', feed: 0 }]);
-    // The bound key itself replaying for a different derived grant is reuse and revokes.
+
+    // Every device code is strictly single-use: replaying under the bound key revokes the grant.
     expect(
-      (
-        await signIn.exchangeDeviceCode(
-          exchangeInput(code, { proof: proofOf(jkt), grantId: randomUUID() })
-        )
-      ).outcome
+      (await signIn.exchangeDeviceCode(exchangeInput(code, { proof: proofOf(jkt), grantId })))
+        .outcome
     ).toBe('invalid_grant');
     const revoked = await owner.query<{ status: string; feed: number }>(
       `SELECT grant_row.status,
@@ -2087,7 +2075,6 @@ describe('device grant', () => {
     expect(rows.map(row => row.type)).toEqual([
       'ai.kilo.uts.device_code.approved',
       'ai.kilo.uts.grant.created',
-      'ai.kilo.uts.token.issued',
       'ai.kilo.uts.device_code.reused',
     ]);
     expect(rows[1].event.data.attributes).toMatchObject({
@@ -2095,7 +2082,6 @@ describe('device grant', () => {
       grantId,
       tokenRefs: issued.tokenIds,
     });
-    expect(rows[2].event.data.attributes).toMatchObject({ rotation: 'device_code_retry' });
   });
 
   it('refuses a first exchange whose approving browser session has ended, and creates no grant', async () => {
@@ -2198,24 +2184,17 @@ describe('device grant', () => {
     );
     expect(stored.rows[0]?.sso_organization_id).toBe(organization);
 
-    // The retry reads the recorded organization back, so its tokens carry it too.
-    const retry = await signIn.exchangeDeviceCode(
-      exchangeInput(code, { proof: proofOf(jkt), grantId })
-    );
-    if (retry.outcome !== 'issued') throw new Error('expected tokens');
-    expect(retry.ssoOrganizationId).toBe(organization);
-
     // The claim is emitted only while the switch is on.
     const nowSeconds = Math.floor(Date.now() / 1000);
     expect(
-      accessTokenClaims(claimConfig, 'kilo-cli', grantId, retry, nowSeconds)[0]
+      accessTokenClaims(claimConfig, 'kilo-cli', grantId, issued, nowSeconds)[0]
     ).not.toHaveProperty('sso_org');
     expect(
       accessTokenClaims(
         { ...claimConfig, emitSsoOrgClaim: true },
         'kilo-cli',
         grantId,
-        retry,
+        issued,
         nowSeconds
       )[0]
     ).toMatchObject({ sso_org: organization });

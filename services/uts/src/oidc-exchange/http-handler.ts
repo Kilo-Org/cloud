@@ -1,11 +1,20 @@
-import { UTS_ACCESS_TOKEN_TYPE_URN } from '@kilocode/uts-contracts';
+import { UTS_ACCESS_TOKEN_TYPE_URN, resourceOriginOf } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
 import { oauthError } from '../oauth/errors';
-import type { Params } from '../oauth/params';
+import {
+  type Params,
+  audiencesOfResources,
+  resourceTargetMismatch,
+  targetMismatch,
+} from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
 import { orgMembershipOf } from '../sso-authority/ports';
-import { exchangeWorkloadOidcToken } from './endpoint';
+import {
+  WORKLOAD_OIDC_ALLOWED_SCOPE,
+  WORKLOAD_OIDC_AUDIENCE,
+  exchangeWorkloadOidcToken,
+} from './endpoint';
 
 export type WorkloadOidcStoreAccess = <Result>(
   work: (store: IdentityStore) => Promise<Result>
@@ -22,6 +31,9 @@ export async function handleWorkloadOidcGrant(
   const serviceAccountId = params.one('service_account_id');
   const scope = params.one('scope');
   const expiresInRaw = params.one('expires_in');
+  const requestedTokenType = params.one('requested_token_type');
+  const audienceParam = params.one('audience');
+  const resources = params.all('resource');
 
   if (subjectToken.status !== 'present' || !subjectToken.value.trim()) {
     return oauthError('invalid_request', 400, 'subject_token is required');
@@ -37,6 +49,38 @@ export async function handleWorkloadOidcGrant(
   }
   if (expiresInRaw.status === 'repeated') {
     return oauthError('invalid_request', 400, 'expires_in must not be repeated');
+  }
+  if (
+    requestedTokenType.status === 'repeated' ||
+    (requestedTokenType.status === 'present' &&
+      requestedTokenType.value !== UTS_ACCESS_TOKEN_TYPE_URN)
+  ) {
+    return oauthError('invalid_request', 400, 'requested_token_type must be an access token');
+  }
+  if (audienceParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'audience must not be repeated');
+  }
+  const gatewayOrigin = resourceOriginOf(deps.config.environment, WORKLOAD_OIDC_AUDIENCE);
+  if (
+    audienceParam.status === 'present' &&
+    audienceParam.value !== WORKLOAD_OIDC_AUDIENCE &&
+    audienceParam.value !== gatewayOrigin
+  ) {
+    return oauthError('invalid_target', 400, 'audience must name the AI gateway');
+  }
+  if (resources.length > 0) {
+    const named = audiencesOfResources(resources, deps.config.environment);
+    if (
+      named === null ||
+      targetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], named) ||
+      resourceTargetMismatch([WORKLOAD_OIDC_ALLOWED_SCOPE], resources, deps.config.environment)
+    ) {
+      return oauthError(
+        'invalid_target',
+        400,
+        'resource must name the AI gateway inference target'
+      );
+    }
   }
 
   let expiresIn: number | undefined;
@@ -107,6 +151,7 @@ export async function handleWorkloadOidcGrant(
       expires_in: result.expiresIn,
       scope: result.scope,
     },
-    200
+    200,
+    { Pragma: 'no-cache' }
   );
 }

@@ -314,6 +314,7 @@ async function createBotKey(
       lastFour: credential.lastFour,
       scope,
       lifetimeDays: body.value.expires_in_days ?? UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS,
+      ...(body.value.bot_user_id ? { botUserId: body.value.bot_user_id } : {}),
     })
   );
   switch (result.outcome) {

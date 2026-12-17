@@ -67,7 +67,8 @@ SQL
       fi
       printf '\\i /migrations/%s.sql\n' "$tag"
       if [[ "$tag" == *_uts_guided_subject_write_fence ]]; then
-        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;'
+        # Keep Supabase-style default table grants active so later migrations
+        # that forget REVOKE are caught by the privilege matrix.
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;'
       fi
       if [[ "$tag" == "$upgrade_tag" ]]; then

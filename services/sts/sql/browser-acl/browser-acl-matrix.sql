@@ -21,13 +21,15 @@ BEGIN
   FROM pg_class c
   JOIN pg_namespace n ON n.oid = c.relnamespace
   LEFT JOIN pg_temp.browser_protected_relations p ON (p.schema_name, p.relation_name) = (n.nspname, c.relname)
-  WHERE starts_with(c.relname::text, 'web_browser_')
+  WHERE (starts_with(c.relname::text, 'web_browser_')
+      OR starts_with(c.relname::text, 'web_session_')
+      OR starts_with(c.relname::text, 'play_integrity_'))
     AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
     AND p.relation_name IS NULL
   ORDER BY n.nspname, c.relname
   LIMIT 1;
   IF FOUND THEN
-    RAISE EXCEPTION 'unclassified browser relation %', unclassified;
+    RAISE EXCEPTION 'unclassified protected relation %', unclassified;
   END IF;
 
   SELECT array_agg(pg_catalog.format('%I.%I', schema_name, relation_name)::regclass ORDER BY schema_name, relation_name)
@@ -36,6 +38,17 @@ BEGIN
   FOREACH relation IN ARRAY protected_tables LOOP
     IF (SELECT relowner FROM pg_class WHERE oid = relation) <> 'postgres'::regrole THEN
       RAISE EXCEPTION 'fixture Web role postgres does not own %', relation;
+    END IF;
+
+    IF EXISTS (
+      SELECT FROM pg_catalog.pg_class c
+      WHERE c.oid = relation AND c.relkind = 'v'
+        AND NOT EXISTS (
+          SELECT FROM pg_catalog.pg_options_to_table(c.reloptions)
+          WHERE option_name = 'security_invoker' AND option_value::boolean
+        )
+    ) THEN
+      RAISE EXCEPTION 'protected view % must set security_invoker = true', relation;
     END IF;
 
     -- Check every role, including one with no grants of its own to detect PUBLIC
@@ -59,6 +72,19 @@ BEGIN
     IF FOUND THEN
       RAISE EXCEPTION 'role % has % on % (as %)',
         violation.actor, violation.privilege, relation, violation.target;
+    END IF;
+  END LOOP;
+
+  FOREACH relation IN ARRAY ARRAY[
+    'public.play_integrity_decode_budget'::regclass,
+    'public.web_session_revoked_sessions'::regclass,
+    'public.web_session_signout_attempts'::regclass
+  ] LOOP
+    IF NOT (SELECT relrowsecurity FROM pg_catalog.pg_class WHERE oid = relation) THEN
+      RAISE EXCEPTION 'protected table % must enable row level security', relation;
+    END IF;
+    IF (SELECT relforcerowsecurity FROM pg_catalog.pg_class WHERE oid = relation) THEN
+      RAISE EXCEPTION 'protected table % must not force row level security', relation;
     END IF;
   END LOOP;
 

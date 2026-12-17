@@ -3487,6 +3487,13 @@
       "when": 1797500002000,
       "tag": "0497_bouncer_usage_event_outbox_pending_due_index",
       "breakpoints": true
+    },
+    {
+      "idx": 498,
+      "version": "7",
+      "when": 1797500003000,
+      "tag": "0498_harden_usage_view_and_web_session_acl",
+      "breakpoints": true
     }
   ]
 }

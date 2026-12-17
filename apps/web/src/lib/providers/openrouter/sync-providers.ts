@@ -408,7 +408,7 @@ async function generateLatestAliasTargets(
 ): Promise<{ previous: LatestAliasTargets; next: LatestAliasTarget[] } | null> {
   try {
     const previous = await readLatestAliasTargets(db);
-    const next = await updateLatestAliasTargets({
+    const next = updateLatestAliasTargets({
       previous,
       models: openRouterModels,
       createdAtMs: new Map(
@@ -618,11 +618,11 @@ export async function syncAndStoreProviders() {
   // One network fan-out per cycle. A refused promotion re-renders its snapshot from the targets
   // another run stored, and that must not repeat hundreds of provider fetches.
   const providerModelData = await fetchProviderModelData(openrouterProviders);
-  const buildProviders = async (targets: LatestAliasTargets) =>
+  const buildProviders = (targets: LatestAliasTargets) =>
     renderProviders({
       providerModelData,
       zdrRoutes,
-      openRouterModels: await applyLatestAliasTargets(openRouterModels, targets),
+      openRouterModels: applyLatestAliasTargets(openRouterModels, targets),
       openRouterCatalogModels: openRouterCatalog.data,
       vercelModels,
       vercelModelIdOverrides,

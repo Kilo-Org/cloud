@@ -907,20 +907,23 @@ describe('isValidOpenRouterModelId', () => {
     await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
   });
 
-  it('keeps a free alias routable under its own id despite a stale paid pin', async () => {
-    const alias = '~vendor/model-latest:free';
-    const target = 'vendor/model';
-    await storeOpenRouterModels([
-      { ...textModel(alias), alias_target: { slug: target } },
-      textModel(target),
-    ]);
-    await db
-      .insert(ai_gateway_config)
-      .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+  it.each(['free', 'tee', 'future'])(
+    'keeps a :%s alias routable under its own id despite a stale pin',
+    async suffix => {
+      const alias = `~vendor/model-latest:${suffix}`;
+      const target = 'vendor/model';
+      await storeOpenRouterModels([
+        { ...textModel(alias), alias_target: { slug: target } },
+        textModel(target),
+      ]);
+      await db
+        .insert(ai_gateway_config)
+        .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
 
-    await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
-    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
-  });
+      await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    }
+  );
 
   it('uses only the stored target and stops resolving the alias when the pin is removed', async () => {
     const alias = '~vendor/pinned-latest';

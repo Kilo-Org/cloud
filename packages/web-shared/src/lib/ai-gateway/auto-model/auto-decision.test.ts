@@ -504,8 +504,8 @@ describe('checkAutoDecision against a bare alias', () => {
     );
   });
 
-  it('keeps a free alias when the signed pool snapshot still has a paid target', async () => {
-    const alias = `${ALIAS}:free`;
+  it('keeps a variant alias when the signed pool snapshot still has a target', async () => {
+    const alias = `${ALIAS}:tee`;
     mockedFindCustomRouter.mockResolvedValue({
       ...teamPool,
       entries: [...teamPool.entries, { kind: 'gateway', model: alias }],

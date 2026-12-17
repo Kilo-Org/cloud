@@ -173,24 +173,6 @@ describe('promoteAliasTargets', () => {
     expect(await readTargets()).toEqual([{ alias: ALIAS, target: NEW }]);
   });
 
-  it('does not preserve a paid predecessor in a pool when correcting a free alias', async () => {
-    const alias = `${ALIAS}:free`;
-    const pool = await seedPool({
-      userId: await newUser(),
-      slug: 'free-alias',
-      entries: [gateway(alias)],
-    });
-    const previous = [{ alias, target: OLD }];
-    const next = [{ alias, target: `${NEW}:free` }];
-    await storeTargets(previous);
-    mockAcquire.mockResolvedValue(held([{ router: 'efficient', model: OLD }]));
-
-    await promoteAliasTargets({ previous: previousFrom(previous), next });
-
-    expect(await readTargets()).toEqual(next);
-    expect(await entriesOf(pool)).toEqual([gateway(alias)]);
-  });
-
   it('pins the measured predecessor and skips unmeasured or linked entries', async () => {
     const owner = await newUser();
     const unmeasured = await seedPool({

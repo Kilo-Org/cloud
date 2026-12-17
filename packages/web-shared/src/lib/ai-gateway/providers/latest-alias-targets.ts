@@ -7,7 +7,7 @@ import {
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 import type { MetadataDb } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import {
   isLatestAliasId,
@@ -47,29 +47,16 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
   { name: 'latestAliasTargets' }
 );
 
-// OpenRouter can advertise a paid slug for a free alias while serving the alias itself for free.
-// Check existing pins too: a refresh can be delayed or refused, or pricing may have changed.
-export async function validStoredAliasTarget(
-  entry: LatestAliasTarget | undefined
-): Promise<LatestAliasTarget | undefined> {
-  if (!entry || !(await isFreeModel(entry.alias))) return entry;
-  if (!(await isFreeModel(entry.target))) return undefined;
-  if (entry.pending && !(await isFreeModel(entry.pending.target))) {
-    return { alias: entry.alias, target: entry.target };
-  }
-  return entry;
-}
-
-/** Only a usable stored target may replace an alias. Otherwise send the alias itself upstream. */
-export async function applyLatestAliasTargets(
+/** Only a usable stored pin replaces an alias. Raw upstream targets are for sync only. */
+export function applyLatestAliasTargets(
   models: GatewayModelMap,
   targets: LatestAliasTargets
-): Promise<GatewayModelMap> {
+): GatewayModelMap {
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
     if (!isLatestAliasId(alias)) continue;
-    const stored = await validStoredAliasTarget(targets.get(alias));
-    const target = stored && Object.hasOwn(models, stored.target) ? stored.target : undefined;
+    const pin = canPinAlias(alias) ? targets.get(alias)?.target : undefined;
+    const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
     if (model.alias_target?.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
   }
@@ -77,7 +64,7 @@ export async function applyLatestAliasTargets(
 }
 
 /**
- * The stored targets after a refresh of the gateway's live alias targets. A new alias takes its
+ * The stored targets for unsuffixed aliases after a refresh. A new alias takes its
  * live target at once. An alias with a stored target switches to a new live target once that
  * target is `LATEST_ALIAS_TARGET_MIN_AGE_MS` old, counted from its `created` time or, when that is
  * unknown, from when the switch was first seen; until then the switch is kept as `pending`. An
@@ -86,29 +73,23 @@ export async function applyLatestAliasTargets(
  * any pending switch — so a transient upstream omission cannot drop the pin and switch the alias
  * back the moment it reappears.
  */
-export async function updateLatestAliasTargets(params: {
+export function updateLatestAliasTargets(params: {
   previous: LatestAliasTargets;
   /** The gateway's models with their live alias targets. */
   models: GatewayModelMap;
   /** Model creation times in milliseconds since the epoch. */
   createdAtMs: ReadonlyMap<string, number>;
   nowMs: number;
-}): Promise<LatestAliasTarget[]> {
+}): LatestAliasTarget[] {
   const { previous, models, createdAtMs, nowMs } = params;
   const entries: LatestAliasTarget[] = [];
-  const aliases = new Set([
-    ...Object.keys(models).filter(isLatestAliasId),
-    ...[...previous.keys()].filter(isLatestAliasId),
-  ]);
+  const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
+    if (!canPinAlias(alias)) continue;
+    const stored = previous.get(alias);
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target?.slug;
-    const stored = await validStoredAliasTarget(previous.get(alias));
-    if (
-      liveTarget === undefined ||
-      !Object.hasOwn(models, liveTarget) ||
-      ((await isFreeModel(alias)) && !(await isFreeModel(liveTarget)))
-    ) {
+    if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
       if (stored) entries.push(stored);
       continue;
     }

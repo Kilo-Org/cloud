@@ -180,7 +180,6 @@ async function findAuthoritativeCustomRouter(
     .select({
       router: auto_routing_custom_routers,
       aliasTargets: ai_gateway_config.latest_alias_targets,
-      freeModels: sql<unknown>`${ai_gateway_config.custom_pricing}->'free_models'`,
       observedAtMs: sql<number>`(extract(epoch FROM clock_timestamp()) * 1000)::float8`,
     })
     .from(auto_routing_custom_routers)
@@ -194,7 +193,7 @@ async function findAuthoritativeCustomRouter(
   }
   return {
     router: toCustomRouterDefinition(row.router),
-    aliasTargets: storedAliasTargets(row.aliasTargets, row.freeModels),
+    aliasTargets: storedAliasTargets(row.aliasTargets),
     observedAtMs,
   };
 }

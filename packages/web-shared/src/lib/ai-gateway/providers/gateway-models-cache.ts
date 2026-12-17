@@ -81,7 +81,7 @@ let effective:
   | {
       models: GatewayModelMap;
       targets: LatestAliasTargets;
-      value: Promise<GatewayModelMap>;
+      value: GatewayModelMap;
     }
   | undefined;
 
@@ -97,7 +97,7 @@ async function readOpenRouterModels(): Promise<CachedFetchResult<GatewayModelMap
       value: applyLatestAliasTargets(models.value, targets.value),
     };
   }
-  return { value: await effective.value, coldDefault: models.coldDefault || targets.coldDefault };
+  return { value: effective.value, coldDefault: models.coldDefault || targets.coldDefault };
 }
 
 export const getOpenRouterModelsMetadataFromDatabase: CachedFetchGetter<

@@ -39,9 +39,47 @@ function stored(...entries: LatestAliasTarget[]) {
 }
 
 describe('updateLatestAliasTargets', () => {
-  it('takes the live target at once for an alias without a stored target', async () => {
+  it('drops variant pins and pending switches even when the upstream alias disappears', () => {
+    const tee = `${ALIAS}:tee`;
+    const free = `${ALIAS}:free`;
+    const target = 'vendor/model';
+    const previous = stored(
+      { alias: ALIAS, target },
+      {
+        alias: tee,
+        target,
+        pending: { target: 'vendor/new', effective_at: new Date(NOW).toISOString() },
+      },
+      { alias: free, target: `${target}:free` }
+    );
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
+        previous,
+        models: { [tee]: model(tee, target), [target]: model(target) },
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([{ alias: ALIAS, target }]);
+  });
+
+  it('only pins unsuffixed aliases, regardless of the target suffix', () => {
+    const target = 'vendor/model:free';
+    const variants = [`${ALIAS}:free`, `${ALIAS}:tee`, `${ALIAS}:future`];
+    const catalog = models(target, target);
+    for (const id of variants) catalog[id] = model(id, target);
+    expect(
+      updateLatestAliasTargets({
+        previous: new Map(),
+        models: catalog,
+        createdAtMs: new Map(),
+        nowMs: NOW,
+      })
+    ).toEqual([{ alias: ALIAS, target }]);
+  });
+
+  it('takes the live target at once for an alias without a stored target', () => {
+    expect(
+      updateLatestAliasTargets({
         previous: new Map(),
         models: models('vendor/new', 'vendor/new'),
         createdAtMs: new Map([['vendor/new', NOW]]),
@@ -50,9 +88,9 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
-  it('keeps the stored target until the new target is 24 hours old', async () => {
+  it('keeps the stored target until the new target is 24 hours old', () => {
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored({ alias: ALIAS, target: 'vendor/old' }),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map([['vendor/new', NOW - 2 * HOUR]]),
@@ -70,9 +108,9 @@ describe('updateLatestAliasTargets', () => {
     ]);
   });
 
-  it('switches once the new target is 24 hours old', async () => {
+  it('switches once the new target is 24 hours old', () => {
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored({ alias: ALIAS, target: 'vendor/old' }),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map([['vendor/new', NOW - LATEST_ALIAS_TARGET_MIN_AGE_MS]]),
@@ -81,8 +119,8 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
-  it('counts from when the switch was first seen when the creation time is unknown', async () => {
-    const first = await updateLatestAliasTargets({
+  it('counts from when the switch was first seen when the creation time is unknown', () => {
+    const first = updateLatestAliasTargets({
       previous: stored({ alias: ALIAS, target: 'vendor/old' }),
       models: models('vendor/new', 'vendor/old', 'vendor/new'),
       createdAtMs: new Map(),
@@ -92,7 +130,7 @@ describe('updateLatestAliasTargets', () => {
       new Date(NOW + LATEST_ALIAS_TARGET_MIN_AGE_MS).toISOString()
     );
 
-    const later = await updateLatestAliasTargets({
+    const later = updateLatestAliasTargets({
       previous: stored(...first),
       models: models('vendor/new', 'vendor/old', 'vendor/new'),
       createdAtMs: new Map(),
@@ -101,7 +139,7 @@ describe('updateLatestAliasTargets', () => {
     expect(later).toEqual(first);
 
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(...later),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map(),
@@ -110,9 +148,9 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
-  it('drops a pending switch when the live target returns to the stored target', async () => {
+  it('drops a pending switch when the live target returns to the stored target', () => {
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored({
           alias: ALIAS,
           target: 'vendor/old',
@@ -125,9 +163,9 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/old' }]);
   });
 
-  it('switches at once when the stored target left the catalog', async () => {
+  it('switches at once when the stored target left the catalog', () => {
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored({ alias: ALIAS, target: 'vendor/gone' }),
         models: models('vendor/new', 'vendor/new'),
         createdAtMs: new Map([['vendor/new', NOW]]),
@@ -136,10 +174,10 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
-  it('keeps the stored entry while the live target is not in the catalog', async () => {
+  it('keeps the stored entry while the live target is not in the catalog', () => {
     const entry = { alias: ALIAS, target: 'vendor/old' };
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(entry),
         models: models('vendor/unlisted', 'vendor/old'),
         createdAtMs: new Map(),
@@ -148,10 +186,10 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([entry]);
   });
 
-  it('keeps an alias the refresh omits and ignores non-alias ids', async () => {
+  it('keeps an alias the refresh omits and ignores non-alias ids', () => {
     const entry = { alias: '~vendor/gone-latest', target: 'vendor/old' };
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(entry),
         models: { 'vendor/a': model('vendor/a', 'vendor/b'), 'vendor/b': model('vendor/b') },
         createdAtMs: new Map(),
@@ -160,13 +198,13 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([entry]);
   });
 
-  it('keeps the stored target and pending switch when a refresh omits the alias', async () => {
+  it('keeps the stored target and pending switch when a refresh omits the alias', () => {
     const entry = {
       alias: ALIAS,
       target: 'vendor/old',
       pending: { target: 'vendor/new', effective_at: new Date(NOW + HOUR).toISOString() },
     };
-    const afterOmission = await updateLatestAliasTargets({
+    const afterOmission = updateLatestAliasTargets({
       previous: stored(entry),
       models: { 'vendor/old': model('vendor/old'), 'vendor/new': model('vendor/new') },
       createdAtMs: new Map(),
@@ -174,7 +212,7 @@ describe('updateLatestAliasTargets', () => {
     });
     expect(afterOmission).toEqual([entry]);
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(...afterOmission),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map(),
@@ -182,7 +220,7 @@ describe('updateLatestAliasTargets', () => {
       })
     ).toEqual([entry]);
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(...afterOmission),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map(),
@@ -191,14 +229,14 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([{ alias: ALIAS, target: 'vendor/new' }]);
   });
 
-  it('keeps the stored entry while a refresh reports no live target', async () => {
+  it('keeps the stored entry while a refresh reports no live target', () => {
     const entry = {
       alias: ALIAS,
       target: 'vendor/old',
       pending: { target: 'vendor/new', effective_at: new Date(NOW + HOUR).toISOString() },
     };
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(entry),
         models: Object.fromEntries([
           [ALIAS, model(ALIAS)],
@@ -210,8 +248,8 @@ describe('updateLatestAliasTargets', () => {
     ).toEqual([entry]);
   });
 
-  it('keeps the switch gate when the target reappears after a refresh without one', async () => {
-    const first = await updateLatestAliasTargets({
+  it('keeps the switch gate when the target reappears after a refresh without one', () => {
+    const first = updateLatestAliasTargets({
       previous: stored({ alias: ALIAS, target: 'vendor/old' }),
       models: models('vendor/new', 'vendor/old', 'vendor/new'),
       createdAtMs: new Map(),
@@ -228,7 +266,7 @@ describe('updateLatestAliasTargets', () => {
       },
     ]);
 
-    const second = await updateLatestAliasTargets({
+    const second = updateLatestAliasTargets({
       previous: stored(...first),
       models: Object.fromEntries([
         [ALIAS, model(ALIAS)],
@@ -240,7 +278,7 @@ describe('updateLatestAliasTargets', () => {
     expect(second).toEqual(first);
 
     expect(
-      await updateLatestAliasTargets({
+      updateLatestAliasTargets({
         previous: stored(...second),
         models: models('vendor/new', 'vendor/old', 'vendor/new'),
         createdAtMs: new Map(),
@@ -248,85 +286,27 @@ describe('updateLatestAliasTargets', () => {
       })
     ).toEqual(first);
   });
-
-  it('drops paid targets for free aliases, including stale pins and pending switches', async () => {
-    const alias = `${ALIAS}:free`;
-    const omitted = '~vendor/omitted-free';
-    const pending = '~vendor/pending:free';
-    const target = 'vendor/model';
-    const free = `${target}:free`;
-    const next = await updateLatestAliasTargets({
-      previous: stored(
-        { alias, target },
-        { alias: omitted, target },
-        {
-          alias: pending,
-          target: free,
-          pending: { target, effective_at: new Date(NOW).toISOString() },
-        }
-      ),
-      models: { [alias]: model(alias, target), [target]: model(target), [free]: model(free) },
-      createdAtMs: new Map(),
-      nowMs: NOW,
-    });
-    expect(next).toEqual([{ alias: pending, target: free }]);
-  });
-
-  it('immediately replaces an invalid paid pin with a free target', async () => {
-    const alias = `${ALIAS}:free`;
-    const target = 'vendor/new:free';
-    const next = await updateLatestAliasTargets({
-      previous: stored({ alias, target: 'vendor/old' }),
-      models: {
-        [alias]: model(alias, target),
-        [target]: model(target),
-        'vendor/old': model('vendor/old'),
-      },
-      createdAtMs: new Map([[target, NOW]]),
-      nowMs: NOW,
-    });
-    expect(next).toEqual([{ alias, target }]);
-  });
-
-  it('keeps the free pin and its pending switch during a paid upstream misreport', async () => {
-    const alias = `${ALIAS}:free`;
-    const entry = {
-      alias,
-      target: 'vendor/old:free',
-      pending: { target: 'vendor/new:free', effective_at: new Date(NOW + HOUR).toISOString() },
-    };
-    const next = await updateLatestAliasTargets({
-      previous: stored(entry),
-      models: { [alias]: model(alias, 'vendor/paid'), 'vendor/paid': model('vendor/paid') },
-      createdAtMs: new Map(),
-      nowMs: NOW,
-    });
-    expect(next).toEqual([entry]);
-  });
 });
 
 describe('applyLatestAliasTargets', () => {
-  it('applies a stored pin when a listed alias temporarily has no target', async () => {
+  it('applies a stored pin when a listed alias temporarily has no target', () => {
     const target = 'vendor/old';
-    const result = await applyLatestAliasTargets(
+    const result = applyLatestAliasTargets(
       { [ALIAS]: model(ALIAS), [target]: model(target) },
       stored({ alias: ALIAS, target })
     );
     expect(result[ALIAS]?.alias_target?.slug).toBe(target);
   });
 
-  it('points an alias at its stored target', async () => {
+  it('points an alias at its stored target', () => {
     const live = models('vendor/new', 'vendor/old', 'vendor/new');
-    const result = await applyLatestAliasTargets(
-      live,
-      stored({ alias: ALIAS, target: 'vendor/old' })
-    );
+    const result = applyLatestAliasTargets(live, stored({ alias: ALIAS, target: 'vendor/old' }));
     expect(result[ALIAS]?.alias_target?.slug).toBe('vendor/old');
     expect(live[ALIAS]?.alias_target?.slug).toBe('vendor/new');
   });
 
-  it('leaves the alias unresolved when the stored target is not in the catalog', async () => {
-    const result = await applyLatestAliasTargets(
+  it('leaves the alias unresolved when the stored target is not in the catalog', () => {
+    const result = applyLatestAliasTargets(
       models('vendor/new', 'vendor/new'),
       stored({ alias: ALIAS, target: 'vendor/gone' })
     );

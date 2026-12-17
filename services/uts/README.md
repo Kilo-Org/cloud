@@ -1756,9 +1756,10 @@ account already in recovery stays quarantined. An account Web never copied keeps
 is quarantined. An account UTS does not hold gets a tombstone: older snapshots are stale and the
 next newer one imports. A reset older than the account's copy version leaves the methods alone and
 answers `already_applied` after the revocation. A newer status or email version does not make it
-stale: a block, unblock or mailbox effect carries no methods, and Web's drain sends an access block
-ahead of an older reset still waiting to be delivered. A failed read of the domain policy, where it
-decides the outcome, answers `503` and writes nothing.
+stale: a block, unblock or mailbox effect carries no method set, and Web's drain sends an access
+block ahead of an older reset still waiting to be delivered. A reset that arrives after a mailbox
+move names the old address, so it removes every method and quarantines the account. A failed read
+of the domain policy, where it decides the outcome, answers `503` and writes nothing.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

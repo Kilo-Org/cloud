@@ -496,7 +496,7 @@ function approved(
       authTime: session.authTime,
       amr: session.amr,
       orgId: pending.orgHint,
-      serviceAccountId,
+      ...(serviceAccountId !== null ? { serviceAccountId } : {}),
     },
   };
 }

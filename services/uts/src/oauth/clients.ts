@@ -27,10 +27,10 @@ import type { Params } from './params';
 
 /**
  * Where a first-party client receives its code. A desktop app uses a loopback address (RFC 8252
- * section 7.3): any port, the host `127.0.0.1` (never `localhost`, RFC 8252 section 8.3; never
- * `[::1]`, because the confirm page's `form-action` cannot name an IPv6 literal origin, so the
- * confirm POST could not redirect there), and a fixed path. Mobile uses a private-use scheme;
- * the browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
+ * section 7.3): any port, the host `127.0.0.1` or `[::1]` (never `localhost`, RFC 8252 section
+ * 8.3; confirm POSTs returning to `http://[::1]` use `ipv6LoopbackRedirectPage` so CSP
+ * `form-action 'self'` stays strict), and a fixed path. Mobile uses a private-use scheme; the
+ * browser extension uses a browser-owned HTTPS URL enrolled exactly for the environment.
  */
 export type RedirectRule =
   | { kind: 'loopback'; path: string }

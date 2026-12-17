@@ -172,22 +172,8 @@ async function exchangeWebCode(
   if (result.outcome === 'account_held') {
     return accountHeld();
   }
-  if (result.outcome !== 'issued') {
-    if (result.outcome === 'invalid_grant' && result.feedEntries && result.feedEntries.length > 0) {
-      await deps.publish(result.feedEntries);
-    }
-    return grantError(result.outcome);
-  }
-  const response = await sessionGrant(deps, result, result.session, handle, {});
-  // The code is single-use and already consumed; returning a retryable 5xx would make the BFF
-  // replay the spent code and revoke its browser session.
-  return response.status >= 500
-    ? oauthError(
-        'invalid_grant',
-        400,
-        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
-      )
-    : response;
+  if (result.outcome !== 'issued') return grantError(result.outcome);
+  return await sessionGrant(deps, result, result.session, handle, {});
 }
 
 /**

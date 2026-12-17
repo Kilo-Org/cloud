@@ -64,8 +64,7 @@ export type WebCodeResult =
    * unconsumed so the same callback completes once the hold aborts.
    */
   | { outcome: 'account_held' }
-  | { outcome: 'invalid_grant'; feedEntries?: FeedEntry[] }
-  | { outcome: 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
+  | { outcome: 'invalid_grant' | 'invalid_scope' | 'invalid_target' | 'assertion_replay' };
 
 export type HandleInput = {
   environment: UtsEnvironment;

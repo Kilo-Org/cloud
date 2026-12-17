@@ -1314,7 +1314,8 @@ export function cliOrgSsoPage(
   organizationId: string,
   binding: string,
   redirectUri: string,
-  organizationName?: string | null
+  organizationName?: string | null,
+  formAction?: string
 ): Response {
   const organization =
     organizationName !== undefined && organizationName !== null && organizationName !== ''
@@ -1324,7 +1325,7 @@ export function cliOrgSsoPage(
     'Organization sign-in required',
     'cli-org-sso',
     `<p>To continue with Kilo CLI for organization ${organization}, sign in with that organization's single sign-on.</p>
-<form method="post">
+<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`}>
 ${confirmationField(binding)}
 <button type="submit">Continue with SSO</button>
 <button type="submit" name="decision" value="deny" class="button-outline">Deny</button>
@@ -1346,6 +1347,7 @@ export function idpSsoPage(input: {
   binding: string;
   alternative: string;
   signedIn: boolean;
+  formAction?: string;
 }): Response {
   const label = input.domains.map(domain => escapeHtml(domain)).join(', ');
   const lead = input.signedIn
@@ -1355,7 +1357,7 @@ export function idpSsoPage(input: {
     'Continue to Kilo',
     'idp-confirm',
     `${lead}
-<form method="post" id="idp-confirm-form">
+<form method="post"${input.formAction === undefined ? '' : ` action="${escapeHtml(input.formAction)}"`} id="idp-confirm-form">
 ${confirmationField(input.binding)}
 <button type="submit" id="idp-confirm">Continue with ${label} SSO</button>
 </form>
@@ -1402,9 +1404,9 @@ export function unavailablePage(
  */
 function formActionFor(redirectUri: string): string {
   const url = new URL(redirectUri);
-  // CSP3 `host-source` has no IPv6 literal syntax; POST responses returning to `[::1]` use
+  // CSP3 `host-source` has no IPv6 literal syntax; POST responses returning to `http://[::1]` use
   // `ipv6LoopbackRedirectPage` instead of a 302 redirect, so `form-action` stays `'self'`.
-  if (url.hostname === '[::1]') return `'self'`;
+  if (url.protocol === 'http:' && url.hostname === '[::1]') return `'self'`;
   const target = url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : url.protocol;
   return `'self' ${target}`;
 }

@@ -176,6 +176,36 @@ describe('OAuth 2.1 standards compliance', () => {
     expect(html).toContain('http://[::1]:54321/callback?');
     expect(html).toContain('state=loopback-v6');
     expect(html).toContain('iss=');
+
+    // Non-http [::1] redirect URIs (https or private-use scheme) keep normal 302 redirects on POST.
+    const httpsV6 = new URL(`${config.endpoints.issuer}/authorize`);
+    httpsV6.search = new URLSearchParams({
+      client_id: THIRD_PARTY,
+      redirect_uri: 'https://[::1]/callback',
+      response_type: 'code',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      scope: 'gateway:models.read',
+      state: 'https-v6',
+    }).toString();
+    const httpsV6Resp = await call(
+      new Request(httpsV6, { method: 'POST' }),
+      oauthDeps(grants.access, {
+        clients: async clientId => ({
+          kind: 'client',
+          client: {
+            clientId,
+            name: 'HTTPS IPv6',
+            redirectUris: ['https://[::1]/callback'],
+            authorizationCode: true,
+            deviceGrant: false,
+          },
+        }),
+        handoff: approveThirdParty,
+      })
+    );
+    expect(httpsV6Resp.status).toBe(302);
+    expect(httpsV6Resp.headers.get('Location')).toMatch(/^https:\/\/\[::1\]\/callback\?/);
   });
 
   it('allows omitting redirect_uri for single-URI CIMD clients at /authorize and /token, but not multi-URI clients', async () => {

@@ -19,11 +19,14 @@ const authorityFixture = new AuthorityFixture();
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const firstGrant = '00000000-0000-4000-8000-000000000001';
 const family = '00000000-0000-4000-8000-000000000002';
+const secondGrant = '00000000-0000-4000-8000-000000000003';
 const client = 'https://client.example.com/differential.json';
 const redirect = 'http://127.0.0.1:4100/callback';
 const scope = 'kilo-api:profile.read';
 const codeHash = digest('first-code');
+const secondCodeHash = digest('second-code');
 const tokenHash = digest('first-refresh');
+const secondTokenHash = digest('second-refresh');
 const thirdHash = digest('third-refresh');
 const jkt = digest('key-thumbprint');
 const challenge = digest('code-verifier').toString('base64url');
@@ -77,8 +80,9 @@ async function capture() {
     const account = await insertAccount(owner);
     await owner.query(
       `INSERT INTO uts.authorization_codes (code_hash,client_id,client_kind,account_id,redirect_uri,resources,scopes,code_challenge,dpop_jkt,auth_time,amr,expires_at)
-       VALUES ($1,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds')`,
-      [codeHash, account, redirect, [scope], challenge, jkt]
+       VALUES ($1,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds'),
+              ($7,'kilo-cli','first_party',$2,$3,ARRAY['kilo-api']::uts.audience[],$4,$5,$6,'2025-01-01T00:00:00Z','{passkey}',now()+interval '60 seconds')`,
+      [codeHash, account, redirect, [scope], challenge, jkt, secondCodeHash]
     );
     const pass = await insertGatePass(owner, account, 'third_party_approve');
     await owner.query(
@@ -173,11 +177,38 @@ async function capture() {
         };
       }
     );
+    // The raced code is strictly single-use: the second exchange revoked `firstGrant`. Mint a
+    // clean grant for the refresh, proof-replay, and concurrent-revoke checks below.
+    const secondIssued = await a.exchangeCode({
+      environment,
+      codeHash: secondCodeHash,
+      clientId: 'kilo-cli',
+      redirectUri: redirect,
+      codeChallenge: challenge,
+      grantId: secondGrant,
+      refreshTokenHash: secondTokenHash,
+      scopes: null,
+      resources: null,
+      binding: {
+        kind: 'first_party',
+        proof: proofOf(jkt, 'exchange-proof-0003'),
+        clientClass: 'desktop',
+        device: {
+          label: 'Fixture CLI',
+          platform: 'linux',
+          clientIp: null,
+          asn: null,
+          country: null,
+          city: null,
+        },
+      },
+    });
+    expect(secondIssued.outcome).toBe('issued');
     const firstRefreshInput: FirstPartyRefreshInput = {
       environment,
-      tokenHash,
+      tokenHash: secondTokenHash,
       clientId: 'kilo-cli',
-      grantId: firstGrant,
+      grantId: secondGrant,
       proof: proofOf(jkt, 'first-refresh-proof'),
       scopes: null,
       resources: null,
@@ -228,9 +259,13 @@ async function capture() {
       loginA,
       loginB,
       'SELECT 1 FROM uts.refresh_grants WHERE id=$1 FOR UPDATE',
-      [firstGrant],
+      [secondGrant],
       async () => {
-        const input: RevokeInput = { environment, clientId: 'kilo-cli', tokenHash };
+        const input: RevokeInput = {
+          environment,
+          clientId: 'kilo-cli',
+          tokenHash: secondTokenHash,
+        };
         const result = await a.revoke(input);
         return {
           outcome: result.outcome,
@@ -239,7 +274,11 @@ async function capture() {
         };
       },
       async () => {
-        const input: RevokeInput = { environment, clientId: 'kilo-cli', tokenHash };
+        const input: RevokeInput = {
+          environment,
+          clientId: 'kilo-cli',
+          tokenHash: secondTokenHash,
+        };
         const result = await b.revoke(input);
         return {
           outcome: result.outcome,
@@ -264,7 +303,7 @@ async function capture() {
       'networks', (SELECT count(*) FROM uts.known_networks)
     ) AS effects`);
     return {
-      exchange: exchangeRace,
+      exchange: exchangeRace.sort((x, y) => x.outcome.localeCompare(y.outcome)),
       firstRefresh,
       repeatedProof,
       rotation: rotation
@@ -284,7 +323,10 @@ async function capture() {
 
 it('pins the committed grant effects of two queued Drizzle writers', async () => {
   const baseline = await capture();
-  expect(baseline.exchange.map(result => result.outcome)).toEqual(['issued', 'issued']);
+  expect(baseline.exchange).toEqual([
+    { outcome: 'invalid_grant', token_count: 0, feed_count: 1 },
+    { outcome: 'issued', token_count: 1, feed_count: 0 },
+  ]);
   expect(baseline.firstRefresh).toMatchObject({ outcome: 'issued', tokenIds: expect.any(Array) });
   expect(baseline.repeatedProof.outcome).toBe('dpop_replay');
   expect(baseline.rotation).toEqual([

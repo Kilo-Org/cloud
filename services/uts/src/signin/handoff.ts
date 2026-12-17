@@ -155,6 +155,7 @@ async function idpResponse(
         binding: fresh.binding,
         alternative: fresh.alternative,
         signedIn,
+        formAction: returnTo,
       });
     }
     return idpSsoPage({
@@ -162,6 +163,7 @@ async function idpResponse(
       binding: choice.binding,
       alternative: choice.alternative,
       signedIn,
+      formAction: returnTo,
     });
   }
   if (request.method !== 'GET') return null;
@@ -170,6 +172,7 @@ async function idpResponse(
     binding: choice.binding,
     alternative: choice.alternative,
     signedIn,
+    formAction: returnTo,
   });
 }
 
@@ -238,7 +241,7 @@ async function cliOrgHandoff(
       status: 'interaction',
       response:
         preflight.kind === 'needs_sso'
-          ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+          ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName, requested)
           : confirmAppPage({
               appName: pending.client.name,
               redirectUri: pending.redirectUri,
@@ -247,6 +250,7 @@ async function cliOrgHandoff(
               signedInAs: session.primaryEmail ?? null,
               organizationName: preflight.organizationName,
               allowDenial: true,
+              formAction: requested,
             }),
     });
     if (!isSameOriginPost(request)) return review();

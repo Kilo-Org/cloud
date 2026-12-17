@@ -2766,7 +2766,10 @@ From `services/uts`, run `pnpm exec drizzle-kit generate --name=<change>` for re
 changes. Use `generate --custom --name=<change>` for roles, grants, partitions, triggers, and
 other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run as `uts_owner`
 unless they explicitly reset the role for administrative work. Separate statements with
-`--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
+`--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration. A
+Drizzle migration whose statements are all `CREATE INDEX CONCURRENTLY` runs outside a transaction
+as `uts_owner` with statement and lock timeouts disabled, and records itself only after every
+index is valid.
 
 To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
@@ -2828,9 +2831,15 @@ unless that repository's `main` still carries the files this run applies, byte f
 no migration that sorts before one of them (a newer migration on `main` waits for its own run).
 Both are checked again under the lock, right before the first write, so a refusal leaves the
 ledger unchanged.
-Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
-earlier migrations can have committed. Read the live ledger again and get approval for the new
-pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+Keep import disabled if any check fails. Most migrations run in their own transaction, and a
+failed one rolls back its transaction, but earlier migrations can have committed. A Drizzle
+migration containing only concurrent index builds runs outside a transaction as `uts_owner` with
+statement and lock timeouts disabled; it is recorded only after every index is valid. A failed
+concurrent build can leave valid or `INVALID` indexes committed. A retry reuses an existing valid
+index only when its definition matches the migration, drops and rebuilds an `INVALID` index, and
+fails without recording when a valid index has a different definition. Read the live ledger again
+and get approval for the new pending list before retrying; do not remove ledger rows or run
+unreviewed down SQL.
 
 #### Production migrations from CI
 
@@ -2844,8 +2853,12 @@ failed apply fails CI, and with it the deploy.
 
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
-- `mode: apply` (what the CI call runs) applies every pending migration in order, each in its own
-  transaction, and stops at the first failure; the migrations already committed stay applied.
+- `mode: apply` (what the CI call runs) applies every pending migration in order, each
+  transactional migration in its own transaction and each concurrent-index Drizzle migration
+  outside a transaction (recording it only after every index is valid), and stops at the first
+  failure; the migrations and valid indexes already committed stay applied. Retrying a
+  concurrent-index migration reuses a valid index only when its definition matches, drops and
+  rebuilds `INVALID` indexes, and fails without recording when a valid index differs.
   `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
   launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
   it, and fetches `main`. It refuses without writing if the checkout no longer matches an exact

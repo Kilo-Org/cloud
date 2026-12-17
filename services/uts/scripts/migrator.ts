@@ -8,7 +8,9 @@ import { z } from 'zod';
 
 /**
  * Applies legacy numbered SQL, then post-baseline Drizzle journal entries in order. Each file
- * runs in its own transaction and is recorded with its SHA-256 in the same ledger.
+ * is recorded with its SHA-256 in the same ledger. Most migrations run in their own transaction;
+ * a Drizzle migration containing only concurrent index builds runs outside a transaction and is
+ * recorded only after every index is valid.
  *
  * The production launcher connects as the database's admin login with verified TLS, directly or
  * through the project's session pooler. It never sends these transactions through the Worker.
@@ -214,7 +216,7 @@ const CONCURRENT_INDEX_START = /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i
 const CONCURRENT_INDEX_IF_NOT_EXISTS =
   /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\b/i;
 const CONCURRENT_INDEX_STATEMENT = new RegExp(
-  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})\\s+ON\\s+(?:ONLY\\s+)?(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})\\s`,
+  `^CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+CONCURRENTLY\\s+(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})\\s+ON\\s+(?:ONLY\\s+)?(?:(${IDENTIFIER})\\.)?(${IDENTIFIER})(?=\\s|\\()`,
   'i'
 );
 const TRANSACTION_CONTROL = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i;
@@ -263,10 +265,17 @@ export function parseDrizzleMigration(source: string): DrizzleMigrationPlan {
     if (!match?.[2] || !match[4]) {
       throw new MigrationStateError('Unrecognized concurrent index statement');
     }
-    const tableSchema = match[3] === undefined ? 'public' : unquoteIdentifier(match[3]);
+    if (match[1] !== undefined) {
+      throw new MigrationStateError('Concurrent index names may not be schema-qualified');
+    }
+    if (match[3] === undefined) {
+      throw new MigrationStateError('Concurrent index statements must schema-qualify the table');
+    }
+    const tableSchema = unquoteIdentifier(match[3]);
     parsed.push({
       text,
-      indexSchema: match[1] === undefined ? tableSchema : unquoteIdentifier(match[1]),
+      // PostgreSQL always creates the index in the table's schema and forbids qualifying its name.
+      indexSchema: tableSchema,
       indexName: unquoteIdentifier(match[2]),
       tableSchema,
       tableName: unquoteIdentifier(match[4]),
@@ -286,12 +295,1105 @@ async function applyDrizzleMigration(
   }
 }
 
-async function concurrentIndexValidity(
+type ConcurrentIndexState = { valid: boolean; definition: string };
+
+type SqlToken =
+  | { kind: 'word'; value: string }
+  | { kind: 'quoted'; value: string }
+  | { kind: 'string'; value: string }
+  | { kind: 'number'; value: string }
+  | { kind: 'symbol'; value: string };
+
+const EXPRESSION_KEYWORDS = new Set([
+  'all',
+  'and',
+  'any',
+  'array',
+  'as',
+  'asymmetric',
+  'between',
+  'case',
+  'cast',
+  'collate',
+  'desc',
+  'distinct',
+  'else',
+  'end',
+  'escape',
+  'exists',
+  'false',
+  'first',
+  'from',
+  'ilike',
+  'in',
+  'is',
+  'last',
+  'like',
+  'not',
+  'null',
+  'nulls',
+  'or',
+  'overlaps',
+  'similar',
+  'some',
+  'symmetric',
+  'then',
+  'to',
+  'true',
+  'unknown',
+  'when',
+]);
+const TEXT_LIKE_TYPES = new Set([
+  'text',
+  'character varying',
+  'varchar',
+  'character',
+  'bpchar',
+  'char',
+]);
+const SQL_OPERATORS = [
+  '!~~*',
+  '!~~',
+  '~~*',
+  '!~*',
+  '->>',
+  '#>>',
+  '::',
+  '<>',
+  '!=',
+  '<=',
+  '>=',
+  '||',
+  '&&',
+  '@>',
+  '<@',
+  '->',
+  '#>',
+  '<<',
+  '>>',
+  '?|',
+  '?&',
+  '~~',
+  '!~',
+  '~*',
+  '@@',
+  '@?',
+];
+
+type NameToken = { kind: 'word'; value: string } | { kind: 'quoted'; value: string };
+
+function isWord(token: SqlToken | undefined, value?: string): boolean {
+  return token?.kind === 'word' && (value === undefined || token.value === value);
+}
+
+function isSymbol(token: SqlToken | undefined, value?: string): boolean {
+  return token?.kind === 'symbol' && (value === undefined || token.value === value);
+}
+
+function isNameToken(token: SqlToken | undefined): token is NameToken {
+  return token?.kind === 'word' || token?.kind === 'quoted';
+}
+
+function isIdentifierToken(token: SqlToken | undefined): boolean {
+  return (
+    token?.kind === 'quoted' ||
+    (token?.kind === 'word' && !EXPRESSION_KEYWORDS.has(token.value))
+  );
+}
+
+function isLiteralToken(token: SqlToken | undefined): boolean {
+  return (
+    token?.kind === 'string' ||
+    token?.kind === 'number' ||
+    (token?.kind === 'word' &&
+      (token.value === 'true' || token.value === 'false' || token.value === 'null'))
+  );
+}
+
+function matchingDelimiter(
+  tokens: readonly SqlToken[],
+  open: number,
+  opening: string,
+  closing: string
+): number | undefined {
+  let depth = 0;
+  for (let index = open; index < tokens.length; index++) {
+    if (isSymbol(tokens[index], opening)) depth++;
+    else if (isSymbol(tokens[index], closing)) {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return undefined;
+}
+
+function matchingOpenDelimiter(
+  tokens: readonly SqlToken[],
+  close: number,
+  opening: string,
+  closing: string
+): number | undefined {
+  let depth = 0;
+  for (let index = close; index >= 0; index--) {
+    if (isSymbol(tokens[index], closing)) depth++;
+    else if (isSymbol(tokens[index], opening)) {
+      depth--;
+      if (depth === 0) return index;
+    }
+  }
+  return undefined;
+}
+
+function sqlTokens(sql: string): SqlToken[] {
+  const tokens: SqlToken[] = [];
+  let index = 0;
+  while (index < sql.length) {
+    const ch = sql.charAt(index);
+    if (/\s/.test(ch)) {
+      index++;
+      continue;
+    }
+    if (ch === '-' && sql[index + 1] === '-') {
+      const newline = sql.indexOf('\n', index + 2);
+      index = newline === -1 ? sql.length : newline + 1;
+      continue;
+    }
+    if (ch === '/' && sql[index + 1] === '*') {
+      let depth = 1;
+      index += 2;
+      while (index < sql.length && depth > 0) {
+        if (sql[index] === '/' && sql[index + 1] === '*') {
+          depth++;
+          index += 2;
+        } else if (sql[index] === '*' && sql[index + 1] === '/') {
+          depth--;
+          index += 2;
+        } else {
+          index++;
+        }
+      }
+      continue;
+    }
+    if (ch === '"') {
+      let value = '';
+      index++;
+      while (index < sql.length) {
+        if (sql[index] === '"') {
+          if (sql[index + 1] === '"') {
+            value += '"';
+            index += 2;
+          } else {
+            index++;
+            break;
+          }
+        } else {
+          value += sql[index];
+          index++;
+        }
+      }
+      tokens.push({ kind: 'quoted', value });
+      continue;
+    }
+    if (ch === "'") {
+      let value = '';
+      index++;
+      while (index < sql.length) {
+        if (sql[index] === "'") {
+          if (sql[index + 1] === "'") {
+            value += "'";
+            index += 2;
+          } else {
+            index++;
+            break;
+          }
+        } else {
+          value += sql[index];
+          index++;
+        }
+      }
+      tokens.push({ kind: 'string', value });
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let end = index + 1;
+      while (end < sql.length && /[A-Za-z0-9_$]/.test(sql.charAt(end))) end++;
+      tokens.push({ kind: 'word', value: sql.slice(index, end).toLowerCase() });
+      index = end;
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      let end = index + 1;
+      while (end < sql.length && /[0-9.]/.test(sql.charAt(end))) end++;
+      tokens.push({ kind: 'number', value: sql.slice(index, end) });
+      index = end;
+      continue;
+    }
+    const operator = SQL_OPERATORS.find(value => sql.startsWith(value, index));
+    if (operator !== undefined) {
+      tokens.push({ kind: 'symbol', value: operator === '!=' ? '<>' : operator });
+      index += operator.length;
+      continue;
+    }
+    tokens.push({ kind: 'symbol', value: ch });
+    index++;
+  }
+  return tokens;
+}
+
+function typeTokenKey(token: SqlToken): string {
+  if (token.kind === 'word') return token.value;
+  if (token.kind === 'quoted') {
+    return token.value === token.value.toLowerCase() ? token.value : `q:${token.value}`;
+  }
+  if (token.kind === 'string') return `s:${JSON.stringify(token.value)}`;
+  if (token.kind === 'number') return `n:${token.value}`;
+  return token.value;
+}
+
+type CastType = { end: number; base: string; text: string };
+
+function skipTypeName(tokens: readonly SqlToken[], start: number): CastType | undefined {
+  const first = tokens[start];
+  if (!isNameToken(first)) return undefined;
+  const parts: SqlToken[] = [first];
+  const baseWords: string[] = first.kind === 'word' ? [first.value] : [];
+  let index = start + 1;
+  while (isSymbol(tokens[index], '.') && isNameToken(tokens[index + 1])) {
+    const dot = tokens[index];
+    const part = tokens[index + 1];
+    if (dot === undefined || part === undefined) break;
+    parts.push(dot, part);
+    index += 2;
+  }
+  for (;;) {
+    const token = tokens[index];
+    if (isWord(token, 'varying') || isWord(token, 'precision')) {
+      parts.push(token);
+      baseWords.push(token.value);
+      index++;
+      continue;
+    }
+    if (isSymbol(token, '(')) {
+      const close = matchingDelimiter(tokens, index, '(', ')');
+      if (close === undefined) return undefined;
+      parts.push(...tokens.slice(index, close + 1));
+      index = close + 1;
+      continue;
+    }
+    const next = tokens[index + 1];
+    const after = tokens[index + 2];
+    if (
+      (isWord(token, 'with') || isWord(token, 'without')) &&
+      isWord(next, 'time') &&
+      isWord(after, 'zone')
+    ) {
+      parts.push(token, next, after);
+      baseWords.push(token.value, 'time', 'zone');
+      index += 3;
+      continue;
+    }
+    break;
+  }
+  while (isSymbol(tokens[index], '[')) {
+    const close = matchingDelimiter(tokens, index, '[', ']');
+    if (close === undefined) return undefined;
+    parts.push(...tokens.slice(index, close + 1));
+    index = close + 1;
+  }
+  return {
+    end: index,
+    base: baseWords.join(' ').trim(),
+    text: parts.map(typeTokenKey).join(' '),
+  };
+}
+
+function isTextLikeType(base: string): boolean {
+  return TEXT_LIKE_TYPES.has(base);
+}
+
+function simpleOperandKind(
+  tokens: readonly SqlToken[],
+  start: number,
+  end: number
+): 'literal' | 'identifier' | undefined {
+  let from = start;
+  let to = end;
+  while (
+    from < to &&
+    isSymbol(tokens[from], '(') &&
+    matchingDelimiter(tokens, from, '(', ')') === to - 1
+  ) {
+    from++;
+    to--;
+  }
+  if (from >= to) return undefined;
+  if (to - from === 1) {
+    const token = tokens[from];
+    if (token === undefined) return undefined;
+    if (isLiteralToken(token)) return 'literal';
+    return isIdentifierToken(token) ? 'identifier' : undefined;
+  }
+  if (!isIdentifierToken(tokens[from])) return undefined;
+  let index = from + 1;
+  while (index < to && isSymbol(tokens[index], '.') && isIdentifierToken(tokens[index + 1])) {
+    index += 2;
+  }
+  return index === to ? 'identifier' : undefined;
+}
+
+function parseCastChain(
+  tokens: readonly SqlToken[],
+  start: number
+): { end: number; types: CastType[] } | undefined {
+  const types: CastType[] = [];
+  let index = start;
+  while (isSymbol(tokens[index], '::')) {
+    const type = skipTypeName(tokens, index + 1);
+    if (type === undefined) break;
+    types.push(type);
+    index = type.end;
+  }
+  return types.length === 0 ? undefined : { end: index, types };
+}
+
+/**
+ * Drops casts pg_get_indexdef adds around literals and text-like column expressions (for example
+ * `'active'::text` and `((status)::text = 'active'::text)` for a varchar column).
+ */
+function stripCasts(tokens: readonly SqlToken[]): SqlToken[] {
+  const result: SqlToken[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === undefined) break;
+    result.push(token);
+    if (!isSymbol(tokens[index + 1], '::')) continue;
+    let operand: 'literal' | 'identifier' | 'expression' | undefined;
+    if (isLiteralToken(token)) operand = 'literal';
+    else if (isIdentifierToken(token)) operand = 'identifier';
+    else if (isSymbol(token, ')')) {
+      const open = matchingOpenDelimiter(tokens, index, '(', ')');
+      const inside =
+        open === undefined ? undefined : simpleOperandKind(tokens, open + 1, index);
+      operand = inside ?? 'expression';
+    }
+    if (operand === undefined) continue;
+    const casts = parseCastChain(tokens, index + 1);
+    if (casts === undefined) continue;
+    const firstType = casts.types[0];
+    const strippable =
+      operand === 'literal' ||
+      (firstType !== undefined && isTextLikeType(firstType.base));
+    if (strippable) index = casts.end - 1;
+  }
+  return result;
+}
+
+function stripTableQualifiers(
+  tokens: readonly SqlToken[],
+  statement: ConcurrentIndexStatement
+): SqlToken[] {
+  const schema = identifierToken(statement.tableSchema);
+  const table = identifierToken(statement.tableName);
+  const matches = (token: SqlToken | undefined, name: string): boolean => {
+    if (token === undefined || !isIdentifierToken(token)) return false;
+    return (token.kind === 'quoted' ? token.value : token.value.toLowerCase()) === name;
+  };
+  const result: SqlToken[] = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === undefined) break;
+    if (
+      matches(token, schema) &&
+      isSymbol(tokens[index + 1], '.') &&
+      matches(tokens[index + 2], table) &&
+      isSymbol(tokens[index + 3], '.')
+    ) {
+      index += 3;
+      continue;
+    }
+    if (
+      matches(token, table) &&
+      isSymbol(tokens[index + 1], '.') &&
+      isIdentifierToken(tokens[index + 2])
+    ) {
+      index += 1;
+      continue;
+    }
+    result.push(token);
+  }
+  return result;
+}
+
+function identifierToken(name: string): string {
+  return name;
+}
+
+function convertInOperators(tokens: readonly SqlToken[]): SqlToken[] {
+  const result: SqlToken[] = [];
+  const symbol = (value: string): SqlToken => ({ kind: 'symbol', value });
+  const word = (value: string): SqlToken => ({ kind: 'word', value });
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === undefined) break;
+    if (isWord(token, 'in') && isSymbol(tokens[index + 1], '(')) {
+      const close = matchingDelimiter(tokens, index + 1, '(', ')');
+      if (close !== undefined) {
+        const negated = isWord(result.at(-1), 'not');
+        if (negated) result.pop();
+        result.push(
+          ...(negated ? [symbol('<>'), word('all')] : [symbol('='), word('any')]),
+          symbol('('),
+          word('array'),
+          symbol('['),
+          ...convertInOperators(tokens.slice(index + 2, close)),
+          symbol(']'),
+          symbol(')')
+        );
+        index = close;
+        continue;
+      }
+    }
+    result.push(token);
+  }
+  return result;
+}
+
+function identifierKey(value: string): string {
+  return `i${JSON.stringify(value)}`;
+}
+
+function literalKey(token: SqlToken): string {
+  if (token.kind === 'string') return `s${JSON.stringify(token.value)}`;
+  if (token.kind === 'number') return `n:${token.value}`;
+  return `k:${token.kind === 'word' ? token.value : ''}`;
+}
+
+type ExprNode =
+  | { kind: 'leaf'; prec: number; text: string }
+  | { kind: 'call'; prec: number; callee: string; args: ExprNode[] }
+  | { kind: 'array'; prec: number; items: ExprNode[] }
+  | { kind: 'subscript'; prec: number; target: ExprNode; indexExpr: ExprNode }
+  | { kind: 'cast'; prec: number; target: ExprNode; typeText: string }
+  | { kind: 'collate'; prec: number; target: ExprNode; collation: string }
+  | { kind: 'unary'; prec: number; op: string; operand: ExprNode; spaced: boolean }
+  | {
+      kind: 'binary';
+      prec: number;
+      assoc: 'left' | 'right' | 'none';
+      op: string;
+      left: ExprNode;
+      right: ExprNode;
+    };
+
+function formatChild(
+  child: ExprNode,
+  parentPrec: number,
+  side: 'left' | 'right',
+  parentAssoc: 'left' | 'right' | 'none'
+): string {
+  const text = formatExpr(child);
+  const needsParens =
+    child.prec < parentPrec ||
+    (child.prec === parentPrec &&
+      (side === 'left'
+        ? parentAssoc === 'right' || parentAssoc === 'none'
+        : parentAssoc === 'left' || parentAssoc === 'none'));
+  return needsParens ? `(${text})` : text;
+}
+
+function formatExpr(node: ExprNode): string {
+  switch (node.kind) {
+    case 'leaf':
+      return node.text;
+    case 'call':
+      return `${node.callee}(${node.args.map(formatExpr).join(',')})`;
+    case 'array':
+      return `array[${node.items.map(formatExpr).join(',')}]`;
+    case 'subscript':
+      return `${formatChild(node.target, 100, 'left', 'left')}[${formatExpr(node.indexExpr)}]`;
+    case 'cast':
+      return `${formatChild(node.target, 90, 'left', 'none')}::${node.typeText}`;
+    case 'collate':
+      return `${formatChild(node.target, 90, 'left', 'none')} collate ${node.collation}`;
+    case 'unary': {
+      const operand = formatChild(node.operand, node.prec, 'right', 'right');
+      return node.spaced ? `${node.op} ${operand}` : `${node.op}${operand}`;
+    }
+    case 'binary': {
+      if (node.op === 'and' || node.op === 'or') {
+        const operands: ExprNode[] = [];
+        const collect = (child: ExprNode): void => {
+          if (child.kind === 'binary' && child.op === node.op) {
+            collect(child.left);
+            collect(child.right);
+            return;
+          }
+          operands.push(child);
+        };
+        collect(node);
+        return operands
+          .map(child => formatChild(child, node.prec, 'left', node.assoc))
+          .join(` ${node.op} `);
+      }
+      const left = formatChild(node.left, node.prec, 'left', node.assoc);
+      const right = formatChild(node.right, node.prec, 'right', node.assoc);
+      return `${left} ${node.op} ${right}`;
+    }
+  }
+}
+
+function canonicalOperator(operator: string): string {
+  switch (operator) {
+    case '~~':
+      return 'like';
+    case '!~~':
+      return 'not like';
+    case '~~*':
+      return 'ilike';
+    case '!~~*':
+      return 'not ilike';
+    default:
+      return operator;
+  }
+}
+
+function operatorPrecedence(operator: string): number {
+  switch (canonicalOperator(operator)) {
+    case '+':
+    case '-':
+      return 50;
+    case '*':
+    case '/':
+    case '%':
+      return 60;
+    case '^':
+      return 70;
+    case '||':
+      return 55;
+    case '->':
+    case '->>':
+    case '#>':
+    case '#>>':
+      return 75;
+    case '=':
+    case '<>':
+    case '<':
+    case '>':
+    case '<=':
+    case '>=':
+    case '~':
+    case '~*':
+    case '!~':
+    case '!~*':
+    case 'like':
+    case 'not like':
+    case 'ilike':
+    case 'not ilike':
+      return 40;
+    default:
+      return 42;
+  }
+}
+
+const NON_INFIX_SYMBOLS = new Set(['(', ')', '[', ']', ',', '.', ';']);
+
+class ExpressionParser {
+  private index = 0;
+
+  constructor(private readonly tokens: readonly SqlToken[]) {}
+
+  parse(): ExprNode | undefined {
+    try {
+      const node = this.parseExpr(0);
+      return this.index === this.tokens.length ? node : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private peek(offset = 0): SqlToken | undefined {
+    return this.tokens[this.index + offset];
+  }
+
+  private next(): SqlToken {
+    const token = this.tokens[this.index++];
+    if (token === undefined) throw new Error('Unexpected end of expression');
+    return token;
+  }
+
+  private expectSymbol(value: string): void {
+    if (!isSymbol(this.next(), value)) throw new Error(`Expected ${value}`);
+  }
+
+  private expectWord(value: string): void {
+    if (!isWord(this.next(), value)) throw new Error(`Expected ${value}`);
+  }
+
+  private parseName(): string {
+    const token = this.next();
+    if (!isIdentifierToken(token)) throw new Error('Expected name');
+    let name = identifierKey(token.kind === 'quoted' ? token.value : token.value);
+    while (isSymbol(this.peek(), '.') && isIdentifierToken(this.peek(1))) {
+      this.next();
+      const part = this.next();
+      name += `.${identifierKey(part.kind === 'quoted' ? part.value : part.value)}`;
+    }
+    return name;
+  }
+
+  private parseList(closing: string): ExprNode[] {
+    if (isSymbol(this.peek(), closing)) {
+      this.next();
+      return [];
+    }
+    const items: ExprNode[] = [];
+    for (;;) {
+      items.push(this.parseExpr(0));
+      if (isSymbol(this.peek(), ',')) {
+        this.next();
+        continue;
+      }
+      this.expectSymbol(closing);
+      return items;
+    }
+  }
+
+  private parsePrefix(): ExprNode {
+    const token = this.next();
+    if (isWord(token, 'not')) {
+      return {
+        kind: 'unary',
+        prec: 30,
+        op: 'not',
+        operand: this.parseExpr(30),
+        spaced: true,
+      };
+    }
+    if (isSymbol(token, '+') || isSymbol(token, '-')) {
+      return {
+        kind: 'unary',
+        prec: 80,
+        op: token.value,
+        operand: this.parseExpr(80),
+        spaced: false,
+      };
+    }
+    if (isSymbol(token, '(')) {
+      const expr = this.parseExpr(0);
+      this.expectSymbol(')');
+      return expr;
+    }
+    if (isWord(token, 'array') && isSymbol(this.peek(), '[')) {
+      this.next();
+      return { kind: 'array', prec: 100, items: this.parseList(']') };
+    }
+    if (
+      (isWord(token, 'any') || isWord(token, 'all') || isWord(token, 'some')) &&
+      isSymbol(this.peek(), '(')
+    ) {
+      this.next();
+      return {
+        kind: 'call',
+        prec: 100,
+        callee: identifierKey(token.value),
+        args: this.parseList(')'),
+      };
+    }
+    if (isWord(token, 'cast') && isSymbol(this.peek(), '(')) {
+      const open = this.index;
+      const close = matchingDelimiter(this.tokens, open, '(', ')');
+      if (close === undefined) throw new Error('Unclosed CAST');
+      let asIndex = -1;
+      let depth = 0;
+      for (let index = open + 1; index < close; index++) {
+        if (isSymbol(this.tokens[index], '(')) depth++;
+        else if (isSymbol(this.tokens[index], ')')) depth--;
+        else if (depth === 0 && isWord(this.tokens[index], 'as')) {
+          asIndex = index;
+          break;
+        }
+      }
+      if (asIndex === -1) throw new Error('CAST without AS');
+      const inner = new ExpressionParser(this.tokens.slice(open + 1, asIndex)).parse();
+      if (inner === undefined) throw new Error('Invalid CAST expression');
+      const type = skipTypeName(this.tokens, asIndex + 1);
+      if (type === undefined || type.end !== close) throw new Error('Invalid CAST type');
+      this.index = close + 1;
+      return { kind: 'cast', prec: 90, target: inner, typeText: type.text };
+    }
+    if (isLiteralToken(token) || token.kind === 'string' || token.kind === 'number') {
+      return { kind: 'leaf', prec: 100, text: literalKey(token) };
+    }
+    if (isIdentifierToken(token)) {
+      const name = identifierKey(token.kind === 'quoted' ? token.value : token.value);
+      let qualified = name;
+      let index = this.index;
+      while (
+        isSymbol(this.tokens[index], '.') &&
+        isIdentifierToken(this.tokens[index + 1])
+      ) {
+        const part = this.tokens[index + 1];
+        if (part === undefined) break;
+        qualified += `.${identifierKey(part.kind === 'quoted' ? part.value : part.value)}`;
+        index += 2;
+      }
+      this.index = index;
+      if (isSymbol(this.peek(), '(')) {
+        this.next();
+        return { kind: 'call', prec: 100, callee: qualified, args: this.parseList(')') };
+      }
+      return { kind: 'leaf', prec: 100, text: qualified };
+    }
+    throw new Error('Unexpected token');
+  }
+
+  private parseIs(left: ExprNode): ExprNode {
+    let negated = false;
+    if (isWord(this.peek(), 'not')) {
+      this.next();
+      negated = true;
+    }
+    const token = this.next();
+    if (isWord(token, 'distinct')) {
+      this.expectWord('from');
+      return {
+        kind: 'binary',
+        prec: 40,
+        assoc: 'none',
+        op: `is${negated ? ' not' : ''} distinct from`,
+        left,
+        right: this.parseExpr(41),
+      };
+    }
+    if (
+      isWord(token, 'null') ||
+      isWord(token, 'true') ||
+      isWord(token, 'false') ||
+      isWord(token, 'unknown')
+    ) {
+      return {
+        kind: 'binary',
+        prec: 40,
+        assoc: 'none',
+        op: `is${negated ? ' not' : ''} ${token.value}`,
+        left,
+        right: { kind: 'leaf', prec: 100, text: `k:${token.value}` },
+      };
+    }
+    throw new Error('Unsupported IS clause');
+  }
+
+  private parseBetween(left: ExprNode, negated: boolean): ExprNode {
+    if (isWord(this.peek(), 'symmetric') || isWord(this.peek(), 'asymmetric')) {
+      throw new Error('Unsupported symmetric BETWEEN');
+    }
+    const low = this.parseExpr(41);
+    this.expectWord('and');
+    const high = this.parseExpr(41);
+    const first: ExprNode = {
+      kind: 'binary',
+      prec: 40,
+      assoc: 'none',
+      op: negated ? '<' : '>=',
+      left,
+      right: low,
+    };
+    const second: ExprNode = {
+      kind: 'binary',
+      prec: 40,
+      assoc: 'none',
+      op: negated ? '>' : '<=',
+      left,
+      right: high,
+    };
+    return {
+      kind: 'binary',
+      prec: negated ? 10 : 20,
+      assoc: 'left',
+      op: negated ? 'or' : 'and',
+      left: first,
+      right: second,
+    };
+  }
+
+  private parsePattern(left: ExprNode, operator: string): ExprNode {
+    if (operator.endsWith('similar') && isWord(this.peek(), 'to')) this.next();
+    let right = this.parseExpr(41);
+    if (isWord(this.peek(), 'escape')) {
+      this.next();
+      const escape = this.parseExpr(41);
+      right = {
+        kind: 'binary',
+        prec: 41,
+        assoc: 'none',
+        op: 'escape',
+        left: right,
+        right: escape,
+      };
+    }
+    return { kind: 'binary', prec: 40, assoc: 'none', op: operator, left, right };
+  }
+
+  private parseExpr(minPrec: number): ExprNode {
+    let left = this.parsePrefix();
+    for (;;) {
+      const token = this.peek();
+      if (token === undefined) break;
+      if (isSymbol(token, '::')) {
+        if (90 < minPrec) break;
+        const type = skipTypeName(this.tokens, this.index + 1);
+        if (type === undefined) throw new Error('Invalid cast');
+        this.index = type.end;
+        left = { kind: 'cast', prec: 90, target: left, typeText: type.text };
+        continue;
+      }
+      if (isSymbol(token, '[')) {
+        if (100 < minPrec) break;
+        this.next();
+        const indexExpr = this.parseExpr(0);
+        this.expectSymbol(']');
+        left = { kind: 'subscript', prec: 100, target: left, indexExpr };
+        continue;
+      }
+      if (isWord(token, 'collate')) {
+        if (90 < minPrec) break;
+        this.next();
+        left = { kind: 'collate', prec: 90, target: left, collation: this.parseName() };
+        continue;
+      }
+      if (isWord(token, 'is')) {
+        if (40 < minPrec) break;
+        this.next();
+        left = this.parseIs(left);
+        continue;
+      }
+      if (isWord(token, 'between')) {
+        if (40 < minPrec) break;
+        this.next();
+        left = this.parseBetween(left, false);
+        continue;
+      }
+      if (
+        isWord(token, 'not') &&
+        (isWord(this.peek(1), 'between') ||
+          isWord(this.peek(1), 'like') ||
+          isWord(this.peek(1), 'ilike') ||
+          isWord(this.peek(1), 'similar'))
+      ) {
+        if (40 < minPrec) break;
+        this.next();
+        const pattern = this.next();
+        left = isWord(pattern, 'between')
+          ? this.parseBetween(left, true)
+          : this.parsePattern(left, `not ${pattern.kind === 'word' ? pattern.value : ''}`);
+        continue;
+      }
+      if (
+        isWord(token, 'like') ||
+        isWord(token, 'ilike') ||
+        isWord(token, 'similar') ||
+        isWord(token, 'overlaps')
+      ) {
+        if (40 < minPrec) break;
+        this.next();
+        left = this.parsePattern(left, token.kind === 'word' ? token.value : '');
+        continue;
+      }
+      if (isWord(token, 'and') || isWord(token, 'or')) {
+        const prec = isWord(token, 'and') ? 20 : 10;
+        if (prec < minPrec) break;
+        this.next();
+        left = {
+          kind: 'binary',
+          prec,
+          assoc: 'left',
+          op: token.kind === 'word' ? token.value : '',
+          left,
+          right: this.parseExpr(prec + 1),
+        };
+        continue;
+      }
+      if (token.kind === 'symbol' && !NON_INFIX_SYMBOLS.has(token.value)) {
+        const operator = canonicalOperator(token.value);
+        const prec = operatorPrecedence(operator);
+        if (prec < minPrec) break;
+        this.next();
+        const assoc = prec === 40 ? 'none' : 'left';
+        left = {
+          kind: 'binary',
+          prec,
+          assoc,
+          op: operator,
+          left,
+          right: this.parseExpr(prec + 1),
+        };
+        continue;
+      }
+      break;
+    }
+    return left;
+  }
+}
+
+function predicateFallback(tokens: readonly SqlToken[]): string {
+  return tokens
+    .map(token => {
+      if (token.kind === 'word') return `w:${token.value}`;
+      if (token.kind === 'quoted') return `q:${token.value}`;
+      if (token.kind === 'string') return `s:${JSON.stringify(token.value)}`;
+      if (token.kind === 'number') return `n:${token.value}`;
+      return `t:${token.value}`;
+    })
+    .join(' ');
+}
+
+function normalizePredicate(
+  input: readonly SqlToken[],
+  statement: ConcurrentIndexStatement
+): string {
+  const tokens = convertInOperators(stripTableQualifiers(stripCasts(input), statement));
+  const parsed = new ExpressionParser(tokens).parse();
+  return parsed === undefined ? predicateFallback(tokens) : formatExpr(parsed);
+}
+
+function headTokenKey(token: SqlToken): string {
+  if (token.kind === 'word' || token.kind === 'quoted') {
+    return identifierKey(token.value);
+  }
+  if (token.kind === 'string') return `s:${JSON.stringify(token.value)}`;
+  if (token.kind === 'number') return `n:${token.value}`;
+  return `t:${token.value}`;
+}
+
+function splitTopLevel(tokens: readonly SqlToken[], separator: string): SqlToken[][] {
+  const parts: SqlToken[][] = [[]];
+  let depth = 0;
+  for (const token of tokens) {
+    if (isSymbol(token, '(') || isSymbol(token, '[')) depth++;
+    else if (isSymbol(token, ')') || isSymbol(token, ']')) depth--;
+    if (depth === 0 && isSymbol(token, separator)) parts.push([]);
+    else {
+      const current = parts[parts.length - 1];
+      if (current !== undefined) current.push(token);
+    }
+  }
+  return parts;
+}
+
+function normalizeIndexItem(
+  input: readonly SqlToken[],
+  statement: ConcurrentIndexStatement
+): string {
+  const tokens = stripTableQualifiers(stripCasts(input), statement);
+  const parsed = new ExpressionParser(tokens).parse();
+  return parsed === undefined ? tokens.map(headTokenKey).join(' ') : formatExpr(parsed);
+}
+
+function normalizeHead(
+  input: readonly SqlToken[],
+  statement: ConcurrentIndexStatement
+): string {
+  const tokens = [...input];
+  let columnOpen = -1;
+  for (let index = 0; index < tokens.length; index++) {
+    if (!isWord(tokens[index], 'on')) continue;
+    let position = index + 1;
+    if (isWord(tokens[position], 'only')) position++;
+    if (!isNameToken(tokens[position])) break;
+    let nameEnd = position + 1;
+    while (isSymbol(tokens[nameEnd], '.') && isNameToken(tokens[nameEnd + 1])) nameEnd += 2;
+    if (nameEnd - position > 1) {
+      const tableName = tokens[nameEnd - 1];
+      if (tableName !== undefined) tokens.splice(position, nameEnd - position, tableName);
+    }
+    for (let next = position + 1; next < tokens.length; next++) {
+      if (isSymbol(tokens[next], '(')) {
+        columnOpen = next;
+        break;
+      }
+    }
+    break;
+  }
+  if (columnOpen === -1) return tokens.map(headTokenKey).join(' ');
+  const columnClose = matchingDelimiter(tokens, columnOpen, '(', ')');
+  if (columnClose === undefined) return tokens.map(headTokenKey).join(' ');
+  const prefix = tokens.slice(0, columnOpen).map(headTokenKey).join(' ');
+  const columns = splitTopLevel(tokens.slice(columnOpen + 1, columnClose), ',').map(item =>
+    normalizeIndexItem(item, statement)
+  );
+  const suffix = tokens.slice(columnClose + 1).map(headTokenKey).join(' ');
+  const columnList = `(${columns.join(',')})`;
+  return suffix ? `${prefix} ${columnList} ${suffix}` : `${prefix} ${columnList}`;
+}
+
+function findTopLevelWord(
+  tokens: readonly SqlToken[],
+  value: string,
+  start: number
+): number {
+  let depth = 0;
+  for (let index = start; index < tokens.length; index++) {
+    if (isSymbol(tokens[index], '(') || isSymbol(tokens[index], '[')) depth++;
+    else if (isSymbol(tokens[index], ')') || isSymbol(tokens[index], ']')) depth--;
+    else if (depth === 0 && isWord(tokens[index], value)) return index;
+  }
+  return -1;
+}
+
+function normalizeIndexDefinition(
+  sql: string,
+  statement: ConcurrentIndexStatement,
+  migration: boolean
+): string {
+  const tokens = sqlTokens(sql);
+  if (isSymbol(tokens.at(-1), ';')) tokens.pop();
+  const indexPosition = tokens.findIndex(token => isWord(token, 'index'));
+  if (indexPosition !== -1 && migration && isWord(tokens[indexPosition + 1], 'concurrently')) {
+    tokens.splice(indexPosition + 1, 1);
+  }
+  const onPosition = findTopLevelWord(tokens, 'on', Math.max(indexPosition + 2, 0));
+  if (onPosition !== -1) {
+    let position = onPosition + 1;
+    if (isWord(tokens[position], 'only')) position++;
+    if (isNameToken(tokens[position])) {
+      position++;
+      while (isSymbol(tokens[position], '.') && isNameToken(tokens[position + 1])) position += 2;
+      if (isSymbol(tokens[position], '(')) {
+        tokens.splice(
+          position,
+          0,
+          { kind: 'word', value: 'using' },
+          { kind: 'word', value: 'btree' }
+        );
+      }
+    }
+  }
+  const wherePosition = findTopLevelWord(tokens, 'where', Math.max(onPosition + 1, 0));
+  const headTokens = tokens.slice(0, wherePosition === -1 ? tokens.length : wherePosition);
+  const predicateTokens = wherePosition === -1 ? [] : tokens.slice(wherePosition + 1);
+  const head = normalizeHead(headTokens, statement);
+  if (predicateTokens.length === 0) return head;
+  return `${head} where ${normalizePredicate(predicateTokens, statement)}`;
+}
+
+function sameIndexDefinition(
+  definition: string | undefined,
+  statement: ConcurrentIndexStatement
+): boolean {
+  return (
+    definition !== undefined &&
+    normalizeIndexDefinition(definition, statement, false) ===
+      normalizeIndexDefinition(statement.text, statement, true)
+  );
+}
+
+async function concurrentIndexState(
   client: pg.Client,
   statement: ConcurrentIndexStatement
-): Promise<boolean | undefined> {
-  const { rows } = await client.query<{ valid: boolean }>(
-    `SELECT i.indisvalid AS valid
+): Promise<ConcurrentIndexState | undefined> {
+  const { rows } = await client.query<ConcurrentIndexState>(
+    `SELECT i.indisvalid AS valid,
+            pg_catalog.pg_get_indexdef(index_class.oid) AS definition
      FROM pg_catalog.pg_index AS i
      JOIN pg_catalog.pg_class AS index_class ON index_class.oid = i.indexrelid
      JOIN pg_catalog.pg_namespace AS index_namespace ON index_namespace.oid = index_class.relnamespace
@@ -301,7 +1403,7 @@ async function concurrentIndexValidity(
        AND table_namespace.nspname = $3 AND table_class.relname = $4`,
     [statement.indexSchema, statement.indexName, statement.tableSchema, statement.tableName]
   );
-  return rows[0]?.valid;
+  return rows[0];
 }
 
 async function applyConcurrentIndexMigration(
@@ -315,10 +1417,20 @@ async function applyConcurrentIndexMigration(
     // Concurrent index builds may wait indefinitely for competing transactions.
     await client.query('SET statement_timeout = 0');
     await client.query('SET lock_timeout = 0');
+    const existing = new Map<ConcurrentIndexStatement, ConcurrentIndexState | undefined>();
     for (const statement of statements) {
-      const valid = await concurrentIndexValidity(client, statement);
-      if (valid === true) continue;
-      if (valid === false) {
+      const state = await concurrentIndexState(client, statement);
+      if (state?.valid && !sameIndexDefinition(state.definition, statement)) {
+        throw new MigrationStateError(
+          `Existing concurrent index ${statement.indexSchema}.${statement.indexName} does not match the migration`
+        );
+      }
+      existing.set(statement, state);
+    }
+    for (const statement of statements) {
+      const state = existing.get(statement);
+      if (state?.valid) continue;
+      if (state !== undefined) {
         await client.query({
           text: `DROP INDEX CONCURRENTLY IF EXISTS ${quoteIdentifier(statement.indexSchema)}.${quoteIdentifier(statement.indexName)}`,
           queryMode: 'extended',
@@ -327,7 +1439,7 @@ async function applyConcurrentIndexMigration(
       await client.query({ text: statement.text, queryMode: 'extended' });
     }
     for (const statement of statements) {
-      if ((await concurrentIndexValidity(client, statement)) !== true) {
+      if ((await concurrentIndexState(client, statement))?.valid !== true) {
         throw new MigrationStateError(
           `Concurrent index ${statement.indexSchema}.${statement.indexName} is not valid`
         );

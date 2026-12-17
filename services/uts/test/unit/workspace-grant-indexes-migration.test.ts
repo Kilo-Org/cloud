@@ -144,6 +144,39 @@ describe('parseDrizzleMigration concurrent-index validation', () => {
       )
     ).toThrow(/mix concurrent index builds/);
   });
+
+  it('accepts a column list without a USING clause immediately after the table name', () => {
+    const parsed = parseDrizzleMigration(
+      'CREATE INDEX CONCURRENTLY example_idx ON uts.example("browser_session_id");'
+    );
+    expect(parsed).toEqual({
+      mode: 'concurrent',
+      statements: [
+        expect.objectContaining({
+          indexSchema: 'uts',
+          indexName: 'example_idx',
+          tableSchema: 'uts',
+          tableName: 'example',
+        }),
+      ],
+    });
+  });
+
+  it('rejects schema-qualified index names', () => {
+    expect(() =>
+      parseDrizzleMigration(
+        'CREATE INDEX CONCURRENTLY uts.example_idx ON uts.example ("browser_session_id");'
+      )
+    ).toThrow(/index names may not be schema-qualified/);
+  });
+
+  it('rejects unqualified table names', () => {
+    expect(() =>
+      parseDrizzleMigration(
+        'CREATE INDEX CONCURRENTLY example_idx ON example ("browser_session_id");'
+      )
+    ).toThrow(/must schema-qualify the table/);
+  });
 });
 
 const validIndexSql =
@@ -156,7 +189,7 @@ const migration = {
   checksum: 'a'.repeat(64),
 };
 
-type RecordedIndex = { valid: boolean };
+type RecordedIndex = { valid: boolean; definition: string };
 
 class FakeMigrationClient {
   role = 'admin';
@@ -237,7 +270,7 @@ class FakeMigrationClient {
       const [indexSchema, indexName, tableSchema, tableName] = params as string[];
       const index = this.indexes.get(`${indexSchema}.${indexName}.${tableSchema}.${tableName}`);
       return {
-        rows: index === undefined ? [] : [{ valid: index.valid }],
+        rows: index === undefined ? [] : [{ valid: index.valid, definition: index.definition }],
         rowCount: index === undefined ? 0 : 1,
       };
     }
@@ -261,6 +294,7 @@ class FakeMigrationClient {
       };
       this.indexes.set(`${tableSchema}.${indexName}.${tableSchema}.${tableName}`, {
         valid: !this.createLeavesInvalid,
+        definition: text.replace(' INDEX CONCURRENTLY ', ' INDEX ').replaceAll('"', ''),
       });
       this.created.push(indexName);
       return { rows: [], rowCount: 0 };
@@ -273,11 +307,36 @@ async function runFakeMigration(client: FakeMigrationClient) {
   return applyMigrations(client as unknown as pg.Client, [migration]);
 }
 
+async function runStatementMigration(sql: string, existingDefinition?: string) {
+  const client = new FakeMigrationClient();
+  if (existingDefinition !== undefined) {
+    const parsed = parseDrizzleMigration(sql);
+    if (parsed.mode !== 'concurrent') throw new Error('Expected a concurrent migration');
+    const statement = parsed.statements[0]!;
+    client.indexes.set(
+      `${statement.indexSchema}.${statement.indexName}.${statement.tableSchema}.${statement.tableName}`,
+      { valid: true, definition: existingDefinition }
+    );
+  }
+  const run = await applyMigrations(client as unknown as pg.Client, [
+    { ...migration, sql },
+  ]);
+  return { client, run };
+}
+
 describe('concurrent-index migration execution', () => {
   it('runs outside a transaction as uts_owner with zero timeouts and retries INVALID indexes', async () => {
     const client = new FakeMigrationClient();
-    client.indexes.set('uts.example_valid_idx.uts.example', { valid: true });
-    client.indexes.set('uts.example_invalid_idx.uts.example', { valid: false });
+    client.indexes.set('uts.example_valid_idx.uts.example', {
+      valid: true,
+      definition:
+        'CREATE INDEX example_valid_idx ON uts.example USING btree (browser_session_id)',
+    });
+    client.indexes.set('uts.example_invalid_idx.uts.example', {
+      valid: false,
+      definition:
+        'CREATE INDEX example_invalid_idx ON uts.example USING btree (account_id, org_id)',
+    });
 
     const run = await runFakeMigration(client);
 
@@ -293,7 +352,11 @@ describe('concurrent-index migration execution', () => {
       statementTimeout: '0',
       lockTimeout: '0',
     });
-    expect(client.indexes.get('uts.example_invalid_idx.uts.example')).toEqual({ valid: true });
+    expect(client.indexes.get('uts.example_invalid_idx.uts.example')).toEqual({
+      valid: true,
+      definition:
+        'CREATE INDEX example_invalid_idx ON uts.example USING btree (account_id,org_id);',
+    });
     expect(client.applied.get(migration.name)).toBe(migration.checksum);
     expect(client.role).toBe('admin');
     expect(client.statementTimeout).toBe('5s');
@@ -307,6 +370,68 @@ describe('concurrent-index migration execution', () => {
     const record = client.queries.findIndex(text => text.startsWith('INSERT INTO uts_migrations'));
     expect(resets).toBeGreaterThanOrEqual(0);
     expect(record).toBeGreaterThan(resets);
+  });
+
+  it('accepts an equivalent definition with PostgreSQL casts, operator spelling, and grouping', async () => {
+    const sql =
+      'CREATE INDEX CONCURRENTLY "example_valid_idx" ON "uts"."example" USING btree ("browser_session_id") ' +
+      "WHERE status != 'active' AND (a = 1 OR b = 2)";
+    const definition =
+      'CREATE INDEX example_valid_idx ON uts.example USING btree (browser_session_id) ' +
+      "WHERE ((status)::text <> 'active'::character varying(32) AND ((a = 1) OR (b = 2)))";
+    const { client, run } = await runStatementMigration(sql, definition);
+    expect(run).toEqual({ alreadyApplied: [], applied: [migration.name] });
+    expect(client.created).toEqual([]);
+    expect(client.applied.get(migration.name)).toBe(migration.checksum);
+  });
+
+  it('accepts IN lists written as ANY arrays with literal casts', async () => {
+    const sql =
+      'CREATE INDEX CONCURRENTLY "example_valid_idx" ON "uts"."example" USING btree ("browser_session_id") ' +
+      "WHERE status IN ('active', 'disabled')";
+    const definition =
+      'CREATE INDEX example_valid_idx ON uts.example USING btree (browser_session_id) ' +
+      "WHERE (status::text = ANY (ARRAY['active'::text, 'disabled'::text]))";
+    const { client, run } = await runStatementMigration(sql, definition);
+    expect(run.applied).toEqual([migration.name]);
+    expect(client.created).toEqual([]);
+  });
+
+  it('rejects definitions whose predicate grouping differs semantically', async () => {
+    const sql =
+      'CREATE INDEX CONCURRENTLY "example_valid_idx" ON "uts"."example" USING btree ("browser_session_id") ' +
+      'WHERE (a = 1 OR b = 2) AND c = 3';
+    const definition =
+      'CREATE INDEX example_valid_idx ON uts.example USING btree (browser_session_id) ' +
+      'WHERE a = 1 OR (b = 2 AND c = 3)';
+    await expect(runStatementMigration(sql, definition)).rejects.toThrow(
+      /does not match the migration/
+    );
+  });
+
+  it('distinguishes quoted SQL keywords from syntax in index names and columns', async () => {
+    const sql =
+      'CREATE INDEX CONCURRENTLY "concurrently" ON "uts"."example" USING btree ("where")';
+    const definition = 'CREATE INDEX concurrently ON uts.example USING btree ("where")';
+    const { run } = await runStatementMigration(sql, definition);
+    expect(run.applied).toEqual([migration.name]);
+  });
+
+  it('fails without recording or building when a valid existing index has a different definition', async () => {
+    const client = new FakeMigrationClient();
+    client.indexes.set('uts.example_valid_idx.uts.example', {
+      valid: true,
+      definition:
+        'CREATE INDEX example_valid_idx ON uts.example USING btree (account_id)',
+    });
+
+    await expect(runFakeMigration(client)).rejects.toThrow(/does not match the migration/);
+
+    expect(client.applied.size).toBe(0);
+    expect(client.created).toEqual([]);
+    expect(client.dropped).toEqual([]);
+    expect(client.ddlInsideTransaction).toBe(false);
+    expect(client.role).toBe('admin');
   });
 
   it('fails and records nothing when a built index remains INVALID', async () => {

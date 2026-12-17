@@ -1,6 +1,11 @@
 /* eslint-disable max-lines, import/max-dependencies -- one session factory owns both backends: the debugger channel, and on Firefox the scripting tools with their probes, frame splice and redaction */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
+import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
@@ -1200,26 +1205,6 @@ interface ScriptingCallContext {
   readonly scope?: BrowserToolCallScope | undefined;
 }
 
-const scriptingEnvelopeSchema = z.object({
-  dryRunActions: z.array(z.unknown()).optional(),
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
-
-type ScriptingEnvelope = z.infer<typeof scriptingEnvelopeSchema>;
-
-/**
- * The page scripts are run through `buildWorkflowPageCode`, so the script's
- * return value is the workflow `{ done: true, result }` shape. The tool
- * handlers want the payload itself; unwrap it here in one place instead of in
- * every builder.
- */
-const scriptingWorkflowResultSchema = z.object({
-  done: z.literal(true),
-  result: z.unknown(),
-});
-
 const viewportScreenshotSchema = z.object({
   dataUrl: z.string(),
   devicePixelRatio: z.number(),
@@ -1260,19 +1245,19 @@ const runScriptingPageScript = async ({
     return { error: result.error, ok: false };
   }
 
-  const parsed = scriptingEnvelopeSchema.safeParse(result.value);
+  const parsed = scriptEnvelopeSchema.safeParse(result.value);
 
   if (!parsed.success) {
     return { error: 'The page action returned an invalid result.', ok: false };
   }
 
-  const envelope: ScriptingEnvelope = parsed.data;
+  const envelope: WorkflowScriptEnvelope = parsed.data;
 
   if (!envelope.ok) {
     return { error: envelope.error ?? 'The page action failed.', ok: false };
   }
 
-  const workflowResult = scriptingWorkflowResultSchema.safeParse(envelope.value);
+  const workflowResult = workflowScriptResultSchema.safeParse(envelope.value);
 
   return { ok: true, value: workflowResult.success ? workflowResult.data.result : envelope.value };
 };

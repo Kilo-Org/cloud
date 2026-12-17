@@ -220,8 +220,10 @@ const sortByUpdatedAtDesc = <TItem extends { updatedAt: number }>(
   items: readonly TItem[]
 ): TItem[] => [...items].toSorted((left, right) => right.updatedAt - left.updatedAt);
 
-const formatWorkflowScope = (workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'pathPrefix'>): string =>
-  workflow.scopeOrigin + (workflow.pathPrefix ?? '');
+export const formatWorkflowScope = (workflow: {
+  pathPrefix?: string | null | undefined;
+  scopeOrigin: string;
+}): string => workflow.scopeOrigin + (workflow.pathPrefix ?? '');
 
 /**
  * Search workflows, filtered by an optional query.

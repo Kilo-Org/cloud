@@ -1,6 +1,10 @@
 /* eslint-disable id-length, max-lines -- CDP mouse commands name their coordinates `x` and `y`; one module owns the eight interaction tools and the shared CDP and page-helper plumbing keeps their shapes consistent. */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
 import {
   ambiguousSelectorError,
   dropPathsSchema,
@@ -577,14 +581,6 @@ const evaluateResponseSchema = z.object({
   result: z.object({ value: z.unknown().optional() }).optional(),
 });
 
-const pageHelperEnvelopeSchema = z.object({
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
-
-const doneEnvelopeSchema = z.object({ done: z.literal(true), result: z.unknown().optional() });
-
 /**
  * Runs a body script through the workflow page-helper layer and unwraps its
  * `{ done: true, result }` return value. `script` uses only the injected `page`
@@ -613,7 +609,7 @@ const runPageHelperScript = async (
     return fail(exception.exception?.description ?? exception.text ?? 'The page helper threw.');
   }
 
-  const envelope = pageHelperEnvelopeSchema.safeParse(parsed.data.result?.value);
+  const envelope = scriptEnvelopeSchema.safeParse(parsed.data.result?.value);
 
   if (!envelope.success) {
     return fail('The page helper returned an unexpected result.');
@@ -623,7 +619,7 @@ const runPageHelperScript = async (
     return fail(envelope.data.error ?? 'The page helper failed.');
   }
 
-  const done = doneEnvelopeSchema.safeParse(envelope.data.value);
+  const done = workflowScriptResultSchema.safeParse(envelope.data.value);
 
   if (!done.success) {
     return fail('The page helper did not complete its action.');

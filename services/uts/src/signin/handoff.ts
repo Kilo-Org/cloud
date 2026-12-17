@@ -241,7 +241,13 @@ async function cliOrgHandoff(
       status: 'interaction',
       response:
         preflight.kind === 'needs_sso'
-          ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName, requested)
+          ? cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName,
+              requested
+            )
           : confirmAppPage({
               appName: pending.client.name,
               redirectUri: pending.redirectUri,

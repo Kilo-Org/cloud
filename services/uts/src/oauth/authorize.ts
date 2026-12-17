@@ -522,7 +522,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     location.searchParams.set('iss', deps.config.endpoints.issuer);
     // CSP3 `form-action` has no IPv6 literal syntax, so a POST response returning to `http://[::1]`
     // uses a minimal no-referrer bounce page instead of a 302 redirect.
-    if (request.method === 'POST' && location.protocol === 'http:' && location.hostname === '[::1]') {
+    if (
+      request.method === 'POST' &&
+      location.protocol === 'http:' &&
+      location.hostname === '[::1]'
+    ) {
       return ipv6LoopbackRedirectPage(location);
     }
     return redirect(location);

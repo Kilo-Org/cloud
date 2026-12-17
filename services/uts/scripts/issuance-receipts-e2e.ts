@@ -294,11 +294,7 @@ try {
   await expectReceipts('default-off mint, then flag on', 'authorization_code', []);
   assert.ok(offMint.refresh_token !== undefined);
   // Strict single-use: replaying an already-consumed code revokes its grant and emits no receipt.
-  await refuse(
-    await form('/token', offExchange, { DPoP: await proof() }),
-    400,
-    'invalid_grant'
-  );
+  await refuse(await form('/token', offExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('strict single-use replay emits no receipt', 'authorization_code', []);
 
   // Post-commit signer 5xx on a spent single-use code answers 400 invalid_grant.
@@ -492,11 +488,7 @@ try {
     await admin.query('GRANT SELECT ON uts.audit_events TO uts_app');
   }
   assert.ok(outageRefresh.length > 0);
-  await refuse(
-    await form('/token', outageExchange, { DPoP: await proof() }),
-    400,
-    'invalid_grant'
-  );
+  await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
   void expectCoverageGap;
   void coverageGaps;

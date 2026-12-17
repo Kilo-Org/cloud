@@ -627,10 +627,19 @@ async function headFromObjects(
   const attempts: HeadAttempt[] = [];
   let next = 0;
   let hedgePending = true;
-  const launchNext = (): boolean => {
+  const launchNext = (allowShortFallback = false): boolean => {
     const feed = order[next];
     if (feed === undefined) return false;
-    if (deadline !== undefined && Date.now() + FEED_HEAD_TIMEOUT_MS > deadline) return false;
+    let timeoutMs = FEED_HEAD_TIMEOUT_MS;
+    if (deadline !== undefined) {
+      const remaining = deadline - Date.now();
+      if (allowShortFallback) {
+        if (remaining <= 0) return false;
+        timeoutMs = Math.min(FEED_HEAD_TIMEOUT_MS, remaining);
+      } else if (remaining < FEED_HEAD_TIMEOUT_MS) {
+        return false;
+      }
+    }
     next += 1;
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
     // ignores the extra argument and answers head-only, and a newer one then sends the list
@@ -643,7 +652,7 @@ async function headFromObjects(
             reads.head(feed, withList ? { list: true } : undefined, ...auth)
           ),
         FeedReadsHeadSchema,
-        FEED_HEAD_TIMEOUT_MS,
+        timeoutMs,
         'uts_feed.head',
         { context: { feed }, timeoutLogLevel: 'none' }
       ),
@@ -757,7 +766,7 @@ async function headFromObjects(
       detach();
       return result;
     }
-    if (attempts.length === 0 && next < order.length && !launchNext()) {
+    if (attempts.length === 0 && next < order.length && !launchNext(true)) {
       logTimedOut('error');
       return UNAVAILABLE;
     }

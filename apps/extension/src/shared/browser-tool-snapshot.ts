@@ -96,9 +96,20 @@ const axNodeSchema = z.object({
   properties: z.array(axPropertySchema).optional(),
   role: axValueSchema.optional(),
 });
-const fullAxTreeResultSchema = z.object({ nodes: z.array(axNodeSchema).optional() });
 const domDescribeNodeResultSchema = z.object({
   node: z.object({ backendDOMNodeId: z.number().optional() }).optional(),
+});
+const domSnapshotDocumentSchema = z.object({
+  layout: z.object({
+    bounds: z.array(z.array(z.number())),
+    nodeIndex: z.array(z.number()),
+  }),
+  nodes: z.object({ backendNodeId: z.array(z.number()) }),
+  scrollOffsetX: z.number().optional(),
+  scrollOffsetY: z.number().optional(),
+});
+const domSnapshotResultSchema = z.object({
+  documents: z.array(domSnapshotDocumentSchema).min(1),
 });
 const domBoxModelResultSchema = z.object({
   model: z
@@ -213,41 +224,128 @@ const normalizeAriaName = (value: string): string =>
 /** `[ref=eN]` targets are encoded from the backend node id, so a ref survives every snapshot of the same document. */
 export const toAriaRef = (backendNodeId: number): string => `e${String(backendNodeId)}`;
 
-const axValueText = (value: z.infer<typeof axValueSchema> | undefined): string =>
-  value?.value === undefined ? '' : String(value.value);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- boundary guard over untyped CDP accessibility payloads
+  typeof value === 'object' && value !== null;
 
-const AX_LEVEL = z.number();
-const AX_TRUTHY = z.union([z.literal(true), z.literal('mixed'), z.literal('true')]);
+const isString = (value: unknown): value is string =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- boundary guard over untyped CDP accessibility payloads
+  typeof value === 'string';
+
+const isNumber = (value: unknown): value is number =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- boundary guard over untyped CDP accessibility payloads
+  typeof value === 'number';
+
+const isBoolean = (value: unknown): value is boolean =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- boundary guard over untyped CDP accessibility payloads
+  typeof value === 'boolean';
+
+const isFiniteNumber = (value: unknown): value is number =>
+  isNumber(value) && Number.isFinite(value);
+
+const axValueText = (value: unknown): string => {
+  if (!isRecord(value)) {
+    return '';
+  }
+
+  const raw = value['value'];
+
+  if (isString(raw)) {
+    return raw;
+  }
+
+  if (isNumber(raw) || isBoolean(raw)) {
+    return String(raw);
+  }
+
+  return '';
+};
+
+const isTruthyAxProperty = (value: unknown): boolean =>
+  value === true || value === 'true' || value === 'mixed';
 
 /** CDP accessibility properties rendered the way the scripting backend renders its `[level=..]`/`[disabled]` set. */
 const formatAxAttributes = (node: BrowserAriaNode): string => {
-  const properties = new Map<string, z.infer<typeof axValueSchema> | undefined>();
+  let level = Number.NaN;
+  let disabled = false;
+  let checked = false;
+  let expanded = false;
+  let pressed = false;
+  let selected = false;
+  let focused = false;
 
-  for (const property of node.properties ?? []) {
-    properties.set(property.name, property.value);
-  }
+  if (Array.isArray(node.properties)) {
+    for (const property of node.properties) {
+      const propertyName = isRecord(property) ? property['name'] : undefined;
+      const propertyValue =
+        isRecord(property) && isRecord(property['value']) ? property['value']['value'] : undefined;
 
-  const parts: string[] = [];
-  const level = AX_LEVEL.safeParse(properties.get('level')?.value);
-
-  if (level.success) {
-    parts.push(`[level=${String(level.data)}]`);
-  }
-
-  for (const [propertyName, renderedName] of [
-    ['disabled', 'disabled'],
-    ['checked', 'checked'],
-    ['expanded', 'expanded'],
-    ['pressed', 'pressed'],
-    ['selected', 'selected'],
-    ['focused', 'active'],
-  ] as const) {
-    if (AX_TRUTHY.safeParse(properties.get(propertyName)?.value).success) {
-      parts.push(`[${renderedName}]`);
+      if (isString(propertyName)) {
+        switch (propertyName) {
+          case 'level': {
+            level = isFiniteNumber(propertyValue) ? propertyValue : Number.NaN;
+            break;
+          }
+          case 'disabled': {
+            disabled = isTruthyAxProperty(propertyValue);
+            break;
+          }
+          case 'checked': {
+            checked = isTruthyAxProperty(propertyValue);
+            break;
+          }
+          case 'expanded': {
+            expanded = isTruthyAxProperty(propertyValue);
+            break;
+          }
+          case 'pressed': {
+            pressed = isTruthyAxProperty(propertyValue);
+            break;
+          }
+          case 'selected': {
+            selected = isTruthyAxProperty(propertyValue);
+            break;
+          }
+          case 'focused': {
+            focused = isTruthyAxProperty(propertyValue);
+            break;
+          }
+        }
+      }
     }
   }
 
-  return parts.join('');
+  let attributes = '';
+
+  if (Number.isFinite(level)) {
+    attributes += `[level=${String(level)}]`;
+  }
+
+  if (disabled) {
+    attributes += '[disabled]';
+  }
+
+  if (checked) {
+    attributes += '[checked]';
+  }
+
+  if (expanded) {
+    attributes += '[expanded]';
+  }
+
+  if (pressed) {
+    attributes += '[pressed]';
+  }
+
+  if (selected) {
+    attributes += '[selected]';
+  }
+
+  if (focused) {
+    attributes += '[active]';
+  }
+
+  return attributes;
 };
 
 const renderSnapshotLine = (line: BrowserAriaSnapshotLine): string => {
@@ -290,52 +388,92 @@ export const buildBrowserAriaSnapshot = (
   } = {}
 ): BrowserAriaSnapshot => {
   const byId = new Map<string, BrowserAriaNode>();
-
-  for (const node of nodes) {
-    byId.set(node.nodeId, node);
-  }
-
-  const childIds = new Set<string>();
-
-  for (const node of nodes) {
-    for (const childId of node.childIds ?? []) {
-      childIds.add(childId);
-    }
-  }
-
-  const rootNode =
-    options.rootBackendNodeId === undefined
-      ? undefined
-      : nodes.find(node => node.backendDOMNodeId === options.rootBackendNodeId);
-
-  /**
-   * A target the tree does not contain (a hidden element a `DOM.querySelector`
-   * still matched) must render nothing, not the whole tree: an empty root list
-   * lets the caller raise its "no node for target" error, while the fallback
-   * belongs to the no-target case only.
-   */
-  const rootsFor = (): BrowserAriaNode[] => {
-    if (options.rootBackendNodeId === undefined) {
-      return nodes.filter(node => !childIds.has(node.nodeId));
+  const validNode = (value: unknown): BrowserAriaNode | undefined => {
+    if (!isRecord(value) || !isString(value['nodeId'])) {
+      return undefined;
     }
 
-    return rootNode === undefined ? [] : [rootNode];
+    // oxlint-disable-next-line anti-slop/no-chained-type-assertions, typescript/no-unsafe-type-assertion -- raw CDP AX nodes are structurally guarded at this boundary
+    return value as unknown as BrowserAriaNode;
   };
-  const roots = rootsFor();
+
+  for (const rawNode of nodes) {
+    const node = validNode(rawNode);
+
+    if (node !== undefined) {
+      byId.set(node.nodeId, node);
+    }
+  }
+
+  const noChildIds: readonly string[] = [];
+  const childIdsOf = (node: BrowserAriaNode): readonly string[] =>
+    Array.isArray(node.childIds) ? node.childIds : noChildIds;
+
+  const roots: BrowserAriaNode[] = [];
+
+  if (options.rootBackendNodeId === undefined) {
+    const childIds = new Set<string>();
+
+    for (const rawNode of nodes) {
+      const node = validNode(rawNode);
+
+      if (node !== undefined) {
+        for (const childId of childIdsOf(node)) {
+          childIds.add(childId);
+        }
+      }
+    }
+
+    for (const rawNode of nodes) {
+      const node = validNode(rawNode);
+
+      if (node !== undefined && !childIds.has(node.nodeId)) {
+        roots.push(node);
+      }
+    }
+  } else {
+    /**
+     * A target the tree does not contain (a hidden element a `DOM.querySelector`
+     * still matched) must render nothing, not the whole tree: an empty root list
+     * lets the caller raise its "no node for target" error, while the fallback
+     * belongs to the no-target case only.
+     */
+    const rootNode = nodes.find(rawNode => {
+      const node = validNode(rawNode);
+
+      return node !== undefined && node.backendDOMNodeId === options.rootBackendNodeId;
+    });
+    const guardedRoot = rootNode === undefined ? undefined : validNode(rootNode);
+
+    if (guardedRoot !== undefined) {
+      roots.push(guardedRoot);
+    }
+  }
 
   const lines: BrowserAriaSnapshotLine[] = [];
   const refs: BrowserToolRefEntry[] = [];
+  const maxLines = options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES;
   let truncated = false;
 
+  const hasResolvedChild = (node: BrowserAriaNode): boolean => {
+    for (const childId of childIdsOf(node)) {
+      if (byId.has(childId)) {
+        return true;
+      }
+    }
+
+    return false;
+  };
+
   const visit = (node: BrowserAriaNode, depth: number): void => {
-    if (lines.length >= (options.maxLines ?? MAX_BROWSER_TOOL_SNAPSHOT_LINES)) {
+    if (lines.length >= maxLines) {
       truncated = true;
 
       return;
     }
 
+    const ignored = node.ignored === true;
     const role = collapseWhitespace(axValueText(node.role));
-    const name = normalizeAriaName(axValueText(node.name));
     const backendNodeId = node.backendDOMNodeId;
     const interactive = INTERACTIVE_ROLES.has(role);
     const ref = interactive && backendNodeId !== undefined ? toAriaRef(backendNodeId) : undefined;
@@ -344,18 +482,14 @@ export const buildBrowserAriaSnapshot = (
       refs.push({ backendNodeId, ref });
     }
 
-    const children = (node.childIds ?? []).flatMap(childId => {
-      const child = byId.get(childId);
-
-      return child === undefined ? [] : [child];
-    });
-    const ignored = node.ignored === true;
     const textRole = TEXT_ROLES.has(role);
     const linesBefore = lines.length;
 
     if (!ignored) {
+      const name = normalizeAriaName(axValueText(node.name));
+
       if (textRole) {
-        if (name !== '' && children.length === 0) {
+        if (name !== '' && !hasResolvedChild(node)) {
           lines.push({ depth, name, role: '', textLeaf: true });
         }
       } else if (role !== '' && (name !== '' || interactive)) {
@@ -380,8 +514,12 @@ export const buildBrowserAriaSnapshot = (
       return;
     }
 
-    for (const child of children) {
-      visit(child, childDepth);
+    for (const childId of childIdsOf(node)) {
+      const child = byId.get(childId);
+
+      if (child !== undefined) {
+        visit(child, childDepth);
+      }
     }
   };
 
@@ -394,22 +532,70 @@ export const buildBrowserAriaSnapshot = (
 
 /**
  * `browser_snapshot` boxes are viewport-relative CSS pixels, matching
- * `Element.getBoundingClientRect`. `DOM.getBoxModel` already reports
- * viewport-relative coordinates, so no scroll conversion is applied.
+ * `Element.getBoundingClientRect`. `DOMSnapshot.captureSnapshot` reports
+ * document-space bounds, so its scroll offsets are subtracted before rounding;
+ * the `DOM.getBoxModel` fallback already reports viewport-relative coordinates.
  */
-const readBoxes = async (
+const readDomSnapshotBoxes = async (
   session: BrowserToolPageSession,
-  refs: readonly BrowserToolRefEntry[]
-): Promise<Map<number, string>> => {
-  const boxes = new Map<number, string>();
-  const backendNodeIds = refs.flatMap(entry =>
-    entry.backendNodeId === undefined ? [] : [entry.backendNodeId]
-  );
+  wanted: ReadonlySet<number>
+): Promise<Map<number, string> | undefined> => {
+  let response: unknown = undefined;
 
-  if (backendNodeIds.length === 0) {
-    return boxes;
+  try {
+    response = await session.send('DOMSnapshot.captureSnapshot', { computedStyles: [] });
+  } catch {
+    return undefined;
   }
 
+  const parsed = domSnapshotResultSchema.safeParse(response);
+  const document = parsed.success ? parsed.data.documents[0] : undefined;
+
+  if (document === undefined) {
+    return undefined;
+  }
+
+  const boxes = new Map<number, string>();
+  const { bounds } = document.layout;
+  const { nodeIndex } = document.layout;
+  const backendNodeIds = document.nodes.backendNodeId;
+  const offsetX = document.scrollOffsetX ?? 0;
+  const offsetY = document.scrollOffsetY ?? 0;
+  const count = Math.min(bounds.length, nodeIndex.length);
+
+  for (let index = 0; index < count; index += 1) {
+    const nodePosition = nodeIndex[index];
+    const rect = bounds[index];
+
+    if (nodePosition !== undefined && rect !== undefined) {
+      const backendNodeId = backendNodeIds[nodePosition];
+
+      if (backendNodeId !== undefined && wanted.has(backendNodeId)) {
+        const [left, top, width, height] = rect;
+
+        if (
+          left !== undefined &&
+          top !== undefined &&
+          width !== undefined &&
+          height !== undefined
+        ) {
+          boxes.set(
+            backendNodeId,
+            `box=${String(Math.round(left - offsetX))},${String(Math.round(top - offsetY))},${String(Math.round(width))},${String(Math.round(height))}`
+          );
+        }
+      }
+    }
+  }
+
+  return boxes;
+};
+
+const readBoxModelBoxes = async (
+  session: BrowserToolPageSession,
+  backendNodeIds: readonly number[]
+): Promise<Map<number, string>> => {
+  const boxes = new Map<number, string>();
   const measured = await Promise.all(
     backendNodeIds.map(async backendNodeId => {
       try {
@@ -437,6 +623,43 @@ const readBoxes = async (
   for (const entry of measured) {
     if (entry !== null) {
       boxes.set(entry[0], entry[1]);
+    }
+  }
+
+  return boxes;
+};
+
+const readBoxes = async (
+  session: BrowserToolPageSession,
+  refs: readonly BrowserToolRefEntry[]
+): Promise<Map<string, string>> => {
+  const boxes = new Map<string, string>();
+  const backendNodeIds: number[] = [];
+  const seen = new Set<number>();
+
+  for (const entry of refs) {
+    const { backendNodeId } = entry;
+
+    if (backendNodeId !== undefined && !seen.has(backendNodeId)) {
+      seen.add(backendNodeId);
+      backendNodeIds.push(backendNodeId);
+    }
+  }
+
+  if (backendNodeIds.length === 0) {
+    return boxes;
+  }
+
+  const byBackendNodeId =
+    (await readDomSnapshotBoxes(session, seen)) ??
+    (await readBoxModelBoxes(session, backendNodeIds));
+
+  for (const entry of refs) {
+    const { backendNodeId } = entry;
+    const box = backendNodeId === undefined ? undefined : byBackendNodeId.get(backendNodeId);
+
+    if (box !== undefined) {
+      boxes.set(entry.ref, box);
     }
   }
 
@@ -687,15 +910,14 @@ const captureAxTreeSnapshot = async (
   rootBackendNodeId: number | undefined
 ): Promise<BrowserAriaSnapshot | undefined> => {
   try {
-    const parsed = fullAxTreeResultSchema.safeParse(
-      await session.send('Accessibility.getFullAXTree')
-    );
-    const nodes = parsed.success ? (parsed.data.nodes ?? []) : [];
+    const response: unknown = await session.send('Accessibility.getFullAXTree');
+    const rawNodes = isRecord(response) ? response['nodes'] : undefined;
 
-    if (nodes.length === 0) {
+    if (!Array.isArray(rawNodes) || rawNodes.length === 0) {
       return undefined;
     }
 
+    const nodes = rawNodes as readonly BrowserAriaNode[];
     const treeOptions = {
       ...(options.depth === undefined ? {} : { depth: options.depth }),
       ...(rootBackendNodeId === undefined ? {} : { rootBackendNodeId }),
@@ -709,16 +931,40 @@ const captureAxTreeSnapshot = async (
       );
     }
 
-    if (options.boxes !== true) {
+    if (options.boxes !== true || initial.refs.length === 0) {
       return initial;
     }
 
-    const boxes = await readBoxes(session, initial.refs);
+    const emittedRefs = new Set<string>();
 
-    return buildBrowserAriaSnapshot(nodes, {
-      ...treeOptions,
-      boxForBackendNodeId: backendNodeId => boxes.get(backendNodeId),
-    });
+    for (const line of initial.lines) {
+      if (line.ref !== undefined) {
+        emittedRefs.add(line.ref);
+      }
+    }
+
+    if (emittedRefs.size === 0) {
+      return initial;
+    }
+
+    const boxes = await readBoxes(
+      session,
+      initial.refs.filter(entry => emittedRefs.has(entry.ref))
+    );
+
+    if (boxes.size === 0) {
+      return initial;
+    }
+
+    const lines: BrowserAriaSnapshotLine[] = [];
+
+    for (const line of initial.lines) {
+      const box = line.ref === undefined ? undefined : boxes.get(line.ref);
+
+      lines.push(box === undefined ? line : { ...line, box });
+    }
+
+    return { ...initial, lines };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('The accessibility tree has no node')) {
       throw error;

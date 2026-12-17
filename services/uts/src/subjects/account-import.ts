@@ -59,24 +59,23 @@ function hasSsoIdentity(request: ImportInput['request']) {
  * normalization, locks, version checks, and writes stay with each caller.
  */
 export function absentAccountLacksReplacement(
-  fences: readonly unknown[],
+  fenceCount: number,
   identityCount: number,
   passkeyCount: number
 ): boolean {
-  return passkeyCount === 0 && fences.length !== 0 && identityCount === 0;
+  return passkeyCount === 0 && fenceCount !== 0 && identityCount === 0;
 }
 
 /**
  * Whether an SSO removal fence on an absent account still needs a qualified SSO replacement:
- * only when no passkey carries the account, or the snapshot requires SSO. The caller's own
- * qualification check decides the rest.
+ * only when the account's domain requires SSO, the same rule a removal on an imported account
+ * applies. The caller's own qualification check decides the rest.
  */
 export function absentAccountSsoReplacementNeeded(
   fences: readonly { legacyClass: string | null }[],
-  passkeyCount: number,
   ssoRequired: boolean
 ): boolean {
-  return (passkeyCount === 0 || ssoRequired) && fences.some(fence => fence.legacyClass === 'sso');
+  return ssoRequired && fences.some(fence => fence.legacyClass === 'sso');
 }
 
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
@@ -252,8 +251,9 @@ async function coreImport(
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  if (absentAccountLacksReplacement(fences, identities.length, passkeys.length)) return recovery;
-  if (absentAccountSsoReplacementNeeded(fences, passkeys.length, required !== undefined)) {
+  if (absentAccountLacksReplacement(fences.length, identities.length, passkeys.length))
+    return recovery;
+  if (absentAccountSsoReplacementNeeded(fences, required !== undefined)) {
     const qualified = identities.filter(identity => {
       const domain = mailboxDomain(identity.verified_email ?? email);
       return (

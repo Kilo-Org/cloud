@@ -716,7 +716,10 @@ describe('credential removal authority', () => {
     const removed = identity('workos');
     for (const qualifies of [false, true]) {
       for (const removeFirst of [false, true]) {
-        const request = importRequest({ source_version: 9 });
+        const request = importRequest({
+          source_version: 9,
+          primary_email: `member-${randomUUID()}@${domain}`,
+        });
         const current = imported(identity('workos'));
         request.verified_identities.push({
           ...current,
@@ -933,9 +936,9 @@ describe('credential removal authority', () => {
       removeWith(unavailable.store, alone.subject, alone.google, 10)
     ).rejects.toMatchObject({ sqlState: '40001' });
 
-    // Removing one WorkOS method while the other's live read fails: the remaining SSO strength
-    // is unknown, not lost. A local method keeps the account usable, so the removal must retry
-    // (40001) and leave the account active, never quarantine it into credential recovery.
+    // Removing one WorkOS method while the other's live read fails, on a domain that does not
+    // require SSO: the local method keeps the account usable, so the failed read cannot change
+    // the outcome and the removal applies without a retry or credential recovery.
     const twin = await unmirroredAccount(served);
     const otherConnection = `conn_${randomUUID()}`;
     await owner.query(
@@ -955,14 +958,14 @@ describe('credential removal authority', () => {
           ? { outcome: 'retry' }
           : serving(served, ['example.com'])
     );
-    await expect(
-      removeWith(
+    expect(
+      await removeWith(
         flaky.store,
         twin.subject,
         identity('workos', removed.rows[0]?.provider_subject),
         10
       )
-    ).rejects.toMatchObject({ sqlState: '40001' });
+    ).toMatchObject({ outcome: 'applied' });
     expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
 
     const active = await unmirroredAccount(served, true);
@@ -1143,9 +1146,13 @@ describe('credential removal authority', () => {
     const org = randomUUID();
     const conn = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
-    expect(await syncSso(org, workosOrg, [conn], 1)).toMatchObject({ outcome: 'applied' });
+    const domain = `required-${randomUUID()}.example.com`;
+    expect(await syncSso(org, workosOrg, [conn], 1, [domain])).toMatchObject({
+      outcome: 'applied',
+    });
     const workos = identity('workos');
     const withSso = importRequest({
+      primary_email: `member@${domain}`,
       verified_identities: [
         imported(identity('google')),
         { ...imported(workos), workos_connection_id: conn },
@@ -1176,6 +1183,77 @@ describe('credential removal authority', () => {
         }),
       },
     ]);
+  });
+
+  it('settles SSO and passkey removals the same in either order when SSO is optional', async () => {
+    const org = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const domain = `optional-${randomUUID()}.example.com`;
+    authorityFixture.policy(org, 'optional');
+    authorityFixture.connection(org, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(org, domain);
+    const enroll = (passkeys: AccountImportRequest['passkeys']) => {
+      const google = identity('google');
+      const workos = identity('workos');
+      const request = importRequest({
+        primary_email: `member-${randomUUID()}@${domain}`,
+        verified_identities: [
+          imported(google),
+          {
+            ...imported(workos),
+            workos_connection_id: connection,
+            verified_email: `member@${domain}`,
+          },
+        ],
+        sso_authority: {
+          app_organization_id: org,
+          workos_organization_id: workosOrg,
+          workos_connection_id: connection,
+          role: 'member',
+        },
+        passkeys,
+      });
+      return { request, google, workos };
+    };
+    const key = passkey();
+    const ssoFirst = enroll([key]);
+    const ssoOnly = enroll([]);
+    for (const { request } of [ssoFirst, ssoOnly])
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await removal(ssoFirst.request.app_user_id, ssoFirst.workos, 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(
+      await removal(
+        ssoFirst.request.app_user_id,
+        { kind: 'passkey', credential_id: key.credential_id },
+        2
+      )
+    ).toMatchObject({ outcome: 'applied' });
+    expect(await removal(ssoOnly.request.app_user_id, ssoOnly.workos, 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    for (const { request, google } of [ssoFirst, ssoOnly]) {
+      expect(await accountRow(request.app_user_id)).toMatchObject({
+        status: 'active',
+        blocked_at: null,
+      });
+      expect(await signInAs(request, google)).toBe('signed_in');
+    }
+    const audit = await owner.query<{ attributes: Record<string, unknown> }>(
+      `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+       WHERE account_id = ANY($1) AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
+      [[ssoFirst.request.app_user_id, ssoOnly.request.app_user_id]]
+    );
+    expect(audit.rows).toHaveLength(3);
+    for (const row of audit.rows) {
+      expect(row.attributes).toMatchObject({ removed: true, recoveryRequired: false });
+      expect(row.attributes).not.toHaveProperty('strongestClassLost');
+    }
   });
 
   it('retires unredeemed email approvals and email-origin third-party refresh', async () => {

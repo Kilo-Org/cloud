@@ -1533,10 +1533,17 @@ it('republishes the same recovery feed when its first publication fails', async 
     workosConnectionId: connection,
     workosOrganizationId: externalOrg,
   });
-  authorityFixture.policy(org, 'optional');
+  authorityFixture.policy(org, 'required');
   authorityFixture.domain(org, domain);
   const base = account();
   const email = `member-${randomUUID().slice(0, 8)}@${domain}`;
+  const workos = (verifiedEmail: string | null) => ({
+    provider: 'workos' as const,
+    provider_subject: randomUUID(),
+    linked_at: linkedAt,
+    verified_email: verifiedEmail,
+    workos_connection_id: connection,
+  });
   const kept = base.verified_identities.map(identity =>
     identity.provider === 'email'
       ? { ...identity, provider_subject: email, verified_email: email }
@@ -1551,23 +1558,14 @@ it('republishes the same recovery feed when its first publication fails', async 
       workos_organization_id: externalOrg,
       role: 'member',
     },
-    verified_identities: [
-      ...kept,
-      {
-        provider: 'workos',
-        provider_subject: randomUUID(),
-        linked_at: linkedAt,
-        verified_email: null,
-        workos_connection_id: connection,
-      },
-    ],
+    verified_identities: [...kept, workos(null)],
   };
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
-  // Dropping the only qualifying SSO method with no passkey left loses its strength.
+  // The domain requires SSO: replacing the only qualifying WorkOS method with one whose address
+  // names an unverified domain loses that strength although Google and email remain.
   const next = {
     ...snapshot,
-    sso_authority: null,
-    verified_identities: kept,
+    verified_identities: [...kept, workos('member@unverified.example')],
     source_version: snapshot.source_version + 1,
   };
   const published: unknown[] = [];
@@ -1622,47 +1620,67 @@ it('admits a first enrollment that drops the passkey a removal fence recorded bu
   ).toEqual([{ status: 'active', credential_recovery_required: false }]);
 });
 
-it('refuses a first enrollment that drops the SSO strength a removal fence recorded', async () => {
-  const subject = randomUUID();
-  expect(
-    await authority.syncCredentialRemoval({
-      workload: 'web',
-      environment: 'development',
-      request: {
-        operation_id: randomUUID(),
-        subject,
-        actor: 'system:web',
-        source_version: 90,
-        credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
-        assurance: { kind: 'not_attested' },
+it('demands a qualified SSO replacement for an SSO removal fence only where the domain requires SSO', async () => {
+  const fence = async (subject: string) =>
+    expect(
+      await authority.syncCredentialRemoval({
+        workload: 'web',
+        environment: 'development',
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor: 'system:web',
+          source_version: 90,
+          credential: { kind: 'identity', provider: 'workos', provider_subject: randomUUID() },
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'no_subject' });
+  const optional = randomUUID();
+  await fence(optional);
+  expect(await write({ ...account(), app_user_id: optional, source_version: 100 })).toMatchObject({
+    outcome: 'imported',
+  });
+
+  const org = randomUUID();
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  const domain = `${randomUUID().slice(0, 8)}.company.test`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+  const required = randomUUID();
+  await fence(required);
+  const email = `member-${randomUUID().slice(0, 8)}@${domain}`;
+  const snapshot = (verifiedEmail: string | null): Snapshot => ({
+    ...account(),
+    app_user_id: required,
+    primary_email: email,
+    source_version: 100,
+    sso_authority: {
+      app_organization_id: org,
+      workos_connection_id: connection,
+      workos_organization_id: externalOrg,
+      role: 'member',
+    },
+    verified_identities: [
+      {
+        provider: 'workos',
+        provider_subject: `workos_${required}`,
+        linked_at: linkedAt,
+        verified_email: verifiedEmail,
+        workos_connection_id: connection,
       },
-    })
-  ).toMatchObject({ outcome: 'no_subject' });
-  const first = account();
-  const emailOnly: Snapshot = { ...first, app_user_id: subject, source_version: 100 };
-  expect(await write(emailOnly)).toEqual({
+    ],
+  });
+  expect(await write(snapshot('member@unverified.example'))).toEqual({
     outcome: 'refused',
     error: 'credential_recovery_required',
   });
-  expect(
-    await write({
-      ...emailOnly,
-      passkeys: [
-        {
-          credential_id: randomBytes(32).toString('base64url'),
-          public_key: 'AQID',
-          sign_count: 0,
-          transports: ['internal'],
-          backup_eligible: false,
-          backed_up: false,
-          aaguid: null,
-          name: 'Restored passkey',
-          user_handle: Buffer.alloc(32, 1).toString('base64url'),
-          created_at: linkedAt,
-        },
-      ],
-    })
-  ).toMatchObject({ outcome: 'imported' });
+  expect(await write(snapshot(email))).toMatchObject({ outcome: 'imported' });
 });
 
 it('reuses validated authority.connection for an absent-account SSO fence without a second lookup', async () => {
@@ -1688,7 +1706,7 @@ it('reuses validated authority.connection for an absent-account SSO fence withou
   const connId = `conn_${subject.slice(0, 8)}`;
   authorityFixture
     .organization(orgId)
-    .policy(orgId, 'optional')
+    .policy(orgId, 'required')
     .domain(orgId, domain, 'verified')
     .connection(orgId, { workosConnectionId: connId, workosOrganizationId: workosOrgId });
   let connectionCalls = 0;

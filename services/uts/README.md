@@ -1728,9 +1728,10 @@ cancels outstanding email-origin device approvals and authorization codes. Other
 their original cooling-off times. A
 current snapshot with no remaining method after a removal, loss of required SSO strength, and
 unproven import provenance require recovery, not another retry or an ordinary unblock. Removing
-a passkey requires recovery only when no usable sign-in method remains.
-Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
-own target-bound Tier A flow.
+a passkey requires recovery only when no usable sign-in method remains: dropping from a passkey
+to a weaker remaining method is accepted without attestation. Current Web removal events attest no
+deliberate downgrade, so a deliberate loss of required SSO strength requires its own target-bound
+Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

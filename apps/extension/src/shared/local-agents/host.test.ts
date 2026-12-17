@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
 import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
-import { LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, loadLocalAgentConnectedAgents } from './registry';
+import { LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, loadLocalAgentControllers } from './registry';
 import { loadPairingNotice } from './pairing-notice';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './settings';
 import type {
@@ -397,14 +397,21 @@ describe('local agents host over a loopback endpoint', () => {
     const sessionHandle = sessionHandleOf(response);
 
     expect(sessionHandle).toBeTypeOf('string');
-    await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([
       {
-        cliVersion: '1.4.0',
+        connectedAt: 1000,
         controllerId: CONTROLLER_ID,
-        cwd: '/Users/igor/Projects/kilo',
-        sessionHandle,
-        sessionId: 'session-1',
-        title: 'Fix the tests',
+        hubId: HUB_ID,
+        sessions: [
+          {
+            cliVersion: '1.4.0',
+            cwd: '/Users/igor/Projects/kilo',
+            openedAt: 1000,
+            sessionHandle,
+            sessionId: 'session-1',
+            title: 'Fix the tests',
+          },
+        ],
         transport: 'loopback',
       },
     ]);
@@ -437,7 +444,7 @@ describe('local agents host over a loopback endpoint', () => {
       { controllerId: CONTROLLER_ID, sessionHandle },
     ]);
     expect(socket.closed).toBeGreaterThan(0);
-    await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
     await expect(loadLocalAgentStatus(harness.storage)).resolves.toStrictEqual([]);
     expect(harness.alarms.clear).toHaveBeenCalledWith('kilo-local-agents-watchdog');
     host.stop();
@@ -533,7 +540,7 @@ describe('local agents host over a loopback endpoint', () => {
     );
 
     await vi.waitFor(async () => {
-      await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toHaveLength(1);
+      await expect(loadLocalAgentControllers(harness.storage)).resolves.toHaveLength(1);
     });
     await flushTasks();
     controllerReads = 0;
@@ -608,7 +615,7 @@ describe('local agents host over a loopback endpoint', () => {
     const sessionHandle = sessionHandleOf(response);
 
     await vi.waitFor(async () => {
-      await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toHaveLength(1);
+      await expect(loadLocalAgentControllers(harness.storage)).resolves.toHaveLength(1);
     });
 
     const sendResponse = vi.fn();
@@ -655,7 +662,9 @@ describe('local agents host over a loopback endpoint', () => {
     expect(harness.bridge.endSessions).toHaveBeenCalledWith([
       { controllerId: CONTROLLER_ID, sessionHandle },
     ]);
-    await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
+    // The raced call re-registers the controller, but its stopped session is gone.
+    const [controller] = await loadLocalAgentControllers(harness.storage);
+    expect(controller?.sessions).toStrictEqual([]);
     host.stop();
   });
 
@@ -1245,7 +1254,7 @@ describe('pairing admission', () => {
     await completeHandshake(firstSocket);
     await openSession(firstSocket, { cliVersion: '1', cwd: '/tmp', title: 'old session' });
     await vi.waitFor(async () => {
-      await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toHaveLength(1);
+      await expect(loadLocalAgentControllers(harness.storage)).resolves.toHaveLength(1);
     });
 
     harness.listeners.tabUpdated?.(48, { url: REPAIRING_URL }, { url: REPAIRING_URL });
@@ -1256,7 +1265,7 @@ describe('pairing admission', () => {
 
     expect(firstSocket.closed).toBeGreaterThan(0);
     expect(harness.sockets[1]?.url).toBe(NEW_WS);
-    await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
     expect(harness.storage.items.get(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY)).toStrictEqual({
       endpoints: [{ hubId: HUB_ID, key: NEW_KEY, lastConnectedAt: 1000, ws: NEW_WS }],
     });
@@ -1355,7 +1364,7 @@ describe('disconnecting one CLI', () => {
     expect(harness.bridge.openSession.mock.calls).toStrictEqual([
       [{ controllerId: CONTROLLER_ID, sessionHandle, title: 't' }],
     ]);
-    await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
 
     // Another CLI on the same hub keeps working.
     openFrom(socket, OTHER_CONTROLLER_ID, 4);

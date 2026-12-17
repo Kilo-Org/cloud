@@ -1,5 +1,5 @@
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { createContext, useContext, useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
@@ -11,6 +11,7 @@ import type { ExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import { createExtensionAgentSessionManager } from '@/src/shared/extension-agent-session-manager';
 
 export interface ExtensionAgentsContextValue {
+  readonly isActive: boolean;
   readonly manager: SessionManager;
   readonly userWebConnection: UserWebConnection;
   readonly store: ReturnType<typeof createStore>;
@@ -18,6 +19,8 @@ export interface ExtensionAgentsContextValue {
   readonly organizationId: string | null;
   readonly token: string;
 }
+
+type ExtensionAgentsServices = Omit<ExtensionAgentsContextValue, 'isActive'>;
 
 const ExtensionAgentsContext = createContext<ExtensionAgentsContextValue | null>(null);
 
@@ -45,7 +48,7 @@ export const ExtensionAgentsProvider = ({
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
-  const ref = useRef<ExtensionAgentsContextValue | null>(null);
+  const ref = useRef<ExtensionAgentsServices | null>(null);
   if (ref.current === null) {
     const store = createStore();
     const getToken = (scope: ExtensionUtsScope): Promise<string> => credential.tokenFor(scope);
@@ -88,9 +91,14 @@ export const ExtensionAgentsProvider = ({
     return uwc.retain();
   }, [isActive]);
 
+  const contextValue = useMemo<ExtensionAgentsContextValue>(
+    () => ({ ...ref.current!, isActive }),
+    [isActive]
+  );
+
   return (
     <JotaiProvider store={ref.current.store}>
-      <ExtensionAgentsContext.Provider value={ref.current}>
+      <ExtensionAgentsContext.Provider value={contextValue}>
         {children}
       </ExtensionAgentsContext.Provider>
     </JotaiProvider>

@@ -40,6 +40,71 @@ const ACTIVE_POLL_CONNECTED_MS = 30_000;
 const ACTIVE_POLL_DISCONNECTED_MS = 10_000;
 /** Suppress the Offline pill during the initial dial and transient blips. */
 const OFFLINE_PILL_GRACE_MS = 5000;
+const SESSION_EVENT_COALESCE_MS = 250;
+const CLI_SESSIONS_STALE_MS = 30_000;
+const CLI_SESSIONS_MAX_PAGES = 5;
+
+const SESSION_EVENT_NAMES = [
+  'session.created',
+  'session.updated',
+  'session.status.updated',
+  'session.deleted',
+] as const;
+
+type SessionEventPayloadLike = {
+  readonly session?: { readonly id?: string; readonly organizationId?: string | null } | null;
+  readonly sessionId?: string;
+  readonly organizationId?: string | null;
+};
+
+/**
+ * Match a UserWeb session event against the active list's current scope.
+ * Session rows and delete events carry an organization id; lightweight
+ * status frames only carry a sessionId and match when that session is
+ * already listed.
+ */
+export const sessionEventMatchesActiveScope = ({
+  cachedSessionIds,
+  organizationId,
+  payload,
+}: {
+  cachedSessionIds: ReadonlySet<string>;
+  organizationId: string | null;
+  payload: SessionEventPayloadLike;
+}): boolean => {
+  const session = payload.session ?? null;
+  const sessionId = session?.id ?? payload.sessionId;
+  if (typeof sessionId === 'string' && cachedSessionIds.has(sessionId)) {
+    return true;
+  }
+  const eventOrganizationId =
+    session !== null
+      ? session.organizationId
+      : Object.prototype.hasOwnProperty.call(payload, 'organizationId')
+        ? payload.organizationId
+        : undefined;
+  if (eventOrganizationId === undefined) {
+    return false;
+  }
+  if (organizationId === null) {
+    return eventOrganizationId === null;
+  }
+  if (eventOrganizationId === null) {
+    return false;
+  }
+  return eventOrganizationId.toLowerCase() === organizationId.toLowerCase();
+};
+
+/** Bound forward pagination so page 1 (newest sessions) is never evicted. */
+export const cliSessionsNextPageParam = <Page extends { nextCursor?: string | null }>(
+  lastPage: Page,
+  allPages: readonly Page[]
+): string | undefined => {
+  if (allPages.length >= CLI_SESSIONS_MAX_PAGES) {
+    return undefined;
+  }
+  return lastPage.nextCursor ?? undefined;
+};
 
 /** One scheduled grace window: when the timer was armed, and when it is due. */
 interface GraceWindow {
@@ -184,7 +249,7 @@ const ActiveSessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { token, trpcClient, userWebConnection } = useExtensionAgents();
+  const { isActive = true, token, trpcClient, userWebConnection } = useExtensionAgents();
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(() => userWebConnection.isConnected());
   const [showOffline, setShowOffline] = useState(false);
@@ -202,7 +267,7 @@ const ActiveSessionsSection = ({
 
   // Show the pill only after the connection stays down past the grace period.
   useEffect(() => {
-    if (connected) {
+    if (!isActive || connected) {
       setShowOffline(false);
       setOfflineGrace(null);
       return;
@@ -215,36 +280,58 @@ const ActiveSessionsSection = ({
     return () => {
       clearTimeout(timer);
     };
-  }, [connected]);
+  }, [connected, isActive]);
 
-  // Subscribe UserWeb events → invalidate active list
+  // Subscribe UserWeb events → invalidate active list, scoped and coalesced.
   useEffect(() => {
-    const eventNames = [
-      'session.created',
-      'session.updated',
-      'session.status.updated',
-      'session.deleted',
-    ] as const;
+    if (!isActive) {
+      return;
+    }
+    const queryKey = activeSessionsQueryKey({ organizationId, token });
+    let invalidationTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const unsubs = eventNames.map(event =>
-      userWebConnection.onSessionEvent(event, () => {
-        void queryClient.invalidateQueries({
-          queryKey: activeSessionsQueryKey({ organizationId, token }),
-        });
+    const unsubs = SESSION_EVENT_NAMES.map(event =>
+      userWebConnection.onSessionEvent(event, payload => {
+        const cached = queryClient.getQueryData<{ sessions?: { id: string }[] }>(queryKey);
+        const cachedSessionIds = new Set((cached?.sessions ?? []).map(session => session.id));
+        if (
+          !sessionEventMatchesActiveScope({
+            cachedSessionIds,
+            organizationId,
+            payload,
+          })
+        ) {
+          return;
+        }
+        if (invalidationTimer !== null) {
+          return;
+        }
+        invalidationTimer = setTimeout(() => {
+          invalidationTimer = null;
+          void queryClient.invalidateQueries({ exact: true, queryKey });
+        }, SESSION_EVENT_COALESCE_MS);
       })
     );
 
     return () => {
+      if (invalidationTimer !== null) {
+        clearTimeout(invalidationTimer);
+      }
       for (const unsub of unsubs) {
         unsub();
       }
     };
-  }, [userWebConnection, queryClient, organizationId, token]);
+  }, [isActive, userWebConnection, queryClient, organizationId, token]);
 
   const { data, error, isError, isLoading, refetch, isRefetching } = useQuery({
+    enabled: isActive,
     queryFn: () => trpcClient.activeSessions.list.query(activeSessionsListInput(organizationId)),
     queryKey: activeSessionsQueryKey({ organizationId, token }),
-    refetchInterval: connected ? ACTIVE_POLL_CONNECTED_MS : ACTIVE_POLL_DISCONNECTED_MS,
+    refetchInterval: isActive
+      ? connected
+        ? ACTIVE_POLL_CONNECTED_MS
+        : ACTIVE_POLL_DISCONNECTED_MS
+      : false,
   });
 
   const sessions: ActiveSessionRow[] = useMemo(
@@ -385,7 +472,7 @@ const HistorySessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { token, trpcClient } = useExtensionAgents();
+  const { isActive = true, token, trpcClient } = useExtensionAgents();
   const [inputValue, setInputValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -393,6 +480,7 @@ const HistorySessionsSection = ({
   // Query (identical key + input) costs no extra request and keeps the two
   // Sections consistent on every refetch.
   const { data: activeData } = useQuery({
+    enabled: isActive,
     queryFn: () => trpcClient.activeSessions.list.query(activeSessionsListInput(organizationId)),
     queryKey: activeSessionsQueryKey({ organizationId, token }),
   });
@@ -421,7 +509,7 @@ const HistorySessionsSection = ({
     refetch: searchRefetch,
     isRefetching: isSearchRefetching,
   } = useQuery({
-    enabled: isSearching,
+    enabled: isActive && isSearching,
     queryFn: () =>
       trpcClient.cliSessionsV2.search.query({
         limit: SEARCH_LIMIT,
@@ -429,6 +517,7 @@ const HistorySessionsSection = ({
         search_string: searchQuery.trim(),
       }),
     queryKey: sessionSearchQueryKey({ organizationId, token }, searchQuery.trim()),
+    staleTime: CLI_SESSIONS_STALE_MS,
   });
 
   const {
@@ -442,9 +531,10 @@ const HistorySessionsSection = ({
     refetch: historyRefetch,
     isRefetching: isHistoryRefetching,
   } = useInfiniteQuery({
-    enabled: !isSearching,
-    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
+    enabled: isActive && !isSearching,
+    getNextPageParam: (lastPage, allPages) => cliSessionsNextPageParam(lastPage, allPages),
     initialPageParam: undefined as string | undefined,
+    maxPages: CLI_SESSIONS_MAX_PAGES,
     queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
       trpcClient.cliSessionsV2.list.query({
         includeChildren: false,
@@ -454,6 +544,7 @@ const HistorySessionsSection = ({
         ...(pageParam === undefined ? {} : { cursor: pageParam }),
       }),
     queryKey: sessionHistoryQueryKey({ organizationId, token }),
+    staleTime: CLI_SESSIONS_STALE_MS,
   });
 
   const allHistoryRows: HistorySessionRow[] = useMemo(

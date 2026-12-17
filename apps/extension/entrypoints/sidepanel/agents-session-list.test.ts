@@ -1,11 +1,105 @@
 import { describe, expect, it } from 'vitest';
 import {
+  cliSessionsNextPageParam,
   historyEmptyMessage,
   mapActiveSessionRow,
   mapHistorySessionRow,
   queryErrorStatus,
+  sessionEventMatchesActiveScope,
   sessionStatusBadge,
 } from './agents-session-list';
+
+describe('sessionEventMatchesActiveScope()', () => {
+  it('matches organization events case-insensitively and personal null scope', () => {
+    const payload = { session: { id: 'ses-1', organizationId: 'Org-A' } };
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: 'org-a',
+        payload,
+      })
+    ).toBe(true);
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: 'org-b',
+        payload,
+      })
+    ).toBe(false);
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: null,
+        payload: { sessionId: 'ses-1', organizationId: null },
+      })
+    ).toBe(true);
+  });
+
+  it('matches lightweight status frames only for currently cached session ids', () => {
+    const lightweight = { sessionId: 'ses-listed' };
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(['ses-listed']),
+        organizationId: 'org-a',
+        payload: lightweight,
+      })
+    ).toBe(true);
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(['ses-listed']),
+        organizationId: null,
+        payload: { sessionId: 'ses-other' },
+      })
+    ).toBe(false);
+  });
+
+  it('matches events for cached session ids even when the organization differs', () => {
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(['ses-listed']),
+        organizationId: 'org-a',
+        payload: { session: { id: 'ses-listed', organizationId: 'org-b' } },
+      })
+    ).toBe(true);
+  });
+
+  it('does not treat a missing organization id as personal scope', () => {
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: null,
+        payload: { session: { id: 'ses-missing' } },
+      })
+    ).toBe(false);
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: null,
+        payload: { organizationId: undefined, sessionId: 'ses-missing' },
+      })
+    ).toBe(false);
+    expect(
+      sessionEventMatchesActiveScope({
+        cachedSessionIds: new Set(),
+        organizationId: null,
+        payload: { organizationId: null, sessionId: 'ses-personal' },
+      })
+    ).toBe(true);
+  });
+});
+
+describe('cliSessionsNextPageParam()', () => {
+  it('follows cursors until the max page cap', () => {
+    const page = { nextCursor: 'cursor-2' };
+    expect(cliSessionsNextPageParam(page, [page])).toBe('cursor-2');
+    expect(cliSessionsNextPageParam(page, [page, page, page, page])).toBe('cursor-2');
+    expect(cliSessionsNextPageParam(page, [page, page, page, page, page])).toBeUndefined();
+  });
+
+  it('returns undefined when the page has no next cursor', () => {
+    expect(cliSessionsNextPageParam({ nextCursor: null }, [{ nextCursor: null }])).toBeUndefined();
+  });
+});
 
 describe('sessionStatusBadge()', () => {
   it('returns null for null status', () => {

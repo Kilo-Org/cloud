@@ -56,7 +56,8 @@ type TransparentTlsOptions = {
 };
 
 export function createTransparentTlsServer(input: TransparentTlsOptions) {
-  const maxConnections = input.maxConnections ?? 64;
+  // Allow 32 sandboxes to use their full 32-connection grants on this shared listener.
+  const maxConnections = input.maxConnections ?? 1024;
   const diagnostics = input.diagnostics ?? noopEgressDiagnostics;
   const resolve = withDnsDiagnostics(input.resolve, diagnostics, 'https');
   const clientHelloTimeoutMs = input.clientHelloTimeoutMs ?? 10_000;

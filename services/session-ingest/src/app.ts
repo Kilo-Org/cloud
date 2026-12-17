@@ -129,9 +129,8 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
 
 /**
  * The cloud-agent-next service token on an internal HTTP route (SI-STS-01): the same
- * `session-ingest:rpc.cloud-agent` admission and `SESSION_INGEST_RPC_AUTH_MODE` as the RPC
- * entrypoint. `expand` admits a tokenless legacy caller and logs it; `enforce` refuses it. A
- * presented token is always verified, so a bad token is refused in both modes.
+ * `session-ingest:rpc.cloud-agent` admission as the RPC entrypoint, in `enforce` mode: a
+ * tokenless or bad-token caller is refused.
  */
 function requireCloudAgentServiceToken(label: string) {
   return createMiddleware<AppEnv>(async (c, next) => {
@@ -143,7 +142,7 @@ function requireCloudAgentServiceToken(label: string) {
       { ...cloudAgentRpcRoute, label },
       {
         waitUntil: p => ctx?.waitUntil(p),
-        mode: c.env.SESSION_INGEST_RPC_AUTH_MODE,
+        mode: 'enforce',
         expectedCaller: caller.success ? caller.data.caller : undefined,
       }
     );

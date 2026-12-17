@@ -53,10 +53,9 @@ afterEach(async () => {
   }
 });
 
-function service(mode: string | undefined, environment: StsEnvironment = 'production') {
+function service(environment: StsEnvironment = 'production') {
   return new KiloChatService(ctx, {
     ...env,
-    KILO_CHAT_RPC_AUTH_MODE: mode,
     // Wrangler's generated binding only describes production, not the local issuer fixture.
     STS_ENVIRONMENT: environment,
   } as Env);
@@ -97,46 +96,34 @@ describe('KiloChat RPC authentication', () => {
       'postMessageAsUser',
     ]);
   });
-  it.each(['expand', 'enforce'])(
-    'admits only the right caller and scope per method in %s',
-    async mode => {
-      const worker = service(mode);
-      const webhook = await token(WEBHOOK, POST);
-      const kiloclaw = await token(KILOCLAW, DESTROY);
-      const status = await seedBotStatus();
-
-      await expect(post(worker, webhook)).resolves.toMatchObject({
-        ok: false,
-        code: 'invalid_request',
-      });
-      await expect(post(worker, kiloclaw)).resolves.toEqual({
-        ok: false,
-        code: 'forbidden',
-        error: REFUSED,
-      });
-      await expect(worker.destroySandboxData(sandboxId, webhook)).rejects.toThrow(REFUSED);
-      expect(await status.getBotStatus()).toMatchObject(BOT_STATUS);
-
-      await expect(worker.destroySandboxData(sandboxId, kiloclaw)).resolves.toEqual({
-        ok: true,
-        conversationsDeleted: 0,
-        failedConversations: [],
-      });
-      expect(await status.getBotStatus()).toBeNull();
-    }
-  );
-
-  it.each([undefined, 'expand'])('admits omitted auth with mode %s', async mode => {
-    const worker = service(mode);
+  it('admits only the right caller and scope per method', async () => {
+    const worker = service();
+    const webhook = await token(WEBHOOK, POST);
+    const kiloclaw = await token(KILOCLAW, DESTROY);
     const status = await seedBotStatus();
 
-    await expect(post(worker)).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
-    await expect(worker.destroySandboxData(sandboxId)).resolves.toMatchObject({ ok: true });
+    await expect(post(worker, webhook)).resolves.toMatchObject({
+      ok: false,
+      code: 'invalid_request',
+    });
+    await expect(post(worker, kiloclaw)).resolves.toEqual({
+      ok: false,
+      code: 'forbidden',
+      error: REFUSED,
+    });
+    await expect(worker.destroySandboxData(sandboxId, webhook)).rejects.toThrow(REFUSED);
+    expect(await status.getBotStatus()).toMatchObject(BOT_STATUS);
+
+    await expect(worker.destroySandboxData(sandboxId, kiloclaw)).resolves.toEqual({
+      ok: true,
+      conversationsDeleted: 0,
+      failedConversations: [],
+    });
     expect(await status.getBotStatus()).toBeNull();
   });
 
-  it('refuses omitted auth in enforce mode', async () => {
-    const worker = service('enforce');
+  it('refuses omitted auth', async () => {
+    const worker = service();
     const status = await seedBotStatus();
 
     await expect(post(worker)).resolves.toEqual({ ok: false, code: 'forbidden', error: REFUSED });
@@ -144,8 +131,8 @@ describe('KiloChat RPC authentication', () => {
     expect(await status.getBotStatus()).toMatchObject(BOT_STATUS);
   });
 
-  it.each(['expand', 'enforce'])('never falls back from rejected credentials in %s', async mode => {
-    const worker = service(mode);
+  it('never falls back from rejected credentials', async () => {
+    const worker = service();
     const status = await seedBotStatus();
     const wrongSigner = await testSigner(signer.kid);
     const badSignature = await signToken(
@@ -182,21 +169,8 @@ describe('KiloChat RPC authentication', () => {
     expect(await status.getBotStatus()).toMatchObject(BOT_STATUS);
   });
 
-  it.each(['', 'unexpected'])('fails closed with mode %j', async mode => {
-    const worker = service(mode);
-    const status = await seedBotStatus();
-
-    await expect(post(worker)).resolves.toEqual({
-      ok: false,
-      code: 'internal',
-      error: UNAVAILABLE,
-    });
-    await expect(worker.destroySandboxData(sandboxId)).rejects.toThrow(UNAVAILABLE);
-    expect(await status.getBotStatus()).toMatchObject(BOT_STATUS);
-  });
-
   it('reports unavailable when the issuer returns a 503 instead of a key set', async () => {
-    const worker = service('expand', 'development');
+    const worker = service('development');
     const status = await seedBotStatus();
 
     await expect(post(worker, await token(WEBHOOK, POST, 'development'))).resolves.toEqual({

@@ -53,7 +53,7 @@ function token(
   return signToken(signer, serviceClaims({ issuer, workload, ...permission }));
 }
 
-async function harness(caller: string, mode: string | undefined, jwksStatus = 200) {
+async function harness(caller: string, jwksStatus = 200) {
   // Each test gets a fresh module-scope verifier and JWKS cache.
   vi.resetModules();
   const fetchJwks = vi.fn(async (url: string) => {
@@ -77,7 +77,6 @@ async function harness(caller: string, mode: string | undefined, jwksStatus = 20
   const env = {
     STS_ENVIRONMENT: 'production',
     STS_ISSUER: issuer,
-    WEBHOOK_RPC_AUTH_MODE: mode,
     TRIGGER_DO: { idFromName, get },
   } as unknown as Env;
   return {
@@ -91,16 +90,16 @@ async function harness(caller: string, mode: string | undefined, jwksStatus = 20
   };
 }
 
-describe.each(['expand', 'enforce'])('%s mode', mode => {
+describe('STS admission', () => {
   it.each(callerPhases)('admits a valid %s token for %s', async (caller, phase) => {
-    const h = await harness(caller, mode);
+    const h = await harness(caller);
     const input = { ...request, phase };
     await expect(h.rpc.authorizeDispatch(input, await token(caller))).resolves.toBe(true);
     expect(h.authorizeAutomationDispatch).toHaveBeenCalledExactlyOnceWith(input);
   });
 
   it.each(callerPhases)('refuses a cross-caller token on %s props', async (caller, phase) => {
-    const h = await harness(caller, mode);
+    const h = await harness(caller);
     const otherCaller = caller === 'uts' ? 'cloud-agent-next' : 'uts';
     await expect(
       h.rpc.authorizeDispatch({ ...request, phase }, await token(otherCaller))
@@ -109,7 +108,7 @@ describe.each(['expand', 'enforce'])('%s mode', mode => {
   });
 
   it('refuses wrong scope, wrong workload, invalid signature, and malformed tokens', async () => {
-    const h = await harness('cloud-agent-next', mode);
+    const h = await harness('cloud-agent-next');
     for (const auth of [
       await token('cloud-agent-next', STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL),
       await token('web'),
@@ -129,7 +128,7 @@ describe.each(['expand', 'enforce'])('%s mode', mode => {
   });
 
   it('throws unavailable on a presented token when JWKS is unavailable', async () => {
-    const h = await harness('cloud-agent-next', mode, 503);
+    const h = await harness('cloud-agent-next', 503);
     await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).rejects.toThrow(
       'Webhook runtime admission authentication unavailable'
     );
@@ -138,15 +137,8 @@ describe.each(['expand', 'enforce'])('%s mode', mode => {
   });
 });
 
-it.each([undefined, 'expand'])('admits an omitted token in mode %j', async mode => {
-  const h = await harness('cloud-agent-next', mode);
-  await expect(h.rpc.authorizeDispatch(request)).resolves.toBe(true);
-  expect(h.authorizeAutomationDispatch).toHaveBeenCalledExactlyOnceWith(request);
-  expect(h.fetchJwks).not.toHaveBeenCalled();
-});
-
-it('refuses an omitted token in enforce mode', async () => {
-  const h = await harness('cloud-agent-next', 'enforce');
+it('refuses an omitted token', async () => {
+  const h = await harness('cloud-agent-next');
   await expect(h.rpc.authorizeDispatch(request)).resolves.toBe(false);
   h.expectNoLookup();
 });
@@ -156,18 +148,9 @@ it.each([
   ['uts', 'prepare'],
   ['unknown-caller', 'prepare'],
 ])('preserves the caller and phase checks for %s / %s', async (caller, phase) => {
-  const h = await harness(caller, 'expand');
-  await expect(h.rpc.authorizeDispatch({ ...request, phase })).resolves.toBe(false);
-  h.expectNoLookup();
-});
-
-it.each(['', 'invalid'])('throws unavailable with an invalid mode %j', async mode => {
-  const h = await harness('cloud-agent-next', mode);
-  await expect(h.rpc.authorizeDispatch(request)).rejects.toThrow(
-    'Webhook runtime admission authentication unavailable'
-  );
-  await expect(h.rpc.authorizeDispatch(request, await token('cloud-agent-next'))).rejects.toThrow(
-    'Webhook runtime admission authentication unavailable'
+  const h = await harness(caller);
+  await expect(h.rpc.authorizeDispatch({ ...request, phase }, await token(caller))).resolves.toBe(
+    false
   );
   h.expectNoLookup();
 });

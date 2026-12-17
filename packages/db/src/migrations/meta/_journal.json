@@ -3473,6 +3473,13 @@
       "when": 1797500000000,
       "tag": "0495_web_session_revoked_sessions_kilo_user_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 496,
+      "version": "7",
+      "when": 1797503556000,
+      "tag": "0496_platform_integrations_discord_legacy_account_id_index",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import { logger, withLogTags } from './logger.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
+import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
@@ -178,7 +179,11 @@ function webSocketUnavailable(
   return new Response(message, { status: 503 });
 }
 
-async function handleTerminalWebSocket(request: Request, env: Env): Promise<Response> {
+async function handleTerminalWebSocket(
+  request: Request,
+  env: Env,
+  ctx: Pick<ExecutionContext, 'waitUntil'>
+): Promise<Response> {
   const upgradeHeader = request.headers.get('Upgrade');
   if (upgradeHeader?.toLowerCase() !== 'websocket') {
     return new Response('Expected WebSocket upgrade', { status: 426 });
@@ -214,11 +219,12 @@ async function handleTerminalWebSocket(request: Request, env: Env): Promise<Resp
 
   if (!isUtsTicket(ticket)) return new Response('Invalid ticket', { status: 401 });
   if (!isControlSession(cloudAgentSessionId)) return new Response('Not found', { status: 404 });
-  const redeemed = await redeemUtsEntryTicket(env, ticket, {
-    purpose: 'terminal',
-    cloudAgentSessionId,
-    ptyId,
-  });
+  const redeemed = await redeemUtsEntryTicket(
+    env,
+    ticket,
+    { purpose: 'terminal', cloudAgentSessionId, ptyId },
+    ctx
+  );
   if (redeemed instanceof Response) {
     logger.withFields({ cloudAgentSessionId }).warn('/terminal: UTS ticket refused');
     return redeemed;
@@ -798,7 +804,10 @@ async function forwardRuntimeCredentialProxy(
         new Request(
           `https://session-ingest/internal/session/${encodeURIComponent(claims.kiloSessionId)}/export`,
           {
-            headers: { 'X-Kilo-User-Id': credential.runtimeAuthorization.userId },
+            headers: {
+              ...(await sessionIngestAuthHeaders(c.env, requestContext(c))),
+              'X-Kilo-User-Id': credential.runtimeAuthorization.userId,
+            },
             redirect: 'manual',
           }
         )
@@ -1020,10 +1029,12 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 
   if (isUtsTicket(ticket)) {
     if (!isControlSession(cloudAgentSessionId)) return c.text('Not found', 404);
-    const redeemed = await redeemUtsEntryTicket(c.env, ticket, {
-      purpose: 'stream',
-      cloudAgentSessionId,
-    });
+    const redeemed = await redeemUtsEntryTicket(
+      c.env,
+      ticket,
+      { purpose: 'stream', cloudAgentSessionId },
+      { waitUntil: promise => c.executionCtx.waitUntil(promise) }
+    );
     if (redeemed instanceof Response) {
       logger.withFields({ cloudAgentSessionId }).warn('/stream: UTS ticket refused');
       return redeemed;
@@ -1197,7 +1208,9 @@ app.get('/stream', async (c: Context<HonoContext>) => {
 });
 
 app.get('/terminal', async (c: Context<HonoContext>) => {
-  return handleTerminalWebSocket(c.req.raw, c.env);
+  return handleTerminalWebSocket(c.req.raw, c.env, {
+    waitUntil: promise => c.executionCtx.waitUntil(promise),
+  });
 });
 
 /** Concurrent revocation closes per wave. */
@@ -1357,7 +1370,7 @@ function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | P
     url.pathname === '/terminal' &&
     request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
   ) {
-    return handleTerminalWebSocket(request, env);
+    return handleTerminalWebSocket(request, env, ctx);
   }
 
   return app.fetch(request, env, ctx);

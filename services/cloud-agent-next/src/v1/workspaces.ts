@@ -6,6 +6,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
@@ -23,7 +24,6 @@ import type {
   SandboxPrepareCredentials,
   SandboxPrepareSpec,
 } from '../shared/control-plane-protocol.js';
-import { workspaceAnchorSessionIdSchema } from '../shared/kilo-session-id.js';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import type { Env } from '../types.js';
@@ -53,6 +53,8 @@ import {
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { sessionIngest } from '../session-ingest-auth.js';
+import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
 import {
   FINAL_SANDBOX_ERROR_CODES,
@@ -290,12 +292,15 @@ function repositoriesFromRuntime(
   }));
 }
 
-/** The first preparation input for a fresh workspace, with its Git credentials. */
+/**
+ * The first preparation input for a fresh workspace. It carries no Git token: the Sandbox DO
+ * issues a placeholder for every repository it clones.
+ */
 function preparePlanFor(input: {
   worktreeId: string;
   layers: SandboxLayers;
   specRevision: number;
-}): { spec: SandboxPrepareSpec; credentials?: SandboxPrepareCredentials } {
+}): { spec: SandboxPrepareSpec; credentials: SandboxPrepareCredentials } {
   const sessionId = `workspace_${input.worktreeId.slice('worktree_'.length)}` as const;
   const layers = input.layers;
   const [launch] = layers.repositories;
@@ -322,18 +327,13 @@ function preparePlanFor(input: {
   };
   const credentials: SandboxPrepareCredentials = {
     sessionId,
-    ...(layers.git === null || layers.launchCredential === null
-      ? {}
-      : { git: { token: layers.launchCredential, platform: layers.git.platform } }),
-    ...(layers.hostCredentials.length === 0 ? {} : { gitCredentials: layers.hostCredentials }),
     ...(layers.networkSecrets === undefined || Object.keys(layers.networkSecrets).length === 0
       ? {}
       : { networkSecrets: layers.networkSecrets }),
   };
-  return {
-    spec,
-    ...(Object.keys(credentials).length === 1 ? {} : { credentials }),
-  };
+  // Always sent, even with no secrets: the Sandbox DO then replaces the network-secret grants with
+  // none, so a secret the profile dropped does not stay usable after a rebuild.
+  return { spec, credentials };
 }
 
 /**
@@ -488,7 +488,7 @@ export async function createSandbox(
         ...(input.repositories === undefined ? {} : { repositories: input.repositories }),
       })
     );
-    const registered = await env.SESSION_INGEST.registerCloudAgentWorkspace({
+    const registered = await sessionIngest(env).registerCloudAgentWorkspace({
       worktreeId,
       kiloUserId: owner.userId,
       ...(owner.orgId === null ? {} : { organizationId: owner.orgId }),
@@ -724,7 +724,45 @@ async function repositoryDefaultBranch(
   return branch;
 }
 
-async function gitCredential(
+/**
+ * Authorizes a GitHub repository for the exact owner the Sandbox DO issues the clone credential
+ * for: the organization's own installation for an organization sandbox, never a member's personal
+ * one. A refusal answers before registration and compute. The token is repository-only and reads
+ * the default branch; it never leaves the Worker.
+ */
+async function managedGitHubCredential(
+  env: Env,
+  auth: V1Auth,
+  repository: SandboxRepositoryRequest
+): Promise<SandboxGitCredential> {
+  // No fallback to the generic lookup: it accepts an installation the Sandbox DO would refuse.
+  if (env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo === undefined)
+    throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
+  const params = {
+    githubRepo: repository.fullName,
+    userId: auth.principal.userId,
+    ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
+    accessPurpose: 'workflow' as const,
+    allowUserAuthorization: false,
+  };
+  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+  const result = await (rpcAuth === undefined
+    ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
+    : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, rpcAuth));
+  if (result.success) return { token: result.githubToken };
+  const refusal = new ScmCapabilityIssueError('github', result.reason, result.rejectionProvenance);
+  // More than one eligible installation is the broker's ambiguity, not missing access.
+  if (refusal.kind === 'denied' && !refusal.ambiguousInstallation) {
+    throw forbidden(
+      'repository_not_authorized',
+      'Connect the repository integration for this account before creating the sandbox'
+    );
+  }
+  throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
+}
+
+/** Authorizes one repository for the caller and returns a token that stays in the Worker. */
+export async function gitCredential(
   env: Env,
   auth: V1Auth,
   repository: SandboxRepositoryRequest
@@ -736,24 +774,18 @@ async function gitCredential(
     );
   }
   try {
-    if (repository.platform === 'github') {
-      const result = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
-        githubRepo: repository.fullName,
-        userId: auth.principal.userId,
-        ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-      });
-      if (result.success) return { token: result.token };
-      throw forbidden(
-        'repository_not_authorized',
-        'Connect the repository integration for this account before creating the sandbox'
-      );
-    }
+    if (repository.platform === 'github')
+      return await managedGitHubCredential(env, auth, repository);
     const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
-    const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
+    const gitLabParams = {
       userId: auth.principal.userId,
       repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-    });
+    };
+    const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+    const token = await (rpcAuth === undefined
+      ? env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams)
+      : env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams, rpcAuth));
     if (token.success) {
       // The token service may return the connection's instance even when it was
       // asked for another repository URL. Refuse a clone URL that is not on the
@@ -907,8 +939,8 @@ export async function patchSandbox(
  * The wake refusals that mean this workspace cannot restore its disk from the
  * persisted preparation, so the caller rebuilds the preparation from the pinned
  * environment and profile. The Durable Object owns that decision and reports it
- * as `layers_required`; `credential_expired` and `not_ready` keep their existing
- * rebuild on the same start path.
+ * as `layers_required`; `credential_expired` (a network-secret grant that ran
+ * out) and `not_ready` keep their existing rebuild on the same start path.
  */
 function layeredWakeNeedsRebuild(code: string): boolean {
   return code === 'layers_required' || code === 'credential_expired' || code === 'not_ready';
@@ -925,8 +957,8 @@ export async function startSandbox(
   const workspace = handle.runtime?.workspace ?? null;
   const pinnedSpec = workspace?.spec ?? null;
   // An environment- or profile-backed workspace owns configuration the persisted
-  // preparation strips (variables and decrypted secrets) and credentials for
-  // every root. That configuration is rebuilt only when the allocation must
+  // preparation strips (variables and decrypted secrets). The Sandbox DO issues
+  // the repository credentials itself, so no wake sends a Git token. That configuration is rebuilt only when the allocation must
   // prepare a fresh disk. A verified disk restores from the persisted
   // preparation alone, so an environment edit or a deleted profile never blocks
   // access to the files that disk still holds.
@@ -940,24 +972,6 @@ export async function startSandbox(
     layeredWakeNeedsRebuild(result.error.code)
   ) {
     result = await rebuiltWake(env, auth, handle, workspace, pinnedSpec);
-  } else if (result.error?.code === 'credential_expired') {
-    const [repository] = repositoriesFromRuntime(handle.runtime, handle.row.gitUrl);
-    const sessionId = workspaceAnchorSessionId(handle.row.worktreeId);
-    if (
-      sessionId !== undefined &&
-      (repository?.platform === 'github' || repository?.platform === 'gitlab')
-    ) {
-      const credential = await gitCredential(env, auth, {
-        platform: repository.platform,
-        fullName: repository.fullName,
-      });
-      result = await handle.control.wakeWorkspaceSandbox({
-        credentials: {
-          sessionId: workspaceAnchorSessionIdSchema.parse(sessionId),
-          git: { token: credential.token, platform: repository.platform },
-        },
-      });
-    }
   }
   if (result.error !== undefined) throw startFailure(result.error);
   return { generation: result.generation, status: 'starting' };

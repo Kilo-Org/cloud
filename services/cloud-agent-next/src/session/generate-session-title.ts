@@ -10,6 +10,7 @@ import {
 } from '../session-sync-hosted-lifecycle.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 const TITLE_MODEL = '@cf/zai-org/glm-4.7-flash';
 const titleResponseSchema = z.union([
   z.object({ response: z.string() }),
@@ -81,7 +82,7 @@ export async function generateSessionTitle(
   };
   try {
     const eligible = await withTimeout(
-      env.SESSION_INGEST.canGenerateTitleForCloudAgent(session),
+      sessionIngest(env, ctx).canGenerateTitleForCloudAgent(session),
       5000,
       'Session title eligibility check timed out'
     );
@@ -188,7 +189,7 @@ export async function generateSessionTitle(
 
   try {
     await withTimeout(
-      env.SESSION_INGEST.setGeneratedTitleForCloudAgent({
+      sessionIngest(env, ctx).setGeneratedTitleForCloudAgent({
         ...session,
         title,
       }),

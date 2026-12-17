@@ -12,14 +12,16 @@ import {
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import { createEgressDiagnostics } from './egress-diagnostics.js';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
 import {
   createStackLink,
   MAX_BODY_CARRYING_DECISIONS,
   MAX_BODY_CARRYING_DECISIONS_PER_SANDBOX,
+  MAX_PENDING_EGRESS_DIAGNOSTICS,
   type LinkSocket,
 } from './stack-link.js';
-import { createOwnershipMonitor } from './stack-proxy.js';
+import { createOwnershipMonitor, flushDiagnosticsOnAbort } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 const installationId = '00000000-0000-4000-8000-000000000000';
 const nonce = 'n'.repeat(43);
@@ -123,15 +125,18 @@ const row = () =>
 
 class FakeSocket implements LinkSocket {
   sent: AwsStackProxyMessage[] = [];
+  readyState = 1;
   closed?: number;
   private listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
   constructor(readonly url: string) {}
   send(data: string) {
     if (this.closed !== undefined) throw new Error('closed');
+    if (this.readyState !== 1) return;
     this.sent.push(JSON.parse(data));
   }
   close(code = 1000) {
     if (this.closed !== undefined) return;
+    this.readyState = 3;
     this.closed = code;
     for (const listener of this.listeners.get('close') ?? []) listener({ data: undefined });
   }
@@ -245,6 +250,181 @@ describe('stack proxy link', () => {
     expect(f.stack.grants.lookup('10.0.1.20')).toBeUndefined();
     expect(f.stack.grants.lookup('10.0.1.21')?.sandboxId).toBe('sbx_test');
     expect(socket.closed).toBeUndefined();
+    await f.stop();
+  });
+
+  it('publishes bounded egress diagnostics on a ready link and rejects invalid records', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const diagnostics = {
+      intervalMs: 60_000,
+      endedAt: '2026-01-01T00:00:00.000Z',
+      counts: [
+        {
+          reason: 'listener_max_connections' as const,
+          destinationBucket: 'unknown' as const,
+          protocol: 'https' as const,
+          count: 2,
+        },
+      ],
+    };
+    expect(f.stack.publishEgressDiagnostics(diagnostics)).toBe(true);
+    expect(socket.sent.at(-1)).toEqual({ type: 'egress_diagnostics', diagnostics });
+    expect(
+      f.stack.publishEgressDiagnostics({
+        intervalMs: 0,
+        endedAt: '2026-01-01T00:00:00.000Z',
+        counts: [],
+      })
+    ).toBe(false);
+    await f.stop();
+  });
+
+  it('retains a bounded set of unsent diagnostics across reconnect', async () => {
+    const f = link({ reconnectDelayMs: () => 0 });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    socket.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    const reports = Array.from({ length: MAX_PENDING_EGRESS_DIAGNOSTICS + 2 }, (_, index) => ({
+      intervalMs: 60_000,
+      endedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+      counts: [
+        {
+          reason: 'listener_max_connections' as const,
+          destinationBucket: 'unknown' as const,
+          protocol: 'https' as const,
+          count: index + 1,
+        },
+      ],
+    }));
+    for (const report of reports) expect(f.stack.publishEgressDiagnostics(report)).toBe(false);
+    await handshake(second);
+    const sent = second.sent.filter(message => message.type === 'egress_diagnostics');
+    expect(sent).toHaveLength(MAX_PENDING_EGRESS_DIAGNOSTICS);
+    expect(
+      sent.map(message =>
+        message.type === 'egress_diagnostics' ? message.diagnostics.counts[0].count : 0
+      )
+    ).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    expect(
+      sent.map(message =>
+        message.type === 'egress_diagnostics' ? message.diagnostics.endedAt : ''
+      )
+    ).toEqual(reports.slice(2).map(report => report.endedAt));
+    await f.stop();
+  });
+
+  it('retains a diagnostics interval flushed while the socket is closing', async () => {
+    const f = link({ reconnectDelayMs: () => 0 });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    socket.readyState = 2;
+    const report = {
+      intervalMs: 60_000,
+      endedAt: '2026-01-01T00:02:00.000Z',
+      counts: [
+        {
+          reason: 'listener_max_connections' as const,
+          destinationBucket: 'unknown' as const,
+          protocol: 'https' as const,
+          count: 1,
+        },
+      ],
+    };
+    expect(f.stack.publishEgressDiagnostics(report)).toBe(false);
+    expect(socket.sent.filter(message => message.type === 'egress_diagnostics')).toHaveLength(0);
+    socket.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(2));
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    await handshake(second);
+    expect(second.sent.filter(message => message.type === 'egress_diagnostics')).toEqual([
+      { type: 'egress_diagnostics', diagnostics: report },
+    ]);
+    await f.stop();
+  });
+
+  it('flushes diagnostics on abort before the link closes the socket', async () => {
+    const sockets: FakeSocket[] = [];
+    const controller = new AbortController();
+    const stack = createStackLink({
+      origin: 'https://worker.example/',
+      installationId,
+      prove: async () => proof,
+      upstream: async () => new Response('ok'),
+      readSecret: async () => {
+        throw new Error('No secret in this test');
+      },
+      connect: url => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectDelayMs: () => 0,
+    });
+    const diagnostics = createEgressDiagnostics({
+      workerHost: 'worker.example',
+      intervalMs: 3_600_000,
+      onReport: report => {
+        stack.publishEgressDiagnostics(report);
+      },
+    });
+    flushDiagnosticsOnAbort(controller.signal, diagnostics);
+    const running = stack.run(controller.signal);
+    const socket = sockets[0];
+    if (!socket) throw new Error('Missing link socket');
+    await handshake(socket);
+    diagnostics.record('listener_max_connections', undefined, 'https');
+    controller.abort();
+    await running;
+    expect(socket.sent.filter(message => message.type === 'egress_diagnostics')).toHaveLength(1);
+    stack.grants.close();
+    diagnostics.close();
+  });
+
+  it('stops draining queued diagnostics when the socket closes mid-flush', async () => {
+    const f = link({ reconnectDelayMs: () => 0 });
+    const [socket] = f.sockets;
+    await handshake(socket);
+    socket.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(2));
+    const reports = ['2026-01-01T00:03:00.000Z', '2026-01-01T00:04:00.000Z'].map(endedAt => ({
+      intervalMs: 60_000,
+      endedAt,
+      counts: [
+        {
+          reason: 'tunnel_closed_before_response' as const,
+          destinationBucket: 'other' as const,
+          protocol: 'https' as const,
+          count: 1,
+        },
+      ],
+    }));
+    for (const report of reports) expect(f.stack.publishEgressDiagnostics(report)).toBe(false);
+    const second = f.sockets[1];
+    if (!second) throw new Error('Missing reconnected socket');
+    const originalSend = second.send.bind(second);
+    second.send = data => {
+      originalSend(data);
+      if ((JSON.parse(data) as AwsStackProxyMessage).type === 'egress_diagnostics')
+        second.readyState = 2;
+    };
+    await handshake(second);
+    expect(second.sent.filter(message => message.type === 'egress_diagnostics')).toEqual([
+      { type: 'egress_diagnostics', diagnostics: reports[0] },
+    ]);
+    second.close(4409);
+    await vi.waitFor(() => expect(f.sockets.length).toBe(3));
+    const third = f.sockets[2];
+    if (!third) throw new Error('Missing second reconnected socket');
+    await handshake(third);
+    expect(third.sent.filter(message => message.type === 'egress_diagnostics')).toEqual([
+      { type: 'egress_diagnostics', diagnostics: reports[1] },
+    ]);
     await f.stop();
   });
 

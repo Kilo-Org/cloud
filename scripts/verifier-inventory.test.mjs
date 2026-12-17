@@ -312,6 +312,15 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: ['export function timingSafeEqual('],
   },
+  'packages/encryption/src/ssh-signing.ts': {
+    reason:
+      'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
+    signals: { primitive: 2 },
+    pins: [
+      'export async function verifyGitCommitSshSigRawSignature(',
+      'export async function signGitCommitSshSigWithRawSigner(',
+    ],
+  },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
     signals: { primitive: 1 },

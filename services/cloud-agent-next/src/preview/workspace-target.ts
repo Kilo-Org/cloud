@@ -13,6 +13,7 @@ import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 
 type WorkspacePreviewRequest = {
   env: Env;
@@ -28,7 +29,7 @@ export async function requireCurrentWorkspaceAccess(
   const worktreeId = cloudAgentWorktreeIdSchema.parse(request.worktreeId);
   let workspace: CloudAgentWorkspaceSummary | null;
   try {
-    workspace = await request.env.SESSION_INGEST.getCloudAgentWorkspace({
+    workspace = await sessionIngest(request.env).getCloudAgentWorkspace({
       kiloUserId: request.kiloUserId,
       workspaceId: worktreeId,
       sessionLimit: 1,

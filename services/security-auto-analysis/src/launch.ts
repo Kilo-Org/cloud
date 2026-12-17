@@ -352,6 +352,7 @@ export async function startSecurityAnalysis(
         findingId: params.findingId,
         finding,
         analysis: triageOnlyAnalysis,
+        ctx: params.ctx,
       });
       return {
         started: true,

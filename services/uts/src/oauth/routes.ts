@@ -310,7 +310,7 @@ export function oauthService(
     const secret = userCodeSecret(read);
     const signInPages = signInHandoff(
       signIn,
-      consentStep({ config, thirdParty, scopes }, signIn.methods)
+      consentStep({ config, thirdParty, scopes, orgs: ports.orgs }, signIn.methods)
     );
     return {
       signIn,

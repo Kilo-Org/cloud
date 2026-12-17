@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { ServiceAccountCredentialsPanel } from './ServiceAccountCredentialsPanel';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -27,7 +28,13 @@ function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export function ServiceAccountsManager({ organizationId }: { organizationId: string }) {
+export function ServiceAccountsManager({
+  organizationId,
+  sessionRef,
+}: {
+  organizationId: string;
+  sessionRef: string | null;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listQueryOptions = trpc.organizations.serviceAccounts.list.queryOptions({
@@ -453,6 +460,11 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                       </div>
                     </form>
                   )}
+                  <ServiceAccountCredentialsPanel
+                    organizationId={organizationId}
+                    botUserId={account.kiloUserId}
+                    sessionRef={sessionRef}
+                  />
                 </CardContent>
               </Card>
             );

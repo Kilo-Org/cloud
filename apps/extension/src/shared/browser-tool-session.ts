@@ -1372,6 +1372,7 @@ const runScriptingPageScript = async ({
     code,
     ...(frameId === undefined ? {} : { frameId }),
     scriptingApi,
+    skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
   });

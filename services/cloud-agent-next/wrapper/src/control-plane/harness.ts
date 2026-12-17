@@ -35,6 +35,16 @@ export type HarnessObservationInput = {
   knownSessions: Array<{ id: string; directory: string; messageIds: string[] }>;
   signal: AbortSignal;
 };
+/**
+ * Pre-dispatch model catalog check for the Kilo v2 harness. The model list
+ * alone cannot distinguish a settled catalog failure from an incomplete
+ * startup catalog or a missing model, so the harness reads `catalog.status`.
+ */
+export type ModelCatalogFailureKind = 'network' | 'http';
+export type ModelCatalogCheck =
+  | { state: 'ready' }
+  | { state: 'transient_failure'; kind: ModelCatalogFailureKind; status?: number }
+  | { state: 'unavailable' };
 export type HarnessTerminal = {
   id: string;
   title: string;
@@ -121,6 +131,8 @@ export type Harness = {
     }
   ): Promise<boolean>;
   submit(input: HarnessPrompt): Promise<void>;
+  /** Kilo v2 only: reads the model catalog before the first native prompt. */
+  checkModelCatalog?(input: HarnessSession & { model: string }): Promise<ModelCatalogCheck>;
   command(
     input: HarnessSession & {
       command: string;

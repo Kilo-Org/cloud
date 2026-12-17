@@ -123,9 +123,8 @@ import {
 import type { Env } from './env';
 import { getSessionIngestDO, type InspectCloneStageResult } from './dos/SessionIngestDO';
 import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
-import { STS_SESSION_INGEST_RPC_CLOUD_AGENT } from '@kilocode/sts-contracts';
 import { isValidGitUrl, normalizeGitUrl, sanitizeGitUrl } from '@kilocode/worker-utils';
-import { createInternalRpcReceiver } from '@kilocode/worker-utils/internal-service-receiver';
+import { cloudAgentRpcReceiver, cloudAgentRpcRoute } from './cloud-agent-rpc-auth';
 import { app } from './app';
 import { mapSessionEventRow, notifyUserSessionEvent } from './session-events';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
@@ -377,25 +376,16 @@ async function withWorktreeDeletionDiagnostic<T>(
   }
 }
 
-const sessionIngestRpcReceiver = createInternalRpcReceiver({
-  receiver: 'session-ingest',
-  audience: STS_SESSION_INGEST_RPC_CLOUD_AGENT.audience,
-});
-const sessionIngestRpcRoute = {
-  scope: STS_SESSION_INGEST_RPC_CLOUD_AGENT.scope,
-  workloads: ['cloud-agent-next'],
-};
-
 export class SessionIngestRPC extends WorkerEntrypoint<Env> implements SessionIngestRpcMethods {
   async #authorize(methodLabel: keyof SessionIngestRpcMethods, auth: unknown): Promise<void> {
     const parsedCaller = cloudAgentBindingCaller.safeParse(this.ctx.props);
     if (!parsedCaller.success) {
       throw new Error('Session Ingest RPC caller refused');
     }
-    const admission = await sessionIngestRpcReceiver.admit(
+    const admission = await cloudAgentRpcReceiver.admit(
       auth,
       this.env,
-      { ...sessionIngestRpcRoute, label: methodLabel },
+      { ...cloudAgentRpcRoute, label: methodLabel },
       {
         waitUntil: p => this.ctx.waitUntil(p),
         mode: this.env.SESSION_INGEST_RPC_AUTH_MODE,

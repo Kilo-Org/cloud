@@ -22,6 +22,7 @@ import {
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
 import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
+import { enqueueGitHubSigningKeyCleanup } from './signing-key-cleanup';
 import {
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
@@ -219,6 +220,7 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
       connectionGeneration: user_github_app_tokens.connection_generation,
       signingKeyVersion: user_github_app_tokens.signing_key_version,
       signingPublicKey: user_github_app_tokens.signing_public_key,
+      signingKeyKmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn,
       signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
     })
     .from(kilocode_users)
@@ -256,6 +258,11 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
     signingKeyVersion: row.signingKeyVersion ?? 0,
     signingKeyEnabled: await isGitHubUserSigningKeyEnabled(kiloUserId),
+    signingKeySource: row.signingPublicKey
+      ? row.signingKeyKmsKeyArn
+        ? ('kms' as const)
+        : ('uploaded' as const)
+      : null,
     signingKey: row.signingPublicKey
       ? {
           publicKey: row.signingPublicKey,
@@ -341,25 +348,44 @@ export async function revokeStoredGitHubUserAuthorization(
   reason: string
 ): Promise<{ kiloUserId: string } | null> {
   if (appType !== 'standard') return null;
-  const [authorization] = await db
-    .update(user_github_app_tokens)
-    .set({
-      revoked_at: new Date().toISOString(),
-      revocation_reason: reason,
-      // A later same-account reconnect must not silently reactivate the old key.
-      signing_key_encrypted: null,
-      signing_public_key: null,
-      signing_key_updated_at: null,
-      signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
-    })
-    .where(
-      and(
-        eq(user_github_app_tokens.github_user_id, githubUserId),
-        eq(user_github_app_tokens.github_app_type, 'standard'),
-        eq(user_github_app_tokens.credential_source, 'github_app')
+  const authorization = await db.transaction(async tx => {
+    const rows = await tx
+      .select({
+        id: user_github_app_tokens.id,
+        kiloUserId: user_github_app_tokens.kilo_user_id,
+        kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn,
+      })
+      .from(user_github_app_tokens)
+      .where(
+        and(
+          eq(user_github_app_tokens.github_user_id, githubUserId),
+          eq(user_github_app_tokens.github_app_type, 'standard'),
+          eq(user_github_app_tokens.credential_source, 'github_app')
+        )
       )
-    )
-    .returning({ id: user_github_app_tokens.id, kiloUserId: user_github_app_tokens.kilo_user_id });
+      .for('update');
+    if (rows.length === 0) return null;
+    const now = new Date().toISOString();
+    for (const row of rows) {
+      await tx
+        .update(user_github_app_tokens)
+        .set({
+          revoked_at: now,
+          revocation_reason: reason,
+          // A later same-account reconnect must not silently reactivate the old key.
+          signing_key_encrypted: null,
+          signing_key_kms_key_arn: null,
+          signing_public_key: null,
+          signing_key_updated_at: null,
+          signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+        })
+        .where(eq(user_github_app_tokens.id, row.id));
+      if (row.kmsKeyArn) {
+        await enqueueGitHubSigningKeyCleanup(tx, row.kmsKeyArn, 'revoked');
+      }
+    }
+    return rows[0];
+  });
   if (!authorization) return null;
   await retireGitHubForgeGrants(authorization.id);
   return { kiloUserId: authorization.kiloUserId };

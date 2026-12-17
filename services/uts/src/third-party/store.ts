@@ -79,6 +79,7 @@ export type GrantConsentInput = {
   orgId: string | null;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  serviceAccountId?: string | null;
 };
 
 export type GrantConsentResult =
@@ -165,7 +166,14 @@ export type ThirdPartyStore = {
   consentOrganizations(
     accountId: string,
     clientId: string
-  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
+  ): Promise<
+    {
+      id: string;
+      name: string;
+      lastConsented: boolean;
+      serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+    }[]
+  >;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
@@ -427,6 +435,7 @@ export function identityStoreThirdParty(
               eq(thirdPartyConsents.clientId, input.clientId),
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+              sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
               eq(thirdPartyConsents.status, 'active')
             )
           )
@@ -449,6 +458,7 @@ export function identityStoreThirdParty(
               // status, and no selected SSO activation, so a picker offers exactly what it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
               isNull(thirdPartyConsents.selectedSsoActivation),
+              isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
             )
           );
@@ -515,6 +525,9 @@ export function identityStoreThirdParty(
         id: organization.id,
         name: organization.name,
         lastConsented: organization.id === lastOrganization,
+        ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+          ? { serviceAccounts: organization.serviceAccounts }
+          : {}),
       }));
     },
 

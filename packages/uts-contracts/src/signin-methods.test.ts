@@ -139,8 +139,27 @@ describe('the sign-in resolve contract', () => {
       { outcome: 'retry' },
       { outcome: 'ready', accountId: 'account-fixture' },
       { outcome: 'ready', accountId: 'original-account', mailboxRecovery: true },
+      { outcome: 'email_in_use', providers: ['linkedin', 'github'] },
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: ['linkedin'] },
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+  });
+
+  it.each([
+    ['an empty provider list', { outcome: 'email_in_use', providers: [] }],
+    [
+      'an unbounded provider list',
+      { outcome: 'email_in_use', providers: Array(17).fill('github') },
+    ],
+    ['an empty provider name', { outcome: 'email_in_use', providers: [''] }],
+    ['a step without providers', { outcome: 'mailbox_step_up', accountId: 'original-account' }],
+    ['a step without an account', { outcome: 'mailbox_step_up', providers: ['linkedin'] }],
+    [
+      'a step with an empty provider list',
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: [] },
+    ],
+  ])('refuses %s', (_label, answer) => {
+    expect(UtsSignInResolveResponseSchema.safeParse(answer).success).toBe(false);
   });
 });
 

@@ -111,6 +111,7 @@ import {
   secretReadFailure,
   type SecretReadFailure,
 } from '../../secrets.js';
+import { sessionIngest, sessionIngestAuth } from '../../session-ingest-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import { webhookCallbackSenderAuth } from '../../callbacks/callback-auth.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
@@ -1337,7 +1338,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     this.listStatusOutbox = createSessionListStatusOutbox({
       storage: ctx.storage,
-      publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
+      publish: update => sessionIngest(this.env, this.ctx).publishCloudAgentSessionStatus(update),
       publishMetadata: update => this.mirrorHostedMetadata(update),
     });
     this.liveState = createSessionLiveStatePublisher({
@@ -1348,14 +1349,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         const kiloUserId = this.metadata?.identity.userId ?? this.registration?.credentials.userId;
         if (kiloUserId === undefined)
           throw new Error('Live-state publication requires a registered session owner');
-        return this.env.SESSION_INGEST.publishCloudAgentSessionLiveState({ kiloUserId, update });
+        return sessionIngest(this.env, this.ctx).publishCloudAgentSessionLiveState({
+          kiloUserId,
+          update,
+        });
       },
       schedule: task => this.ctx.waitUntil(task),
     });
     this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
     this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
       storage: ctx.storage,
-      record: params => this.env.SESSION_INGEST.recordCloudAgentSessionHarness(params),
+      record: params => sessionIngest(this.env, this.ctx).recordCloudAgentSessionHarness(params),
     });
     this.messageCallbacks = createMessageCallbacks({
       storage: ctx.storage,
@@ -2277,7 +2281,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       }
       // The queue turn is the only place this session's ownership is
       // published, so concurrent registrations cannot publish it twice.
-      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
+      const outcome = await sessionIngest(this.env, this.ctx).createSessionForCloudAgent(
+        ownership.data
+      );
       if (outcome.status !== 'ready') {
         return {
           ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
@@ -5930,7 +5936,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await hydrateSessionHistory({
           db: this.db,
           storage: this.ctx.storage,
-          ingest: this.env.SESSION_INGEST,
+          ingest: sessionIngest(this.env, this.ctx),
+          ingestAuth: () => sessionIngestAuth(this.env, this.ctx),
           queries: this.eventQueries,
           partText: this.partText,
           sessionId: this.sessionId,

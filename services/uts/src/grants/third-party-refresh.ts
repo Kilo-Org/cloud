@@ -111,6 +111,7 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
       id: family.id,
       clientId: family.clientId,
       accountId: family.accountId,
+      serviceAccountId: family.serviceAccountId,
       active: sql<boolean>`${family.status} = 'active' AND ${gt(family.expiresAt, sql`now()`)}`,
     })
     .from(thirdPartyRotatedTokens)
@@ -246,6 +247,9 @@ export async function refreshThirdParty(
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
+  if (grant.serviceAccountId !== null && role !== 'owner' && role !== 'admin') {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   // Under the family lock: a token rotated moments ago waits, and keeps working once it may.
@@ -292,7 +296,7 @@ export async function refreshThirdParty(
   });
   return {
     outcome: 'issued',
-    subjectId: grant.accountId,
+    subjectId: grant.serviceAccountId ?? grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
     ssoOrganizationId: grant.ssoOrganizationId,

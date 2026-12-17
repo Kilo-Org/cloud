@@ -22,7 +22,26 @@ import {
 } from './db/queries.js';
 import { consumeManualAnalysisBatch, type ManualAnalysisStartCommand } from './manual-analysis.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { STS_CLOUD_AGENT_NEXT_SESSION_PREPARE, type MintRequest } from '@kilocode/sts-contracts';
 import { mintPrepareToken } from './sts-token.test-fixture.js';
+
+/**
+ * An STS outage for the first `failures` session-prepare mints. Every other mint, the
+ * `git-token-service` read token included, answers as `mintPrepareToken`.
+ */
+function prepareMintOutage(failures: number) {
+  let remaining = failures;
+  return vi.fn(async (request: MintRequest) => {
+    const prepare = request.tokens.some(
+      entry => entry.scope === STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope
+    );
+    if (prepare && remaining > 0) {
+      remaining -= 1;
+      throw new Error('STS unavailable');
+    }
+    return mintPrepareToken(request);
+  });
+}
 
 const connectionString =
   process.env.POSTGRES_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres';
@@ -408,10 +427,7 @@ describe('manual analysis command replay', () => {
     const findingId = await insertFinding({ analysisStatus: null });
     const command = await insertCommand({ findingId });
     admissionOutcome = 'admitted';
-    mintTokens = vi
-      .fn(mintPrepareToken)
-      .mockRejectedValueOnce(new Error('STS unavailable'))
-      .mockRejectedValueOnce(new Error('STS unavailable'));
+    mintTokens = prepareMintOutage(2);
 
     for (const attempt of [1, 2]) {
       const delivery = await deliver(command, attempt);
@@ -446,7 +462,7 @@ describe('manual analysis command replay', () => {
     const findingId = await insertFinding({ analysisStatus: null });
     const command = await insertCommand({ findingId });
     admissionOutcome = 'admitted';
-    const mint = vi.fn(mintPrepareToken).mockRejectedValueOnce(new Error('STS unavailable'));
+    const mint = prepareMintOutage(1);
     mintTokens = mint;
 
     const first = await deliver(command, 1);
@@ -462,7 +478,11 @@ describe('manual analysis command replay', () => {
     expect(second.ack).toHaveBeenCalledOnce();
     expect(second.retry).not.toHaveBeenCalled();
     expect(triageRequests).toHaveLength(1);
-    expect(mint).toHaveBeenCalledOnce();
+    expect(
+      mint.mock.calls.filter(([request]) =>
+        request.tokens.some(entry => entry.scope === STS_CLOUD_AGENT_NEXT_SESSION_PREPARE.scope)
+      )
+    ).toHaveLength(1);
     expect(cloudAgentRequests.some(request => request.path === '/trpc/prepareSession')).toBe(false);
     expect(await readFinding(findingId)).toEqual({ analysisStatus: 'completed', sessionId: null });
   });

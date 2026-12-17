@@ -12,9 +12,13 @@ import {
   type PublicResolver,
 } from './https-transport.js';
 import { admitConnect } from './connect-admission.js';
-import { acceptAuthorizedTls, acceptScmTls } from './scm-intercept.js';
-import { readTlsClientHello } from './tls-client-hello.js';
-import { openTransparentTunnel } from './tunnel.js';
+import {
+  noopEgressDiagnostics,
+  recordLeaseFailure,
+  recordUpstreamConnectFailure,
+  withDnsDiagnostics,
+  type EgressDiagnostics,
+} from './egress-diagnostics.js';
 import {
   intercepted,
   permitted,
@@ -23,6 +27,9 @@ import {
   type EgressLeases,
   type EgressPolicy,
 } from './egress-lease.js';
+import { acceptAuthorizedTls, acceptScmTls } from './scm-intercept.js';
+import { readTlsClientHello } from './tls-client-hello.js';
+import { openTransparentTunnel, type TunnelConnect } from './tunnel.js';
 import { openWebSocketAtAddress } from './websocket-at-address.js';
 
 type PublicTlsConnection = {
@@ -32,6 +39,7 @@ type PublicTlsConnection = {
   address: string;
   lease: EgressLease;
   signal: AbortSignal;
+  diagnostics: EgressDiagnostics;
 };
 
 /** The lease source selects each connection's policy. The network admits only sandbox clients. */
@@ -40,15 +48,23 @@ type TransparentTlsOptions = {
   resolve: PublicResolver;
   certificate(hostname: string): Promise<HostTlsMaterial>;
   send?: HttpsRequestFactory;
+  diagnostics?: EgressDiagnostics;
+  clientHelloTimeoutMs?: number;
+  tunnelConnect?: TunnelConnect;
   /** The total for the listener. The lease source bounds each allocation's share. */
   maxConnections?: number;
 };
 
 export function createTransparentTlsServer(input: TransparentTlsOptions) {
-  const maxConnections = input.maxConnections ?? 64;
+  // Allow 32 sandboxes to use their full 32-connection grants on this shared listener.
+  const maxConnections = input.maxConnections ?? 1024;
+  const diagnostics = input.diagnostics ?? noopEgressDiagnostics;
+  const resolve = withDnsDiagnostics(input.resolve, diagnostics, 'https');
+  const clientHelloTimeoutMs = input.clientHelloTimeoutMs ?? 10_000;
   const clients = new Set<Socket>();
   const server = createServer({ pauseOnConnect: true }, client => {
     if (clients.size >= maxConnections) {
+      diagnostics.record('listener_max_connections', undefined, 'https');
       client.destroy();
       return;
     }
@@ -56,6 +72,7 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
     const controller = new AbortController();
     const { signal } = controller;
     let lease: EgressLease | undefined;
+    let hostname: string | undefined;
     client.setTimeout(15_000, () => client.destroy());
     client.on('error', () => client.destroy());
     client.on('close', () => {
@@ -64,20 +81,34 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
       clients.delete(client);
     });
     void (async () => {
-      const { hostname, head } = await readTlsClientHello(
-        client,
-        AbortSignal.any([signal, AbortSignal.timeout(10_000)])
-      );
-      lease = await input.leases.acquire(
-        client.remoteAddress,
-        hostname,
-        () => client.destroy(),
-        signal
-      );
+      const helloTimeout = AbortSignal.timeout(clientHelloTimeoutMs);
+      let hello: Awaited<ReturnType<typeof readTlsClientHello>>;
+      try {
+        hello = await readTlsClientHello(client, AbortSignal.any([signal, helloTimeout]));
+      } catch {
+        if (helloTimeout.aborted && !signal.aborted)
+          diagnostics.record('tls_client_hello_timeout', undefined, 'https');
+        client.destroy();
+        return;
+      }
+      hostname = hello.hostname;
+      const { head } = hello;
+      try {
+        lease = await input.leases.acquire(
+          client.remoteAddress,
+          hostname,
+          () => client.destroy(),
+          signal
+        );
+      } catch (error) {
+        recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+        client.destroy();
+        return;
+      }
       const decision = await admitConnect({
         hostname,
         policy: lease.policy(),
-        resolve: input.resolve,
+        resolve,
         signal,
       });
       const policy = lease.policy();
@@ -105,22 +136,35 @@ export function createTransparentTlsServer(input: TransparentTlsOptions) {
         client.destroy();
         return;
       }
-      const connection = { client, head, hostname, lease, signal };
+      const connection = { client, head, hostname, lease, signal, diagnostics };
       if (decision.kind === 'intercept') {
         const tls = await input.certificate(hostname);
-        if (!client.destroyed) acceptScmTls({ ...connection, tls });
+        if (!client.destroyed) acceptScmTls({ ...connection, tls, diagnostics });
         return;
       }
       if (terminated(current, hostname)) {
         const tls = await input.certificate(hostname);
         if (!client.destroyed)
-          acceptRestrictedTls({ ...connection, address: decision.address }, input.send, tls);
+          acceptRestrictedTls(
+            { ...connection, address: decision.address, diagnostics },
+            input.send,
+            tls
+          );
         return;
       }
-      openTransparentTunnel({ ...connection, address: decision.address });
-    })().catch(() => client.destroy());
+      openTransparentTunnel({
+        ...connection,
+        address: decision.address,
+        connect: input.tunnelConnect,
+        onFailure: reason => diagnostics.record(reason, hostname, 'https'),
+      });
+    })().catch(error => {
+      recordLeaseFailure(error, signal, diagnostics, hostname, 'https');
+      client.destroy();
+    });
   });
   server.maxConnections = maxConnections;
+  server.on('drop', () => diagnostics.record('listener_max_connections', undefined, 'https'));
   return {
     server,
     close() {
@@ -146,7 +190,7 @@ function acceptRestrictedTls(
   send: HttpsRequestFactory | undefined,
   tls: HostTlsMaterial
 ) {
-  const { lease, signal } = connection;
+  const { lease, signal, diagnostics } = connection;
   acceptAuthorizedTls(
     { ...connection, tls },
     {
@@ -181,6 +225,13 @@ function acceptRestrictedTls(
           address: connection.address,
           signal: connection.signal,
           send,
+          onUpstreamFailure: () =>
+            recordUpstreamConnectFailure(
+              connection.signal,
+              diagnostics,
+              connection.hostname,
+              'https'
+            ),
         });
       },
     }

@@ -17,7 +17,13 @@ describe('Sentry request contracts', () => {
     expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({
       cursor: '0:100:0',
     });
-    const issues = { project: 'web_app', query: '', statsPeriod: '90d', limit: 100 };
+    const issues = {
+      project: 'kilo-app',
+      query: '',
+      sort: 'freq',
+      statsPeriod: '90d',
+      limit: 100,
+    };
     expect(SentryIssuesListRequestSchema.parse(issues)).toEqual(issues);
     expect(SentryIssuesGetRequestSchema.parse({ issueId: '00000000000000000042' })).toEqual({
       issueId: '00000000000000000042',
@@ -32,12 +38,12 @@ describe('Sentry request contracts', () => {
       issueId: '42',
       limit: 1,
     });
-    expect(SentryEventsGetRequestSchema.parse({ project: 'web', eventId })).toEqual({
-      project: 'web',
+    expect(SentryEventsGetRequestSchema.parse({ project: 'kilocode-web', eventId })).toEqual({
+      project: 'kilocode-web',
       eventId,
     });
     // Only server-allowlisted slugs parse; any other caller-chosen slug is refused.
-    for (const project of ['_web', '-web', 'a'.repeat(100), 'my-app', 'other']) {
+    for (const project of ['_web', '-web', 'web', 'web_app', 'a'.repeat(100), 'my-app', 'other']) {
       expect(SentryEventsGetRequestSchema.safeParse({ project, eventId }).success).toBe(false);
     }
   });
@@ -86,6 +92,7 @@ describe('Sentry request contracts', () => {
     [SentryIssuesListRequestSchema, { project: '-2' }],
     [SentryIssuesListRequestSchema, { project: '-0' }],
     [SentryIssuesListRequestSchema, { query: 'x'.repeat(513) }],
+    [SentryIssuesListRequestSchema, { sort: 'invalid' }],
     [SentryIssuesListRequestSchema, { statsPeriod: '91d' }],
     [SentryIssuesListRequestSchema, { limit: '100' }],
     [SentryIssuesListRequestSchema, { limit: 101 }],
@@ -98,8 +105,8 @@ describe('Sentry request contracts', () => {
     [SentryIssuesGetRequestSchema, { shortId: `WEB-${'X'.repeat(500)}` }],
     [SentryIssuesEventsRequestSchema, { issueId: 'WEB-1' }],
     [SentryIssuesEventsRequestSchema, { issueId: '42', limit: 0 }],
-    [SentryEventsGetRequestSchema, { project: 'web', eventId: eventId.toUpperCase() }],
-    [SentryEventsGetRequestSchema, { project: 'web', eventId: eventId.slice(1) }],
+    [SentryEventsGetRequestSchema, { project: 'kilocode-web', eventId: eventId.toUpperCase() }],
+    [SentryEventsGetRequestSchema, { project: 'kilocode-web', eventId: eventId.slice(1) }],
   ] as const)('rejects inputs outside the operation allowlist: %j %j', (schema, input) => {
     expect(schema.safeParse(input).success).toBe(false);
   });

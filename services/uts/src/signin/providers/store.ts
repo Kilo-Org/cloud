@@ -236,6 +236,8 @@ export type RedeemedEmail = {
   email: string;
   /** Whether the redeemed challenge's own start passed Turnstile. */
   turnstilePassed: boolean;
+  /** Whether the browser that redeemed the challenge is the one that started it. */
+  bound: boolean;
   mailboxRecovery?: string;
 };
 
@@ -411,9 +413,13 @@ export type ProviderSignInStore = {
   ): Promise<boolean>;
   /**
    * Ends a live flow without a sign-in: a resolver refusal that no retry of the same challenge can
-   * change spends it, so one challenge cannot drive more lookups.
+   * change spends it, so one challenge cannot drive more lookups. False when the flow was not live.
    */
-  consumeFlow(stateHash: Uint8Array, binderHash: Uint8Array, provider: FlowProvider): Promise<void>;
+  consumeFlow(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<boolean>;
   /**
    * The live issuer session a token hash names, when one may still act: the callback compares it
    * with a renewal's bound session before it offers a form bound to that session. Reads only.
@@ -579,9 +585,8 @@ export function identityStoreProviderSignIn(
       store.drizzle(db => readFlow(db, state, binder, provider)),
     reserveExchangeAttempt: (state, binder, provider) =>
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
-    consumeFlow: async (state, binder, provider) => {
-      await store.transaction(tx => consumeFlow(tx, state, binder, provider));
-    },
+    consumeFlow: (state, binder, provider) =>
+      store.transaction(tx => consumeFlow(tx, state, binder, provider)),
     readRenewalSession: async tokenHash => {
       const sessionTarget =
         freshSso === null ? null : await store.drizzle(db => sessionAuthorityTarget(db, tokenHash));

@@ -84,6 +84,7 @@ export function buildContentSecurityPolicy({
     'https://utt.impactcdn.com',
     'https://login.kilo.ai',
     'https://login-test.kilo.ai',
+    'https://e.kilo.ai',
     'https://js.stripe.com',
     'https://*.js.stripe.com',
     'https://checkout.stripe.com',
@@ -95,6 +96,7 @@ export function buildContentSecurityPolicy({
   const connectSrc = compactUnique([
     "'self'",
     'https://auth.kilo.ai',
+    'https://e.kilo.ai',
     'https://us.i.posthog.com',
     'https://us-assets.i.posthog.com',
     'https://api.stripe.com',

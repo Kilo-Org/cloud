@@ -526,6 +526,7 @@ async function processOwnerMessage(params: {
           userId: actorResolution.user.id,
           orgId: launchOwner.type === 'org' ? launchOwner.id : undefined,
           expectedIntegrationId: finding.platform_integration_id,
+          ctx: params.ctx,
         });
       } catch (error) {
         if (error instanceof GitHubEgressRouteError) {

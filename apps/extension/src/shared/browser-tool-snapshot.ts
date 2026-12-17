@@ -115,6 +115,7 @@ const runtimeEvaluateResultSchema = z.object({
 /** Hoisted so a result value is decoded without building a schema inside the read path. */
 const runtimeValueStringSchema = z.string();
 const runtimeValueNumberSchema = z.number();
+const runtimeValueBooleanSchema = z.boolean();
 const domSnapshotEnvelopeSchema = z.object({
   lines: z.array(
     z.object({
@@ -777,16 +778,6 @@ export const captureBrowserAriaSnapshot = async (
   };
 };
 
-/** Reads the tab's visible text; shared by `browser_wait_for`. */
-export const readPageText = async (session: BrowserToolPageSession): Promise<string> => {
-  const text = await readPageString(
-    session,
-    '(document.body && document.body.innerText) || (document.body && document.body.textContent) || ""'
-  );
-
-  return text ?? '';
-};
-
 /** Evaluates an expression in the page and returns its value when it is a string. */
 export const readPageString = async (
   session: BrowserToolPageSession,
@@ -796,6 +787,17 @@ export const readPageString = async (
   const asString = runtimeValueStringSchema.safeParse(result?.value);
 
   return asString.success ? asString.data : undefined;
+};
+
+/** Evaluates an expression in the page and returns its value when it is a boolean. */
+export const readPageBoolean = async (
+  session: BrowserToolPageSession,
+  expression: string
+): Promise<boolean | undefined> => {
+  const result = await readRuntimeEvaluateValue(session, expression);
+  const asBoolean = runtimeValueBooleanSchema.safeParse(result?.value);
+
+  return asBoolean.success ? asBoolean.data : undefined;
 };
 
 /**

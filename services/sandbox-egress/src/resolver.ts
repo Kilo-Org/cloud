@@ -51,6 +51,7 @@ export function createPublicResolver(query = fetchAtAddress): PublicResolver {
       } catch (error) {
         if (error instanceof EgressTransportError && error.code === 'destination_denied')
           throw error;
+        if (signal.aborted) throw signal.reason ?? error;
       }
     }
     throw new EgressTransportError('dns_unavailable');

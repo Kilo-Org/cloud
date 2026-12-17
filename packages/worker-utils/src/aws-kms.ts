@@ -1,0 +1,287 @@
+import { z } from 'zod';
+import {
+  AwsRequestError,
+  awsRegion,
+  createAwsClient,
+  readAwsResponse,
+  type AwsCredentials,
+  type AwsFetch,
+} from './aws-client';
+
+/** KMS key ARNs only: a key alias, key id, or foreign partition is never accepted. */
+const KMS_KEY_ARN_PATTERN =
+  /^arn:aws:kms:([a-z0-9-]+):([0-9]{12}):key\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
+export const kmsKeyArnSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .regex(KMS_KEY_ARN_PATTERN, 'must be an AWS KMS key ARN');
+
+export type KmsKeyArnFields = {
+  region: string;
+  accountId: string;
+  keyId: string;
+};
+
+export function parseKmsKeyArn(arn: string): KmsKeyArnFields {
+  const match = KMS_KEY_ARN_PATTERN.exec(arn);
+  if (!match) throw new AwsRequestError(0, 'InvalidKmsKeyArn');
+  try {
+    awsRegion(match[1]);
+  } catch {
+    throw new AwsRequestError(0, 'InvalidKmsKeyArn');
+  }
+  return { region: match[1], accountId: match[2], keyId: match[3] };
+}
+
+const MAX_RESPONSE_BYTES = 65_536;
+const KMS_TARGET_PREFIX = 'TrentService.';
+const KMS_CONTENT_TYPE = 'application/x-amz-json-1.1';
+export const KMS_ED25519_SIGNING_ALGORITHM = 'ED25519_SHA_512';
+export const KMS_ED25519_KEY_SPEC = 'ECC_NIST_EDWARDS25519';
+export const KMS_SIGN_VERIFY_KEY_USAGE = 'SIGN_VERIFY';
+
+const signResponseSchema = z.object({
+  KeyId: z.string().min(1).max(2048),
+  Signature: z.string().min(1).max(16_384),
+  SigningAlgorithm: z.string().min(1).max(64),
+});
+
+const getPublicKeyResponseSchema = z.object({
+  KeyId: z.string().min(1).max(2048),
+  PublicKey: z.string().min(1).max(16_384),
+  KeySpec: z.string().min(1).max(64),
+  KeyUsage: z.string().min(1).max(64),
+  SigningAlgorithms: z.array(z.string().min(1).max(64)).max(16).optional(),
+});
+
+const createKeyResponseSchema = z.object({
+  KeyMetadata: z.object({
+    KeyId: z.string().min(1).max(2048),
+    Arn: kmsKeyArnSchema,
+    KeySpec: z.string().min(1).max(64),
+    KeyUsage: z.string().min(1).max(64),
+    Enabled: z.boolean(),
+  }),
+});
+
+const bytesToBase64 = (bytes: Uint8Array): string => {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+};
+
+const base64ToBytes = (value: string): Uint8Array => {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+};
+
+async function readKmsErrorCode(response: Response): Promise<string | undefined> {
+  const text = await readAwsResponse(response, 4096);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  const type = (parsed as { __type?: unknown } | null)?.__type;
+  if (typeof type !== 'string') return undefined;
+  const code = type.includes('#') ? type.slice(type.lastIndexOf('#') + 1) : type;
+  return /^[A-Za-z][A-Za-z0-9_.-]{0,80}$/.test(code) ? code : undefined;
+}
+
+export type KmsKeyTag = { TagKey: string; TagValue: string };
+
+export type KmsEd25519Key = {
+  keyArn: string;
+  keyId: string;
+};
+
+export type KmsPublicKey = {
+  keyArn: string;
+  publicKeyDer: Uint8Array;
+  keySpec: string;
+  keyUsage: string;
+  signingAlgorithms: string[];
+};
+
+export type AwsKmsClientOptions = {
+  credentials: AwsCredentials;
+  fetch?: AwsFetch;
+};
+
+/**
+ * Minimal AWS KMS JSON client for Ed25519 signing key lifecycle and signing.
+ * It never logs or embeds request bodies or AWS response text in errors.
+ */
+export function createAwsKmsClient(options: AwsKmsClientOptions) {
+  const fetcher = options.fetch;
+  const clients = new Map<string, ReturnType<typeof createAwsClient>>();
+
+  function clientFor(region: string) {
+    const regionValue = awsRegion(region);
+    let client = clients.get(regionValue);
+    if (!client) {
+      client = createAwsClient({
+        credentials: options.credentials,
+        region: regionValue,
+        service: 'kms',
+        fetch: fetcher,
+        readErrorCode: readKmsErrorCode,
+      });
+      clients.set(regionValue, client);
+    }
+    return { client, region: regionValue };
+  }
+
+  async function call(
+    region: string,
+    operation: 'Sign' | 'GetPublicKey' | 'CreateKey' | 'ScheduleKeyDeletion' | 'TagResource',
+    body: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const { client, region: regionValue } = clientFor(region);
+    const response = await client.request(`https://kms.${regionValue}.amazonaws.com/`, {
+      method: 'POST',
+      headers: {
+        'content-type': KMS_CONTENT_TYPE,
+        accept: 'application/json',
+        'x-amz-target': `${KMS_TARGET_PREFIX}${operation}`,
+      },
+      body: JSON.stringify(body),
+      signal: signal ?? AbortSignal.timeout(10_000),
+    });
+    const text = await readAwsResponse(response, MAX_RESPONSE_BYTES);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new AwsRequestError(0, 'InvalidKmsResponse');
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new AwsRequestError(0, 'InvalidKmsResponse');
+    }
+    return parsed;
+  }
+
+  return {
+    /** Signs a raw message with pure Ed25519 (KMS `ED25519_SHA_512` + `RAW`). */
+    async signEd25519(
+      keyArn: string,
+      message: Uint8Array,
+      options?: { signal?: AbortSignal }
+    ): Promise<Uint8Array> {
+      const { region } = parseKmsKeyArn(keyArn);
+      if (message.length === 0 || message.length > 4096) {
+        throw new AwsRequestError(0, 'InvalidKmsMessage');
+      }
+      const raw = await call(
+        region,
+        'Sign',
+        {
+          KeyId: keyArn,
+          Message: bytesToBase64(message),
+          MessageType: 'RAW',
+          SigningAlgorithm: KMS_ED25519_SIGNING_ALGORITHM,
+        },
+        options?.signal
+      );
+      const parsed = signResponseSchema.safeParse(raw);
+      if (!parsed.success) throw new AwsRequestError(0, 'InvalidKmsResponse');
+      if (parsed.data.KeyId !== keyArn) throw new AwsRequestError(0, 'KmsKeyMismatch');
+      if (parsed.data.SigningAlgorithm !== KMS_ED25519_SIGNING_ALGORITHM) {
+        throw new AwsRequestError(0, 'KmsAlgorithmMismatch');
+      }
+      let signature: Uint8Array;
+      try {
+        signature = base64ToBytes(parsed.data.Signature);
+      } catch {
+        throw new AwsRequestError(0, 'InvalidKmsResponse');
+      }
+      if (signature.length !== 64) throw new AwsRequestError(0, 'InvalidKmsResponse');
+      return signature;
+    },
+
+    async getEd25519PublicKey(keyArn: string): Promise<KmsPublicKey> {
+      const { region } = parseKmsKeyArn(keyArn);
+      const raw = await call(region, 'GetPublicKey', { KeyId: keyArn });
+      const parsed = getPublicKeyResponseSchema.safeParse(raw);
+      if (!parsed.success) throw new AwsRequestError(0, 'InvalidKmsResponse');
+      if (parsed.data.KeyId !== keyArn) throw new AwsRequestError(0, 'KmsKeyMismatch');
+      if (parsed.data.KeySpec !== KMS_ED25519_KEY_SPEC) {
+        throw new AwsRequestError(0, 'KmsKeySpecMismatch');
+      }
+      if (parsed.data.KeyUsage !== KMS_SIGN_VERIFY_KEY_USAGE) {
+        throw new AwsRequestError(0, 'KmsKeyUsageMismatch');
+      }
+      const signingAlgorithms = parsed.data.SigningAlgorithms ?? [KMS_ED25519_SIGNING_ALGORITHM];
+      if (!signingAlgorithms.includes(KMS_ED25519_SIGNING_ALGORITHM)) {
+        throw new AwsRequestError(0, 'KmsAlgorithmMismatch');
+      }
+      let publicKeyDer: Uint8Array;
+      try {
+        publicKeyDer = base64ToBytes(parsed.data.PublicKey);
+      } catch {
+        throw new AwsRequestError(0, 'InvalidKmsResponse');
+      }
+      return {
+        keyArn: parsed.data.KeyId,
+        publicKeyDer,
+        keySpec: parsed.data.KeySpec,
+        keyUsage: parsed.data.KeyUsage,
+        signingAlgorithms,
+      };
+    },
+
+    async createEd25519SigningKey(input: {
+      region: string;
+      description: string;
+      tags: KmsKeyTag[];
+    }): Promise<KmsEd25519Key> {
+      if (input.description.length === 0 || input.description.length > 8192) {
+        throw new AwsRequestError(0, 'InvalidKmsRequest');
+      }
+      if (input.tags.length === 0 || input.tags.length > 50) {
+        throw new AwsRequestError(0, 'InvalidKmsRequest');
+      }
+      const raw = await call(input.region, 'CreateKey', {
+        KeySpec: KMS_ED25519_KEY_SPEC,
+        KeyUsage: KMS_SIGN_VERIFY_KEY_USAGE,
+        Origin: 'AWS_KMS',
+        Description: input.description,
+        Tags: input.tags,
+      });
+      const parsed = createKeyResponseSchema.safeParse(raw);
+      if (!parsed.success) throw new AwsRequestError(0, 'InvalidKmsResponse');
+      const { Arn, KeyId, KeySpec, KeyUsage, Enabled } = parsed.data.KeyMetadata;
+      if (!Enabled || KeySpec !== KMS_ED25519_KEY_SPEC || KeyUsage !== KMS_SIGN_VERIFY_KEY_USAGE) {
+        throw new AwsRequestError(0, 'InvalidKmsResponse');
+      }
+      const { region } = parseKmsKeyArn(Arn);
+      if (region !== awsRegion(input.region)) throw new AwsRequestError(0, 'InvalidKmsResponse');
+      return { keyArn: Arn, keyId: KeyId };
+    },
+
+    async scheduleKeyDeletion(keyArn: string, pendingWindowInDays = 7): Promise<void> {
+      const { region } = parseKmsKeyArn(keyArn);
+      if (
+        !Number.isInteger(pendingWindowInDays) ||
+        pendingWindowInDays < 7 ||
+        pendingWindowInDays > 30
+      ) {
+        throw new AwsRequestError(0, 'InvalidKmsRequest');
+      }
+      await call(region, 'ScheduleKeyDeletion', {
+        KeyId: keyArn,
+        PendingWindowInDays: pendingWindowInDays,
+      });
+    },
+  };
+}
+
+export type AwsKmsClient = ReturnType<typeof createAwsKmsClient>;

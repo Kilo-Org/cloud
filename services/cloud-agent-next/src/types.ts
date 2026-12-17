@@ -267,6 +267,7 @@ type GetCloudAgentAuthForRepoResult =
   | {
       success: false;
       reason: GitHubRepositoryAuthorizationFailureReason | 'repository_permissions_unavailable';
+      rejectionProvenance?: GitHubBrokerRejectionProvenance;
     };
 
 type IssueGitHubSessionCapabilityResult =
@@ -442,9 +443,14 @@ export type HostedGitHubRepositoryFailureReason =
   | 'repository_unavailable'
   | 'temporarily_unavailable';
 
+/**
+ * The `git-token-service` RPC binding. Every method takes the caller's STS service token as its
+ * trailing `auth` argument (see `git-token-rpc-auth.ts`); a deployment that cannot mint omits it.
+ */
 export type GitTokenService = {
   listHostedWorkspaceGitHubRepositories?(
-    params: HostedGitHubRepositoryScope & { page: number }
+    params: HostedGitHubRepositoryScope & { page: number },
+    auth?: string
   ): Promise<
     | {
         success: true;
@@ -454,7 +460,8 @@ export type GitTokenService = {
     | HostedGitHubRepositoryFailure
   >;
   resolveHostedWorkspaceGitHubRepositories?(
-    params: HostedGitHubRepositoryScope & { additionalRepositoryIds: number[] }
+    params: HostedGitHubRepositoryScope & { additionalRepositoryIds: number[] },
+    auth?: string
   ): Promise<
     | {
         success: true;
@@ -464,75 +471,108 @@ export type GitTokenService = {
     | HostedGitHubRepositoryFailure
   >;
   authorizeCloudAgentGitHubRepo?(
-    params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>
+    params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>,
+    auth?: string
   ): Promise<GitHubRepositoryAuthorizationResult>;
-  getTokenForRepo(params: {
-    githubRepo: string;
-    userId: string;
-    orgId?: string;
-    expectedIntegrationId?: string;
-  }): Promise<GetTokenForRepoResult>;
-  getToken(installationId: string, appType?: 'standard' | 'lite'): Promise<string>;
+  getTokenForRepo(
+    params: {
+      githubRepo: string;
+      userId: string;
+      orgId?: string;
+      expectedIntegrationId?: string;
+    },
+    auth?: string
+  ): Promise<GetTokenForRepoResult>;
+  getToken(
+    installationId: string,
+    appType?: 'standard' | 'lite',
+    expectedIntegrationId?: string,
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
+  ): Promise<string>;
   getCloudAgentAuthForRepo?(
-    params: ManagedGitHubAuthParams
+    params: ManagedGitHubAuthParams,
+    auth?: string
   ): Promise<GetCloudAgentAuthForRepoResult>;
   issueGitHubSessionCapability(
     params: ManagedGitHubAuthParams & {
       outboundContainerId: string;
       permissionScope?: 'repository';
       repositoryId?: number;
-    }
+    },
+    auth?: string
   ): Promise<IssueGitHubSessionCapabilityResult>;
-  redeemGitHubSessionCapability(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-    requestContentType?: string;
-    requestBody?: Uint8Array;
-  }): Promise<RedeemGitHubSessionCapabilityResult>;
-  getGitLabToken(params: {
-    userId: string;
-    orgId?: string;
-    repositoryUrl?: string;
-    createdOnPlatform?: string;
-  }): Promise<GetGitLabTokenResult>;
-  getBitbucketToken?(params: {
-    userId: string;
-    orgId: string;
-    expectedIntegrationId?: string;
-    workspaceUuid: string;
-    repositoryUuid: string;
-    repositoryUrl: string;
-  }): Promise<GetBitbucketTokenResult>;
-  issueGitLabSessionCapability(params: {
-    gitUrl: string;
-    userId: string;
-    outboundContainerId: string;
-    orgId?: string;
-    createdOnPlatform?: string;
-  }): Promise<IssueGitLabSessionCapabilityResult>;
-  redeemGitLabSessionCapability(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-  }): Promise<RedeemGitLabSessionCapabilityResult>;
-  issueBitbucketSessionCapability?(params: {
-    userId: string;
-    orgId: string;
-    outboundContainerId: string;
-    expectedIntegrationId?: string;
-    workspaceUuid: string;
-    repositoryUuid: string;
-    repositoryUrl: string;
-  }): Promise<IssueBitbucketSessionCapabilityResult>;
-  redeemBitbucketSessionCapability?(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-  }): Promise<RedeemBitbucketSessionCapabilityResult>;
+  redeemGitHubSessionCapability(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+      requestContentType?: string;
+      requestBody?: Uint8Array;
+    },
+    auth?: string
+  ): Promise<RedeemGitHubSessionCapabilityResult>;
+  getGitLabToken(
+    params: {
+      userId: string;
+      orgId?: string;
+      repositoryUrl?: string;
+      createdOnPlatform?: string;
+    },
+    auth?: string
+  ): Promise<GetGitLabTokenResult>;
+  getBitbucketToken?(
+    params: {
+      userId: string;
+      orgId: string;
+      expectedIntegrationId?: string;
+      workspaceUuid: string;
+      repositoryUuid: string;
+      repositoryUrl: string;
+    },
+    auth?: string
+  ): Promise<GetBitbucketTokenResult>;
+  issueGitLabSessionCapability(
+    params: {
+      gitUrl: string;
+      userId: string;
+      outboundContainerId: string;
+      orgId?: string;
+      createdOnPlatform?: string;
+    },
+    auth?: string
+  ): Promise<IssueGitLabSessionCapabilityResult>;
+  redeemGitLabSessionCapability(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+    },
+    auth?: string
+  ): Promise<RedeemGitLabSessionCapabilityResult>;
+  issueBitbucketSessionCapability?(
+    params: {
+      userId: string;
+      orgId: string;
+      outboundContainerId: string;
+      expectedIntegrationId?: string;
+      workspaceUuid: string;
+      repositoryUuid: string;
+      repositoryUrl: string;
+    },
+    auth?: string
+  ): Promise<IssueBitbucketSessionCapabilityResult>;
+  redeemBitbucketSessionCapability?(
+    params: {
+      capability: string;
+      outboundContainerId: string;
+      requestMethod: string;
+      requestUrl: string;
+    },
+    auth?: string
+  ): Promise<RedeemBitbucketSessionCapabilityResult>;
 };
 
 export type Env = {

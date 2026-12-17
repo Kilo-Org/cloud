@@ -90,13 +90,20 @@ export type { GcpKmsErrorKind } from './gcp-kms-errors';
 export {
   SshSigningError,
   parseOpenSshEd25519PrivateKey,
+  parseOpenSshEd25519PublicKey,
+  sshEd25519PublicKeyFromSpkiDer,
   generateOpenSshEd25519KeyPair,
   validateGitCommitForSigning,
+  buildGitCommitSshSigPreimage,
+  verifyGitCommitSshSigRawSignature,
+  signGitCommitSshSigWithRawSigner,
   signGitCommitSshSig,
 } from './ssh-signing';
 
 export type {
   ParsedOpenSshEd25519PrivateKey,
+  ParsedOpenSshEd25519PublicKey,
+  RawEd25519Signer,
   SshSigningFailureReason,
   GitCommitValidationFailureReason,
   GitCommitValidationOptions,

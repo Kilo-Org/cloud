@@ -81,6 +81,7 @@ import {
 } from './secrets';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -1388,6 +1389,7 @@ async function launchAttempt(params: {
       userId: params.actor.id,
       orgId: params.owner.type === 'org' ? params.owner.id : undefined,
       expectedIntegrationId: githubIntegrationId,
+      ctx: params.ctx,
     });
     if (resolved.status !== 'ok') {
       throw new Error('Security remediation repository is unavailable for its repository ID');
@@ -1809,6 +1811,7 @@ async function getGitHubRepositoryForAttempt(params: {
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
+  ctx?: ExecutionContext;
 }): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
@@ -1830,6 +1833,7 @@ async function getGitHubRepositoryForAttempt(params: {
       userId: actor.id,
       orgId,
       expectedIntegrationId: finding.platformIntegrationId,
+      ctx: params.ctx,
     });
     return resolved.status === 'ok'
       ? {
@@ -1842,12 +1846,16 @@ async function getGitHubRepositoryForAttempt(params: {
       : null;
   }
   // Older findings without an ID keep the name-based lookup.
-  const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
     orgId,
     expectedIntegrationId: finding.platformIntegrationId,
-  });
+  };
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
+  const result = await (auth === undefined
+    ? params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return result.success
     ? {
         token: result.token,

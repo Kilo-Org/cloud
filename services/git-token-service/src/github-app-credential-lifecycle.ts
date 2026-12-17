@@ -6,7 +6,7 @@ import {
 } from '@kilocode/encryption';
 import { lockGitHubGrant } from '@kilocode/db/github-identity';
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_github_app_tokens } from '@kilocode/db/schema';
+import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/db/schema';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -574,6 +574,11 @@ export class GitHubAppCredentialLifecycle {
     db: WorkerTransaction,
     authorization: AuthorizationRow
   ): Promise<void> {
+    const [current] = await db
+      .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+      .from(user_github_app_tokens)
+      .where(eq(user_github_app_tokens.id, authorization.id))
+      .for('update');
     const deleted = await db
       .delete(user_github_app_tokens)
       .where(
@@ -584,12 +589,19 @@ export class GitHubAppCredentialLifecycle {
       )
       .returning({ id: user_github_app_tokens.id });
     if (deleted.length === 0) {
-      const [current] = await db
+      const [remaining] = await db
         .select()
         .from(user_github_app_tokens)
         .where(eq(user_github_app_tokens.id, authorization.id))
         .limit(1);
-      if (current) throw new Error('GitHub authorization changed during disconnect');
+      if (remaining) throw new Error('GitHub authorization changed during disconnect');
+      return;
+    }
+    if (current?.kmsKeyArn) {
+      await db
+        .insert(github_signing_key_cleanups)
+        .values({ kms_key_arn: current.kmsKeyArn, reason: 'disconnected' })
+        .onConflictDoNothing();
     }
   }
 
@@ -598,23 +610,38 @@ export class GitHubAppCredentialLifecycle {
     authorization: AuthorizationRow,
     reason: string
   ): Promise<void> {
-    await db
-      .update(user_github_app_tokens)
-      .set({
-        revoked_at: new Date().toISOString(),
-        revocation_reason: reason,
-        // A later same-account reconnect must not silently reactivate the old key.
-        signing_key_encrypted: null,
-        signing_public_key: null,
-        signing_key_updated_at: null,
-        signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
-      })
-      .where(
-        and(
-          eq(user_github_app_tokens.id, authorization.id),
-          eq(user_github_app_tokens.credential_version, authorization.credential_version),
-          isNull(user_github_app_tokens.revoked_at)
+    await db.transaction(async tx => {
+      const [current] = await tx
+        .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+        .from(user_github_app_tokens)
+        .where(eq(user_github_app_tokens.id, authorization.id))
+        .for('update');
+      const revoked = await tx
+        .update(user_github_app_tokens)
+        .set({
+          revoked_at: new Date().toISOString(),
+          revocation_reason: reason,
+          // A later same-account reconnect must not silently reactivate the old key.
+          signing_key_encrypted: null,
+          signing_key_kms_key_arn: null,
+          signing_public_key: null,
+          signing_key_updated_at: null,
+          signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+        })
+        .where(
+          and(
+            eq(user_github_app_tokens.id, authorization.id),
+            eq(user_github_app_tokens.credential_version, authorization.credential_version),
+            isNull(user_github_app_tokens.revoked_at)
+          )
         )
-      );
+        .returning({ id: user_github_app_tokens.id });
+      if (revoked.length > 0 && current?.kmsKeyArn) {
+        await tx
+          .insert(github_signing_key_cleanups)
+          .values({ kms_key_arn: current.kmsKeyArn, reason: 'revoked' })
+          .onConflictDoNothing();
+      }
+    });
   }
 }

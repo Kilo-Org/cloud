@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
 import { awsEc2AccountIdSchema } from '@kilocode/worker-utils/aws-ec2';
 import {
+  AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION,
   AWS_STACK_PROXY_FRESHNESS_MS,
   AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS,
   AWS_STACK_PROXY_MAX_GRANTS,
@@ -150,6 +151,28 @@ export class AwsStackProxy extends DurableObject<Env> {
     switch (message.type) {
       case 'heartbeat':
         return this.heartbeat(socket, link);
+      case 'egress_diagnostics': {
+        if (link.protocolVersion < AWS_STACK_PROXY_EGRESS_DIAGNOSTICS_MIN_PROTOCOL_VERSION) {
+          logger
+            .withFields({ reason: 'protocol_unsupported' })
+            .warn('AWS stack proxy egress diagnostics ignored');
+          return;
+        }
+        for (const count of message.diagnostics.counts) {
+          logger
+            .withFields({
+              logTag: 'aws_stack_proxy_egress_failures',
+              reason: count.reason,
+              destinationBucket: count.destinationBucket,
+              protocol: count.protocol,
+              count: count.count,
+              intervalMs: message.diagnostics.intervalMs,
+              endedAt: message.diagnostics.endedAt,
+            })
+            .warn('AWS stack proxy egress failure diagnostics');
+        }
+        return;
+      }
       case 'revoked':
         await this.ctx.storage.delete(KEYS.revocation(message.address, message.allocationId));
         return;

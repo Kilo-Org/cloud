@@ -480,19 +480,49 @@ export function signUpStepUpPage(view: {
   providers: readonly UtsOAuthProvider[];
   returnTo: string;
 }): Response {
-  const query = escapeHtml(new URLSearchParams({ return_to: view.returnTo }).toString());
-  const tiles = view.providers
+  return page(
+    'Sign in to Kilo',
+    'signup-step-up',
+    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+  );
+}
+
+function stepUpTiles(providers: readonly UtsOAuthProvider[], returnTo: string): string {
+  const query = escapeHtml(new URLSearchParams({ return_to: returnTo }).toString());
+  const tiles = providers
     .map(
       provider =>
         `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${query}">${marked(PROVIDER_MARKS[provider], `Continue with ${providerDisplayName(provider)}`)}</a></li>`
     )
     .join('');
+  return `<ul class="providers" role="list">${tiles}</ul>`;
+}
+
+/**
+ * The account's own sign-in providers as the next step of a sign-in that cannot finish with the
+ * method used. Every tile is shown directly and only links, so the page posts no form.
+ */
+export function existingMethodsPage(view: {
+  tone: 'status' | 'alert';
+  status: 200 | 409;
+  notice: string;
+  providers: readonly UtsOAuthProvider[];
+  returnTo: string;
+  back: string;
+}): Response {
+  const notice =
+    view.tone === 'alert'
+      ? `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>`
+      : `<p class="notice" role="status">${escapeHtml(view.notice)}</p>`;
   return page(
     'Sign in to Kilo',
-    'signup-step-up',
-    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
-<ul class="providers" role="list">${tiles}</ul>
-<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+    'oauth-step-up',
+    `${notice}
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.back)}" class="back-link">Back</a></p>`,
+    view.status
   );
 }
 
@@ -1380,7 +1410,11 @@ function thirdPartyClientDetails(clientId: string): string {
 
 export type OrganizationPicker = {
   /** The account's organizations, each with the name the picker shows. */
-  organizations: readonly { id: string; name: string }[];
+  organizations: readonly {
+    id: string;
+    name: string;
+    serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+  }[];
   selected: string | null;
   allowPersonal: boolean;
   /**
@@ -1473,6 +1507,10 @@ export type ConsentView = {
   checkedScopes?: ReadonlySet<string>;
   /** Why a previously submitted choice is not offered any more; the user must choose again. */
   warning?: string;
+  /** True when an org admin can delegate this inference-only consent to a Service Account. */
+  allowServiceAccount?: boolean;
+  /** Submitted Service Account ID preserved across form re-renders. */
+  serviceAccountId?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1565,11 +1603,41 @@ export function consentPage(view: ConsentView): Response {
 <a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
       : ''
   }`;
+  const orgsWithServiceAccounts =
+    view.allowServiceAccount && picker !== undefined
+      ? picker.organizations.filter(
+          organization =>
+            organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+        )
+      : [];
+  const serviceAccountOptions = orgsWithServiceAccounts
+    .map(organization => {
+      const label = organization.name.length > 0 ? organization.name : organization.id;
+      const items = (organization.serviceAccounts ?? [])
+        .map(account => {
+          const isSelected = view.serviceAccountId === account.kiloUserId;
+          return `<option value="${escapeHtml(account.kiloUserId)}"${isSelected ? ' selected' : ''}>${escapeHtml(account.name)} (${escapeHtml(account.kiloUserId)})</option>`;
+        })
+        .join('');
+      return `<optgroup label="${escapeHtml(label)}" data-org-id="${escapeHtml(organization.id)}">${items}</optgroup>`;
+    })
+    .join('');
+  const serviceAccountField =
+    view.allowServiceAccount && orgsWithServiceAccounts.length > 0
+      ? `<fieldset id="consent-service-account-fieldset" class="picker">
+<legend>Act as Organization Service Account (optional)</legend>
+<label for="consent-service-account">Account</label>
+<select id="consent-service-account" name="service_account_id" aria-describedby="consent-service-account-hint"${requiresStepUp ? ' data-session-stale="true"' : ''}>
+<option value="">My own account</option>${serviceAccountOptions}
+</select>
+<p class="hint" id="consent-service-account-hint">Org owners/admins: select an active Service Account to connect this app as an org bot instead of your personal account.</p>
+</fieldset>`
+      : '';
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`
-    : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
+    : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${serviceAccountField}${consentBoxes(view.lines, view.checkedScopes)}
 <div class="actions">
 ${allowAction}
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

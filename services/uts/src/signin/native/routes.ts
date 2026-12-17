@@ -278,7 +278,11 @@ async function resolvedAccount(
           // provider did not verify must never name the account's mailbox.
           ...(emailProven && email !== null ? { emailHint: email } : {}),
         },
-    { providerClientId, observedAt }
+    {
+      providerClientId,
+      observedAt,
+      ...(provider === 'email' ? { oauthStepUp: true } : {}),
+    }
   );
   switch (resolved.outcome) {
     case 'ready':
@@ -299,6 +303,7 @@ async function resolvedAccount(
       };
     case 'refused':
       return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
+    case 'mailbox_step_up':
     case 'email_in_use':
     case 'missing':
       return undefined;

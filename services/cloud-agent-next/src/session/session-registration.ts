@@ -79,6 +79,7 @@ import {
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 
 import { agentSandboxProviderSchema, type Env, type SandboxId } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import { precreateHostedSession } from '../session-sync-hosted-lifecycle.js';
 import {
   getControlPlaneCredentialContainment,
@@ -660,7 +661,7 @@ export async function createIngestOwnershipRow(
   for (let attempt = 1; ; attempt += 1) {
     let result: CreateSessionForCloudAgentResult | undefined;
     try {
-      result = await env.SESSION_INGEST.createSessionForCloudAgent(params);
+      result = await sessionIngest(env).createSessionForCloudAgent(params);
     } catch (error) {
       logger
         .withFields({
@@ -1572,7 +1573,7 @@ async function allocateNewSession(
       // Delete the empty destination row best-effort so a same-key retry does
       // not treat it as a finished clone with zero copied items.
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           onlyIfEmpty: true,
@@ -1630,7 +1631,7 @@ async function allocateNewSession(
     builtinAgents,
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           ...(cloneFromKiloSessionId
@@ -1784,7 +1785,7 @@ async function rebuildRecordedSessionAllocation(
     credentialContainment: computeCredentialContainment(cloudAgentSessionId, input),
     rollbackCliSession: async () => {
       try {
-        await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+        await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
           sessionId: kiloSessionId,
           kiloUserId: ctx.userId,
           ...(cloneFromKiloSessionId
@@ -3322,7 +3323,7 @@ async function resumeCloneCreate(
     // Delete the empty destination row best-effort so a same-key retry does
     // not treat it as a finished clone with zero copied items.
     try {
-      await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+      await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
         sessionId: ids.kiloSessionId,
         kiloUserId: ctx.userId,
         onlyIfEmpty: true,

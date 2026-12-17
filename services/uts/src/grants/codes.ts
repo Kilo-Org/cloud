@@ -142,12 +142,15 @@ export async function issueCode(
   if (!(await codeIssuanceAllowed(tx, accountId, client.clientId))) {
     return { outcome: 'rate_limited' };
   }
+  const delegatedServiceAccountId =
+    client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
   let consentActivation: string | null = null;
   if (mcp) {
     const { rows } =
       await tx.execute(sql`SELECT selected_sso_activation::text AS activation FROM ${thirdPartyConsents}
       WHERE id = ${consentId} AND account_id = ${accountId} AND client_id = ${client.clientId}
-      AND org_id = ${orgId} AND status = 'active' AND scopes = ${sql.param(scopes)}::text[] FOR SHARE`);
+      AND org_id = ${orgId} AND status = 'active' AND scopes = ${sql.param(scopes)}::text[]
+      AND service_account_id IS NOT DISTINCT FROM ${delegatedServiceAccountId} FOR SHARE`);
     if (rows.length === 0) return { outcome: 'consent_required' };
     const row = rows[0];
     if (typeof row.activation === 'string') consentActivation = row.activation;
@@ -220,7 +223,8 @@ export async function issueCode(
           eq(thirdPartyConsents.clientId, client.clientId),
           eq(thirdPartyConsents.status, 'active'),
           sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${orgId}::uuid`,
-          sql`${thirdPartyConsents.scopes} @> ${sql.param(scopes)}::text[]`
+          sql`${thirdPartyConsents.scopes} @> ${sql.param(scopes)}::text[]`,
+          sql`${thirdPartyConsents.serviceAccountId} IS NOT DISTINCT FROM ${delegatedServiceAccountId}`
         )
       );
     if (!consent) return { outcome: 'consent_required' };
@@ -234,12 +238,13 @@ export async function issueCode(
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
-    selected_sso_connection, selected_sso_organization, selected_sso_activation
+    selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
     ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
-    ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null})`);
+    ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
+    ${delegatedServiceAccountId})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -566,6 +571,7 @@ export async function exchangeCode(
         consentId: activeConsent.id,
         scopes: code.scopes,
         orgId: code.orgId,
+        serviceAccountId: code.serviceAccountId ?? null,
         authTime: code.authTime,
         amr: code.amr,
         selectedSsoBrowserSessionId: hasSelectedSso ? code.browserSessionId : null,
@@ -627,7 +633,8 @@ export async function exchangeCode(
   return {
     outcome: 'issued',
     refreshExpiresAt: deadline === null ? null : new Date(deadline),
-    subjectId: code.accountId,
+    subjectId:
+      binding.kind === 'third_party' ? (code.serviceAccountId ?? code.accountId) : code.accountId,
     orgId: code.orgId,
     ssoOrganizationId,
     orgRole: role,

@@ -54,7 +54,13 @@ export const usageCostSchema = z.object({
   cost: z.number().nullish(),
   is_byok: z.boolean().nullish(),
   cost_details: z.object({ upstream_inference_cost: z.number().nullish() }).nullish(),
-  opencode: z.object({ list_cost: z.number().nonnegative() }).optional().catch(undefined),
+  opencode: z
+    .object({
+      billing_source: z.string().optional(),
+      list_cost: z.number().nonnegative().optional().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
 });
 
 /** A typed content part, such as a text block or delta, whose `textType` parts must carry text. */
@@ -110,8 +116,9 @@ function directInferenceCost(usage: OpenRouterCostFields) {
   if (!usage.is_byok && typeof usage.cost === 'number' && usage.cost !== 0) return usage.cost;
   if (usage.cost_details?.upstream_inference_cost != null)
     return usage.cost_details.upstream_inference_cost;
+  // Go consumes a subscription allowance. Zero prevents a missing price from being estimated.
+  if (usage.opencode?.billing_source === 'go') return 0;
   if (usage.is_byok) return undefined;
-  // OpenCode Go reports a zero subscription debit alongside the actual list price.
   const listCost = usage.opencode?.list_cost;
   if (
     typeof listCost === 'number' &&

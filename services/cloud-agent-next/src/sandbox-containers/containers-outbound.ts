@@ -110,7 +110,8 @@ export class ContainersOutbound extends WorkerEntrypoint<
             }
           : {}),
       },
-      upstream => handleManagedScmOutbound(upstream, this.env, { containerId })
+      upstream =>
+        handleManagedScmOutbound(upstream, this.env, { containerId, executionCtx: this.ctx })
     );
   }
 }

@@ -1,8 +1,5 @@
 import pLimit from 'p-limit';
-import {
-  normalizeModelId,
-  openRouterModelsMetadataSource,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
+import { openRouterModelsMetadataSource } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   assertMinimumCount,
   getMetadata,
@@ -81,7 +78,10 @@ import {
 import { buildVercelModelIdOverrides } from '@/lib/providers/openrouter/vercel-model-id-overrides';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
 import { injectSupportedFimModels } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
-import { injectVirtualModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
+import {
+  injectVirtualModels,
+  snapshotModelKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   fetchCustomLlmsFromDatabase,
@@ -292,13 +292,13 @@ export async function renderProviders(params: {
 
   // Create simplified structure with providers containing their models directly
   const normalizedProviders: NormalizedProvider[] = filteredProviderModelData.map(data => {
-    // Deduplicate models within each provider by slug
+    // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
       const normalizedModel = withDisplayPricing(
         withSnapshotDataPolicy(model, data.provider.dataPolicy, data.trainingPolicySource)
       );
-      uniqueModelsMap.set(normalizeModelId(model.slug), normalizedModel);
+      uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });
     const uniqueModels = Array.from(uniqueModelsMap.values());
 

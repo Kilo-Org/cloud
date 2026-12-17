@@ -373,6 +373,7 @@ export async function verifyEmailCode(
       email: proof.email,
       returnTo: proof.returnTo,
       turnstilePassed: proof.turnstilePassed,
+      bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, proof, 'email_code', undefined, sso);
@@ -432,6 +433,7 @@ export async function completeEmailLink(
       email: proof.email,
       returnTo,
       turnstilePassed: proof.turnstilePassed,
+      bound,
       ...(proof.mailboxRecovery === null ? {} : { mailboxRecovery: proof.mailboxRecovery }),
     };
   return finishEmailSignIn(tx, input, { ...proof, returnTo }, 'email_link', undefined, sso);

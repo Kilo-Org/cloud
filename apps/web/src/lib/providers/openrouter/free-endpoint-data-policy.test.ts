@@ -32,6 +32,34 @@ function offering(slug: string, isFree = false): OpenRouterModel {
 const noUnavailableModels: ReadonlySet<string> = new Set();
 
 describe('applyFreeEndpointDataPolicy', () => {
+  test('uses the exact variant alias pin instead of its standard sibling', async () => {
+    const alias = '~example/latest';
+    const variant = `${alias}:free`;
+    const model = offering(alias, true);
+    if (!model.endpoint) throw new Error('expected endpoint');
+    model.endpoint.variant = 'free';
+    await applyFreeEndpointDataPolicy({
+      providerModelData: [{ provider: { slug: 'novita' }, models: [model] }],
+      openRouterFreeEndpoints: [],
+      storedModels: {
+        [alias]: {
+          id: alias,
+          name: 'Latest',
+          endpoints: [],
+          alias_target: { slug: 'example/standard' },
+        },
+        [variant]: {
+          id: variant,
+          name: 'Free',
+          endpoints: [],
+          alias_target: { slug: 'example/model:free' },
+        },
+      },
+      unavailableModelIds: noUnavailableModels,
+    });
+    expect(model.endpoint.data_policy).toEqual({ training: true, retainsPrompts: true });
+  });
+
   test.each(['example/Promo', 'stealth/test', '~example/promo-latest'])(
     'Kilo-free %s has no guarantees even on a paid safety-only route',
     async id => {

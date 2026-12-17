@@ -135,13 +135,6 @@ interface StreamingDeltaHandlers {
   readonly onReasoningDelta: (delta: string) => void;
 }
 
-interface StreamReaderContext {
-  readonly accumulator: StreamingAccumulator;
-  readonly decoder: TextDecoder;
-  readonly handlers: StreamingDeltaHandlers;
-  readonly reader: ReadableStreamDefaultReader<Uint8Array>;
-}
-
 const trimTrailingSlash = (value: string): string => value.replace(/\/+$/, '');
 const organizationHeaderName = 'x-kilocode-organizationid';
 // Map exposed catalog variants to the gateway reasoning effort. `xhigh` and `max` both run at xhigh effort; `max` additionally requests maximum verbosity (handled in toReasoningRequest).
@@ -305,19 +298,20 @@ const parseToolCallBuffer = (
 // SSE allows CRLF, LF, or CR; a blank line ends a record. Match a real upstream regardless of framing.
 const sseRecordSeparator = /\r\n\r\n|\r\r|\n\n/;
 const sseLineSeparator = /\r\n|\r|\n/;
+const parseServerSentEventBlock = (block: string): string | undefined => {
+  const dataLines = block
+    .split(sseLineSeparator)
+    .map(line => line.trim())
+    .filter(line => line.startsWith('data:'))
+    .map(line => line.slice('data:'.length).trim());
+
+  return dataLines.length === 0 ? undefined : dataLines.join('\n');
+};
 const parseServerSentEvents = (text: string): string[] =>
   text
     .split(sseRecordSeparator)
-    .flatMap(block => {
-      const dataLines = block
-        .split(sseLineSeparator)
-        .map(line => line.trim())
-        .filter(line => line.startsWith('data:'))
-        .map(line => line.slice('data:'.length).trim());
-
-      return dataLines.length === 0 ? [] : [dataLines.join('\n')];
-    })
-    .filter(data => data.length > 0);
+    .map(block => parseServerSentEventBlock(block))
+    .filter((data): data is string => data !== undefined && data.length > 0);
 const mergeStreamingToolCall = (
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>,
   value: unknown
@@ -469,40 +463,8 @@ export const parseKiloGatewayChatCompletionStream = (
 
   return toCompletion(accumulator, allowedToolNames);
 };
-const consumeStreamReader = async ({
-  accumulator,
-  decoder,
-  handlers,
-  reader,
-}: StreamReaderContext): Promise<void> => {
-  if (accumulator.isDone) {
-    return;
-  }
-
-  const { done, value } = await reader.read();
-
-  accumulator.pendingText += decoder.decode(value, { stream: !done });
-
-  const blocks = accumulator.pendingText.split(sseRecordSeparator);
-  accumulator.pendingText = blocks.pop() ?? '';
-
-  for (const data of parseServerSentEvents(blocks.join('\n\n'))) {
-    applyStreamingData(accumulator, data, handlers);
-
-    if (accumulator.isDone) {
-      return;
-    }
-  }
-
-  if (done) {
-    accumulator.isDone = true;
-    return;
-  }
-
-  await consumeStreamReader({ accumulator, decoder, handlers, reader });
-};
 const consumeKiloGatewayChatCompletionStream = async (
-  body: ReadableStream<Uint8Array>,
+  readNext: () => Promise<ReadableStreamReadResult<Uint8Array>>,
   handlers: StreamingDeltaHandlers,
   allowedToolNames: ReadonlySet<KiloGatewayToolName>
 ): Promise<KiloGatewayChatCompletion> => {
@@ -516,13 +478,45 @@ const consumeKiloGatewayChatCompletionStream = async (
     toolCallsByIndex: new Map(),
     usage: undefined,
   };
-  const reader = body.getReader();
   const decoder = new TextDecoder();
+  const applyBlock = (block: string): void => {
+    const data = parseServerSentEventBlock(block);
 
-  await consumeStreamReader({ accumulator, decoder, handlers, reader });
+    if (data !== undefined && data.length > 0) {
+      applyStreamingData(accumulator, data, handlers);
+    }
+  };
 
-  for (const data of parseServerSentEvents(accumulator.pendingText)) {
-    applyStreamingData(accumulator, data, handlers);
+  for (;;) {
+    if (accumulator.isDone) {
+      break;
+    }
+
+    // eslint-disable-next-line no-await-in-loop -- stream chunks arrive one at a time.
+    const { done, value } = await readNext();
+    accumulator.pendingText += decoder.decode(value, { stream: !done });
+
+    const blocks = accumulator.pendingText.split(sseRecordSeparator);
+    accumulator.pendingText = blocks.pop() ?? '';
+
+    for (const block of blocks) {
+      applyBlock(block);
+
+      if (accumulator.isDone) {
+        break;
+      }
+    }
+
+    if (accumulator.isDone) {
+      break;
+    }
+
+    if (done) {
+      applyBlock(accumulator.pendingText);
+      accumulator.pendingText = '';
+      accumulator.isDone = true;
+      break;
+    }
   }
 
   return toCompletion(accumulator, allowedToolNames);
@@ -559,25 +553,26 @@ export const fetchKiloGatewayChatCompletionStream = async ({
   interface StallState {
     cancelReader?: () => void;
     error?: Error;
-    reject?: (error: Error) => void;
+    rejectActive?: ((error: Error) => void) | undefined;
     stalled: boolean;
     timer?: ReturnType<typeof setTimeout>;
     totalTimer?: ReturnType<typeof setTimeout>;
   }
   const stall: StallState = { stalled: false };
-  // eslint-disable-next-line promise/avoid-new -- A deferred rejection has no promise-returning primitive to defer to.
-  const stallPromise = new Promise<never>((_resolve, reject) => {
-    stall.reject = reject;
-  });
-  // The race consumes this rejection; this guard keeps it from surfacing as an unhandled rejection when the stream completes first.
-  // eslint-disable-next-line promise/prefer-await-to-then -- Marking the rejection handled must not block this function.
-  stallPromise.catch(() => {});
+  const createAbortError = (): Error => {
+    const abortError = new Error('The user aborted a request.');
+    abortError.name = 'AbortError';
+    return abortError;
+  };
   const failStalled = (message: string): void => {
+    if (stall.stalled) {
+      return;
+    }
     stall.stalled = true;
     stall.error = new KiloGatewayStreamStalledError(message);
+    // Reject before aborting or cancelling: both may settle the pending wait as a clean end-of-stream, which must not win the race against the stall error.
+    stall.rejectActive?.(stall.error);
     stallController.abort();
-    // Reject before cancelling: cancel resolves the pending read as a clean end-of-stream, which must not win the race against the stall error.
-    stall.reject?.(stall.error);
     stall.cancelReader?.();
   };
   const armWatchdog = (): void => {
@@ -586,15 +581,36 @@ export const fetchKiloGatewayChatCompletionStream = async ({
       failStalled(`Gateway stream stalled: no data for ${String(stallTimeoutMs)} ms.`);
     }, stallTimeoutMs);
   };
+  const awaitWatched = async <TValue>(operation: () => Promise<TValue>): Promise<TValue> => {
+    if (signal?.aborted === true) {
+      throw createAbortError();
+    }
+    if (stall.stalled) {
+      throw stall.error ?? new KiloGatewayStreamStalledError('Gateway stream stalled.');
+    }
+    let rejectActive: ((error: Error) => void) | undefined = undefined;
+    // eslint-disable-next-line promise/avoid-new -- A deferred rejection has no promise-returning primitive to defer to.
+    const stallWaiter = new Promise<never>((_resolve, reject) => {
+      rejectActive = reject;
+    });
+    stall.rejectActive = rejectActive;
+    armWatchdog();
+    try {
+      return await Promise.race([operation(), stallWaiter]);
+    } finally {
+      if (rejectActive !== undefined && stall.rejectActive === rejectActive) {
+        stall.rejectActive = undefined;
+      }
+    }
+  };
   // The total cap catches a provider that keeps trickling bytes forever; a retry lets the router pick a faster route.
   stall.totalTimer = setTimeout(() => {
     failStalled(`Gateway completion exceeded ${String(completionTimeoutMs)} ms and was cut off.`);
   }, completionTimeoutMs);
   const onCallerAbort = (): void => {
+    stall.rejectActive?.(createAbortError());
     stallController.abort();
-    const abortError = new Error('The user aborted a request.');
-    abortError.name = 'AbortError';
-    stall.reject?.(abortError);
+    stall.cancelReader?.();
   };
   if (signal?.aborted === true) {
     stallController.abort();
@@ -602,25 +618,28 @@ export const fetchKiloGatewayChatCompletionStream = async ({
   signal?.addEventListener('abort', onCallerAbort, { once: true });
 
   try {
-    armWatchdog();
-    const response = await Promise.race([
-      fetch(`${trimTrailingSlash(apiBaseUrl)}/api/gateway/v1/chat/completions`, {
-        body: JSON.stringify(
-          reasoningRequest === undefined ? requestBody : { ...requestBody, ...reasoningRequest }
-        ),
-        headers: {
-          Accept: 'text/event-stream',
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          ...(organizationId === undefined || organizationId === ''
-            ? {}
-            : { [organizationHeaderName]: organizationId }),
-        },
-        method: 'POST',
-        signal: stallController.signal,
-      }),
-      stallPromise,
-    ]);
+    if (signal?.aborted === true) {
+      throw createAbortError();
+    }
+    const response = await awaitWatched(() =>
+      Promise.resolve(
+        fetch(`${trimTrailingSlash(apiBaseUrl)}/api/gateway/v1/chat/completions`, {
+          body: JSON.stringify(
+            reasoningRequest === undefined ? requestBody : { ...requestBody, ...reasoningRequest }
+          ),
+          headers: {
+            Accept: 'text/event-stream',
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            ...(organizationId === undefined || organizationId === ''
+              ? {}
+              : { [organizationHeaderName]: organizationId }),
+          },
+          method: 'POST',
+          signal: stallController.signal,
+        })
+      )
+    );
     if (!response.ok) {
       throw new KiloGatewayHttpError(response.status, await readErrorBody(response));
     }
@@ -632,27 +651,16 @@ export const fetchKiloGatewayChatCompletionStream = async ({
       // eslint-disable-next-line promise/prefer-await-to-then -- Fire-and-forget socket cleanup must not block the stall path.
       void sourceReader.cancel().catch(() => {});
     };
-    const watchedBody = new ReadableStream<Uint8Array>({
-      cancel: reason => sourceReader.cancel(reason),
-      async pull(controller) {
-        const { done, value } = await Promise.race([sourceReader.read(), stallPromise]);
-        armWatchdog();
-        if (done) {
-          controller.close();
-          return;
-        }
-        if (value !== undefined) {
-          controller.enqueue(value);
-        }
-      },
-    });
     return await consumeKiloGatewayChatCompletionStream(
-      watchedBody,
+      () => awaitWatched(() => sourceReader.read()),
       { onContentDelta, onReasoningDelta },
       allowedToolNames
     );
   } catch (error) {
-    if (stall.stalled && signal?.aborted !== true) {
+    if (signal?.aborted === true) {
+      throw error instanceof KiloGatewayStreamStalledError ? createAbortError() : error;
+    }
+    if (stall.stalled) {
       throw stall.error ?? new KiloGatewayStreamStalledError('Gateway stream stalled.');
     }
     throw error;

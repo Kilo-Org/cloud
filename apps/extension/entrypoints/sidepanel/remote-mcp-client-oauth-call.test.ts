@@ -1,8 +1,8 @@
-/* eslint-disable max-classes-per-file */
+/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 // Static despite the vi.mock below: vitest applies the mock before these bindings are used.
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import { loadRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
@@ -72,7 +72,7 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
 });
 
 // eslint-disable-next-line import/first
-import { callRemoteMcpTool } from './remote-mcp-client';
+import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
 const noopFetch = (() => Promise.resolve(new Response('{}'))) as unknown as typeof fetch;
@@ -110,6 +110,15 @@ const createStorage = (servers: readonly RemoteMcpServer[]): RemoteMcpStorageAre
 };
 
 describe('remote MCP tool call against an OAuth server', () => {
+  beforeEach(() => {
+    clearRemoteMcpSessionPool();
+    mocks.connect.mockReset();
+    mocks.callTool.mockReset();
+    mocks.close.mockReset();
+    mocks.launchWebAuthFlow.mockReset();
+    mocks.transport.authProvider = undefined;
+  });
+
   it('returns a needs-sign-in tool error without starting the browser flow', async () => {
     mocks.launchWebAuthFlow.mockReset();
     mocks.close.mockResolvedValue();

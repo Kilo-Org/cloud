@@ -4,8 +4,11 @@ import {
   CreateBotKeyRequestSchema,
   CreatedBotKeySchema,
   CreatedPatSchema,
+  CreateOidcTrustPolicyRequestSchema,
   CreatePatRequestSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  OidcTrustPolicyListSchema,
+  OidcTrustPolicySummarySchema,
   PatListSchema,
   isSandboxV1Scope,
   readSandboxV1Allowlist,
@@ -144,8 +147,19 @@ async function boundedJson(
 }
 
 function rowOf(row: CredentialRow): CredentialRow {
-  const { id, name, org, scope, scopes, sso_org, last_four, expires_at, stops_at, last_used_at } =
-    row;
+  const {
+    id,
+    name,
+    org,
+    scope,
+    scopes,
+    sso_org,
+    last_four,
+    expires_at,
+    stops_at,
+    last_used_at,
+    bot_user_id,
+  } = row;
   return {
     id,
     name,
@@ -157,6 +171,7 @@ function rowOf(row: CredentialRow): CredentialRow {
     expires_at,
     last_used_at,
     ...(stops_at === undefined ? {} : { stops_at }),
+    ...(bot_user_id === undefined ? {} : { bot_user_id }),
   };
 }
 
@@ -476,6 +491,134 @@ export async function manageAccountCredential(
       if (changed !== null) return changed;
     }
     return answer;
+  } catch {
+    return unavailable();
+  }
+}
+
+type OidcPolicyOperation = { action: 'list' | 'create' } | { action: 'revoke'; id: string };
+
+export async function manageOrgOidcPolicies(
+  request: Request,
+  orgId: string,
+  operation: OidcPolicyOperation
+): Promise<Response> {
+  if (!UUID.safeParse(orgId).success) {
+    return credentialError(404, 'not_found');
+  }
+  if (operation.action === 'revoke' && !UUID.safeParse(operation.id).success) {
+    return credentialError(404, 'not_found');
+  }
+  const verified = await verifiedCardSession(
+    request,
+    operation.action === 'list' ? 'read' : 'write'
+  );
+  if (!verified.ok) return verified.response;
+  const { session } = verified;
+
+  const memberships = await loadEffectiveMembershipRowsWithOrganization(session.userId, orgId);
+  const role = effectiveMembershipRole(memberships);
+  if (role === null || !(ORG_ROLES as readonly string[]).includes(role)) {
+    return credentialError(403, 'credential_access_denied');
+  }
+
+  let body: string | undefined;
+  if (operation.action === 'create') {
+    const raw = await boundedJson(request.body, CREATE_BODY_BYTES);
+    const parsed = CreateOidcTrustPolicyRequestSchema.safeParse(raw);
+    if (!parsed.success) return credentialError(400, 'invalid_credential');
+    body = JSON.stringify(parsed.data);
+  }
+
+  const mint = await mintFromRequestSession({
+    session: session.session,
+    userId: session.userId,
+    webSessionId: session.webSessionId,
+    target: { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: orgId },
+    setup: session.setup,
+  });
+  if (mint.kind === 'invalid_session') return staleSession();
+  if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
+  if (mint.kind !== 'issued') {
+    if (mint.reason !== 'denied') return unavailable();
+    if (mint.error === 'org_sso_required' || mint.error === 'sso_required') {
+      return credentialError(403, 'org_sso_required');
+    }
+    if (mint.error === 'access_denied' || mint.error === 'org_denied') {
+      const ssoStatus = await findEffectiveOrganizationSsoStatus(readDb, orgId).catch(() => null);
+      if (ssoStatus === 'required') {
+        return credentialError(403, 'org_sso_required');
+      }
+    }
+    return credentialError(403, 'credential_access_denied');
+  }
+
+  const suffix = operation.action === 'revoke' ? `/${operation.id}` : '';
+  try {
+    const response = await fetch(
+      `${session.setup.issuer}${UTS_ORGS_PATH}/${orgId}/oidc-policies${suffix}`,
+      {
+        method:
+          operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
+        headers: {
+          authorization: `Bearer ${mint.token}`,
+          accept: 'application/json',
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body,
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
+      }
+    );
+    if (operation.action === 'revoke' && response.status === 204) {
+      return browserSessionResponse({ status: 204 });
+    }
+    if (!response.ok) {
+      const retry = response.headers.get('retry-after');
+      const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+      if (response.status === 401) {
+        const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES))
+          .data?.error;
+        return error === 'insufficient_user_authentication'
+          ? credentialError(401, error)
+          : staleSession();
+      }
+      if (response.status === 403) {
+        const parsedError = ErrorSchema.safeParse(
+          await boundedJson(response.body, CREATE_BODY_BYTES)
+        ).data;
+        if (
+          parsedError?.error === 'org_sso_required' ||
+          parsedError?.error_description?.toLowerCase().includes('requires sso') === true
+        ) {
+          return credentialError(403, 'org_sso_required');
+        }
+        return credentialError(403, 'credential_access_denied');
+      }
+      if (response.status === 404) return credentialError(404, 'credential_not_found');
+      if (response.status === 400) return credentialError(400, 'invalid_credential');
+      if (response.status === 429) {
+        return credentialError(429, 'credential_rate_limited', retryAfter);
+      }
+      return unavailable(retryAfter);
+    }
+    const json = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
+    if (operation.action === 'list' && response.status === 200) {
+      const parsed = OidcTrustPolicyListSchema.safeParse(json);
+      if (!parsed.success) return unavailable();
+      const changed = await stillCurrent(session);
+      if (changed !== null) return changed;
+      return browserSessionResponse({ status: 200, json: parsed.data });
+    }
+    if (operation.action === 'create' && response.status === 201) {
+      const parsed = OidcTrustPolicySummarySchema.safeParse(json);
+      if (!parsed.success) return unavailable();
+      const changed = await stillCurrent(session);
+      if (changed !== null) return changed;
+      return browserSessionResponse({ status: 201, json: parsed.data });
+    }
+    return unavailable();
   } catch {
     return unavailable();
   }

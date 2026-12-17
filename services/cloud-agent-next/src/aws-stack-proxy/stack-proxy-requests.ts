@@ -16,6 +16,7 @@ import { logger } from '../logger.js';
 import { verifyRuntimeCredentialProxyHandle } from '../runtime-credential-proxy.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import { redeemScmCapabilityHeaders } from '../scm-broker/managed-forwarding.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../shared/control-plane-protocol.js';
 import { isControlSession } from '../session-identity.js';
 import type { Env } from '../types.js';
@@ -115,7 +116,8 @@ async function decideScm(
     },
     env.GIT_TOKEN_SERVICE,
     { provider: admission.authority.provider, capability: admission.authority.capability },
-    admission.authority.outboundContainerId
+    admission.authority.outboundContainerId,
+    await gitTokenRpcAuth(env, 'cloud-agent')
   );
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {

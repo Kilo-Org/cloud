@@ -19,6 +19,7 @@ import {
 import { and, eq, isNull } from 'drizzle-orm';
 import { getSecurityAgentConfigForOwner, type SecurityFindingRecord } from './db/queries.js';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { logger } from './logger.js';
 import type { QueueOwner, SecurityFindingAnalysis } from './types.js';
 
@@ -64,6 +65,7 @@ async function writeBackDependabotDismissal(params: {
   env: CloudflareEnv;
   finding: SecurityFindingRecord;
   comment: string;
+  ctx: ExecutionContext | undefined;
 }): Promise<void> {
   if (params.finding.source !== 'dependabot' || !params.finding.platform_integration_id) {
     return;
@@ -107,18 +109,23 @@ async function writeBackDependabotDismissal(params: {
     // Older rows without an ID keep the name and the installation token.
     const appType = rows[0]?.githubAppType ?? 'standard';
     const repositoryId = params.finding.provider_repository_id;
+    const integrationId = params.finding.platform_integration_id;
+    const tokens = params.env.GIT_TOKEN_SERVICE;
+    const auth = await gitTokenReadAuth(params.env, params.ctx);
+    // `auth` is the trailing argument, after `getToken`'s optional recovery flag.
     const token = repositoryId
-      ? await params.env.GIT_TOKEN_SERVICE.getRepositoryToken(
-          installationId,
-          appType,
-          params.finding.platform_integration_id,
-          Number(repositoryId)
-        )
-      : await params.env.GIT_TOKEN_SERVICE.getToken(
-          installationId,
-          appType,
-          params.finding.platform_integration_id
-        );
+      ? await (auth === undefined
+          ? tokens.getRepositoryToken(installationId, appType, integrationId, Number(repositoryId))
+          : tokens.getRepositoryToken(
+              installationId,
+              appType,
+              integrationId,
+              Number(repositoryId),
+              auth
+            ))
+      : await (auth === undefined
+          ? tokens.getToken(installationId, appType, integrationId)
+          : tokens.getToken(installationId, appType, integrationId, false, auth));
     const alertPath = repositoryId
       ? `repositories/${repositoryId}`
       : `repos/${target.repoOwner}/${target.repoName}`;
@@ -239,6 +246,8 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   findingId: string;
   finding: SecurityFindingRecord;
   analysis: SecurityFindingAnalysis;
+  /** Keeps an STS token renewal for the writeback alive after the invocation ends. */
+  ctx?: ExecutionContext;
 }): Promise<void> {
   const owner = findingOwner(params.finding);
   if (!owner) return;
@@ -263,6 +272,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
       env: params.env,
       finding: dismissedFinding,
       comment: sandbox.exploitabilityReasoning,
+      ctx: params.ctx,
     });
     return;
   }
@@ -292,6 +302,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   await writeBackDependabotDismissal({
     db: params.db,
     env: params.env,
+    ctx: params.ctx,
     finding: dismissedFinding,
     comment: triage.needsSandboxReasoning,
   });

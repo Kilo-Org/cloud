@@ -1,9 +1,11 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { controlPlaneMessages } from '../../src/control-plane/session/sqlite-schema.js';
+import { classifyAssistantFailure } from '../../src/shared/assistant-failure.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
 import type { CallbackJob } from '../../src/callbacks/types.js';
@@ -323,5 +325,62 @@ describe('assistant-unknown settlement diagnostic', () => {
       result: { status: 'failed' },
     });
     expect(diagnosticRecords(logs)).toHaveLength(0);
+  }, 20_000);
+
+  it('settles a malformed provider stream with provider attribution and no subtype record', async () => {
+    using logs = vi.spyOn(console, 'log');
+    const { sessionId, stub } = await setup({
+      createdOnPlatform: 'code-review',
+      initialMessageId: M1,
+    });
+    const captured = await installCapturedQueues(stub);
+    await stub.send(prompt(M1));
+
+    // The observed runtime sentence, classified by the same shared function the
+    // wrapper's turn error path calls.
+    const failure = classifyAssistantFailure('Invalid kilo/openai-responses stream event');
+    expect(failure.reason).toBe('provider_unavailable');
+
+    await stub.onOutcome({
+      sessionId,
+      status: 'failed',
+      reason: failure.safeMessage,
+      assistantReason: failure.reason,
+      providerOwnership: failure.providerOwnership,
+      lastMessageId: M1,
+    });
+
+    const result = await stub.getMessageResult(M1);
+    expect(result).toMatchObject({
+      type: 'found',
+      result: {
+        status: 'failed',
+        failure: {
+          code: 'assistant_error',
+          assistantReason: 'provider_unavailable',
+          providerOwnership: 'managed',
+        },
+      },
+    });
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      drizzle(state.storage)
+        .select({ reason: controlPlaneMessages.reason })
+        .from(controlPlaneMessages)
+        .where(eq(controlPlaneMessages.message_id, M1))
+        .get()
+    );
+    expect(stored?.reason).toBe('Assistant service is unavailable');
+    expect(diagnosticRecords(logs)).toHaveLength(0);
+
+    await flush(stub);
+    expect(captured.reports).toHaveLength(1);
+    expect(captured.reports[0]?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'agent_activity',
+      failureCode: 'assistant_error',
+      failureResponsibility: 'provider',
+      failureReason: 'managed_provider_unavailable',
+      diagnostic: { errorMessageRedacted: 'Assistant service is unavailable' },
+    });
   }, 20_000);
 });

@@ -443,6 +443,260 @@ describe('agent LLM turn runner core', () => {
   );
 });
 
+describe('stream delta coalescing', () => {
+  const baseOptions = (
+    fetch: FetchLike,
+    appendEvents: (events: AgentConversationEvent[]) => void
+  ) => ({
+    apiBaseUrl: 'https://app.kilo.ai',
+    appendEvents,
+    conversationEvents: [createUserMessage('Hello')],
+    executeToolCall: () => Promise.resolve({ ok: true as const, value: { text: '' } }),
+    fetch,
+    maxToolRounds: 4,
+    model: 'anthropic/claude-sonnet-4',
+    noResponseMessage: 'No response.',
+    toToolCallEvents: () => [],
+    getToken: () => Promise.resolve('token-1'),
+    tooManyToolRoundsMessage: 'Too many rounds.',
+    tools: [],
+    updateAssistantMessage: () => {},
+    updateThinkingBlock: () => {},
+  });
+
+  it('coalesces streaming content and reasoning bursts into one update per channel', async () => {
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: { id: string; text: string }[] = [];
+    const thinkingUpdates: { id: string; text: string }[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"reasoning":"Plan"}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning":" more"}}]}\n\n',
+        'data: {"choices":[{"delta":{"reasoning":" now"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":" world"}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"!"},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appended.push(...events)),
+      updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
+      updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
+    });
+
+    const assistantEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
+        event.type === 'message'
+    );
+    const thinkingEvent = appended.find(
+      (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
+        event.type === 'thinking'
+    );
+    expect(assistantEvent?.text).toBe('Hello');
+    expect(thinkingEvent?.text).toBe('Plan');
+    expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'Hello world!' }]);
+    expect(thinkingUpdates).toStrictEqual([{ id: thinkingEvent?.id, text: 'Plan more now' }]);
+  });
+
+  it('does not issue redundant updates after a single-delta stream append', async () => {
+    const appended: AgentConversationEvent[] = [];
+    const assistantUpdates: string[] = [];
+    const thinkingUpdates: string[] = [];
+    const fetch: FetchLike = () =>
+      streamResponse([
+        'data: {"choices":[{"delta":{"reasoning":"Thought."}}]}\n\n',
+        'data: {"choices":[{"delta":{"content":"Only."},"finish_reason":"stop"}]}\n\n',
+        'data: [DONE]\n\n',
+      ]);
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appended.push(...events)),
+      updateAssistantMessage: (_id, text) => assistantUpdates.push(text),
+      updateThinkingBlock: (_id, text) => thinkingUpdates.push(text),
+    });
+
+    expect(appended.map(event => event.type)).toStrictEqual(['thinking', 'message']);
+    expect(assistantUpdates).toStrictEqual([]);
+    expect(thinkingUpdates).toStrictEqual([]);
+  });
+
+  it('flushes progressively across a long stream and clears the timer on completion', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const updates: string[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, () => {}),
+        updateAssistantMessage: (_id, text) => updates.push(text),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"A"}}]}\n\n')
+      );
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"B"}}]}\n\n')
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual([]);
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(updates).toStrictEqual(['AB']);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"delta":{"content":"C"}}]}\n\n')
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates).toStrictEqual(['AB']);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n')
+      );
+      stream.controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect(updates.at(-1)).toBe('ABC');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes pending deltas before reporting streaming end on mid-stream failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const pullActions = [
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(
+            encoder.encode('data: {"choices":[{"delta":{"content":"Part"}}]}\n\n')
+          );
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"ial"}}]}\n\n'));
+        },
+        (controller: ReadableStreamDefaultController<Uint8Array>) => {
+          controller.error(new Error('socket closed'));
+        },
+      ];
+      let pullIndex = 0;
+      const fetch: FetchLike = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              pullActions[pullIndex]?.(controller);
+              pullIndex += 1;
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+        );
+      const log: string[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, () => {}),
+        onAssistantStreaming: eventId => {
+          log.push(eventId === undefined ? 'end' : 'start');
+        },
+        updateAssistantMessage: (_id, text) => {
+          log.push(`update:${text}`);
+        },
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect(log).toStrictEqual(['start', 'update:Partial', 'end']);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('flushes pending deltas before retry backoff and preserves exact final text across retries', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      let calls = 0;
+      const fetch: FetchLike = () => {
+        calls += 1;
+        if (calls === 1) {
+          const pullActions = [
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":"Half"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.enqueue(
+                encoder.encode('data: {"choices":[{"delta":{"content":" way"}}]}\n\n')
+              );
+            },
+            (controller: ReadableStreamDefaultController<Uint8Array>) => {
+              controller.error(new TypeError('network glitch'));
+            },
+          ];
+          let pullIndex = 0;
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  pullActions[pullIndex]?.(controller);
+                  pullIndex += 1;
+                },
+              }),
+              { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          streamResponse([
+            'data: {"choices":[{"delta":{"content":"Full answer."},"finish_reason":"stop"}]}\n\n',
+            'data: [DONE]\n\n',
+          ])
+        );
+      };
+      const appended: AgentConversationEvent[] = [];
+      const updates: { id: string; text: string }[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appended.push(...events)),
+        updateAssistantMessage: (id, text) => updates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates.map(update => update.text)).toStrictEqual(['Half way']);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect(calls).toBe(2);
+      const firstAppendedMessage = appended.find(event => event.type === 'message');
+      // Exact equality also proves no empty update slipped in between.
+      expect(updates).toStrictEqual([
+        { id: firstAppendedMessage?.id, text: 'Half way' },
+        { id: firstAppendedMessage?.id, text: 'Full answer.' },
+      ]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('prepareTools', () => {
   const preparedTools: KiloGatewayToolDefinition[] = [
     {

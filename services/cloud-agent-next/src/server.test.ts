@@ -3376,6 +3376,80 @@ describe('server control log routes', () => {
   });
 
   it.each([
+    {
+      outcome: 'recovered',
+      kind: 'http',
+      status: 500,
+      level: 'info',
+    },
+    {
+      outcome: 'cancelled',
+      kind: 'network',
+      status: undefined,
+      level: 'info',
+    },
+    {
+      outcome: 'unresolved',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+    {
+      outcome: 'restart_failed',
+      kind: 'network',
+      status: undefined,
+      level: 'warn',
+    },
+    {
+      outcome: 'delivery_failed',
+      kind: 'http',
+      status: 500,
+      level: 'warn',
+    },
+  ] as const)(
+    'projects a catalog recovery outcome with subtype: $outcome',
+    async ({ outcome, kind, status, level }) => {
+      const put = vi.fn().mockResolvedValue({});
+      expect(
+        (
+          await upload(
+            [
+              {
+                timestamp: 100,
+                event: 'wrapper.lifecycle',
+                fields: {
+                  phase: 'catalog_recovery',
+                  catalogRecoveryOutcome: outcome,
+                  catalogFailureKind: kind,
+                  ...(status === undefined ? {} : { catalogFailureStatus: status }),
+                  sessionId: 'workspace_test',
+                  kiloSessionId: 'ses_test',
+                },
+              },
+            ],
+            put
+          )
+        ).status
+      ).toBe(204);
+      expect(loggerWithFieldsMock.mock.calls).toEqual([
+        [
+          {
+            logTag: 'kilo_catalog_recovery',
+            catalogRecoveryOutcome: outcome,
+            catalogFailureKind: kind,
+            ...(status === undefined ? {} : { catalogFailureStatus: status }),
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            sandboxId: identity.sandboxId,
+          },
+        ],
+      ]);
+      const logger = level === 'info' ? loggerInfoMock : loggerWarnMock;
+      expect(logger).toHaveBeenCalledExactlyOnceWith('Kilo catalog recovery outcome');
+    }
+  );
+
+  it.each([
     { phase: 'failed', boardRead: 'unknown' },
     { phase: 'failed', boardRead: 'retry_failed', rawBody: 'synthetic' },
     { phase: 'completed', boardRead: 'recovered', sessionId: 'not validated!' },

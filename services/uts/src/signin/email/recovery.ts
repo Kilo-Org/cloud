@@ -109,3 +109,64 @@ export async function readMailboxRecovery(
     },
   };
 }
+
+const MAILBOX_PROOF_PURPOSE = 'kilo-uts-mailbox-proof-v1';
+const MAILBOX_PROOF_COOKIE_NAME = '__Host-uts_mailbox_proof';
+const MailboxProofClaims = z.strictObject({
+  accountId: z.string().min(1).max(256),
+  email: z.email().max(254),
+  method: z.enum(['email_code', 'email_link']),
+  observedAt: z.iso.datetime(),
+  returnToHash: Hash,
+});
+export type MailboxProofClaims = z.infer<typeof MailboxProofClaims>;
+
+// Apple answers its callback with a cross-site form POST, which carries only a SameSite=None cookie.
+function mailboxProofCookie(value: string, age: number) {
+  return `${MAILBOX_PROOF_COOKIE_NAME}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=None`;
+}
+
+export const CLEARED_MAILBOX_PROOF = mailboxProofCookie('', 0);
+
+/**
+ * Seals the mailbox an email sign-in just proved for an account that still needs one of its own
+ * providers, so that provider's callback in this browser finishes the sign-in without a second
+ * email.
+ */
+export async function issueMailboxProof(
+  key: Uint8Array,
+  input: Omit<MailboxProofClaims, 'returnToHash'> & { returnTo: string }
+): Promise<string | null> {
+  const { returnTo, ...proof } = input;
+  const claims = MailboxProofClaims.safeParse({
+    ...proof,
+    returnToHash: await returnHash(returnTo),
+  });
+  if (!claims.success) return null;
+  const sealed = await sealContinuation(key, MAILBOX_PROOF_PURPOSE, JSON.stringify(claims.data));
+  return sealed.length > 3800 ? null : mailboxProofCookie(sealed, LIFETIME_SECONDS);
+}
+
+export async function readMailboxProof(
+  request: Request,
+  key: Uint8Array,
+  returnTo: string
+): Promise<{ claims: MailboxProofClaims; sealed: string } | null> {
+  const sealed = uniqueCookie(request.headers.get('Cookie'), MAILBOX_PROOF_COOKIE_NAME);
+  if (sealed === null || sealed.length > 3800 || !/^[A-Za-z0-9_-]+$/.test(sealed)) return null;
+  const plain = await openContinuation(key, MAILBOX_PROOF_PURPOSE, sealed);
+  if (plain === null) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(plain);
+  } catch {
+    return null;
+  }
+  const claims = MailboxProofClaims.safeParse(value);
+  if (!claims.success) return null;
+  const observed = Date.parse(claims.data.observedAt);
+  const now = Date.now();
+  if (observed > now || observed + LIFETIME_SECONDS * 1000 <= now) return null;
+  if ((await returnHash(returnTo)) !== claims.data.returnToHash) return null;
+  return { claims: claims.data, sealed };
+}

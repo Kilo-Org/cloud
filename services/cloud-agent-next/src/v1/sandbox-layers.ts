@@ -67,6 +67,10 @@ export type SandboxLayerDeps = {
   loadEnvironment(environmentId: string): Promise<SandboxEnvironment | null>;
   resolvePlacement(input: { provider?: V1Provider; size?: V1Size }): Promise<V1ResolvedPlacement>;
   mergeProfile(args: MergeProfileConfigurationArgs): Promise<MergeProfileConfigurationResult>;
+  /**
+   * Authorizes the repository for this owner and returns a token for its metadata (the default
+   * branch). The token never leaves the Worker: the Sandbox DO issues the clone's placeholder.
+   */
   resolveGitCredential(repository: SandboxRepositoryRequest): Promise<SandboxGitCredential>;
   resolveDefaultBranch(
     repository: SandboxRepositoryRequest,
@@ -124,10 +128,6 @@ export type SandboxLayers = {
   networkSecrets: Record<string, unknown> | undefined;
   setupCommands: string[];
   startCommands: string[];
-  /** The Git token for `git`, when the launch repository is cloned. */
-  launchCredential: string | null;
-  /** Per-repository Git credentials for a multi-repository workspace. */
-  hostCredentials: Array<{ url: string; token: string; platform: 'github' | 'gitlab' }>;
 };
 
 export function environmentOwner(principal: SandboxPrincipal): EnvironmentOwner {
@@ -283,7 +283,6 @@ type ResolvedRepository = {
   fullName: string;
   cloneUrl: string;
   branch: string;
-  credential: string;
 };
 
 async function resolveRepositories(
@@ -306,7 +305,6 @@ async function resolveRepositories(
       fullName: source.fullName,
       cloneUrl: cloneUrlOf({ platform, fullName: source.fullName, cloneUrl: source.cloneUrl }),
       branch,
-      credential: resolvedCredential.token,
     });
   }
   return resolved;
@@ -646,17 +644,5 @@ export async function resolveSandboxLayers(
     networkSecrets: profile?.networkSecrets,
     setupCommands: profile?.setupCommands ?? [],
     startCommands: profile?.startCommands ?? [],
-    launchCredential: launchRepository?.credential ?? null,
-    // Every non-launch repository keeps its own token, including several on one
-    // host. The wrapper selects the matching record for the root it clones or
-    // fetches, so the launch token is never reused for another repository.
-    hostCredentials:
-      roots === null
-        ? []
-        : resolved.slice(1).map(repository => ({
-            url: repository.cloneUrl,
-            token: repository.credential,
-            platform: repository.platform,
-          })),
   };
 }

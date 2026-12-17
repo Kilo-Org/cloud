@@ -42,6 +42,7 @@ import {
   createSessionWithLedger,
 } from '../../session/session-registration.js';
 import type { SessionCreateRequest } from '../../session/session-requests.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { Env } from '../../types.js';
 import { cloudAgentHostedWorkspaceDeleteProcedure, protectedProcedure } from '../auth.js';
 import {
@@ -375,7 +376,7 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   personalOnly?: true;
 }): Promise<{ hostedCleanupPending: boolean }> {
   try {
-    const result = await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    const result = await sessionIngest(input.env).deleteHostedWorkspaceSession({
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
@@ -720,8 +721,9 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
         });
         if (acknowledged === 'revocation-pending') throw new Error('Session deletion is retryable');
         if (!acknowledged) throw new Error(WORKSPACE_IDENTITY_CONFLICT);
-        await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown(parsed.data);
-        await env.SESSION_INGEST.eraseManagedPersonalSession({
+        const ingest = sessionIngest(env);
+        await ingest.confirmManagedPersonalSessionTeardown(parsed.data);
+        await ingest.eraseManagedPersonalSession({
           kiloUserId,
           sessionId,
           cloudAgentSessionId,

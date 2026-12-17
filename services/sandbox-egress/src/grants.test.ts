@@ -44,7 +44,9 @@ describe('stack proxy grants by source address', () => {
       lease.release();
     }
     for (const source of [undefined, '10.0.1.21', '::1', 'fe80::1', '::ffff:10.0.1.21'])
-      await expect(grants.acquire(source, 'example.com', () => {}, signal())).rejects.toThrow();
+      await expect(grants.acquire(source, 'example.com', () => {}, signal())).rejects.toMatchObject(
+        { reason: 'grant_unavailable' }
+      );
     expect(grants.lookup('::ffff:10.0.1.20')?.sandboxId).toBe('sbx_test');
     expect(grants.lookup('10.0.1.21')).toBeUndefined();
     grants.close();
@@ -130,7 +132,9 @@ describe('stack proxy grants by source address', () => {
     });
     grants.replace([grant()], 30_000);
     const first = await grants.acquire('10.0.1.20', 'example.com', () => {}, signal());
-    await expect(grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).rejects.toThrow();
+    await expect(
+      grants.acquire('10.0.1.20', 'example.com', () => {}, signal())
+    ).rejects.toMatchObject({ reason: 'grant_connection_limit' });
     first.release();
     (await grants.acquire('10.0.1.20', 'example.com', () => {}, signal())).release();
     grants.close();

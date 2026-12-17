@@ -1,6 +1,6 @@
 /* eslint-disable max-lines */
 import { ArrowDown } from 'lucide-react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, JSX } from 'react';
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
@@ -170,7 +170,7 @@ export const ConversationList = ({
   const forcePinRef = useRef(true);
   const conversationEndsRef = useRef<ConversationEnds | null>(null);
   const [showJumpButton, setShowJumpButton] = useState(false);
-  const scrollKey = getConversationScrollKey(items);
+  const scrollKey = useMemo(() => getConversationScrollKey(items), [items]);
   /*
    * Deliberately no `anchorTo: 'end'`: `pinToBottom` below re-glues the end off
    * the live DOM offset on every measurement, so a second end-anchor would only

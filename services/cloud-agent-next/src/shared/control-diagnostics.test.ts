@@ -549,6 +549,19 @@ describe('native diagnostic projector', () => {
     expect(lines).toHaveLength(5);
   });
 
+  it('projects the catalog recovery restart reason', () => {
+    const { lines, projector } = collect();
+    projector('wrapper.lifecycle', { phase: 'kilo_restarting', kiloRestartReason: 'catalog' });
+    projector('wrapper.lifecycle', { phase: 'kilo_restarted', kiloRestartReason: 'catalog' });
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0] ?? '{}')).toMatchObject({
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(JSON.parse(lines[1] ?? '{}')).toMatchObject({
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
+  });
+
   it('projects the normal transitions and the periodic status line and drops detail and reason', () => {
     const { lines, projector } = collect();
     projector('wrapper.lifecycle', { phase: 'session_ready', sessionId: 'ses_1' });

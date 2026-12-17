@@ -155,7 +155,10 @@ type ApprovalSubject = {
 
 /** A third-party approval names the consent it was given under (design 5.9). */
 export type AuthorizationApproval = ApprovalSubject &
-  ({ clientKind: 'first_party' } | { clientKind: 'third_party'; consentId: string });
+  (
+    | { clientKind: 'first_party' }
+    | { clientKind: 'third_party'; consentId: string; serviceAccountId?: string | null }
+  );
 
 export type HandoffResult =
   | { status: 'approved'; approval: AuthorizationApproval }
@@ -750,6 +753,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
             : await browserRecoveryCodeChallenge(recoveryRequest),
         authTime: approval.authTime,
         amr: approval.amr,
+        serviceAccountId:
+          approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,
       })
     );
   } catch (error) {

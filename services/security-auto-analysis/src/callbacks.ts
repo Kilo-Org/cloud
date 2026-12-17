@@ -570,6 +570,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         findingId,
         finding,
         analysis,
+        ctx: params.ctx,
       });
     },
     maybeAutoRemediateAnalysis: async ({ findingId }) => {

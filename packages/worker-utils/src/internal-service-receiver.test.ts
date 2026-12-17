@@ -175,6 +175,7 @@ describe('internal RPC receiver', () => {
     const misconfigured = {
       event: 'internal_rpc_misconfigured',
       receiver: labels.receiver,
+      route: route.label,
       reason: 'auth_mode',
     };
     expect(jsonLines()).toEqual([misconfigured, misconfigured]);
@@ -291,7 +292,7 @@ describe('internal RPC receiver', () => {
       reason,
     });
     expect(jsonLines()).toEqual([
-      { event: 'internal_rpc_misconfigured', receiver: labels.receiver, reason },
+      { event: 'internal_rpc_misconfigured', receiver: labels.receiver, route: route.label, reason },
     ]);
     expect(fetchMock).not.toHaveBeenCalled();
   });

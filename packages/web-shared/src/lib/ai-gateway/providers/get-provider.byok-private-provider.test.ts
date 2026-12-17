@@ -235,8 +235,16 @@ beforeEach(() => {
 describe('getProvider for a private provider model id', () => {
   test('serves the model with the private provider, exempt from the organization policy', async () => {
     const user = await insertTestUser();
+    const definition = privateProvider();
+    definition.models[0].pricing = [
+      {
+        start_context_length: 0,
+        input: 1,
+        output: 2,
+      },
+    ];
     const organizationId = await organizationWithKeys(user, [
-      { providerId: PRIVATE_PROVIDER_ID, privateProvider: privateProvider() },
+      { providerId: PRIVATE_PROVIDER_ID, privateProvider: definition },
     ]);
 
     const { result, decision } = await route(
@@ -254,6 +262,7 @@ describe('getProvider for a private provider model id', () => {
         inferenceProviderId: PRIVATE_PROVIDER_ID,
       },
       userByok: [{ decryptedAPIKey: CREDENTIALS, providerId: PRIVATE_PROVIDER_ID }],
+      pricing: definition.models[0].pricing,
       isFree: false,
       bypassAccessCheck: true,
     });

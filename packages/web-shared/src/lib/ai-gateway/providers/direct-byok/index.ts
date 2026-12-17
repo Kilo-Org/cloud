@@ -7,6 +7,7 @@ import {
   type DirectByokUpstream,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
 import type { OpenRouterProvider } from '@kilocode/db/schema-types';
+import { applyPricingTiers } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
   type GatewayChatApiKind,
@@ -140,6 +141,16 @@ function getDirectByokAiSdkProvider(
   return choice ? choice.aiSdkProvider : getAiSdkProvider(id);
 }
 
+const FALLBACK_PRICING = {
+  prompt: '0.0000000',
+  completion: '0.0000000',
+  request: '0',
+  image: '0',
+  web_search: '0',
+  internal_reasoning: '0',
+  input_cache_read: '0.00000000',
+};
+
 function convertModel(
   provider: DirectByokProvider,
   model: DirectByokModel
@@ -163,15 +174,7 @@ function convertModel(
       tokenizer: 'Other',
       instruct_type: null,
     },
-    pricing: {
-      prompt: '0.0000000',
-      completion: '0.0000000',
-      request: '0',
-      image: '0',
-      web_search: '0',
-      internal_reasoning: '0',
-      input_cache_read: '0.00000000',
-    },
+    pricing: model.pricing ? applyPricingTiers(FALLBACK_PRICING, model.pricing) : FALLBACK_PRICING,
     top_provider: {
       context_length: model.context_length,
       max_completion_tokens: model.max_completion_tokens,

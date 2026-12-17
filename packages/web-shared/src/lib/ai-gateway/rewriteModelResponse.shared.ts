@@ -125,7 +125,7 @@ export type RewriteResponseParams = {
 
 export type ResponseUsageContext = Pick<
   MicrodollarUsageContext,
-  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'custom_llm_pricing'
+  'requested_model' | 'provider' | 'is_free' | 'user_byok' | 'api_kind' | 'pricing'
 >;
 
 export type ResponseUsage = {
@@ -579,12 +579,13 @@ export function rewriteUsageFromTokens({
     preferVercelCost ? metadataQuote : undefined
   );
   const costs = { ...quote.costs, ...tokens };
-  applyUsagePricing(costs, context);
+  const estimate = applyUsagePricing(costs, context);
   rewriteUsageCost(
     usage,
     costs,
     context,
     quote.upstreamInferenceCost_USD ??
+      estimate ??
       usage.cost_details?.upstream_inference_cost ??
       metadataQuote?.upstreamInferenceCost_USD
   );

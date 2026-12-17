@@ -3389,6 +3389,76 @@ export const DirectByokModelEndpointSchema = z.enum([
 
 export type DirectByokModelEndpoint = z.infer<typeof DirectByokModelEndpointSchema>;
 
+const PricePerMillionSchema = z.number().nonnegative();
+
+/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
+ * omitted reasoning uses output. Zero is an explicit rate. */
+export const ModelTokenRatesSchema = z.object({
+  input: PricePerMillionSchema,
+  output: PricePerMillionSchema,
+  cache_read: PricePerMillionSchema.optional(),
+  cache_write: PricePerMillionSchema.optional(),
+  reasoning: PricePerMillionSchema.optional(),
+});
+export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
+
+/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
+const PricingWindowSchema = z
+  .object({
+    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
+    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
+    multiplier: z.number().nonnegative().optional(),
+    pricing: ModelTokenRatesSchema.optional(),
+  })
+  .refine(window => window.start < window.end, 'End time must be after start time')
+  .refine(
+    window => (window.multiplier === undefined) !== (window.pricing === undefined),
+    'Specify either a multiplier or replacement rates'
+  );
+
+const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
+  start_context_length: z.number().int().nonnegative(),
+  // One distinct rate for every hour of the UTC week.
+  time_adjustments: z
+    .array(PricingWindowSchema)
+    .max(7 * 24)
+    .optional(),
+});
+
+export const MAX_MODEL_PRICING_TIERS = 16;
+
+function checkPricingOrder<T extends { start_context_length: number }>(
+  tiers: [T, ...T[]],
+  ctx: z.RefinementCtx
+) {
+  if (tiers[0].start_context_length !== 0) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'The first pricing tier must start at context length 0',
+      path: [0, 'start_context_length'],
+    });
+  }
+  let previousStart = tiers[0].start_context_length;
+  for (const [index, { start_context_length }] of tiers.entries()) {
+    if (index > 0 && start_context_length <= previousStart) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Pricing tiers must be ordered by ascending start context length',
+        path: [index, 'start_context_length'],
+      });
+    }
+    previousStart = start_context_length;
+  }
+}
+
+export const ModelPricingSchema = z
+  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
+  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
+  .superRefine(checkPricingOrder);
+
+export type ModelPricing = z.infer<typeof ModelPricingSchema>;
+
 export const DirectByokModelSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -3399,6 +3469,8 @@ export const DirectByokModelSchema = z.object({
   reasoning_options: z.array(ReasoningOptionSchema).optional(),
   /** The OpenRouter catalog model ID that models.dev identifies as the same model. */
   catalog_model_id: z.string().optional(),
+  /** Estimated upstream rates, never charged to Kilo credits. */
+  pricing: ModelPricingSchema.optional(),
   /**
    * Provider-specific upstream endpoint for providers whose models are served
    * by different endpoints, such as Amazon Bedrock runtime versus mantle.
@@ -3916,7 +3988,10 @@ export const ByokPrivateVertexLocationSchema = z
   .regex(/^(global|[a-z]+-[a-z]+\d+)$/, 'must be global or a region such as us-central1');
 
 /** The settings every model has, whatever the private provider's type. */
-export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({ flags: true }).extend({
+export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({
+  flags: true,
+  pricing: true,
+}).extend({
   /** The id clients use after the provider id; in catalog mode, the Kilo catalog id it serves. */
   id: ByokPrivateModelIdSchema,
   /** The id the upstream knows the model by, such as an Azure deployment name. */
@@ -4259,76 +4334,6 @@ export type CustomLlmPartner = z.infer<typeof CustomLlmPartnerSchema>;
 export const VercelCountryCodeSchema = z
   .string()
   .regex(/^[A-Z]{2}$/, 'must be an uppercase two-letter country code such as "US"');
-
-const PricePerMillionSchema = z.number().nonnegative();
-
-/** USD per million tokens, using models.dev field names. Omitted cache rates use input;
- * omitted reasoning uses output. Zero is an explicit rate. */
-export const ModelTokenRatesSchema = z.object({
-  input: PricePerMillionSchema,
-  output: PricePerMillionSchema,
-  cache_read: PricePerMillionSchema.optional(),
-  cache_write: PricePerMillionSchema.optional(),
-  reasoning: PricePerMillionSchema.optional(),
-});
-export type ModelTokenRates = z.infer<typeof ModelTokenRatesSchema>;
-
-/** Half-open UTC windows. Sunday is 0, matching Date.getUTCDay(). First match wins. */
-const PricingWindowSchema = z
-  .object({
-    days: z.array(z.number().int().min(0).max(6)).min(1).max(7),
-    start: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
-    end: z.string().regex(/^(?:(?:[01]\d|2[0-3]):[0-5]\d|24:00)$/),
-    multiplier: z.number().nonnegative().optional(),
-    pricing: ModelTokenRatesSchema.optional(),
-  })
-  .refine(window => window.start < window.end, 'End time must be after start time')
-  .refine(
-    window => (window.multiplier === undefined) !== (window.pricing === undefined),
-    'Specify either a multiplier or replacement rates'
-  );
-
-const ModelPricingTierSchema = ModelTokenRatesSchema.extend({
-  start_context_length: z.number().int().nonnegative(),
-  // One distinct rate for every hour of the UTC week.
-  time_adjustments: z
-    .array(PricingWindowSchema)
-    .max(7 * 24)
-    .optional(),
-});
-
-export const MAX_MODEL_PRICING_TIERS = 16;
-
-function checkPricingOrder<T extends { start_context_length: number }>(
-  tiers: [T, ...T[]],
-  ctx: z.RefinementCtx
-) {
-  if (tiers[0].start_context_length !== 0) {
-    ctx.addIssue({
-      code: 'custom',
-      message: 'The first pricing tier must start at context length 0',
-      path: [0, 'start_context_length'],
-    });
-  }
-  let previousStart = tiers[0].start_context_length;
-  for (const [index, { start_context_length }] of tiers.entries()) {
-    if (index > 0 && start_context_length <= previousStart) {
-      ctx.addIssue({
-        code: 'custom',
-        message: 'Pricing tiers must be ordered by ascending start context length',
-        path: [index, 'start_context_length'],
-      });
-    }
-    previousStart = start_context_length;
-  }
-}
-
-export const ModelPricingSchema = z
-  .tuple([ModelPricingTierSchema], ModelPricingTierSchema)
-  .check(z.maxLength(MAX_MODEL_PRICING_TIERS))
-  .superRefine(checkPricingOrder);
-
-export type ModelPricing = z.infer<typeof ModelPricingSchema>;
 
 // Existing custom_llm2 rows predate flat rates and the context tier limit.
 const LegacyPricingTierSchema = z.object({

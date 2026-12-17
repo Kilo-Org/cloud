@@ -23,7 +23,7 @@
  * `:ambiguous` suffix, so later reconciliation can emit the terminal outcome.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import type { ExtractTablesWithRelations } from 'drizzle-orm';
+import type { ExtractTablesWithRelations, SQL } from 'drizzle-orm';
 import type { NodePgDatabase, NodePgQueryResultHKT } from 'drizzle-orm/node-postgres';
 import type { PgTransaction } from 'drizzle-orm/pg-core';
 import { ANALYTICS_EVENT_SCHEMAS } from '@kilocode/app-shared/analytics';
@@ -35,7 +35,6 @@ import {
   operation_ledgers,
   type AnalyticsEventOutboxRow,
   type NewAnalyticsEventOutboxRow,
-  type NewOperationLedgerRow,
   type OperationLedgerRow,
 } from './schema';
 
@@ -239,6 +238,130 @@ function assertCanonicalResultSize(result: Record<string, unknown>): void {
   }
 }
 
+/** Selected ledger columns with timestamps cast to their string wire format. */
+function ledgerRowColumns(alias?: string): SQL {
+  const prefix = alias === undefined ? '' : `${alias}.`;
+  return sql.raw(
+    [
+      `${prefix}id`,
+      `${prefix}operation_key`,
+      `${prefix}domain`,
+      `${prefix}intent`,
+      `${prefix}kilo_user_id`,
+      `${prefix}organization_id`,
+      `${prefix}resource_key`,
+      `${prefix}provider_ref`,
+      `${prefix}taxonomy`,
+      `${prefix}status`,
+      `${prefix}outcome_code`,
+      `${prefix}canonical_result`,
+      `${prefix}admitted_at::text AS admitted_at`,
+      `${prefix}settled_at::text AS settled_at`,
+      `${prefix}lease_expires_at::text AS lease_expires_at`,
+      `${prefix}expires_at::text AS expires_at`,
+    ].join(', ')
+  );
+}
+
+/** Sandbox rows require a matching non-empty claim token; other domains pass. */
+function sandboxWriteClaimGate(alias: string, expectedClaimToken: string | undefined): SQL {
+  const target = sql.raw(alias);
+  const token = expectedClaimToken ?? null;
+  return sql`(
+    ${target}.domain <> 'sandbox_v1'
+    OR (
+      ${token}::text IS NOT NULL
+      AND btrim(${token}::text) <> ''
+      AND ${target}.canonical_result->'_claimToken' = to_jsonb(${token}::text)
+    )
+  )`;
+}
+
+/**
+ * Claim gate for settle/reconcile: non-sandbox rows accept a matching supplied
+ * token (or no token), while sandbox rows require a matching non-empty token.
+ */
+function writeClaimGate(alias: string, expectedClaimToken: string | undefined): SQL {
+  const target = sql.raw(alias);
+  const token = expectedClaimToken ?? null;
+  const matches = sql`${target}.canonical_result->'_claimToken' = to_jsonb(${token}::text)`;
+  return sql`CASE
+    WHEN ${target}.domain = 'sandbox_v1' THEN (
+      ${token}::text IS NOT NULL
+      AND btrim(${token}::text) <> ''
+      AND ${matches}
+    )
+    ELSE (${token}::text IS NULL OR ${matches})
+  END`;
+}
+
+/**
+ * SQL equivalent of `mergeCanonicalResult(row, patch)` (without a new claim
+ * token): top-level JSONB merge, undefined/omitted patch keys removing stored
+ * keys, and sandbox_v1 `_claimToken` immutability.
+ */
+function canonicalMergeSql(alias: string, patch: Record<string, unknown> | null | undefined): SQL {
+  const target = sql.raw(alias);
+  const patchObject: Record<string, unknown> = patch ?? {};
+  const patchJson = JSON.stringify(patchObject);
+  const omittedKeys = Object.keys(patchObject).filter(key => {
+    const value = patchObject[key];
+    return value === undefined || typeof value === 'function' || typeof value === 'symbol';
+  });
+  let merged = sql`(coalesce(${target}.canonical_result, '{}'::jsonb) || ${patchJson}::jsonb)`;
+  if (omittedKeys.length > 0) {
+    const keysArray = sql`ARRAY[${sql.join(
+      omittedKeys.map(key => sql`${key}::text`),
+      sql`, `
+    )}]`;
+    merged = sql`(${merged} - ${keysArray})`;
+  }
+  return sql`CASE
+    WHEN ${target}.domain = 'sandbox_v1' THEN
+      CASE
+        WHEN ${target}.canonical_result ? '_claimToken' THEN
+          ${merged} || jsonb_build_object('_claimToken', ${target}.canonical_result->'_claimToken')
+        ELSE
+          ${merged} - '_claimToken'
+      END
+    ELSE ${merged}
+  END`;
+}
+
+type LedgerCteOutcome = {
+  outcome: 'updated' | 'blocked';
+  row: OperationLedgerRow;
+};
+
+function mapLedgerCteRows(result: unknown): LedgerCteOutcome[] {
+  const rows = (result as { rows?: Array<Record<string, unknown>> }).rows ?? [];
+  return rows.map(row => {
+    const { outcome, ...ledgerRow } = row;
+    // The blocked branch selects through the `merged` CTE, which also carries
+    // the computed next value. It is an internal column, not a ledger field.
+    delete ledgerRow.next_canonical_result;
+    return {
+      outcome: outcome === 'updated' ? 'updated' : 'blocked',
+      row: ledgerRow as unknown as OperationLedgerRow,
+    };
+  });
+}
+
+type AdmissionInsertValues = {
+  operation_key: string;
+  domain: string;
+  intent: string;
+  kilo_user_id: string;
+  organization_id: string | null;
+  resource_key: string | null;
+  taxonomy: string;
+  status: 'admitted';
+  canonical_result: Record<string, unknown> | null;
+  admitted_at: string;
+  lease_expires_at: string;
+  expires_at: string;
+};
+
 // ----- admission ----------------------------------------------------------------
 
 type ClaimWriteAction =
@@ -300,7 +423,7 @@ function claimedCanonicalResult(
   return mergeCanonicalResult(row, null, claimToken);
 }
 
-function admissionInsertValues(input: AdmitOperationInput, now: Date): NewOperationLedgerRow {
+function admissionInsertValues(input: AdmitOperationInput, now: Date): AdmissionInsertValues {
   const retentionSeconds = input.retentionSeconds ?? LEDGER_RETENTION_DAYS * 86_400;
   const canonicalResult =
     input.claimToken === undefined
@@ -358,7 +481,37 @@ export async function admitOperation(
   ) {
     throw new RangeError('Operation ledger retentionSeconds must be positive and finite');
   }
-  return runInTransaction(database, tx => admitOperationInTransaction(tx, input));
+  const now = new Date();
+  const values = admissionInsertValues(input, now);
+  const canonicalJson =
+    values.canonical_result === null ? null : JSON.stringify(values.canonical_result);
+  const insertResult = await database.execute(sql`
+    INSERT INTO operation_ledgers (
+      operation_key, domain, intent, kilo_user_id, organization_id, resource_key,
+      taxonomy, status, canonical_result, admitted_at, lease_expires_at, expires_at
+    )
+    VALUES (
+      ${values.operation_key},
+      ${values.domain},
+      ${values.intent},
+      ${values.kilo_user_id},
+      ${values.organization_id},
+      ${values.resource_key},
+      ${values.taxonomy},
+      ${values.status},
+      ${canonicalJson}::jsonb,
+      ${values.admitted_at}::timestamptz,
+      ${values.lease_expires_at}::timestamptz,
+      ${values.expires_at}::timestamptz
+    )
+    ON CONFLICT (kilo_user_id, domain, operation_key) DO NOTHING
+    RETURNING ${ledgerRowColumns()}
+  `);
+  const insertedRows = (insertResult as unknown as { rows?: OperationLedgerRow[] }).rows ?? [];
+  if (insertedRows[0]) {
+    return { admission: 'admitted', row: insertedRows[0] };
+  }
+  return runInTransaction(database, tx => admitOperationInTransaction(tx, input, now));
 }
 
 /** Read an unexpired operation or a hosted teardown whose runtime identity is pinned. */
@@ -386,10 +539,9 @@ export async function getOperation(
 
 async function admitOperationInTransaction(
   tx: LedgerTransaction,
-  input: AdmitOperationInput
+  input: AdmitOperationInput,
+  now: Date = new Date()
 ): Promise<AdmitOperationResult> {
-  const now = new Date();
-
   const existing = await tx
     .select()
     .from(operation_ledgers)
@@ -583,41 +735,102 @@ async function updateNonTerminalRow(
     providerRef?: string | null;
   }
 ): Promise<ProgressWriteResult> {
-  return runInTransaction(database, async tx => {
-    const [row] = await tx
-      .select()
-      .from(operation_ledgers)
-      .where(eq(operation_ledgers.id, rowId))
-      .for('update');
+  const providerRefAssignment =
+    options.providerRef === undefined ? sql`` : sql`, provider_ref = ${options.providerRef}`;
+  const result = await database.execute(sql`
+    WITH target AS MATERIALIZED (
+      SELECT * FROM operation_ledgers WHERE id = ${rowId}::uuid FOR UPDATE
+    ),
+    merged AS (
+      SELECT t.*, ${canonicalMergeSql('t', patch)} AS next_canonical_result
+      FROM target t
+    ),
+    updated AS (
+      UPDATE operation_ledgers AS l
+      SET canonical_result = m.next_canonical_result${providerRefAssignment}
+      FROM merged m
+      WHERE l.id = m.id
+        AND m.status IN ('admitted', 'reconcile_pending')
+        AND ${sandboxWriteClaimGate('m', options.expectedClaimToken)}
+        AND octet_length(m.next_canonical_result::text) <= ${MAX_CANONICAL_RESULT_BYTES}
+      RETURNING l.*
+    )
+    SELECT 'updated' AS outcome, ${ledgerRowColumns('u')} FROM updated u
+    UNION ALL
+    SELECT 'blocked' AS outcome, ${ledgerRowColumns('m')} FROM merged m
+    WHERE NOT EXISTS (SELECT 1 FROM updated)
+  `);
 
-    if (!row) {
-      return null;
-    }
-    if (
-      row.domain === 'sandbox_v1' &&
-      !canWriteClaimedOperation(row, options.expectedClaimToken, options.action)
-    ) {
-      return options.expectedClaimToken === undefined ? null : { settled: false, row };
-    }
-    if (isTerminalOperationStatus(row.status)) {
-      return null;
-    }
+  const [outcome] = mapLedgerCteRows(result);
+  if (!outcome) {
+    return null;
+  }
+  if (outcome.outcome === 'updated') {
+    return outcome.row;
+  }
+  const row = outcome.row;
+  if (
+    row.domain === 'sandbox_v1' &&
+    !canWriteClaimedOperation(row, options.expectedClaimToken, options.action)
+  ) {
+    return options.expectedClaimToken === undefined ? null : { settled: false, row };
+  }
+  if (isTerminalOperationStatus(row.status)) {
+    return null;
+  }
 
-    const [updated] = await tx
-      .update(operation_ledgers)
-      .set({
-        canonical_result: mergeCanonicalResult(row, patch),
-        ...(options.providerRef !== undefined ? { provider_ref: options.providerRef } : {}),
-      })
-      .where(
-        and(
-          eq(operation_ledgers.id, row.id),
-          inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
-        )
+  // The SQL jsonb::text guard can be wider than compact JSON.stringify due to
+  // insignificant whitespace. Confirm the exact JS bound before the rare
+  // locked-transaction fallback.
+  mergeCanonicalResult(row, patch);
+  return runInTransaction(database, tx =>
+    updateNonTerminalRowInTransaction(tx, rowId, patch, options)
+  );
+}
+
+async function updateNonTerminalRowInTransaction(
+  tx: LedgerTransaction,
+  rowId: string,
+  patch: Record<string, unknown>,
+  options: {
+    action: 'record_progress' | 'record_acceptance';
+    expectedClaimToken?: string;
+    providerRef?: string | null;
+  }
+): Promise<ProgressWriteResult> {
+  const [row] = await tx
+    .select()
+    .from(operation_ledgers)
+    .where(eq(operation_ledgers.id, rowId))
+    .for('update');
+
+  if (!row) {
+    return null;
+  }
+  if (
+    row.domain === 'sandbox_v1' &&
+    !canWriteClaimedOperation(row, options.expectedClaimToken, options.action)
+  ) {
+    return options.expectedClaimToken === undefined ? null : { settled: false, row };
+  }
+  if (isTerminalOperationStatus(row.status)) {
+    return null;
+  }
+
+  const [updated] = await tx
+    .update(operation_ledgers)
+    .set({
+      canonical_result: mergeCanonicalResult(row, patch),
+      ...(options.providerRef !== undefined ? { provider_ref: options.providerRef } : {}),
+    })
+    .where(
+      and(
+        eq(operation_ledgers.id, row.id),
+        inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)
       )
-      .returning();
-    return updated ?? null;
-  });
+    )
+    .returning();
+  return updated ?? null;
 }
 
 /**
@@ -697,6 +910,50 @@ export async function recordOperationAcceptance(
 
 // ----- terminal settle and reconcile ----------------------------------------------
 
+async function prepareOutboxEvent(
+  rowId: string,
+  event: OutboxEventInput | null | undefined
+): Promise<{ error: OutboxEventValidationError | null; eventUuid: string | null }> {
+  if (!event) {
+    return { error: null, eventUuid: null };
+  }
+  try {
+    validateOutboxEvent(event);
+  } catch (error) {
+    if (error instanceof OutboxEventValidationError) {
+      return { error, eventUuid: null };
+    }
+    throw error;
+  }
+  const eventIdentity =
+    event.properties.outcome === 'ambiguous' ? `${event.eventName}:ambiguous` : event.eventName;
+  return { error: null, eventUuid: await computeEventUuid(rowId, eventIdentity) };
+}
+
+function outboxInsertCte(
+  event: OutboxEventInput | null | undefined,
+  eventUuid: string | null
+): SQL {
+  if (!event || eventUuid === null) {
+    return sql``;
+  }
+  return sql`,
+    outbox_insert AS (
+      INSERT INTO analytics_event_outbox (
+        event_uuid, event_name, distinct_id, properties, status, attempts
+      )
+      SELECT
+        ${eventUuid}::uuid,
+        ${event.eventName},
+        ${event.distinctId},
+        ${JSON.stringify(event.properties)}::jsonb,
+        'pending',
+        0
+      FROM updated
+      ON CONFLICT (event_uuid) DO NOTHING
+    )`;
+}
+
 /**
  * Settles a row to a terminal status, CAS from `admitted | reconcile_pending`.
  * A second settle is a no-op returning the stored row. When `outboxEvent` is
@@ -708,6 +965,59 @@ export async function settleOperation(
   database: LedgerDatabase,
   input: SettleOperationInput
 ): Promise<SettleOperationResult> {
+  const { error: outboxError, eventUuid } = await prepareOutboxEvent(
+    input.rowId,
+    input.outboxEvent
+  );
+  const settledAt = new Date().toISOString();
+  const result = await database.execute(sql`
+    WITH target AS MATERIALIZED (
+      SELECT * FROM operation_ledgers WHERE id = ${input.rowId}::uuid FOR UPDATE
+    ),
+    merged AS (
+      SELECT t.*, ${canonicalMergeSql('t', input.canonicalResult)} AS next_canonical_result
+      FROM target t
+    ),
+    updated AS (
+      UPDATE operation_ledgers AS l
+      SET status = ${input.status},
+          outcome_code = ${input.outcomeCode ?? null},
+          canonical_result = m.next_canonical_result,
+          settled_at = ${settledAt}::timestamptz
+      FROM merged m
+      WHERE l.id = m.id
+        AND m.status IN ('admitted', 'reconcile_pending')
+        AND ${writeClaimGate('m', input.expectedClaimToken)}
+        AND octet_length(m.next_canonical_result::text) <= ${MAX_CANONICAL_RESULT_BYTES}
+        ${outboxError ? sql`AND FALSE` : sql``}
+      RETURNING l.*
+    )${outboxInsertCte(input.outboxEvent, eventUuid)}
+    SELECT 'updated' AS outcome, ${ledgerRowColumns('u')} FROM updated u
+    UNION ALL
+    SELECT 'blocked' AS outcome, ${ledgerRowColumns('m')} FROM merged m
+    WHERE NOT EXISTS (SELECT 1 FROM updated)
+  `);
+
+  const [outcome] = mapLedgerCteRows(result);
+  if (!outcome) {
+    return { settled: false, row: null };
+  }
+  if (outcome.outcome === 'updated') {
+    return { settled: true, row: outcome.row };
+  }
+  const row = outcome.row;
+  if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'settle')) {
+    return { settled: false, row };
+  }
+  if (isTerminalOperationStatus(row.status)) {
+    return { settled: false, row };
+  }
+  mergeCanonicalResult(row, input.canonicalResult);
+  if (outboxError) {
+    throw outboxError;
+  }
+
+  // Borderline jsonb::text size: fall back to the locked transaction path.
   return runInTransaction(database, tx => settleOperationInTransaction(tx, input));
 }
 
@@ -785,39 +1095,89 @@ export async function markReconcilePending(
   database: LedgerDatabase,
   input: MarkReconcilePendingInput
 ): Promise<OperationLedgerRow | null> {
-  return runInTransaction(database, async tx => {
-    const [row] = await tx
-      .select()
-      .from(operation_ledgers)
-      .where(eq(operation_ledgers.id, input.rowId))
-      .for('update');
+  const { error: outboxError, eventUuid } = await prepareOutboxEvent(
+    input.rowId,
+    input.outboxEvent
+  );
+  const now = new Date().toISOString();
+  const result = await database.execute(sql`
+    WITH target AS MATERIALIZED (
+      SELECT * FROM operation_ledgers WHERE id = ${input.rowId}::uuid FOR UPDATE
+    ),
+    updated AS (
+      UPDATE operation_ledgers AS l
+      SET status = 'reconcile_pending',
+          lease_expires_at = ${now}::timestamptz
+      FROM target t
+      WHERE l.id = t.id
+        AND t.status = 'admitted'
+        AND ${writeClaimGate('t', input.expectedClaimToken)}
+        ${outboxError ? sql`AND FALSE` : sql``}
+      RETURNING l.*
+    )${outboxInsertCte(input.outboxEvent, eventUuid)}
+    SELECT 'updated' AS outcome, ${ledgerRowColumns('u')} FROM updated u
+    UNION ALL
+    SELECT 'blocked' AS outcome, ${ledgerRowColumns('t')} FROM target t
+    WHERE NOT EXISTS (SELECT 1 FROM updated)
+  `);
 
-    if (!row) {
-      return null;
-    }
-    if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'mark_reconcile_pending')) {
-      return null;
-    }
-    if (row.status !== 'admitted') {
-      return row;
-    }
+  const [outcome] = mapLedgerCteRows(result);
+  if (!outcome) {
+    return null;
+  }
+  if (outcome.outcome === 'updated') {
+    return outcome.row;
+  }
+  const row = outcome.row;
+  if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'mark_reconcile_pending')) {
+    return null;
+  }
+  if (row.status !== 'admitted') {
+    return row;
+  }
+  if (outboxError) {
+    throw outboxError;
+  }
 
-    if (input.outboxEvent) {
-      validateOutboxEvent(input.outboxEvent);
-      await insertOutboxEvent(tx, { rowId: row.id, event: input.outboxEvent });
-    }
+  // Unexpected blocker: preserve exact behavior via the locked transaction path.
+  return runInTransaction(database, tx => markReconcilePendingInTransaction(tx, input));
+}
 
-    const now = new Date();
-    const [updated] = await tx
-      .update(operation_ledgers)
-      .set({
-        status: 'reconcile_pending',
-        lease_expires_at: now.toISOString(),
-      })
-      .where(and(eq(operation_ledgers.id, row.id), eq(operation_ledgers.status, 'admitted')))
-      .returning();
-    return updated ?? row;
-  });
+async function markReconcilePendingInTransaction(
+  tx: LedgerTransaction,
+  input: MarkReconcilePendingInput
+): Promise<OperationLedgerRow | null> {
+  const [row] = await tx
+    .select()
+    .from(operation_ledgers)
+    .where(eq(operation_ledgers.id, input.rowId))
+    .for('update');
+
+  if (!row) {
+    return null;
+  }
+  if (!canWriteClaimedOperation(row, input.expectedClaimToken, 'mark_reconcile_pending')) {
+    return null;
+  }
+  if (row.status !== 'admitted') {
+    return row;
+  }
+
+  if (input.outboxEvent) {
+    validateOutboxEvent(input.outboxEvent);
+    await insertOutboxEvent(tx, { rowId: row.id, event: input.outboxEvent });
+  }
+
+  const now = new Date();
+  const [updated] = await tx
+    .update(operation_ledgers)
+    .set({
+      status: 'reconcile_pending',
+      lease_expires_at: now.toISOString(),
+    })
+    .where(and(eq(operation_ledgers.id, row.id), eq(operation_ledgers.status, 'admitted')))
+    .returning();
+  return updated ?? row;
 }
 
 // ----- outbox insert (the only insert path for analytics_event_outbox) -------------

@@ -717,7 +717,7 @@ export function identityStoreThirdParty(
           return { revokedCount: rows.length, batchEntries: await feedEntriesOfTransaction(tx) };
         });
         entries.push(...batchEntries);
-        if (revokedCount < batch) break;
+        if (revokedCount === 0) break;
       }
       // Revoking active consents after their families prevents any outstanding 60-second
       // authorization code from redeeming into a new active family (`grants/codes.ts` checks
@@ -741,7 +741,7 @@ export function identityStoreThirdParty(
           `);
           return rows.length;
         });
-        if (revokedConsents < batch) break;
+        if (revokedConsents === 0) break;
       }
       return entries;
     },

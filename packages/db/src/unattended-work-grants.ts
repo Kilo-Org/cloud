@@ -71,23 +71,35 @@ export async function fenceInstallationWorkGrants(
   const affectedIds = [...new Set(integrationIds)];
   const owners = await tx
     .select({
+      id: platform_integrations.id,
       owned_by_organization_id: platform_integrations.owned_by_organization_id,
       owned_by_user_id: platform_integrations.owned_by_user_id,
     })
     .from(platform_integrations)
     .where(inArray(platform_integrations.id, affectedIds));
-  if (!owners.length) return;
+  // Owner scoping is only a query optimization: it is sound only when every
+  // affected integration row is still present to tell us its owner. When a
+  // row is missing (for example it was deleted earlier in the transaction, or
+  // the caller fences ids whose integrations are already gone) the grants
+  // recorded against it still have to be fenced, so fall back to the
+  // unscoped scan by grant reference instead of returning early.
+  const foundIds = new Set(owners.map(owner => owner.id));
+  const fullyScoped =
+    affectedIds.every(id => foundIds.has(id)) &&
+    owners.every(owner => owner.owned_by_organization_id || owner.owned_by_user_id);
+  const scopedOwners = fullyScoped ? owners : [];
   const orgIds = [
     ...new Set(
-      owners.flatMap(owner =>
+      scopedOwners.flatMap(owner =>
         owner.owned_by_organization_id ? [owner.owned_by_organization_id] : []
       )
     ),
   ];
   const userIds = [
-    ...new Set(owners.flatMap(owner => (owner.owned_by_user_id ? [owner.owned_by_user_id] : []))),
+    ...new Set(
+      scopedOwners.flatMap(owner => (owner.owned_by_user_id ? [owner.owned_by_user_id] : []))
+    ),
   ];
-  if (!orgIds.length && !userIds.length) return;
 
   const orgFilter = orgIds.length
     ? sql`${agent_configs.owned_by_organization_id} IN (${sql.join(
@@ -103,7 +115,6 @@ export async function fenceInstallationWorkGrants(
     : undefined;
   const ownerFilter =
     orgFilter && userFilter ? sql`(${orgFilter}) OR (${userFilter})` : (orgFilter ?? userFilter);
-  if (!ownerFilter) return;
 
   const ids = sql.join(
     affectedIds.map(id => sql`${id}`),
@@ -112,13 +123,22 @@ export async function fenceInstallationWorkGrants(
   const rows = await tx
     .select({ id: agent_configs.id, state: agent_configs.runtime_state })
     .from(agent_configs)
-    .where(sql`(${ownerFilter})
+    .where(
+      ownerFilter
+        ? sql`(${ownerFilter})
       AND jsonb_typeof(${agent_configs.runtime_state} -> ${active}) = 'object'
       AND jsonb_typeof(${agent_configs.runtime_state} -> ${integrations}) = 'object'
       AND EXISTS (
       SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${active}) AS grants(root, grant_id)
       WHERE ${agent_configs.runtime_state} -> ${integrations} ->> grants.root IN (${ids})
-    )`)
+    )`
+        : sql`jsonb_typeof(${agent_configs.runtime_state} -> ${active}) = 'object'
+      AND jsonb_typeof(${agent_configs.runtime_state} -> ${integrations}) = 'object'
+      AND EXISTS (
+      SELECT FROM jsonb_each_text(${agent_configs.runtime_state} -> ${active}) AS grants(root, grant_id)
+      WHERE ${agent_configs.runtime_state} -> ${integrations} ->> grants.root IN (${ids})
+    )`
+    )
     .orderBy(agent_configs.id)
     .for('update');
 

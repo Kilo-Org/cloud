@@ -314,7 +314,12 @@ describe('AWS compute settings', () => {
 
     expect(markup).toContain('Connected');
     expect(markup).toContain('eu-west-1');
-    expect(markup).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
+    const connectionDetails = markup.match(
+      /<details[^>]*><summary[^>]*>Connection details<\/summary>.*?<\/details>/s
+    )?.[0];
+    expect(connectionDetails).not.toMatch(/^<details[^>]*\bopen\b/);
+    expect(connectionDetails).toContain(`arn:aws:iam::${accountId}:role/kilo-example`);
+    expect(markup).toContain(`<time dateTime="${readyStatus.data.lastVerifiedAt}">`);
     expect(markup).toContain('203.0.113.10');
     expect(markup).toContain('Check connection');
     expect(markup).toContain('Check stack for updates');
@@ -325,7 +330,7 @@ describe('AWS compute settings', () => {
     expect(markup).not.toContain('1. Account');
   });
 
-  it('renders the update panel, rollback warning, and proxy badge for a connected stack', () => {
+  it('shows the update actions and keeps stack details collapsed on a connected stack', () => {
     mockData.mockReturnValue(
       data({
         status: {
@@ -367,12 +372,20 @@ describe('AWS compute settings', () => {
       })
     );
     const markup = render();
-    expect(markup).toContain('Update available');
     expect(markup).toContain('The last CloudFormation update rolled back.');
-    expect(markup).toContain('2026.12.08-1');
-    expect(markup).toContain('Stack update ready');
+    const stackDetails = markup.match(
+      /<details[^>]*><summary[^>]*>Stack details<\/summary>.*?<\/details>/s
+    )?.[0];
+    expect(stackDetails).not.toMatch(/^<details[^>]*\bopen\b/);
+    expect(stackDetails).toContain('2026.12.08-1');
+    expect(stackDetails).toContain('ami-fedcba98765432100');
+    expect(markup).toContain('Stack update available');
     expect(markup).toContain('aws cloudformation create-change-set --region eu-west-1');
-    expect(markup).toContain('Review update in AWS');
+    expect(markup).toContain('Open AWS change sets');
+    expect(markup).toContain('Copy update command');
+    expect(markup).toContain(
+      'https://eu-west-1.console.aws.amazon.com/cloudshell/home?region=eu-west-1'
+    );
     expect(markup).toContain(
       `https://eu-west-1.console.aws.amazon.com/cloudformation/home?region=eu-west-1#/stacks/stackinfo?stackId=${encodeURIComponent(readyStatus.data.stackId)}`
     );
@@ -406,7 +419,7 @@ describe('AWS compute settings', () => {
     const markup = render();
 
     expect(markup).toContain('The connected stack changed.');
-    expect(markup).not.toContain('Review update in AWS');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Connection check passed.');
     expect(markup).not.toContain('other-stack');
   });
@@ -443,8 +456,8 @@ describe('AWS compute settings', () => {
     const markup = render();
     expect(markup).toContain('No image or tier update detected');
     expect(markup).toContain('An AMI override can differ');
-    expect(markup).not.toContain('AWS CLI option');
-    expect(markup).not.toContain('Review update in AWS');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -525,9 +538,9 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('this stack must stay as it is');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
     expect(markup).not.toContain('release the v1 proxy');
-    expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI option');
-    expect(markup).not.toContain('Review update in AWS');
+    expect(markup).not.toContain('Stack update available');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 
@@ -572,9 +585,9 @@ describe('AWS compute settings', () => {
     expect(markup).toContain('In-place update not offered');
     expect(markup).toContain('In-place updates need Template v2');
     expect(markup).toContain('eipalloc-0123456789abcdef0');
-    expect(markup).not.toContain('Stack update ready');
-    expect(markup).not.toContain('AWS CLI option');
-    expect(markup).not.toContain('Review update in AWS');
+    expect(markup).not.toContain('Stack update available');
+    expect(markup).not.toContain('Copy update command');
+    expect(markup).not.toContain('Open AWS change sets');
     expect(markup).not.toContain('Copy template URL');
   });
 

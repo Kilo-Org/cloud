@@ -3186,15 +3186,16 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+  late_arrivals: integer().notNull().default(0),
 });
 
-// A late write can race the first build, before a completion marker exists. Keep the
-// revision even after repair so overlapping builds can distinguish later arrivals.
-export const usage_hourly_repairs = pgTable('usage_hourly_repairs', {
-  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
-  revision: integer().notNull().default(1),
-  pending: boolean().notNull().default(true),
-});
+// Append only: a row per late write avoids serializing unrelated billing transactions
+// on a shared counter. The count for an hour is its monotonically increasing revision.
+export const usage_hourly_late_arrivals = pgTable(
+  'usage_hourly_late_arrivals',
+  { hour: timestamp({ withTimezone: true, mode: 'string' }).notNull() },
+  table => [index('IDX_usage_hourly_late_arrivals_hour').on(table.hour)]
+);
 
 // Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
 export const auto_routing_usage_hourly = pgTable(

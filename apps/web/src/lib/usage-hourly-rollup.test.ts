@@ -15,7 +15,7 @@ import {
   routing_variant,
   usage_daily,
   usage_hourly_hours,
-  usage_hourly_repairs,
+  usage_hourly_late_arrivals,
 } from '@kilocode/db/schema';
 import {
   ROUTING_OUTCOME_CODES,
@@ -929,7 +929,7 @@ describe('usage hourly rollup', () => {
     await recordHours(eligibleUsageHourlyHours(NOW));
     await rebuildUsageDailyDay(day, { db });
     await insertUsage({ created_at: hour, cost: 325 });
-    await db.insert(usage_hourly_repairs).values({ hour });
+    await db.insert(usage_hourly_late_arrivals).values({ hour });
     const run = () => buildUsageHourlyHours({ db, now: NOW, deadline: Date.now() + 60_000 });
 
     expect((await run()).built.map(build => build.hourStart)).toEqual([hour]);
@@ -948,7 +948,7 @@ describe('usage hourly rollup', () => {
       const hour = '2026-11-10T08:00:00.000Z';
       await recordHours(eligibleUsageHourlyHours(NOW).filter(h => h !== hour));
       await insertUsage({ created_at: hour });
-      await db.insert(usage_hourly_repairs).values({ hour });
+      await db.insert(usage_hourly_late_arrivals).values({ hour });
       let slices = 0;
       const racingDb = {
         select: db.select.bind(db),
@@ -956,10 +956,7 @@ describe('usage hourly rollup', () => {
           if (++slices === 2) {
             // The arriving row belongs to the slice already read by the outer build.
             await insertUsage({ created_at: hour });
-            await db
-              .update(usage_hourly_repairs)
-              .set({ revision: 2 })
-              .where(eq(usage_hourly_repairs.hour, hour));
+            await db.insert(usage_hourly_late_arrivals).values({ hour });
             if (overlapping) await rebuildUsageHourlyHour(hour, { db });
           }
           return db.transaction(callback);
@@ -967,7 +964,9 @@ describe('usage hourly rollup', () => {
       } as unknown as DrizzleDatabase;
       const deadline = Date.now() + 60_000;
       const first = await buildUsageHourlyHours({ db: racingDb, now: NOW, deadline });
-      expect(first.remaining).toEqual([hour]);
+      expect(first.remaining).toEqual([]);
+      expect(first.built.map(build => build.hourStart)).toEqual(overlapping ? [] : [hour]);
+      expect(await rollupRows()).toMatchObject([{ request_count: overlapping ? 2 : 1 }]);
       const next = await buildUsageHourlyHours({ db, now: NOW, deadline });
       expect(next.built.map(build => build.hourStart)).toEqual(overlapping ? [] : [hour]);
       expect(await rollupRows()).toMatchObject([{ request_count: 2, cost_microdollars: 200 }]);

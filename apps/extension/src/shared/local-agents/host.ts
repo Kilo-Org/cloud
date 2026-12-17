@@ -66,7 +66,6 @@ import { connectLoopbackSocket } from './websocket';
 
 const WATCHDOG_PERIOD_MINUTES = 0.5;
 const NATIVE_ENDPOINT_ID = 'native';
-const sessionHandleParamSchema = z.string().min(1);
 
 export type LocalAgentAlarmsApi = {
   create(name: string, info: { periodInMinutes: number }): void;
@@ -298,10 +297,19 @@ export const startLocalAgentsHost = (
   let enabled = false;
   let settingsLoaded = false;
   let stopped = false;
+  let publishedStatus = '';
 
   const publishStatus = (): Promise<void> =>
     publish(async () => {
-      await saveLocalAgentStatus(storage, statusOf(connections, lastConnectedAt));
+      const endpoints = statusOf(connections, lastConnectedAt);
+      const serialized = JSON.stringify(endpoints);
+
+      if (serialized === publishedStatus) {
+        return;
+      }
+
+      await saveLocalAgentStatus(storage, endpoints);
+      publishedStatus = serialized;
     });
 
   /** Connection-driven bookkeeping must never surface as an unhandled rejection. */
@@ -309,9 +317,8 @@ export const startLocalAgentsHost = (
     void (async (): Promise<void> => {
       try {
         await task();
-        await publishStatus();
       } catch {
-        // Transient bookkeeping and status failures surface through the connection state.
+        // Transient bookkeeping failures surface through the connection state.
       }
     })();
   };
@@ -348,16 +355,6 @@ export const startLocalAgentsHost = (
     }
 
     try {
-      // A handle the user stopped answers `user_stopped` even before the dispatcher looks for its row, and after a worker restart.
-      const stoppedParam = sessionHandleParamSchema.safeParse(message.params['sessionHandle']);
-
-      if (stoppedParam.success && (await registry.wasStopped(stoppedParam.data))) {
-        throw new LocalAgentRpcError(
-          LOCAL_AGENT_ERROR_CODES.userStopped,
-          'The user stopped this agent session.'
-        );
-      }
-
       const result = await dispatcher.handle(controllerId, message.method, message.params);
 
       connection.send(controllerId, buildResultMessage(message.id, result));
@@ -426,10 +423,6 @@ export const startLocalAgentsHost = (
         );
       })
     );
-
-    if (controllerIds.length > 0) {
-      await publishStatus();
-    }
   };
 
   const addConnection = (
@@ -794,7 +787,6 @@ export const startLocalAgentsHost = (
 
   const stopAll = async (): Promise<void> => {
     await revokeAll('user_stop');
-    await publishStatus();
   };
 
   const handlePanelCommand = (command: LocalAgentPanelCommand): Promise<void> =>

@@ -494,3 +494,25 @@ test('a reauth refusal that did not confirm the signed-in account returns to its
   expect(html).toContain('Return to account page');
   expect(html).not.toContain('Use another account');
 });
+
+test('a retry 503 emits one structured diagnostic without codes, cookies or accounts', async () => {
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    // The start proof is still pending but its claim loses to a live reservation: retry.
+    jest.mocked(consumeBrowserContinuation).mockResolvedValueOnce(undefined);
+    const cookie = '__Host-kilo-web-session=synthetic-secret-session';
+    const response = await callback(code, cookie);
+    expect(response.status).toBe(503);
+    expect(warn).toHaveBeenCalledTimes(1);
+    const [line] = warn.mock.calls[0];
+    expect(JSON.parse(String(line))).toEqual({
+      event: 'uts.callback.retry_503',
+      reason: 'browser_authority_unavailable',
+      retryAfterSeconds: null,
+    });
+    for (const secret of [state, code, 'synthetic-secret-session', initial.binding_hash])
+      expect(String(line)).not.toContain(secret);
+  } finally {
+    warn.mockRestore();
+  }
+});

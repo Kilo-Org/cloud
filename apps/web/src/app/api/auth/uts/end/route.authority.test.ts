@@ -18,6 +18,7 @@ import {
   readBrowserContinuation,
   consumeBrowserContinuation,
   markBrowserEndRotation,
+  releaseBrowserAuthority,
   retireBrowserAuthority,
   ownsBrowserReservation,
   completedBrowserEnd,
@@ -79,6 +80,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserContinuation: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
   markBrowserEndRotation: jest.fn(),
+  releaseBrowserAuthority: jest.fn(),
   retireBrowserAuthority: jest.fn(),
   ownsBrowserReservation: jest.fn(),
   completedBrowserEnd: jest.fn(),
@@ -238,6 +240,21 @@ beforeEach(() => {
       return false;
     authority = { ...authority, reservation_rotated: true };
     return true;
+  });
+  // The real release clears only this operation's reservation, and never a rotated one.
+  jest.mocked(releaseBrowserAuthority).mockImplementation(async (expected, receipt) => {
+    if (
+      expected.generation === authority.generation &&
+      authority.reservation_hash === receipt &&
+      !authority.reservation_rotated
+    )
+      authority = {
+        ...authority,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_rotated: false,
+        reservation_expires_at: null,
+      };
   });
   jest
     .mocked(ownsBrowserReservation)
@@ -1172,4 +1189,12 @@ test('a revoked browser whose session pepper is stale cannot commit sign-out-eve
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
   expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  // The refused end-all rotated nothing, so it gives its reservation back: a later sign-in on
+  // this browser can claim the row instead of answering 503 until the reservation expires.
+  expect(authority).toMatchObject({
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+    reservation_expires_at: null,
+  });
 });

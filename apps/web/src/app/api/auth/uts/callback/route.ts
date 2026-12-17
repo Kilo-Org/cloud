@@ -210,6 +210,13 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (claim !== undefined && claim.continuation !== undefined) {
         await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
       }
+      console.warn(
+        JSON.stringify({
+          event: 'uts.callback.retry_503',
+          reason: outcome.reason,
+          retryAfterSeconds: outcome.retryAfterSeconds,
+        })
+      );
       return browserProblemResponse({
         status: 503,
         retryAfterSeconds: outcome.retryAfterSeconds,

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import type { JSX } from 'react';
 import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
 import { buildUnifiedScriptDiff } from './workflow-script-diff';
@@ -87,13 +88,18 @@ const PlainScriptBlock = ({ script }: { script: string }): JSX.Element => (
   <CollapsibleCodeBlock code={script} forceExpanded={false} />
 );
 
-export const WorkflowScriptDiff = ({
+/**
+ * Memoized so parent state changes (saving, save errors, ancestor re-renders)
+ * with unchanged scripts skip the O(N * M) diff and per-line highlighting.
+ */
+// eslint-disable-next-line prefer-arrow-callback -- named function expression preserves component identity in React DevTools
+export const WorkflowScriptDiff = memo(function WorkflowScriptDiff({
   newScript,
   oldScript,
 }: {
   newScript: string;
   oldScript: string | undefined;
-}): JSX.Element => {
+}): JSX.Element {
   if (oldScript === undefined) {
     return (
       <div className="space-y-1">
@@ -134,4 +140,4 @@ export const WorkflowScriptDiff = ({
       </div>
     </div>
   );
-};
+});

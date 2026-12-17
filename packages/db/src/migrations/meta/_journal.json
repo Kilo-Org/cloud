@@ -3515,6 +3515,13 @@
       "when": 1797520000000,
       "tag": "0501_platform_integrations_github_installation_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 502,
+      "version": "7",
+      "when": 1797530000000,
+      "tag": "0502_kilocode_users_backfill_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

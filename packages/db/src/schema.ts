@@ -38,6 +38,7 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { isNotNull, isNull, sql } from 'drizzle-orm';
+import { goneOrDeletingBlockedReasonSql } from './user-soft-delete';
 import * as z from 'zod';
 import type {
   SessionLiveSummary,
@@ -697,6 +698,22 @@ export const kilocode_users = pgTable(
       .where(
         sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
       ),
+    index('IDX_kilocode_users_missing_email_domain')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.email_domain} IS NULL AND (${table.blocked_reason} IS NULL OR NOT ${goneOrDeletingBlockedReasonSql(table.blocked_reason)})`
+      ),
+    index('IDX_kilocode_users_missing_blocked_at')
+      .on(table.id)
+      .concurrently()
+      .where(
+        sql`${table.blocked_reason} IS NOT NULL AND ${table.blocked_at} IS NULL AND NOT ${goneOrDeletingBlockedReasonSql(table.blocked_reason)}`
+      ),
+    index('IDX_kilocode_users_missing_blocked_user_pepper')
+      .on(table.id)
+      .concurrently()
+      .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
     index('IDX_kilocode_users_lower_google_user_email')
       .on(sql`lower(${table.google_user_email})`)

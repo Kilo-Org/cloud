@@ -149,9 +149,9 @@ export function automationRuntimeLinkValidator(
       if ('requestId' in source) {
         if (!webhook) return 'unavailable';
         let auth: string | undefined;
-        if (typeof binding?.mintTokens === 'function') {
+        if (binding !== undefined && typeof binding.mintTokens === 'function') {
           const read = await readStsToken(
-            { mintTokens: binding.mintTokens.bind(binding) },
+            binding as PrincipalMintBinding,
             STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
             ctx,
             { brokerProof: typeof brokerProof === 'function' ? brokerProof() : brokerProof }

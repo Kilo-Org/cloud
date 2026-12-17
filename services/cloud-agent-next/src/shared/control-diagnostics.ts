@@ -55,9 +55,21 @@ export const nativeConnectionPhases = [
 ] as const;
 export type NativeConnectionPhase = (typeof nativeConnectionPhases)[number];
 
-/** Fault restart reasons; wrapper adds the deliberate `credentials` refresh. */
+/** Fault restart reasons; deliberate `credentials` refreshes and `catalog` recovery have their own reasons. */
 export const kiloRestartFaultReasonSchema = z.enum(['hang', 'exit', 'feed']);
 export type KiloRestartFaultReason = z.infer<typeof kiloRestartFaultReasonSchema>;
+/** Restart reasons the wrapper projects; credential refreshes are not logged. */
+export const kiloRestartDiagnosticReasonSchema = z.enum(['hang', 'exit', 'feed', 'catalog']);
+/** Bounded startup catalog failure subtype and recovery outcome. */
+export const catalogFailureKindSchema = z.enum(['network', 'http']);
+export const catalogRecoveryOutcomeSchema = z.enum([
+  'recovered',
+  'restart_failed',
+  'unresolved',
+  'cancelled',
+  'delivery_failed',
+]);
+export type CatalogRecoveryOutcome = z.infer<typeof catalogRecoveryOutcomeSchema>;
 
 export type ControlUploadFailureSample = {
   category: ControlLogUploadResult;
@@ -186,6 +198,7 @@ export const controlDiagnosticFieldsSchema = z
       'kilo_restarting',
       'kilo_restarted',
       'kilo_restart_failed',
+      'catalog_recovery',
       'kilo_memory_hold_started',
       'kilo_memory_hold_ended',
       'prepare_failed',
@@ -285,7 +298,10 @@ export const controlDiagnosticFieldsSchema = z
     reason: z.string().min(1).max(128).optional(),
     preparationStep: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional(),
-    kiloRestartReason: kiloRestartFaultReasonSchema.optional(),
+    kiloRestartReason: kiloRestartDiagnosticReasonSchema.optional(),
+    catalogFailureKind: catalogFailureKindSchema.optional(),
+    catalogFailureStatus: z.number().int().min(100).max(599).optional(),
+    catalogRecoveryOutcome: catalogRecoveryOutcomeSchema.optional(),
     memoryHoldOutcome: z
       .enum(['recovered', 'cleared', 'expired', 'restarted', 'stopped'])
       .optional(),

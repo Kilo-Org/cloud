@@ -71,6 +71,7 @@ function fakeRuntime(client: Harness): KiloRuntime {
     ensure: async () => client,
     installCredentials: async () => undefined,
     applyPendingCredentials: async () => false,
+    restartIdleCatalog: async () => false,
     sessionState: () => undefined,
     liveTreeExecutions: () => undefined,
     refreshActivity: async () => undefined,

@@ -176,7 +176,7 @@ export async function cleanupStaleKiloPidfiles(deps: StaleKiloPidfileDeps): Prom
   return killed;
 }
 
-export type KiloRestartReason = KiloRestartFaultReason | 'credentials';
+export type KiloRestartReason = KiloRestartFaultReason | 'credentials' | 'catalog';
 export type KiloRestartInfo = {
   directory: string;
   reason: KiloRestartReason;
@@ -393,6 +393,8 @@ export type KiloRuntime = {
   ): Promise<void>;
   /** Restarts with the pending credentials when the runtime is idle. B8 calls this. */
   applyPendingCredentials(canRestart: () => boolean): Promise<boolean>;
+  /** Restarts a healthy idle runtime to retry a settled model catalog load. */
+  restartIdleCatalog(canRestart: () => boolean, signal?: AbortSignal): Promise<boolean>;
   isRetiredClient(client: Harness): boolean;
   /** The live phase; the native status line counts these without a second reader. */
   phase(): KiloRuntimePhase;
@@ -1308,6 +1310,48 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
     return restart('credentials', undefined);
   }
 
+  /**
+   * Replaces the process to retry a settled model catalog load, but only while
+   * the runtime is healthy and has no live execution or terminal. The caller
+   * proves the runtime is dedicated to its pending pre-dispatch turn; this
+   * owner proves the process is idle, so a restart cannot interrupt work.
+   */
+  async function restartIdleCatalog(
+    canRestart: () => boolean,
+    signal?: AbortSignal
+  ): Promise<boolean> {
+    if (signal?.aborted) return false;
+    if (
+      currentPhase() !== 'running' ||
+      starting !== undefined ||
+      mcpRefresh !== undefined ||
+      (activity !== undefined && !activity.isIdle())
+    ) {
+      return false;
+    }
+    const current = client;
+    if (!current) return false;
+    let idle = false;
+    try {
+      idle = await isIdle(current, options.directory, signal ?? new AbortController().signal);
+    } catch {
+      idle = false;
+    }
+    if (
+      signal?.aborted ||
+      !idle ||
+      client !== current ||
+      starting !== undefined ||
+      mcpRefresh !== undefined ||
+      currentPhase() !== 'running' ||
+      (activity !== undefined && !activity.isIdle()) ||
+      !canRestart()
+    ) {
+      return false;
+    }
+    return restart('catalog', undefined);
+  }
+
   return {
     directory: options.directory,
     get env() {
@@ -1373,6 +1417,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       }
     },
     applyPendingCredentials,
+    restartIdleCatalog,
     get nativeRuntimeId() {
       return nativeRuntimeId;
     },

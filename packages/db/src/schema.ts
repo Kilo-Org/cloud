@@ -13866,6 +13866,16 @@ export const bouncer_usage_event_outbox = pgTable(
       .on(table.created_at)
       .where(sql`${table.status} = 'failed'`)
       .concurrently(),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_bouncer_usage_event_outbox_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
   ]
 );
 

@@ -267,6 +267,7 @@ type GetCloudAgentAuthForRepoResult =
   | {
       success: false;
       reason: GitHubRepositoryAuthorizationFailureReason | 'repository_permissions_unavailable';
+      rejectionProvenance?: GitHubBrokerRejectionProvenance;
     };
 
 type IssueGitHubSessionCapabilityResult =

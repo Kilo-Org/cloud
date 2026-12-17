@@ -184,6 +184,15 @@ environment or profile pass through as given.
    answer by the preparation deadline, or finds more than one eligible GitHub
    installation MUST fail the preparation as retryable; the public code is
    `prepare_failed`.
+8. A create MUST authorize each repository for the same exact owner the Sandbox
+   DO issues the grant for, before it registers the sandbox. A repository that
+   owner cannot access, such as one only a member's personal GitHub
+   installation covers, MUST fail the create with `repository_not_authorized`.
+   More than one eligible GitHub installation MUST fail the create as retryable
+   with `git_credential_unavailable`.
+9. The Worker MUST NOT send a repository token to the Sandbox DO. A token it
+   reads to authorize a repository or find its default branch MUST stay in the
+   Worker.
 
 ### Sandbox allocation precedence
 
@@ -359,6 +368,12 @@ allocation:
    runs with exec or spawn do not receive repository credentials yet.
 
 ## Changelog
+
+### 2026-12-17 -- Repository authorization at create
+
+- Added rules 8 and 9 to *Repository credentials*: a create authorizes each
+  repository for the exact owner before registration, and the Worker sends no
+  repository token to the Sandbox DO.
 
 ### 2026-12-16 -- Repository credentials
 

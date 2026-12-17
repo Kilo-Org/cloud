@@ -150,7 +150,7 @@ type BuildOwner = Pick<
 >;
 
 /**
- * Issues every additional repository together. Every failure is reported, in environment order,
+ * Issues every repository together. Every failure is reported, in environment order,
  * so the build's refusal can prefer a final failure over a retryable one.
  */
 async function issueMembers(
@@ -204,13 +204,11 @@ export async function issueBuildScmGrant(input: {
       'The repository credential service did not answer in time'
     );
   });
-  const [repository, ...additional] = repositories;
-  if (!repository) throw new Error('Missing build repository');
-  const scm = await issue(repository);
-  const additionalRepositories = shareMemberAliases(
-    scm,
-    await issueMembers(additional, input.members.slice(1), issue)
-  );
+  // Every repository is tried, the launch repository too, so the caller sees any final failure.
+  const [launch, ...additional] = await issueMembers(repositories, input.members, issue);
+  if (!launch) throw new Error('Missing build repository');
+  const { repository, scm } = launch;
+  const additionalRepositories = shareMemberAliases(scm, additional);
   const grant = buildScmGrantSchema.parse({
     ...input.owner,
     provider: input.provider,

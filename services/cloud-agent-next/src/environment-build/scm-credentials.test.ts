@@ -73,7 +73,7 @@ describe('EC2 environment builder SCM issuance', () => {
     expect(grant.expiresAt).toBe(f.input.deadlineAt);
   });
 
-  it('issues the other repositories together after the launch repository', async () => {
+  it('issues every repository together and keeps the launch repository first', async () => {
     const f = fixture();
     f.input.members.push(member('acme/three'));
     const issued = f.issue.getMockImplementation()!;
@@ -88,7 +88,7 @@ describe('EC2 environment builder SCM issuance', () => {
     });
     const grant = await issueBuildScmGrant(f.input);
     expect(f.issue).toHaveBeenCalledTimes(3);
-    expect(peak).toBe(2);
+    expect(peak).toBe(3);
     expect(grant.repository).toMatchObject({ repo: 'acme/one' });
     expect(grant.additionalRepositories?.map(entry => entry.repository)).toMatchObject([
       { repo: 'acme/two' },
@@ -150,6 +150,26 @@ describe('EC2 environment builder SCM issuance', () => {
         (member: EnvironmentMemberCredentialError) => member.repoFullName
       )
     ).toEqual(['acme/two', 'acme/three']);
+  });
+
+  it('still tries every repository when the launch repository fails', async () => {
+    const f = fixture();
+    f.input.members = [member('acme/one'), member('acme/two'), member('acme/three')];
+    const issued = f.issue.getMockImplementation()!;
+    f.issue.mockImplementation(async (...args: unknown[]) => {
+      const params = args[0] as { githubRepo?: string };
+      if (params.githubRepo === 'acme/one') throw new Error('synthetic outage');
+      if (params.githubRepo === 'acme/two') throw new Error('synthetic denial');
+      return issued();
+    });
+    const error = await issueBuildScmGrant(f.input).catch((caught: unknown) => caught);
+    expect(f.issue).toHaveBeenCalledTimes(3);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(
+      (error as AggregateError).errors.map(
+        (failure: EnvironmentMemberCredentialError) => failure.repoFullName
+      )
+    ).toEqual(['acme/one', 'acme/two']);
   });
 
   it('refuses engine substitution in persisted broker authority', async () => {

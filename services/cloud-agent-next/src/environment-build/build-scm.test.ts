@@ -247,7 +247,7 @@ describe('build repository alias issuance', () => {
   it('shares one issuance between overlapping input requests', async () => {
     const h = issuance(20);
     const first = h.input();
-    await vi.waitFor(() => expect(h.calls()).toBe(1));
+    await vi.waitFor(() => expect(h.calls()).toBe(8));
     const second = h.input();
     await new Promise(resolve => setTimeout(resolve, 10));
     h.release();
@@ -312,7 +312,7 @@ describe('build repository alias issuance', () => {
     };
     h.release();
     await expect(h.input()).rejects.toBeInstanceOf(AggregateError);
-    // The launch repository and the first 8 additional ones had already started.
-    expect(h.calls()).toBe(9);
+    // The first 8 repositories had already started.
+    expect(h.calls()).toBe(8);
   });
 });

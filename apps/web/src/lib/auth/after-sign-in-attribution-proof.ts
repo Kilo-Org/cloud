@@ -70,13 +70,10 @@ export function canonicalAfterSignInAttributionTarget(input: string | URL): stri
     }
   }
   if (pathname !== AFTER_SIGN_IN_PATH) return null;
-  const entries = [...searchParams.entries()].sort(
-    ([leftKey, leftValue], [rightKey, rightValue]) => {
-      if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
-      if (leftValue !== rightValue) return leftValue < rightValue ? -1 : 1;
-      return 0;
-    }
-  );
+  const entries = [...searchParams.entries()].sort(([leftKey], [rightKey]) => {
+    if (leftKey !== rightKey) return leftKey < rightKey ? -1 : 1;
+    return 0;
+  });
   const params = new URLSearchParams();
   for (const [key, value] of entries) {
     params.append(key, value);

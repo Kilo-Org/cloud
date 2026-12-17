@@ -4,12 +4,11 @@ import type { nextAuthHttpHandler as NextAuthHttpHandler } from '@/lib/user/next
 const nextAuthHttpHandler: typeof NextAuthHttpHandler = async (...args) =>
   (await import('@/lib/user/next-auth-options')).nextAuthHttpHandler(...args);
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
-import {
-  claimedAfterSignInAttributionProofUser,
-  createAfterSignInAttributionProofCookie,
-  runWithAfterSignInAttributionProofScope,
-} from '@/lib/auth/after-sign-in-attribution-proof';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  issuesNextAuthSession,
+  withAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   hasScopedOAuthAttempt,
@@ -173,10 +172,6 @@ async function replacingStaleUtsSession(
     retryAfterSeconds,
   });
 }
-
-const issuesNextAuthSession = (response: Response) =>
-  response.status < 400 &&
-  response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue');
 
 /**
  * The NextAuth sign-in, entry and session exactly as before, wherever `UTS_BROWSER_SESSIONS` does
@@ -368,67 +363,6 @@ async function handlerInner(
   );
 }
 
-async function responseDestination(
-  request: NextRequest,
-  response: Response
-): Promise<string | null> {
-  const location = response.headers.get('location');
-  if (location !== null) {
-    try {
-      return new URL(location, request.nextUrl.origin).toString();
-    } catch {
-      return null;
-    }
-  }
-  const contentType = response.headers.get('content-type');
-  if (response.status >= 400 || !contentType?.includes('application/json')) {
-    return null;
-  }
-  try {
-    const body = (await response.clone().json()) as unknown;
-    if (body === null || typeof body !== 'object' || !('url' in body)) return null;
-    const url = (body as { url?: unknown }).url;
-    if (typeof url !== 'string') return null;
-    return new URL(url, request.nextUrl.origin).toString();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * A completed NextAuth sign-in that redirects to `/users/after-sign-in` carries a
- * short-lived proof bound to the signed-in user and that exact destination. The
- * attribution route only acts on a request with that proof, so a cross-site GET
- * navigation carrying an existing session cannot alter attribution.
- */
-async function withAfterSignInAttributionProof(
-  request: NextRequest,
-  response: Response
-): Promise<Response> {
-  try {
-    const userId = claimedAfterSignInAttributionProofUser();
-    if (userId === null || !issuesNextAuthSession(response)) return response;
-    const destination = await responseDestination(request, response);
-    if (destination === null) return response;
-    const secure = NEXTAUTH_URL.startsWith('https://') || request.nextUrl.protocol === 'https:';
-    const proofCookie = await createAfterSignInAttributionProofCookie({
-      userId,
-      destination,
-      secure,
-    });
-    if (proofCookie === null) return response;
-    const headers = new Headers(response.headers);
-    headers.append('set-cookie', proofCookie);
-    return new Response(response.body, {
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-    });
-  } catch {
-    return response;
-  }
-}
-
 /**
  * Every `/api/auth/callback/*` answer — the styled HTML errors, a NextAuth redirect, or the
  * JSON `{ url }` a POST callback returns — refuses framing and leaks no referrer. The generic
@@ -515,10 +449,7 @@ async function handleRequest(
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  return runWithAfterSignInAttributionProofScope(async () => {
-    const response = await handleRequest(request, context);
-    return withAfterSignInAttributionProof(request, response);
-  });
+  return withAfterSignInAttributionProof(request, () => handleRequest(request, context));
 }
 
 export { handler as GET, handler as POST };

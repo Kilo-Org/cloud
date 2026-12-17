@@ -31,6 +31,12 @@ describe('after-sign-in attribution proof', () => {
     ).toBe('/users/after-sign-in?_saasquatch=sq-1&callbackPath=%2Fprofile&im_ref=click-1');
     expect(canonicalAfterSignInAttributionTarget('/profile?im_ref=click-1')).toBeNull();
     expect(canonicalAfterSignInAttributionTarget('not a url')).toBeNull();
+    expect(
+      canonicalAfterSignInAttributionTarget('/users/after-sign-in?im_ref=a&im_ref=b')
+    ).toBe('/users/after-sign-in?im_ref=a&im_ref=b');
+    expect(
+      canonicalAfterSignInAttributionTarget('/users/after-sign-in?im_ref=b&im_ref=a')
+    ).toBe('/users/after-sign-in?im_ref=b&im_ref=a');
   });
 
   test('verifies a proof for the same user and exact canonical target', () => {

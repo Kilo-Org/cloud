@@ -200,7 +200,8 @@ const BODY_ENCODINGS: Record<string, BodyEncoding> = {
 /** The encoding of `contentType`'s media type, ignoring parameters; null when unsupported. */
 function bodyEncoding(contentType: string): BodyEncoding | null {
   const [mediaType] = contentType.split(';', 1);
-  return BODY_ENCODINGS[mediaType.trim().toLowerCase()] ?? null;
+  const key = mediaType.trim().toLowerCase();
+  return Object.hasOwn(BODY_ENCODINGS, key) ? BODY_ENCODINGS[key] : null;
 }
 
 /** Apple's documented JSON notification body. */

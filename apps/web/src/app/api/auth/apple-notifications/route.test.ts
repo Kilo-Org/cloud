@@ -535,6 +535,15 @@ describe('POST /api/auth/apple-notifications', () => {
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
 
+    it('rejects Object.prototype property names as unsupported content types', async () => {
+      const response = await POST(rawPost({ contentType: 'constructor', body: 'payload=x' }));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Unsupported content type' });
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
     it('rejects a body over the size limit declared by content-length', async () => {
       const response = await POST(
         rawPost({

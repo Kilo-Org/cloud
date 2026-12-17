@@ -759,7 +759,10 @@ export function createTurnManager(deps: TurnManagerDeps) {
 
   function canRecoverCatalog(turn: Turn, pending: PendingPrompt): boolean {
     const route = turn.route;
+    const eligibleOrigin =
+      route.createdOnPlatform === 'code-review' || pending.payload.initialPrompt === true;
     return (
+      eligibleOrigin &&
       !promptDispatched.has(route.sessionId) &&
       !catalogRestartUsed.has(route.sessionId) &&
       pending.payload.turn.type === 'prompt' &&

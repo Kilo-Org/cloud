@@ -8,6 +8,8 @@ import {
   REVIEW_PUBLICATION_VERSION,
   REVIEW_EXPECTED_HEAD_HEADER,
   REVIEW_EXPECTED_HEAD_VERSION,
+  INITIAL_PROMPT_PROOF_HEADER,
+  INITIAL_PROMPT_PROOF_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
   WORKTREE_RUNTIME_HEADER,
@@ -37,6 +39,8 @@ export type FakeWrapperConnectInput = {
   reviewPublication?: boolean;
   /** Advertise review expected-head commit support on the upgrade. */
   reviewExpectedHead?: boolean;
+  /** Advertise the delivery-only `initialPrompt` proof on the upgrade. */
+  initialPromptProof?: boolean;
   cloudWakeups?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
@@ -143,6 +147,9 @@ export class FakeWrapper {
           : {}),
         ...(input.reviewExpectedHead
           ? { [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION }
+          : {}),
+        ...(input.initialPromptProof
+          ? { [INITIAL_PROMPT_PROOF_HEADER]: INITIAL_PROMPT_PROOF_VERSION }
           : {}),
         ...(input.cloudWakeups ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY } : {}),
         ...(input.runtimeHarness === undefined

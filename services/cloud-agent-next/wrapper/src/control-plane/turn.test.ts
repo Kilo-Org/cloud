@@ -7334,6 +7334,10 @@ describe('Startup catalog recovery', () => {
     });
   const ordinarySpec = (createdOnPlatform?: string) =>
     routeSpec(createdOnPlatform === undefined ? {} : { createdOnPlatform });
+  const initialPromptPayload = (messageId: string) => ({
+    ...promptPayload(messageId),
+    initialPrompt: true as const,
+  });
 
   it.each([
     {
@@ -7402,7 +7406,7 @@ describe('Startup catalog recovery', () => {
       const spec = ordinarySpec(createdOnPlatform);
       h.registerRoute(spec);
       const previous = h.client(spec);
-      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
       await settle();
 
       expect(h.catalogRestarts).toEqual([{ key: runtimeKey(spec) }]);
@@ -7434,7 +7438,7 @@ describe('Startup catalog recovery', () => {
     const spec = ordinarySpec('scheduled');
     h.registerRoute(spec);
     const previous = h.client(spec);
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
     await settle();
 
     expect(h.catalogRestarts).toHaveLength(1);
@@ -7468,7 +7472,7 @@ describe('Startup catalog recovery', () => {
       })
     );
     const previous = h.client(spec);
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
     await settle();
 
     expect(h.catalogChecks).toEqual([]);
@@ -7486,7 +7490,7 @@ describe('Startup catalog recovery', () => {
     const spec = ordinarySpec('scheduled');
     h.registerRoute(spec);
     const previous = h.client(spec);
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
     await settle();
 
     expect(h.catalogChecks).toEqual([]);
@@ -7502,13 +7506,59 @@ describe('Startup catalog recovery', () => {
     const spec = ordinarySpec('cloud-agent-web');
     h.registerRoute(spec);
     const previous = h.client(spec);
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
     await settle();
 
     expect(h.catalogRestarts).toEqual([]);
     expect(h.catalogChecks).toHaveLength(1);
     expect(h.client(spec)).toBe(previous);
     expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart an ordinary prompt without initial proof', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = ordinarySpec('cloud-agent-web');
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts.map(prompt => prompt.messageId)).toEqual(['m1']);
+  });
+
+  it('does not probe or restart a follow-up through a fresh turn manager', async () => {
+    const spec = ordinarySpec('cloud-agent-web');
+    const first = createHarness({
+      catalogCheck: async () => ({ state: 'ready' }),
+    });
+    first.setExecutionTree(KILO_SESSION, []);
+    first.registerRoute(spec);
+    first.manager.submit(SESSION_ID, initialPromptPayload('m1'));
+    await settle();
+    expect(first.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1']);
+    first.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(outcomeFrames(first.frames)).toMatchObject([{ status: 'completed' }]);
+
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts.map(prompt => prompt.messageId)).toEqual(['m2']);
   });
 
   it('preserves cancellation during an ordinary session catalog restart', async () => {
@@ -7521,7 +7571,7 @@ describe('Startup catalog recovery', () => {
     const spec = ordinarySpec('cloud-agent-web');
     h.registerRoute(spec);
     const previous = h.client(spec);
-    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    h.manager.submit(SESSION_ID, initialPromptPayload('m1'));
     await settle();
     expect(h.catalogRestarts).toHaveLength(1);
 
@@ -7879,7 +7929,7 @@ describe('Startup catalog recovery', () => {
       manager.registerRoute(spec);
       manager.submit(SESSION_ID, promptPayload('m1'));
       const deadline = Date.now() + 5_000;
-      while (restarts === 0 && Date.now() < deadline) await Bun.sleep(10);
+      while ((restarts === 0 || promptPosts === 0) && Date.now() < deadline) await Bun.sleep(10);
       await settle();
 
       expect(restarts).toBe(1);

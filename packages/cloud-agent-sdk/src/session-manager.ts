@@ -538,6 +538,22 @@ type SessionManagerConfig = {
   onRemoteSessionMessageSent?: (data: { kiloSessionId: KiloSessionId }) => void;
 };
 
+/**
+ * Config for callers that supply `fetchSnapshotPage` and omit the legacy
+ * unpaginated `fetchSnapshot` callback. Kept separate from
+ * `SessionManagerConfig` so existing callers indexing
+ * `SessionManagerConfig['fetchSnapshot']` remain backward-compatible.
+ */
+type PaginatedSessionManagerConfig = Omit<
+  SessionManagerConfig,
+  'fetchSnapshot' | 'fetchSnapshotPage'
+> & {
+  fetchSnapshot?: SessionManagerConfig['fetchSnapshot'] | undefined;
+  fetchSnapshotPage: NonNullable<SessionManagerConfig['fetchSnapshotPage']>;
+};
+
+type CreateSessionManagerConfig = SessionManagerConfig | PaginatedSessionManagerConfig;
+
 type W<T> = WritableAtom<T, [T], void>;
 
 /**
@@ -1262,7 +1278,7 @@ type OpenSessionHandlers = {
   [K in keyof OpenSessionCallbacks]-?: NonNullable<OpenSessionCallbacks[K]>;
 };
 
-function createSessionManager(config: SessionManagerConfig): SessionManager {
+function createSessionManager(config: CreateSessionManagerConfig): SessionManager {
   const { store } = config;
 
   // In-flight optimistic user-message ids for the active remote session. New
@@ -2153,6 +2169,14 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         }
 
         // Legacy fallback: full snapshot, no pagination state.
+        if (!config.fetchSnapshot) {
+          if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
+          storeChildHydrationFailure(storage, childSessionId, {
+            kind: null,
+            message: 'Session snapshot fetching is not configured',
+          });
+          return;
+        }
         const snapshot = await config.fetchSnapshot(childSessionId);
         if (!isCurrentChildSessionHydration(generation, rootSessionId, storage)) return;
 
@@ -4132,7 +4156,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
       transport: {
         getTicket: config.getTicket,
         api: config.api,
-        fetchSnapshot: config.fetchSnapshot,
+        ...(config.fetchSnapshot ? { fetchSnapshot: config.fetchSnapshot } : {}),
         initialSnapshotRead: open.initialPageRead,
         ...(config.fetchCloudSnapshotPage
           ? { fetchCloudSnapshotPage: config.fetchCloudSnapshotPage }
@@ -4929,6 +4953,8 @@ export { CLI_MODEL_ID, cliModelLabel, createSessionManager, formatError, formatE
 export type {
   ActiveSessionType,
   CloudAgentModelOverride,
+  CreateSessionManagerConfig,
+  PaginatedSessionManagerConfig,
   SessionManager,
   SessionManagerConfig,
   SessionManagerAtoms,

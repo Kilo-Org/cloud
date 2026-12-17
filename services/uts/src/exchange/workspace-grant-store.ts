@@ -47,7 +47,6 @@ type WorktreeStoredRow = {
   live: boolean;
   issued_at: number;
   deadline: number;
-  admissionMatches: boolean;
 };
 
 type SidebarStoredRow = {
@@ -60,7 +59,6 @@ type SidebarStoredRow = {
   parent: unknown;
   live: boolean;
   deadline: number;
-  admissionMatches: boolean;
 };
 
 type BrowserDeadlineOptions = {
@@ -219,10 +217,6 @@ export function worktreeGrant(
     // Both non-revoke actions mint: `renew` returns a result the caller signs into a fresh
     // org-scoped runtime token, so it fences the prefetched answer exactly as `issue` does.
     await assertAuthorityFence(tx, ownerId, authority);
-    const admissionMatch =
-      source === null
-        ? sql<boolean>`false`
-        : sql<boolean>`(${worktrees.accountId} = ${ownerId} and ${worktrees.orgId} is not distinct from ${organizationId}::uuid and ${worktrees.browserSessionId} = ${source.id} and ${worktrees.subjectKid} = ${source.kid} and ${worktrees.subjectIssuedAt} = ${source.issuedAt.toISOString()}::timestamptz)`;
     const storedFields = {
       browser_session_id: worktrees.browserSessionId,
       accountId: worktrees.accountId,
@@ -233,10 +227,8 @@ export function worktreeGrant(
       live: sql<boolean>`${worktrees.deadline} > clock_timestamp()`,
       issued_at: sql<number>`extract(epoch from ${worktrees.issuedAt})::double precision`,
       deadline: sql<number>`extract(epoch from ${worktrees.deadline})::double precision`,
-      admissionMatches: admissionMatch,
     };
     let stored: WorktreeStoredRow | undefined;
-    let verified = false;
     if (action === 'issue') {
       if (source === null) return null;
       const deadline = await browserDeadline(
@@ -270,10 +262,7 @@ export function worktreeGrant(
         })
         .onConflictDoNothing()
         .returning(storedFields);
-      if (inserted !== undefined) {
-        stored = inserted;
-        verified = inserted.admissionMatches === true;
-      }
+      if (inserted !== undefined) stored = inserted;
     }
     if (stored === undefined) {
       const [existing] = await tx
@@ -282,23 +271,21 @@ export function worktreeGrant(
         .where(and(key, match))
         .for('update');
       stored = existing;
-      verified = action === 'issue' && existing?.admissionMatches === true;
     }
     if (
       stored === undefined ||
       !stored.live ||
       (action === 'issue' && stored.browser_session_id !== source?.id) ||
-      (!verified &&
-        (await browserDeadline(
-          tx,
-          stored.accountId,
-          stored.orgId,
-          stored.browser_session_id,
-          stored.subjectIssuedAt,
-          stored.subjectKid,
-          authority,
-          sessionSso
-        )) === undefined)
+      (await browserDeadline(
+        tx,
+        stored.accountId,
+        stored.orgId,
+        stored.browser_session_id,
+        stored.subjectIssuedAt,
+        stored.subjectKid,
+        authority,
+        sessionSso
+      )) === undefined
     )
       return null;
     const storedDestination = WorktreeGrantDestinationSchema.parse(stored.destination);
@@ -362,10 +349,6 @@ export function sidebarGrant(
         sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
       );
     }
-    const admissionMatch =
-      source === undefined
-        ? sql<boolean>`false`
-        : sql<boolean>`(${sidebar.accountId} = ${ownerId} and ${sidebar.orgId} is not distinct from ${organizationId}::uuid and ${sidebar.browserSessionId} = ${source.id} and ${sidebar.subjectKid} = ${source.kid} and ${sidebar.subjectIssuedAt} = ${source.issuedAt.toISOString()}::timestamptz)`;
     const storedFields = {
       browserSessionId: sidebar.browserSessionId,
       accountId: sidebar.accountId,
@@ -376,10 +359,8 @@ export function sidebarGrant(
       parent: sidebar.parentBinding,
       live: sql<boolean>`${sidebar.expiresAt} > clock_timestamp()`,
       deadline: sql<number>`extract(epoch from ${sidebar.expiresAt})::double precision`,
-      admissionMatches: admissionMatch,
     };
     let stored: SidebarStoredRow | undefined;
-    let verified = false;
     if (action === 'register') {
       if (source === undefined) return null;
       const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
@@ -419,7 +400,6 @@ export function sidebarGrant(
         .returning(storedFields);
       if (inserted !== undefined) {
         stored = inserted;
-        verified = inserted.admissionMatches === true;
       } else {
         const [renewed] = await tx
           .update(sidebar)
@@ -432,10 +412,7 @@ export function sidebarGrant(
             )
           )
           .returning(storedFields);
-        if (renewed !== undefined) {
-          stored = renewed;
-          verified = renewed.admissionMatches === true;
-        }
+        if (renewed !== undefined) stored = renewed;
       }
     }
     if (stored === undefined) {
@@ -445,7 +422,6 @@ export function sidebarGrant(
         .where(matches)
         .for(action === 'status' ? 'share' : 'update');
       stored = existing;
-      verified = action === 'register' && existing?.admissionMatches === true;
     }
     if (action === 'revoke') {
       if (stored !== undefined && stored.endedAt === null) {
@@ -493,18 +469,17 @@ export function sidebarGrant(
       stored.endedAt !== null ||
       !stored.live ||
       (action === 'register' && stored.browserSessionId !== source?.id) ||
-      (!verified &&
-        (await browserDeadline(
-          tx,
-          stored.accountId,
-          stored.orgId,
-          stored.browserSessionId,
-          stored.subjectIssuedAt,
-          stored.subjectKid,
-          authority,
-          sessionSso,
-          action === 'verify' ? { proofKid } : undefined
-        )) === undefined)
+      (await browserDeadline(
+        tx,
+        stored.accountId,
+        stored.orgId,
+        stored.browserSessionId,
+        stored.subjectIssuedAt,
+        stored.subjectKid,
+        authority,
+        sessionSso,
+        action === 'verify' ? { proofKid } : undefined
+      )) === undefined
     )
       return null;
     const storedParent = WorkspaceParentBindingSchema.parse(stored.parent);

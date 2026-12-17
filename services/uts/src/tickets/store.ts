@@ -9,7 +9,7 @@ import {
   type PersonalDomainSsoMode,
 } from '../grants/personal-sso';
 import type { DpopProof } from '../oauth/dpop';
-import { ticketBinding, ticketSessionConnection } from '../sso-authority/prefetch';
+import { ticketAuthorityTarget } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
@@ -152,16 +152,14 @@ export function identityStoreTickets(
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
-      const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
-      if (binding === null) return { outcome: 'unknown' };
-      const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
-      const sessionSso =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, target.connection);
+      const target = await store.drizzle(db => ticketAuthorityTarget(db, ticketHash));
+      if (target === null) return { outcome: 'unknown' };
+      const [authority, sessionSso] = await Promise.all([
+        resolveOrgAuthorityOrNull(ports, target.accountId, target.orgId),
+        target.connection === null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, target.connection),
+      ]);
       return store.transaction(tx =>
         redeemTicket(
           tx,

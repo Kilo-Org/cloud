@@ -9,7 +9,6 @@ import {
 import { leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
 import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter, ProviderAllocationIntent } from '../../sandbox-control/provider.js';
-import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import {
   RUNTIME_HARNESSES,
   type RuntimeHarness,
@@ -91,22 +90,6 @@ export function createProviderRuntime(
       const stored = (await readProviderPin(db, sandboxId)) ?? defaultPin(sandboxId, 'cloudflare');
       use(stored);
       return stored;
-    },
-    /**
-     * Stores the runtime locator the adapter resolved for the allocation `name`. Throws when the
-     * allocation changed meanwhile, so a late resolution cannot repoint the current one.
-     */
-    async storeLocator(
-      name: string,
-      byoc: StoredProviderPin['byoc'],
-      locator: VercelProviderLocator
-    ): Promise<void> {
-      if (pin?.allocationName !== name || JSON.stringify(pin.byoc) !== JSON.stringify(byoc)) {
-        throw new Error('Vercel allocation changed during runtime resolution');
-      }
-      const resolved = { ...pin, locator };
-      await store(resolved);
-      pin = resolved;
     },
     /** The runtime harness the sandbox's first allocation fixed, if one did. */
     async harness(): Promise<RuntimeHarness | undefined> {

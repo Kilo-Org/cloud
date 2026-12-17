@@ -1,4 +1,3 @@
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -6,17 +5,20 @@ import {
   type StaffAuthorityContext,
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
+
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
-import { code_indexing_search, code_indexing_manifest, organizations } from '@kilocode/db/schema';
+import { code_indexing_search, code_indexing_manifest } from '@kilocode/db/schema';
+
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { eq, getTableName, sql } from 'drizzle-orm';
+import { getTableName, sql } from 'drizzle-orm';
 import {
   resolveOrganizationAccessAndFetchOrg,
   StaffRequestRefusal,
   type OrganizationAccessContext,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
   adminAuditErrorCode,
   organizationActionTarget,
@@ -28,16 +30,12 @@ import {
   ORGANIZATION_MANAGE_ROLES,
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
-import {
-  elevateViaKiloAdmin,
-  organizationTarget,
-  userTarget,
-} from '@kilocode/web-shared/lib/admin/admin-access-log';
+
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { codeIndexingAdminRouter } from './code-indexing-admin-router';
 import { getIndexStorage } from '@/lib/code-indexing/storage';
 import { getUserUUID, requireStaffAuthorityForRequest } from '@kilocode/web-shared/lib/user/server';
-import { findUserByEmail } from '@/lib/user';
+
 import {
   chunkCountToSizeKbSql,
   isManuallyEnabledForUser,
@@ -257,6 +255,15 @@ type CodeIndexAccessResolution = {
   staffTarget: AdminActionTarget | null;
 };
 
+function requestedCodeIndexOrganizationId(ctx: CodeIndexContext, input: Input) {
+  // A verified UTS bearer already bound the request's organization at the gate, in canonical
+  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
+  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
+  return ctx.userBearerFamily === 'uts'
+    ? (ctx.organizationId ?? input.organizationId)
+    : input.organizationId;
+}
+
 async function resolveCodeIndexOrganization(
   ctx: CodeIndexContext,
   input: Input,
@@ -266,13 +273,7 @@ async function resolveCodeIndexOrganization(
     throw codeIndexingNotAvailable();
   }
 
-  // A verified UTS bearer already bound the request's organization at the gate, in canonical
-  // spelling. The index namespace is a case-sensitive string key, so every index operation uses
-  // that spelling; a personal UTS token and every legacy credential keep the request's own value.
-  const organizationId =
-    ctx.userBearerFamily === 'uts'
-      ? (ctx.organizationId ?? input.organizationId)
-      : input.organizationId;
+  const organizationId = requestedCodeIndexOrganizationId(ctx, input);
   if (organizationId) {
     const resolved = await resolveOrganizationAccessAndFetchOrg(ctx, organizationId, {
       roles: access.roles,
@@ -338,8 +339,8 @@ async function recordCodeIndexStaffAction(
 /**
  * Deletes indexed files of one project, for `codeIndexing.delete` and for
  * `POST /api/code-indexing/delete` with that route's own REST context. An
- * ordinary failure answers `{ success: false }`; a staff refusal is rethrown
- * so the transport answers with it.
+ * ordinary failure answers `{ success: false }`; bulk organization role denials
+ * and staff refusals reach the transport as typed errors.
  */
 export async function deleteCodeIndexFiles(
   ctx: CodeIndexContext,
@@ -348,6 +349,9 @@ export async function deleteCodeIndexFiles(
   // Resolved once: a second resolution would ask a REST staff caller for a
   // second proof and record a second elevation.
   let resolution: CodeIndexAccessResolution | undefined;
+  const bulkOrganizationDelete =
+    !!requestedCodeIndexOrganizationId(ctx, input) &&
+    (!input.gitBranch || !input.filePaths?.length);
   const auditMetadata = {
     projectId: input.projectId,
     gitBranch: input.gitBranch,
@@ -355,8 +359,29 @@ export async function deleteCodeIndexFiles(
   try {
     resolution = await resolveCodeIndexOrganization(ctx, input, {
       actionClass: 'platform_write',
+      roles: bulkOrganizationDelete ? ORGANIZATION_MANAGE_ROLES : undefined,
     });
     const organizationId = resolution.organizationId;
+
+    // Recorded before the delete: a failed audit write aborts with nothing
+    // deleted, so no bulk delete can complete unaudited.
+    if (bulkOrganizationDelete) {
+      await createAuditLog({
+        organization_id: organizationId,
+        action: 'organization.code_index.delete',
+        actor_id: ctx.user.id,
+        actor_email: ctx.user.google_user_email,
+        actor_name: ctx.user.google_user_name,
+        details: {
+          id: 'codeIndex.deleteRequested',
+          projectId: input.projectId,
+          ...(input.gitBranch ? { gitBranch: input.gitBranch } : {}),
+        },
+        message: `Requested deletion of indexed files from project ${input.projectId}${
+          input.gitBranch ? ` on branch ${input.gitBranch}` : ''
+        }`,
+      });
+    }
 
     const deletedFiles = await getStorage().delete({
       organizationId,
@@ -386,9 +411,15 @@ export async function deleteCodeIndexFiles(
 
     return { success: true, deletedFiles };
   } catch (e) {
-    // A staff guard refusal reaches the client as a typed error; the
-    // ordinary failures below keep returning `{ success: false }`.
     if (isStaffAuthorityRefusal(e)) throw e;
+    if (
+      bulkOrganizationDelete &&
+      !resolution &&
+      e instanceof TRPCError &&
+      e.code === 'UNAUTHORIZED'
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: e.message, cause: e });
+    }
     if (e instanceof Error) {
       errorLogger(e.message);
     } else {
@@ -421,23 +452,7 @@ export async function deleteCodeIndexFiles(
   }
 }
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/**
- * The audit target for an `overrideUser` UUID. The UUID names an index
- * namespace: an organization id, or the id a personal index is stored under
- * (`getUserUUID`). Runs only after staff admission.
- */
-async function overrideIndexTarget(indexId: string): Promise<string> {
-  const [organization] = await db
-    .select({ id: organizations.id })
-    .from(organizations)
-    .where(eq(organizations.id, indexId))
-    .limit(1);
-  return organization ? organizationTarget(organization.id) : userTarget(indexId);
-}
-
-/** Resolves the index a stats query reads, including a staff `overrideUser` read. */
+/** Resolves the index a stats query reads. */
 async function resolveOrganizationIdWithOverride(
   ctx: TRPCContext,
   input: { organizationId?: string | null | undefined; overrideUser?: string }
@@ -449,40 +464,9 @@ async function resolveOrganizationIdWithOverride(
         message: 'Only admins can use overrideUser parameter',
       });
     }
-    if (isSupportAccessEnabled()) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: 'overrideUser is disabled while support access is enforced',
-      });
-    }
-
-    // Admitted before any lookup the override names, so a refused caller
-    // learns nothing about which accounts or organizations exist. A support
-    // read is a session-class proof, which binds no target.
-    await requireStaffAuthority(ctx, {
-      actionClass: 'support_read',
-      target: { kind: 'none', id: null },
-    });
-
-    if (UUID_PATTERN.test(input.overrideUser)) {
-      return await elevateViaKiloAdmin(ctx, {
-        reason: 'code_index_user_override',
-        target: await overrideIndexTarget(input.overrideUser),
-        grant: input.overrideUser,
-      });
-    }
-
-    const user = await findUserByEmail(input.overrideUser);
-    if (!user) {
-      throw new TRPCError({
-        code: 'NOT_FOUND',
-        message: `User not found with email: ${input.overrideUser}`,
-      });
-    }
-    return await elevateViaKiloAdmin(ctx, {
-      reason: 'code_index_user_override',
-      target: userTarget(user.id),
-      grant: getUserUUID(user),
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'overrideUser is disabled while support access is enforced',
     });
   }
 

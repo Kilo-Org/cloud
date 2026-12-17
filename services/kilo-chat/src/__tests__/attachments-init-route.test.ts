@@ -64,6 +64,7 @@ function makeEnv(source: 'sts' | 'local'): Env {
     } as Env;
   }
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: stsBinding({
       GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,

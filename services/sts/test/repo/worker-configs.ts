@@ -110,7 +110,6 @@ export const EU_ARCHIVE_BUCKETS: readonly string[] = ['kilo-audit-archive'];
 
 /** Hostnames the STS and relay configs serve, with the config (by top-level name) that owns each. */
 const INTERNAL_HOSTS: ReadonlyMap<string, string> = new Map([
-  ['sts.kiloapps.io', 'sts'],
   ['sts.kilo-sts.dev', 'sts'],
   ['audit-relay.kiloapps.io', 'audit-relay'],
 ]);
@@ -706,7 +705,7 @@ const BINDING_PROP_RECEIVERS: Readonly<Record<string, BindingCallersByEntrypoint
   'security-auto-analysis': { '': ['cloud-agent-next'] },
   'session-ingest': { SessionIngestRPC: ['cloud-agent-next'] },
   'cloud-agent-next': {
-    '': ['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
+    '': ['cloudflare-webhook-agent-ingest', 'security-auto-analysis'],
   },
 };
 
@@ -745,12 +744,6 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     service: 'session-ingest',
     entrypoint: 'SessionIngestRPC',
     envs: [null, 'dev'],
-  },
-  {
-    caller: 'kilo-code-review-worker',
-    binding: 'CLOUD_AGENT_NEXT',
-    service: 'cloud-agent-next',
-    envs: [null],
   },
 ];
 

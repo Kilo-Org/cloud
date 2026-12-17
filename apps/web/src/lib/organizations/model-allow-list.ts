@@ -1,4 +1,5 @@
 import { desc, inArray, sql, type SQL } from 'drizzle-orm';
+import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -9,11 +10,10 @@ import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-ga
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /*
- * An enterprise organization's model access is enforced from `model_allow_list`
- * (`getEnforcedModelAllowList` in `@kilocode/web-shared/lib/organizations/organization-model-allow-list`).
- * The list is authoritative whatever `disable_new_models` says, so a model is usable only once a
- * writer adds it: a missed or failed provider sync leaves a new model disabled (fail closed). An
- * organization whose list is not initialized falls back to its deny list.
+ * Enterprise organizations that accept new models and have no denials omit `model_allow_list`.
+ * They inherit the catalog without rewriting settings on every catalog change. A stored list is
+ * authoritative, including [] (deny all). Until a legacy restricted row is initialized, the
+ * gateway enforces its deny list. Provider and group restrictions apply independently.
  *
  * The list holds the sorted, normalized ids (`normalizeModelId`) of the models in the current
  * `models_by_provider` snapshot that the organization admits, counting only providers Kilo routes
@@ -34,15 +34,15 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  *
  * Writers:
  * - `updateAllowLists` applies the changes the client made to the stored lists and classifies the
- *   rest (`modelAccessListsForUpdate`). It clears the list when there is no snapshot yet.
- * - `updateNewModelsPolicy` only flips the policy: both policy states store the lists the same
- *   way, and the next writer classifies new models by the new value.
+ *   rest (`modelAccessListsForUpdate`). It drops the list when restrictions are cleared.
+ * - `updateNewModelsPolicy` pins the current catalog when an unrestricted organization starts
+ *   disabling new models, so a failed sync cannot implicitly admit them.
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
  *   organization with the policy that gains models it audits as disabled, the same row-locked write
  *   records them on the deny list and drops removed models (`modelAccessListsAfterSync`).
  * - Then `reconcileModelAllowLists` reconciles active enterprise organizations in batches.
  *   Models that left the catalog are dropped from the allow list and the models the organization
- *   has not seen are classified. A missing list
+ *   has not seen are classified. A missing list for a restricted organization
  *   is initialized from the catalog minus the deny list; with the policy, the models new to the
  *   catalog this cycle are left out, so a model the cycle should have disabled stays off.
  *   The pass runs every cycle, whether or not the catalog changed: when every list is current it
@@ -70,6 +70,15 @@ export function computeModelAllowList(
 
 function normalizedSet(modelIds: readonly string[] | undefined): Set<string> {
   return new Set((modelIds ?? []).map(normalizeModelId));
+}
+
+/** Whether reconciliation targets the entire catalog. A stored list may still lag that target. */
+export function canOmitModelAllowList(settings: OrganizationSettings): boolean {
+  return (
+    !settings.disable_new_models &&
+    !settings.model_deny_list?.length &&
+    settings.model_allow_list?.length !== 0
+  );
 }
 
 /**
@@ -171,7 +180,7 @@ export function modelDenyListForUpdateWithoutCatalog(
  *   Every other model keeps its current state, so a form that was loaded before a sync or another
  *   admin changed the lists cannot undo those changes.
  * - `allow` is the complete list of enabled models among those the organization has seen; it can
- *   disable any model but enable only a seen one.
+ *   disable any model but enable only a seen one. An empty replacement denies the whole catalog.
  * - `deny` disables the models it lists and enables the stored-denied models it no longer lists. A
  *   model the policy disabled after an older client loaded its form is therefore enabled by its
  *   save, as it was before the allow list was enforced.
@@ -181,7 +190,13 @@ export function modelAccessListsForUpdate(params: {
   catalog: ReadonlySet<string>;
   request: ModelAccessRequest;
 }): { modelAllowList: string[]; modelDenyList: string[] } {
-  const { settings, catalog, request } = params;
+  const { catalog, request } = params;
+  // A deny-all baseline can predate the list of individual denials. A delta enabling one model
+  // must not treat every other model as pending automatic admission.
+  const settings =
+    !params.settings.disable_new_models && hasExplicitDenyAll(params.settings)
+      ? { ...params.settings, model_deny_list: [...catalog] }
+      : params.settings;
   const storedDenyList = settings.model_deny_list ?? [];
   const current = readModelAllowList(settings) ?? computeModelAllowList(catalog, storedDenyList);
   // A full replacement can re-enable previously denied models, but only an explicit
@@ -193,6 +208,7 @@ export function modelAccessListsForUpdate(params: {
     modelDenyList = dedupeModelIds([
       ...storedDenyList.filter(modelId => !requestedAllowed.has(normalizeModelId(modelId))),
       ...current.filter(modelId => !requestedAllowed.has(modelId)).toSorted(),
+      ...(requestedAllowed.size === 0 ? catalog : []),
     ]);
   } else {
     modelDenyList = modelDenyListForUpdateWithoutCatalog(settings, request) ?? [];
@@ -284,15 +300,19 @@ export async function lockSnapshotPublication(tx: DrizzleTransaction): Promise<v
 
 export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
 export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
-
 /**
- * A batch locks up to `MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE` organization rows, so a row another
- * writer holds must not stall it, or the cron, for long. Row locks on organizations are short, so
- * a timeout leaves the batch to the next cycle.
+ * The number of organization rows one reconcile chunk locks and updates in one transaction. Each
+ * chunk of a batch commits on its own, so a foreign-key check or usage update for an organization
+ * in a later chunk is not held behind the rest of the batch. A chunk aborts a lock wait after two
+ * seconds and runs each statement for at most three seconds, so it holds organization rows for less
+ * than the 10-second `lock_timeout` of the session metadata writers. Those writers wait instead of
+ * failing.
  */
-const RECONCILE_LOCK_TIMEOUT = '5s';
-const RECONCILE_STATEMENT_TIMEOUT = '30s';
+export const MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE = 25;
+const RECONCILE_LOCK_TIMEOUT = '2s';
+const RECONCILE_STATEMENT_TIMEOUT = '3s';
 const LOCK_NOT_AVAILABLE = '55P03';
+const QUERY_CANCELED = '57014';
 
 /**
  * `classifyModelAccessLists` in SQL: the reconcile conditions, target allow list and the deny list
@@ -320,11 +340,8 @@ function reconcileSql(settings: SQL) {
     )
   ), '[]'::jsonb)`;
 
-  // Most organizations can use the presorted catalog without expanding either array.
-  const target = sql`(CASE
-    WHEN NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0 THEN params.catalog
-    ELSE ${eligibleWhere(sql`NOT ${disablesNewModels} OR ${onSourceList}`)}
-  END)`;
+  const unrestricted = sql`(NOT ${disablesNewModels} AND jsonb_array_length(${modelDenyArray}) = 0)`;
+  const target = eligibleWhere(sql`NOT ${disablesNewModels} OR ${onSourceList}`);
   const unseenDenials = sql`(CASE WHEN ${disablesNewModels}
     THEN ${eligibleWhere(sql`NOT ${onSourceList}`)} ELSE '[]'::jsonb
   END)`;
@@ -334,23 +351,28 @@ function reconcileSql(settings: SQL) {
       ${organizations.plan} = 'enterprise'
       AND ${organizations.deleted_at} IS NULL
     )`,
-    needsWrite: sql`(
-      ${storedModelAllowList} IS DISTINCT FROM ${target}
-      OR ${unseenDenials} <> '[]'::jsonb
-    )`,
-    settingsUpdate: sql`jsonb_build_object('model_allow_list', ${target})
-      || (CASE WHEN ${unseenDenials} = '[]'::jsonb THEN '{}'::jsonb
-      ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${unseenDenials}) END)`,
+    // Without denials or the new-model policy the reconciled target is the full catalog.
+    // Clean up at most one batch per sync. Never treat an explicit empty list as unrestricted.
+    needsWrite: (cleanup: boolean) => sql`(CASE WHEN ${unrestricted} THEN
+      ${cleanup} AND jsonb_typeof(${storedModelAllowList}) = 'array' AND ${storedModelAllowList} <> '[]'::jsonb
+      ELSE ${storedModelAllowList} IS DISTINCT FROM ${target}
+        OR ${unseenDenials} <> '[]'::jsonb
+    END)`,
+    settingsUpdate: sql`CASE WHEN ${unrestricted} THEN ${settings} - 'model_allow_list'
+      ELSE ${settings} || jsonb_build_object('model_allow_list', ${target})
+        || (CASE WHEN ${unseenDenials} = '[]'::jsonb THEN '{}'::jsonb
+        ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${unseenDenials}) END)
+    END`,
   };
 }
 
 export type ReconcileModelAllowListsResult = {
   updatedCount: number;
   /**
-   * `budget_exhausted`, `superseded` and `lock_timeout` (a batch waited too long for a lock)
-   * leave the remaining organizations to a later cycle.
+   * `budget_exhausted`, `superseded`, `lock_timeout` and `statement_timeout` leave the remaining
+   * organizations to a later cycle.
    */
-  status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout';
+  status: 'complete' | 'budget_exhausted' | 'superseded' | 'lock_timeout' | 'statement_timeout';
 };
 
 /**
@@ -362,16 +384,20 @@ export type ReconcileModelAllowListsResult = {
  * it this cycle. The provider sync runs it every cycle after it applied its catalog change, so the
  * deny list already holds the models the cycle disabled with an audit row.
  *
- * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
- * the lists in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
- * after the batch was selected is re-checked and recomputed from its committed settings, so a
- * concurrent `updateAllowLists` change is kept. A batch writes nothing once a newer snapshot than
- * `snapshotId` is visible, and the pass then stops. Each batch holds the snapshot publication lock
- * shared (`lockSnapshotPublication`), so a newer snapshot is either visible to its whole `UPDATE`,
- * which then writes nothing, or published only after it commits. It starts no new batch after `deadline` (epoch milliseconds), but always runs the first
- * one, so every cycle makes progress; a batch waits at most `RECONCILE_LOCK_TIMEOUT` for row locks
- * and runs at most `RECONCILE_STATEMENT_TIMEOUT`, so that one batch stays well inside the time the
- * sync leaves after its cutoff. Whatever it does not reach is picked up by the next cycle.
+ * It selects candidates in batches of `batchSize` organizations ordered by id, then writes each
+ * batch in chunks of at most `MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE` organizations, one
+ * transaction per chunk, each with an `UPDATE` that computes the lists in SQL and only writes rows
+ * that still differ. Under READ COMMITTED, a row that changed after the chunk was selected is
+ * re-checked and recomputed from its committed settings, so a concurrent `updateAllowLists` change
+ * is kept. Each chunk holds the snapshot publication lock shared (`lockSnapshotPublication`),
+ * checks for a newer snapshot than `snapshotId` before locking any organization row, and stops the
+ * pass if one is visible. It starts no new batch or chunk after `deadline` (epoch milliseconds),
+ * but always runs the first chunk, so every cycle makes progress. A chunk waits at most
+ * `RECONCILE_LOCK_TIMEOUT` for row locks and runs each statement for at most
+ * `RECONCILE_STATEMENT_TIMEOUT`, so it holds organization rows for less than the session writers'
+ * lock timeout. Each chunk timeout logs a structured event naming the timeout; the pass reports
+ * the first timeout status. Whatever it does not reach, including a chunk that timed out, is
+ * picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
@@ -405,6 +431,7 @@ export async function reconcileModelAllowLists(params: {
       return { updatedCount, status: 'superseded' };
     }
 
+    const cleanup = batch === 0;
     const { rows: candidates }: { rows: Array<{ id: string }> } = await db.execute(sql`
       WITH ${paramsCte}
       SELECT ${organizations.id} AS id
@@ -414,7 +441,7 @@ export async function reconcileModelAllowLists(params: {
         SELECT ${organizations.settings} || '{}'::jsonb AS settings OFFSET 0
       ) AS detoasted
       WHERE ${scan.owned}
-        AND ${scan.needsWrite}
+        AND ${scan.needsWrite(cleanup)}
         ${afterId === null ? sql`` : sql`AND ${organizations.id} > ${afterId}`}
       ORDER BY ${organizations.id}
       LIMIT ${batchSize}
@@ -422,51 +449,104 @@ export async function reconcileModelAllowLists(params: {
     if (candidates.length === 0) return { updatedCount, status: 'complete' };
     afterId = candidates[candidates.length - 1].id;
 
-    let updated: Array<{ id: string }>;
     const candidateIds = candidates.map(candidate => candidate.id);
-    try {
-      updated = await db.transaction(async tx => {
-        await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
-        await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
-        // No snapshot can be published while the batch writes, so the newer-snapshot check below
-        // stays true until it commits. Without it, a batch whose statement started before a newer
-        // snapshot committed could recompute a row a newer writer just updated against its older
-        // catalog, and deny a model the newer catalog dropped, which would then stay denied.
-        await tx.execute(
-          sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
+    let timeoutStatus: 'lock_timeout' | 'statement_timeout' | null = null;
+    for (
+      let offset = 0;
+      offset < candidateIds.length;
+      offset += MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+    ) {
+      if ((batch > 0 || offset > 0) && Date.now() >= deadline) {
+        return { updatedCount, status: 'budget_exhausted' };
+      }
+      const chunkIds = candidateIds.slice(
+        offset,
+        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+      );
+      try {
+        const result = await updateModelAllowListChunk({
+          chunkIds,
+          paramsCte,
+          update,
+          cleanup,
+          snapshotId,
+        });
+        if (result.superseded) return { updatedCount, status: 'superseded' };
+        updatedCount += result.updated;
+      } catch (err) {
+        const timeout = reconcileTimeoutStatus(getPostgresErrorCode(err));
+        if (timeout === null) throw err;
+        console.warn(
+          JSON.stringify({
+            event: 'model_allow_list_reconcile_chunk_timeout',
+            timeout,
+            organizations: chunkIds.length,
+          })
         );
-        // Take the batch's row locks in organization UUID order before the UPDATE writes. The
-        // gateway profile publisher and directory disconnect lock the same rows in this order, and
-        // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
-        // one and deadlock with either. The UPDATE below then only touches rows already held.
-        await tx.execute(sql`
-          SELECT ${organizations.id}
-          FROM ${organizations}
-          WHERE ${inArray(organizations.id, candidateIds)}
-          ORDER BY ${organizations.id}
-          FOR UPDATE
-        `);
-        const { rows } = await tx.execute<{ id: string }>(sql`
+        timeoutStatus ??= timeout;
+        continue;
+      }
+    }
+    if (timeoutStatus !== null) return { updatedCount, status: timeoutStatus };
+    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
+  }
+}
+
+function reconcileTimeoutStatus(code: string | null): 'lock_timeout' | 'statement_timeout' | null {
+  if (code === LOCK_NOT_AVAILABLE) return 'lock_timeout';
+  if (code === QUERY_CANCELED) return 'statement_timeout';
+  return null;
+}
+
+async function updateModelAllowListChunk(params: {
+  chunkIds: string[];
+  paramsCte: SQL;
+  update: ReturnType<typeof reconcileSql>;
+  cleanup: boolean;
+  snapshotId: number;
+}): Promise<{ updated: number; superseded: boolean }> {
+  const { chunkIds, paramsCte, update, cleanup, snapshotId } = params;
+  return db.transaction(async tx => {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${RECONCILE_LOCK_TIMEOUT}'`));
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${RECONCILE_STATEMENT_TIMEOUT}'`));
+    // No snapshot can be published while the chunk holds the shared publication lock. Check for
+    // one that published before this chunk took the lock before taking any organization row locks:
+    // an UPDATE with the stale snapshot writes nothing, and locking organization rows for it
+    // would hold session writers behind this pass.
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock_shared(hashtext(${SNAPSHOT_PUBLICATION_LOCK_KEY}))`
+    );
+    const { rows: newerSnapshots } = await tx.execute<{ id: number }>(sql`
+      SELECT ${modelsByProvider.id} AS id
+      FROM ${modelsByProvider}
+      WHERE ${modelsByProvider.id} > ${snapshotId}
+      LIMIT 1
+    `);
+    if (newerSnapshots.length > 0) return { updated: 0, superseded: true };
+
+    // Take the chunk's row locks in organization UUID order before the UPDATE writes. The
+    // gateway profile publisher and directory disconnect lock the same rows in this order, and
+    // an UPDATE acquiring them in plan order could hold a higher id while waiting for a lower
+    // one and deadlock with either. The UPDATE below then only touches rows already held.
+    await tx.execute(sql`
+      SELECT ${organizations.id}
+      FROM ${organizations}
+      WHERE ${inArray(organizations.id, chunkIds)}
+      ORDER BY ${organizations.id}
+      FOR UPDATE
+    `);
+    const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
-      SET settings = ${organizations.settings} || ${update.settingsUpdate},
+      SET settings = ${update.settingsUpdate},
           updated_at = now()
       FROM params
-      WHERE ${inArray(organizations.id, candidateIds)}
+      WHERE ${inArray(organizations.id, chunkIds)}
         AND ${update.owned}
-        AND ${update.needsWrite}
+        AND ${update.needsWrite(cleanup)}
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
       RETURNING ${organizations.id} AS id
     `);
-        return rows;
-      });
-    } catch (err) {
-      if (getPostgresErrorCode(err) === LOCK_NOT_AVAILABLE) {
-        return { updatedCount, status: 'lock_timeout' };
-      }
-      throw err;
-    }
-    updatedCount += updated.length;
-    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
-  }
+    return { updated: rows.length, superseded: false };
+  });
 }

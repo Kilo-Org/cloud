@@ -13,6 +13,10 @@ identity:
 secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
+  - internal-read-proxy:axiom.read
+  - internal-read-proxy:db.explain
+  - internal-read-proxy:sentry.read
+
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request
 # and never mints a multi-repo token.
 dynamic:
@@ -21,17 +25,19 @@ dynamic:
     repositories:
       - Kilo-Org/cloud
     permissions:
+      actions: read
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
       - Kilo-Org/bouncer
     permissions:
+      actions: read
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
@@ -39,4 +45,4 @@ dynamic:
     permissions:
       contents: read
       pull_requests: read
-    maxPerHour: 30
+    maxPerHour: 60

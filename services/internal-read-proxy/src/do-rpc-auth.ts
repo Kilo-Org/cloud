@@ -8,12 +8,7 @@ import { readDoRpcHmacSecrets, type DoRpcHmacSecrets } from './upstream';
  * Token: `base64url(HMAC-SHA256(keyBytes, "v1\n<Class>\n<method>\n<objectIdentity>\n<bucket>"))`
  * where `bucket = floor(nowMs / 30000)`. The previous and next buckets are accepted (±30s skew).
  *
- * Rollout modes (`IRP_DO_RPC_AUTH_MODE`, default `dual-accept` for zero-downtime secret
- * provisioning; flip the var to `enforce` once keys are provisioned, no code change needed):
- * - `dual-accept`: an absent token is accepted (`legacy/absent`), and an absent token while no
- *   key is provisioned is accepted (`legacy/secret_missing`): un-updated callers keep working.
- * - `enforce`: an absent token is refused whenever a key is provisioned.
- * In every mode:
+ * Only development can call without a token when no key is provisioned.
  * - A presented token is NEVER accepted unverified: while no key resolves it is `unavailable`,
  *   and a malformed token or a token that fails verification is `refused` before any mutation.
  * - A present-but-malformed key, a secret-bundle transport failure, or a bundle read slower
@@ -21,7 +16,7 @@ import { readDoRpcHmacSecrets, type DoRpcHmacSecrets } from './upstream';
  */
 export type DoRpcAuthResult =
   | { mode: 'verified' }
-  | { mode: 'legacy'; reason: 'absent' | 'secret_missing' }
+  | { mode: 'legacy'; reason: 'secret_missing' }
   | { mode: 'refused' }
   | { mode: 'unavailable' };
 
@@ -33,16 +28,6 @@ const BUCKET_MS = 30_000;
 const KEYS_READ_TIMEOUT_MS = 500;
 const ENCODER = new TextEncoder();
 const AuthTokenSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-
-const DoRpcAuthModeSchema = z.enum(['dual-accept', 'enforce']);
-export type DoRpcAuthMode = z.infer<typeof DoRpcAuthModeSchema>;
-
-export function doRpcAuthMode(env: Env): DoRpcAuthMode {
-  if (env.IRP_DO_RPC_AUTH_MODE === undefined || env.IRP_DO_RPC_AUTH_MODE === '') {
-    return 'dual-accept';
-  }
-  return DoRpcAuthModeSchema.parse(env.IRP_DO_RPC_AUTH_MODE);
-}
 
 // Keyed by the SHA-256 digest of the secret, never the raw secret, so retired plaintext keys
 // do not survive rotation in a long-lived DO isolate heap. Rejected imports are evicted.
@@ -168,9 +153,7 @@ function logAuth(
 /**
  * Signs one DO RPC call from this Worker's provisioned key (previous-only provisioning signs
  * with the previous key, which the verifier accepts during rotation). Returns `undefined`
- * when no usable key resolves, so the caller omits `auth`: in `dual-accept` the DO's legacy
- * path handles the call, in `enforce` the DO refuses it fail-closed. Every degradation is
- * logged (sampled, secret-free) instead of silently downgrading.
+ * when no usable key resolves. Only a keyless development DO accepts unsigned calls.
  */
 export async function signDoRpcCall(
   env: Env,
@@ -214,15 +197,6 @@ export async function verifyDoRpcAuth(
   }
 ): Promise<DoRpcAuthResult> {
   const { className, method, objectIdentity, auth } = input;
-  // Secrets are read BEFORE any legacy decision, so provisioning a key (and `enforce` mode)
-  // actually enforces authentication for omitted tokens.
-  let authMode: DoRpcAuthMode;
-  try {
-    authMode = doRpcAuthMode(env);
-  } catch {
-    logAuth('unavailable', className, method, 'auth_mode_invalid');
-    return { mode: 'unavailable' };
-  }
   let secrets: DoRpcHmacSecrets;
   try {
     secrets = await readSecretsBounded(env);
@@ -244,15 +218,15 @@ export async function verifyDoRpcAuth(
   );
   if (auth === undefined) {
     if (keys.length === 0) {
-      logAuth('legacy', className, method, 'secret_missing');
-      return { mode: 'legacy', reason: 'secret_missing' };
+      if (env.ENVIRONMENT === 'development') {
+        logAuth('legacy', className, method, 'secret_missing');
+        return { mode: 'legacy', reason: 'secret_missing' };
+      }
+      logAuth('unavailable', className, method, 'secret_missing');
+      return { mode: 'unavailable' };
     }
-    if (authMode === 'enforce') {
-      logAuth('refused', className, method, 'absent_enforced');
-      return { mode: 'refused' };
-    }
-    logAuth('legacy', className, method, 'absent');
-    return { mode: 'legacy', reason: 'absent' };
+    logAuth('refused', className, method, 'absent_enforced');
+    return { mode: 'refused' };
   }
   const presented = AuthTokenSchema.safeParse(auth);
   const presentedBytes = presented.success ? fromBase64Url(presented.data) : null;

@@ -182,21 +182,6 @@ describe('organization SSO router', () => {
 
   describe('getConfig', () => {
     const callers: User[] = [];
-    const originalSupportAccessEnabled = process.env.SUPPORT_ACCESS_ENABLED;
-
-    beforeAll(() => {
-      // Support access off is the default deployment state and the state these expectations
-      // describe, where a Kilo staff caller resolves to the legacy admin access.
-      process.env.SUPPORT_ACCESS_ENABLED = 'false';
-    });
-
-    afterAll(() => {
-      if (originalSupportAccessEnabled === undefined) {
-        delete process.env.SUPPORT_ACCESS_ENABLED;
-      } else {
-        process.env.SUPPORT_ACCESS_ENABLED = originalSupportAccessEnabled;
-      }
-    });
 
     async function createCallerWithRole(role: 'member' | 'admin' | 'owner') {
       const user = await insertTestUser({
@@ -313,7 +298,7 @@ describe('organization SSO router', () => {
       });
     });
 
-    test('returns the provider configuration to a Kilo admin outside the organization', async () => {
+    test('denies a Kilo admin outside the organization without a support grant', async () => {
       const kiloAdmin = await insertTestUser({
         google_user_email: `sso-read-kilo-admin-${crypto.randomUUID()}@example.com`,
         is_admin: true,
@@ -321,20 +306,11 @@ describe('organization SSO router', () => {
       callers.push(kiloAdmin);
       const caller = await createSessionCallerForUser(kiloAdmin.id);
 
-      const result = await caller.organizations.sso.getConfig({
-        organizationId: organization.id,
-      });
-
-      expect(result).toEqual({
-        kind: 'configuration',
-        isDomainVerified: true,
-        hasConnection: true,
-        domain: 'read-sso.test',
-        workosOrganization: {
-          id: 'workos_org_read',
-          name: 'Read SSO Organization',
-          domains: [{ domain: 'read-sso.test', state: 'verified' }],
-        },
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: organization.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        cause: expect.objectContaining({ supportAccessReason: 'support_grant_required' }),
       });
     });
 
@@ -368,7 +344,6 @@ describe('organization SSO router', () => {
           expires_at: new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
         })
         .returning({ id: support_access_grants.id });
-      process.env.SUPPORT_ACCESS_ENABLED = 'true';
       try {
         const caller = await createSessionCallerForUser(staff.id);
 
@@ -388,7 +363,6 @@ describe('organization SSO router', () => {
           },
         });
       } finally {
-        process.env.SUPPORT_ACCESS_ENABLED = 'false';
         await db.delete(support_access_grants).where(eq(support_access_grants.id, grant[0].id));
       }
     });
@@ -862,8 +836,6 @@ describe('organization SSO router', () => {
       });
       const target = await createSsoOrganization('Staff Domain Organization', null);
       const domain = `staff-${crypto.randomUUID()}.example.com`;
-      const originalSupportAccessEnabled = process.env.SUPPORT_ACCESS_ENABLED;
-      process.env.SUPPORT_ACCESS_ENABLED = 'true';
       try {
         const caller = await createSessionCallerForUser(staff.id);
 
@@ -873,11 +845,6 @@ describe('organization SSO router', () => {
         await caller.organizations.sso.removeSsoDomain({ organizationId: target.id, domain });
         await expect(readSsoDomains(target.id)).resolves.toEqual([]);
       } finally {
-        if (originalSupportAccessEnabled === undefined) {
-          delete process.env.SUPPORT_ACCESS_ENABLED;
-        } else {
-          process.env.SUPPORT_ACCESS_ENABLED = originalSupportAccessEnabled;
-        }
         await db.delete(kilocode_users).where(eq(kilocode_users.id, staff.id));
       }
     });

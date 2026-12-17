@@ -33,7 +33,7 @@ import type { Hono } from 'hono';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   STS_WEB_USAGE_RECEIPTS_READ,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -94,7 +94,7 @@ import { drainPaidBillingOutbox } from './paid-billing';
 import { STAGE_SLICE_MAX_SLOTS } from './d1-limits';
 import { minimumCaseRevisions } from './measurement-revision';
 import { variantFromStorage } from './reasoning-effort';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 /** How long a displayed quote stays confirmable. */
 export const PAID_QUOTE_TTL_MS = 30 * 60 * 1000;
@@ -159,7 +159,7 @@ type PaidBenchmarkEnv = HonoEnv['Bindings'];
 
 /** The bindings a receipt read needs; a caller can pass its own narrower Worker env. */
 type UsageReceiptsEnv = Pick<PaidBenchmarkEnv, 'BENCH_DB' | 'STS'> &
-  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string };
+  WebInternalAuthEnv & { KILO_WEB_API_BASE_URL: string; STS_ENVIRONMENT?: string } & StsBrokerEnv;
 
 type RequestCounts = {
   total: number;
@@ -1301,17 +1301,17 @@ async function readUsageReceipts(
   const timeout = AbortSignal.timeout(Math.max(1, Math.min(10_000, remaining)));
   const signal = limits.signal ? AbortSignal.any([limits.signal, timeout]) : timeout;
   const url = new URL(BENCHMARK_USAGE_RECEIPTS_PATH, env.KILO_WEB_API_BASE_URL).href;
-  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-  // `web:usage.receipts.read` STS token; without one the receipts are unreachable for now.
+  // Production and the local stack send a `web:usage.receipts.read` STS token; any other
+  // development deployment sends the internal secret. Without one the receipts are unreachable.
   const credential = await webInternalCredential(
-    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
     STS_WEB_USAGE_RECEIPTS_READ,
     {
       header: 'x-internal-api-key',
       secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx, signal }
+    { ctx, signal, brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') return null;
   let response: Response;

@@ -1,6 +1,9 @@
 import type { SQL } from 'drizzle-orm';
+import { SessionMetricsParamsSchema } from '@kilocode/worker-utils';
+import { SessionItemSchema } from '../types/session-sync';
 import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it, vi } from 'vitest';
+import { autoTurnClose } from '../test-fixtures/session-close';
 
 const drizzleMocks = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -1311,7 +1314,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       transaction: async (operation: (tx: typeof pg) => Promise<unknown>) => operation(pg),
     });
 
-    const ingestSessionMetrics = vi.fn(async () => undefined);
+    const ingestSessionMetrics = vi.fn(async (_params: unknown) => undefined);
     const r2Get = vi.fn(async (key: string) => {
       const text = options.r2Objects?.[key];
       return text === undefined ? null : { text: async () => text };
@@ -2192,6 +2195,73 @@ describe('SessionIngestDO live activity + cost persist', () => {
     if (result.accepted) expect(result.attentionSignals).toEqual([]);
   });
   describe('metrics alarm lifecycle', () => {
+    it.each([
+      { reason: 'completed', expected: 'completed' },
+      { reason: 'error', expected: 'error' },
+      { reason: 'interrupted', expected: 'interrupted' },
+      { reason: 'superseded', expected: 'completed' },
+    ] as const)(
+      'emits valid $expected metrics once for a legitimate $reason close and keeps it on replay',
+      async ({ reason, expected }) => {
+        const harness = makeLiveHarness();
+        const close = SessionItemSchema.parse({
+          ...autoTurnClose,
+          data: { ...autoTurnClose.data, reason },
+        });
+        const closedAt = Date.now();
+        await harness.durableObject.ingest(
+          [{ type: 'session_open', data: {} }],
+          'usr_live',
+          'ses_live',
+          1,
+          closedAt - 1
+        );
+        await harness.durableObject.ingest([close], 'usr_live', 'ses_live', 1, closedAt);
+        expect(harness.meta.get('closeReason')).toBe(expected);
+        const storedClose = harness.itemRows.get('session_close');
+        expect(storedClose && JSON.parse(storedClose.item_data)).toEqual(close.data);
+        const closeAlarm = harness.alarmAt;
+
+        // A stale replayed close leaves the stored close and its alarm unchanged.
+        await harness.durableObject.ingest([close], 'usr_live', 'ses_live', 1, closedAt - 2);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.alarmAt).toBe(closeAlarm);
+
+        // Apply the actual o11y RPC validation rather than accepting an arbitrary mock payload.
+        harness.ingestSessionMetrics.mockImplementationOnce(async params => {
+          expect(SessionMetricsParamsSchema.parse(params).terminationReason).toBe(expected);
+        });
+        harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+        await expect(harness.durableObject.alarm()).resolves.toBeUndefined();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.meta.get('closeReason')).toBe(expected);
+        expect(harness.itemRows.get('session_close')).toEqual(storedClose);
+        expect(harness.meta.get('metricsEmitted')).toBe('true');
+        expect(harness.meta.has('metricsAlarmAt')).toBe(false);
+        expect(harness.alarmAt).toBeNull();
+        await harness.durableObject.alarm();
+        expect(harness.ingestSessionMetrics).toHaveBeenCalledTimes(1);
+        expect(harness.alarmAt).toBeNull();
+        await harness.settle();
+      }
+    );
+
+    it('keeps abandoned as the missing close reason default', async () => {
+      const harness = makeLiveHarness();
+      await harness.durableObject.ingest(
+        [{ type: 'session_open', data: {} }],
+        'usr_live',
+        'ses_live',
+        1
+      );
+      harness.meta.set('metricsAlarmAt', String(Date.now() - 1));
+      await harness.durableObject.alarm();
+      expect(harness.ingestSessionMetrics).toHaveBeenCalledWith(
+        expect.objectContaining({ terminationReason: 'abandoned' })
+      );
+      await harness.settle();
+    });
+
     it.each([1, 0])(
       'retains scoped attribution when a legacy v%s upload continues the turn',
       async version => {

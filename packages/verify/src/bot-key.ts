@@ -15,6 +15,7 @@ import type { CredentialLookupResult } from './pat';
 export const BotKeyRecordSchema = z.strictObject({
   botKeyId: z.string().min(1),
   org: z.string().min(1),
+  botUserId: z.string().min(1).nullable().optional(),
   audience: z.string().min(1),
   scope: z.string().min(1),
   /** Unix seconds: the earlier of the key's expiry and a flagged key's cutoff. */

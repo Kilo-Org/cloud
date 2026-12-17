@@ -310,6 +310,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString },
     STS: testSts({
       NEXTAUTH_SECRET: legacySecret,
@@ -317,7 +318,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       SESSION_SHARE_JWT_SECRET: shareSecret,
     }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
@@ -416,7 +416,6 @@ const rename = (title: string, organizationId: string | null = null) => ({
 });
 const renameEnv = () =>
   makeEnv({
-    SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
     STS_ENVIRONMENT: 'production',
   });
 
@@ -517,7 +516,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
         // Development with a non-local issuer: production pins every selector but `disabled` to
         // STS, so only this deployment can exercise a mixed receiver whose STS cannot be verified.
         STS_ENVIRONMENT: 'development',
@@ -532,7 +530,6 @@ describe('Session Ingest personal rename relay', () => {
       null,
       {},
       makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
         STS_ENVIRONMENT: 'production',
       })
     );
@@ -546,9 +543,7 @@ describe('Session Ingest personal rename relay', () => {
       '/.well-known/oauth-protected-resource',
       null,
       {},
-      makeEnv({
-        SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      })
+      makeEnv({})
     );
     expect(scopesSupported.parse(await missingEnvironment.json()).scopes_supported).not.toContain(
       'session-ingest:sessions.rename-notify'
@@ -566,7 +561,6 @@ describe('Session Ingest personal rename relay', () => {
           renameBearer,
           { ...rename('T'), service },
           makeEnv({
-            SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
             STS_ENVIRONMENT: 'production',
           })
         )
@@ -2659,8 +2653,8 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const internalRead = vi.fn(async () => internalSecret);
     const env = makeEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: testSts({ INTERNAL_API_SECRET: internalRead }),
-      SESSION_INGEST_CALLER_ACCEPT: 'legacy-and-binding',
     });
     const calls = { ...fixture.calls };
     const webUpgrade = { headers: { Upgrade: 'websocket' } };

@@ -373,6 +373,47 @@ describe('security analysis principal resolution', () => {
     }
   });
 
+  it('rejects a soft-deleted organization for principal resolution and security work-grant links', async () => {
+    const headers = { authorization: await bearer() };
+    const linkHeaders = { authorization: await bearer('uts', UTS_WORK_GRANT_LINK_SCOPE) };
+    const linkBody = {
+      org,
+      target: attemptTarget(claimToken),
+      grant_id: rootGrantId,
+      root,
+      scope: 'cloud-agent-next:security-analysis.control',
+    };
+    const deployment = await (await import('@/lib/internal-api-auth')).webStsDeployment();
+    if (!deployment) throw new Error('missing STS deployment fixture');
+    const requestLink = () =>
+      validateLink(
+        new Request(`${deployment.origin}${UTS_WORK_GRANT_LINK_PATH}`, {
+          method: 'POST',
+          headers: { ...linkHeaders, 'content-type': 'application/json' },
+          body: JSON.stringify(linkBody),
+        })
+      );
+    const orgRow = eq(organizations.id, org);
+    const queueRow = eq(security_analysis_queue.finding_id, finding);
+    await db
+      .update(security_analysis_queue)
+      .set({ claim_token: claimToken, queue_status: 'running' })
+      .where(queueRow);
+    try {
+      expect((await resolve(input, headers)).status).toBe(200);
+      expect((await requestLink()).status).toBe(204);
+      await db.update(organizations).set({ deleted_at: '2024-01-01T00:00:00Z' }).where(orgRow);
+      const response = await resolve(input, headers);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'not_found' });
+      expect((await requestLink()).status).toBe(404);
+    } finally {
+      await db.update(organizations).set({ deleted_at: null }).where(orgRow);
+    }
+    expect((await resolve(input, headers)).status).toBe(200);
+    expect((await requestLink()).status).toBe(204);
+  });
+
   it('requires both an enabled security scan config and auto analysis', async () => {
     const ownConfig = eq(agent_configs.owned_by_organization_id, org);
     const headers = { authorization: await bearer() };

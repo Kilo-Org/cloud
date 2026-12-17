@@ -28,6 +28,8 @@ describe('security headers', () => {
     expect(policy).toContain('https://utt.impactcdn.com');
     expect(policy).toMatch(/script-src [^;]*https:\/\/challenges\.cloudflare\.com/);
     expect(policy).toMatch(/frame-src [^;]*https:\/\/challenges\.cloudflare\.com/);
+    expect(policy).toMatch(/script-src [^;]*https:\/\/e\.kilo\.ai/);
+    expect(policy).toMatch(/connect-src [^;]*https:\/\/e\.kilo\.ai/);
     expect(policy).toContain('https://widget.usepylon.com');
     expect(policy).toContain('https://assets.churnkey.co');
     expect(policy).toContain('https://api.churnkey.co');

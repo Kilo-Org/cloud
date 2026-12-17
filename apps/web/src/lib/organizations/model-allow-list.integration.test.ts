@@ -7,6 +7,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
+  MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
   classifyModelAccessLists,
   computeModelAllowList,
   lockSnapshotPublication,
@@ -60,6 +61,37 @@ function reconcile(
   });
 }
 
+async function insertEnterpriseOrgs(count: number): Promise<string[]> {
+  const ids = Array.from(
+    { length: count },
+    (_, index) => `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, '0')}`
+  );
+  await db.insert(organizations).values(
+    ids.map(id => ({
+      id,
+      name: `Reconcile Enterprise ${id}`,
+      plan: 'enterprise' as const,
+      settings: { disable_new_models: true },
+    }))
+  );
+  return ids;
+}
+
+function reconcileTimeoutEvents(warn: { mock: { calls: unknown[][] } }) {
+  return warn.mock.calls
+    .map(call => {
+      try {
+        return JSON.parse(String(call[0])) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        entry !== null && entry.event === 'model_allow_list_reconcile_chunk_timeout'
+    );
+}
+
 describe('reconcileModelAllowLists', () => {
   let ownerId: string;
 
@@ -80,7 +112,7 @@ describe('reconcileModelAllowLists', () => {
     await db.delete(modelsByProvider);
   });
 
-  test('initializes missing allow lists once for active enterprise orgs', async () => {
+  test('only initializes missing allow lists for restricted active enterprise orgs', async () => {
     const snapshotId = await storeSnapshot();
     const unrestricted = await createOrg('Reconcile Unrestricted');
     const restricted = await createOrg('Reconcile Restricted', {
@@ -94,9 +126,9 @@ describe('reconcileModelAllowLists', () => {
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, deleted.id));
 
-    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
 
-    expect(await settingsOf(unrestricted.id)).toEqual({ model_allow_list: fullList });
+    expect(await settingsOf(unrestricted.id)).toEqual({});
     expect(await settingsOf(restricted.id)).toEqual({
       provider_allow_list: ['openai'],
       model_deny_list: ['openai/gpt-4o:free', 'gone/model'],
@@ -108,6 +140,52 @@ describe('reconcileModelAllowLists', () => {
     const updatedAt = await updatedAtOf(unrestricted.id);
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 0, status: 'complete' });
     expect(await updatedAtOf(unrestricted.id)).toBe(updatedAt);
+  });
+
+  test('removes only one batch of redundant lists per sync and skips future catalog changes', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgs = await Promise.all(
+      ['A', 'B', 'C'].map(name =>
+        createOrg(name, {
+          model_allow_list: fullList,
+          provider_allow_list: ['openai'],
+          model_deny_list: [],
+        })
+      )
+    );
+    const empty = await createOrg('Deny all', { model_allow_list: [] });
+    const pinned = await createOrg('Pinned', {
+      model_allow_list: fullList,
+      disable_new_models: true,
+    });
+    expect(await reconcile(snapshotId, { batchSize: 2 })).toEqual({
+      updatedCount: 2,
+      status: 'complete',
+    });
+    expect(await reconcile(snapshotId, { batchSize: 2 })).toEqual({
+      updatedCount: 1,
+      status: 'complete',
+    });
+    for (const org of orgs) {
+      expect(await settingsOf(org.id)).toEqual({
+        provider_allow_list: ['openai'],
+        model_deny_list: [],
+      });
+    }
+    const updatedAt = await Promise.all(orgs.map(org => updatedAtOf(org.id)));
+    const result = await reconcileModelAllowLists({
+      snapshotId: await storeSnapshot(),
+      catalogModelIds: new Set([...fullList, 'new/model']),
+      newModelIds: new Set(['new/model']),
+      deadline: Number.POSITIVE_INFINITY,
+    });
+    expect(result.updatedCount).toBe(1);
+    expect(await Promise.all(orgs.map(org => updatedAtOf(org.id)))).toEqual(updatedAt);
+    expect(await settingsOf(empty.id)).toEqual({ model_allow_list: [] });
+    expect(await settingsOf(pinned.id)).toMatchObject({
+      model_allow_list: fullList,
+      model_deny_list: ['new/model'],
+    });
   });
 
   test('treats an empty allow list as initialized with disable_new_models', async () => {
@@ -135,7 +213,10 @@ describe('reconcileModelAllowLists', () => {
       model_deny_list: ['z-ai/glm-5'],
       model_allow_list: ['gone/model', 'openai/gpt-4o'],
     });
-    const current = await createOrg('Reconcile Current', { model_allow_list: fullList });
+    const current = await createOrg('Reconcile Current', {
+      model_allow_list: fullList,
+      disable_new_models: true,
+    });
     const currentUpdatedAt = await updatedAtOf(current.id);
 
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
@@ -254,7 +335,7 @@ describe('reconcileModelAllowLists', () => {
       model_allow_list: ['openai/gpt-4.1'],
       model_deny_list: ['openai/gpt-4o', 'z-ai/glm-5'],
     });
-    expect((await settingsOf(plain.id)).model_allow_list).toEqual(fullList);
+    expect((await settingsOf(plain.id)).model_allow_list).toBeUndefined();
   });
 
   test('treats a deny list that is null or not an array as empty', async () => {
@@ -270,9 +351,9 @@ describe('reconcileModelAllowLists', () => {
       .set({ settings: sql`'{"model_deny_list": {"a": 1}}'::jsonb` })
       .where(eq(organizations.id, objectDenyList.id));
 
-    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
-    expect((await settingsOf(nullDenyList.id)).model_allow_list).toEqual(fullList);
-    expect((await settingsOf(objectDenyList.id)).model_allow_list).toEqual(fullList);
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 0, status: 'complete' });
+    expect((await settingsOf(nullDenyList.id)).model_allow_list).toBeUndefined();
+    expect((await settingsOf(objectDenyList.id)).model_allow_list).toBeUndefined();
   });
 
   test('matches computeModelAllowList for variant-suffixed deny entries and sorting', async () => {
@@ -312,16 +393,14 @@ describe('reconcileModelAllowLists', () => {
     const expected = computeModelAllowList(tricky, modelDenyList);
     expect(expected).not.toContain('a/model-2');
     expect((await settingsOf(restricted.id)).model_allow_list).toEqual(expected);
-    expect((await settingsOf(unrestricted.id)).model_allow_list).toEqual(
-      computeModelAllowList(tricky, [])
-    );
+    expect((await settingsOf(unrestricted.id)).model_allow_list).toBeUndefined();
   });
 
   test('stops after the time budget and leaves the rest to the next run', async () => {
     const snapshotId = await storeSnapshot();
     const orgs = await Promise.all(
       ['Reconcile Budget A', 'Reconcile Budget B', 'Reconcile Budget C'].map(name =>
-        createOrg(name)
+        createOrg(name, { model_deny_list: ['openai/gpt-4o'] })
       )
     );
     const orgIds = orgs.map(org => org.id);
@@ -350,7 +429,7 @@ describe('reconcileModelAllowLists', () => {
   test('pages through more orgs than one batch', async () => {
     const snapshotId = await storeSnapshot();
     for (const name of ['Reconcile Page A', 'Reconcile Page B', 'Reconcile Page C']) {
-      await createOrg(name);
+      await createOrg(name, { model_deny_list: ['openai/gpt-4o'] });
     }
 
     expect(await reconcile(snapshotId, { batchSize: 1 })).toEqual({
@@ -416,7 +495,7 @@ describe('reconcileModelAllowLists', () => {
 
   test('recomputes from a deny list committed while the batch waited for the row lock', async () => {
     const snapshotId = await storeSnapshot();
-    const org = await createOrg('Reconcile Concurrent');
+    const org = await createOrg('Reconcile Concurrent', { model_allow_list: fullList });
 
     expect(
       await reconcileWhileRowLocked(snapshotId, org.id, { model_deny_list: ['z-ai/glm-5'] })
@@ -496,8 +575,8 @@ describe('reconcileModelAllowLists', () => {
 
   test('leaves the batch to the next run when a row stays locked', async () => {
     const snapshotId = await storeSnapshot();
-    const locked = await createOrg('Reconcile Locked');
-    const other = await createOrg('Reconcile Locked Neighbour');
+    const locked = await createOrg('Reconcile Locked', { disable_new_models: true });
+    const other = await createOrg('Reconcile Locked Neighbour', { disable_new_models: true });
 
     let releaseLock = () => {};
     const lockReleased = new Promise<void>(resolve => {
@@ -524,6 +603,174 @@ describe('reconcileModelAllowLists', () => {
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
   }, 30_000);
 
+  test('commits each write chunk separately so a locked row does not hold the whole batch', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const lockedId = orgIds[orgIds.length - 1];
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    const writer = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${lockedId} FOR UPDATE`);
+      signalLocked();
+      await release;
+    });
+    await locked;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await reconcile(snapshotId)).toEqual({
+        updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        status: 'lock_timeout',
+      });
+      expect(reconcileTimeoutEvents(warn)).toEqual([
+        {
+          event: 'model_allow_list_reconcile_chunk_timeout',
+          timeout: 'lock_timeout',
+          organizations: 1,
+        },
+      ]);
+      for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+        expect((await settingsOf(id)).model_allow_list).toEqual(fullList);
+      }
+      expect((await settingsOf(lockedId)).model_allow_list).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+      allowRelease();
+    }
+    await writer;
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
+    expect((await settingsOf(lockedId)).model_allow_list).toEqual(fullList);
+  }, 30_000);
+
+  test('releases a waiting KEY SHARE check when a stalled chunk UPDATE times out', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const stalledId = orgIds[0];
+    const nextChunkId = orgIds[orgIds.length - 1];
+
+    await db.execute(
+      sql.raw(`
+      CREATE OR REPLACE FUNCTION test_model_allow_list_reconcile_stall()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_sleep(12);
+        RETURN NEW;
+      END
+      $$
+    `)
+    );
+    await db.execute(
+      sql.raw(`
+      CREATE TRIGGER test_model_allow_list_reconcile_stall
+      BEFORE UPDATE ON organizations
+      FOR EACH ROW
+      WHEN (NEW.id = '${stalledId}'::uuid)
+      EXECUTE FUNCTION test_model_allow_list_reconcile_stall()
+    `)
+    );
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const reconciling = reconcile(snapshotId);
+    try {
+      let stalled = false;
+      for (let attempt = 0; attempt < 500 && !stalled; attempt++) {
+        const { rows } = await db.execute<{ waiting: boolean }>(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event = 'PgSleep'
+              AND query LIKE '%UPDATE "organizations"%'
+          ) AS waiting
+        `);
+        stalled = rows[0]?.waiting ?? false;
+        if (!stalled) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(stalled).toBe(true);
+
+      const keyShareStartedAt = performance.now();
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '10s'`);
+        await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${stalledId} FOR KEY SHARE`);
+      });
+      expect(performance.now() - keyShareStartedAt).toBeLessThan(10_000);
+
+      expect(await reconciling).toEqual({ updatedCount: 1, status: 'statement_timeout' });
+      expect(reconcileTimeoutEvents(warn)).toEqual([
+        {
+          event: 'model_allow_list_reconcile_chunk_timeout',
+          timeout: 'statement_timeout',
+          organizations: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        },
+      ]);
+      for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+        expect((await settingsOf(id)).model_allow_list).toBeUndefined();
+      }
+      expect((await settingsOf(nextChunkId)).model_allow_list).toEqual(fullList);
+    } finally {
+      warn.mockRestore();
+      await reconciling.catch(() => undefined);
+      await db.execute(
+        sql.raw(`DROP TRIGGER IF EXISTS test_model_allow_list_reconcile_stall ON organizations`)
+      );
+      await db.execute(sql.raw(`DROP FUNCTION IF EXISTS test_model_allow_list_reconcile_stall()`));
+    }
+
+    expect(await reconcile(snapshotId)).toEqual({
+      updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+      status: 'complete',
+    });
+    for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+      expect((await settingsOf(id)).model_allow_list).toEqual(fullList);
+    }
+  }, 30_000);
+
+  test('stops before locking organization rows when a newer snapshot publishes between chunks', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const blockedId = orgIds[orgIds.length - 1];
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${blockedId} FOR UPDATE`);
+      signalLocked();
+      await release;
+    });
+    await locked;
+
+    const realTransaction = db.transaction.bind(db);
+    let transactionCalls = 0;
+    const intercept = jest.spyOn(db, 'transaction').mockImplementation((run, config) => {
+      transactionCalls += 1;
+      if (transactionCalls === 2) {
+        return db
+          .insert(modelsByProvider)
+          .values({
+            data: {
+              providers: [],
+              total_providers: 0,
+              total_models: 0,
+              generated_at: '2026-01-02T00:00:00Z',
+            },
+          })
+          .then(() => realTransaction(run, config));
+      }
+      return realTransaction(run, config);
+    });
+    try {
+      expect(await reconcile(snapshotId)).toEqual({
+        updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        status: 'superseded',
+      });
+      expect((await settingsOf(blockedId)).model_allow_list).toBeUndefined();
+    } finally {
+      intercept.mockRestore();
+      allowRelease();
+      await holder;
+    }
+  }, 30_000);
+
   test('preserves a disable_new_models list initialized while the batch waited for the row lock', async () => {
     const snapshotId = await storeSnapshot();
     const org = await createOrg('Reconcile Concurrent Policy', { disable_new_models: true });
@@ -547,9 +794,19 @@ describe('reconcileModelAllowLists', () => {
     const highId = '00000000-0000-4000-8000-0000000000c1';
     // Insert out of UUID order so heap order cannot stand in for the ordering.
     await db.insert(organizations).values([
-      { id: highId, name: 'Order high', plan: 'enterprise' },
-      { id: lowId, name: 'Order low', plan: 'enterprise' },
-      { id: middleId, name: 'Order middle', plan: 'enterprise' },
+      {
+        id: highId,
+        name: 'Order high',
+        plan: 'enterprise',
+        settings: { disable_new_models: true },
+      },
+      { id: lowId, name: 'Order low', plan: 'enterprise', settings: { disable_new_models: true } },
+      {
+        id: middleId,
+        name: 'Order middle',
+        plan: 'enterprise',
+        settings: { disable_new_models: true },
+      },
     ]);
 
     const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();

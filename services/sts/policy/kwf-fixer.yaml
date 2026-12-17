@@ -17,21 +17,23 @@ dynamic:
     repositories:
       - Kilo-Org/cloud
     permissions:
+      actions: read
       contents: read
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
       - Kilo-Org/bouncer
     permissions:
+      actions: read
       contents: read
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240
   - grant: github-app-token
     installation: kwf-readonly
     repositories:
@@ -41,4 +43,4 @@ dynamic:
       pull_requests: read
       checks: read
       statuses: read
-    maxPerHour: 30
+    maxPerHour: 240

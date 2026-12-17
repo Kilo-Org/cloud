@@ -322,6 +322,12 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'Organization not found',
         });
       }
+      if (org.parent_organization_id) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Manage the seat subscription through the parent organization.',
+        });
+      }
       const customerId = await getOrCreateStripeCustomerIdForOrganization(org.id);
       const subscriptions = await getSubscriptionsForStripeCustomerId(customerId);
 

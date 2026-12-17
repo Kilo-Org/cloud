@@ -1,8 +1,10 @@
-import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
   UtsEnvironmentSchema,
+  importFeedRpcKey,
+  readFeedRpcSecretKeys,
   type FeedReadsBinding,
   type WidgetGrantReadsBinding,
   type SignerKeysBinding,
@@ -13,6 +15,8 @@ import { z } from 'zod';
 
 export type Env = {
   UTS_ENVIRONMENT: string;
+  /** Dedicated direct Worker secret shared with the mint Worker. */
+  UTS_FEED_RPC_HMAC_KEY?: string;
   /**
    * The mint Worker's `SignerKeys` entrypoint, bound with this Worker's deployed name as
    * `props.caller`. Placement does not apply to a named entrypoint, so the read runs where this
@@ -35,8 +39,6 @@ export type Env = {
    * Absent or another value: 503.
    */
   STS_URL?: string;
-  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
-  STS_ISSUER_SECONDARY?: string;
   HTTPS_FEED_LIMITER?: RateLimit;
   HTTPS_FEED_UPSTREAM_LIMITER?: RateLimit;
 };
@@ -50,9 +52,13 @@ export type FeedHttps =
   | {
       status: 'on';
       stsIssuer: string;
-      stsAdditionalIssuers: readonly string[];
       workloads: readonly string[];
     };
+
+export type FeedRpcSigningKey =
+  | { status: 'absent' }
+  | { status: 'misconfigured' }
+  | { status: 'configured'; key: Promise<CryptoKey> };
 
 export type FeedConfig = {
   environment: UtsEnvironment;
@@ -60,13 +66,13 @@ export type FeedConfig = {
   /** A path segment no other Worker on the zone knows: this deployment's version id. */
   cacheSegment: string;
   https: FeedHttps;
+  feedRpcKey: FeedRpcSigningKey;
 };
 
 const EnvVarsSchema = z.object({
   UTS_ENVIRONMENT: UtsEnvironmentSchema,
   CF_VERSION_METADATA: z.object({ id: z.string().regex(/^[A-Za-z0-9-]{8,64}$/) }),
   STS_URL: z.string().optional(),
-  STS_ISSUER_SECONDARY: z.string().optional(),
 });
 
 const LoopbackUrlSchema = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
@@ -87,12 +93,9 @@ function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): s
 function httpsOf(environment: UtsEnvironment, vars: z.infer<typeof EnvVarsSchema>): FeedHttps {
   const stsIssuer = stsIssuerOf(environment, vars.STS_URL);
   if (stsIssuer === null) return { status: 'unconfigured' };
-  const additional = stsAdditionalIssuers(environment, stsIssuer, vars.STS_ISSUER_SECONDARY);
-  if (additional === null) return { status: 'unconfigured' };
   return {
     status: 'on',
     stsIssuer,
-    stsAdditionalIssuers: additional,
     workloads: UTS_FEED_HTTPS_WORKLOADS[environment],
   };
 }
@@ -105,11 +108,30 @@ export function readConfig(env: Env): FeedConfig {
   const held = configByEnv.get(env);
   if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
+  const parsedKeys = readFeedRpcSecretKeys({ UTS_FEED_RPC_HMAC_KEY: env.UTS_FEED_RPC_HMAC_KEY });
+  let feedRpcKey: FeedRpcSigningKey;
+  if (parsedKeys.status === 'misconfigured') {
+    console.error(
+      JSON.stringify({
+        event: 'uts_feed.feed_rpc.misconfigured_key',
+        name: parsedKeys.name,
+        length: parsedKeys.length,
+      })
+    );
+    feedRpcKey = { status: 'misconfigured' };
+  } else if (parsedKeys.status === 'absent') {
+    feedRpcKey = { status: 'absent' };
+  } else {
+    const key = importFeedRpcKey(parsedKeys.keys[0]);
+    void key.catch(() => {});
+    feedRpcKey = { status: 'configured', key };
+  }
   const config: FeedConfig = {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     cacheSegment: vars.CF_VERSION_METADATA.id,
     https: httpsOf(vars.UTS_ENVIRONMENT, vars),
+    feedRpcKey,
   };
   configByEnv.set(env, config);
   return config;

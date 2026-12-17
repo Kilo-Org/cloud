@@ -1,10 +1,13 @@
 import {
+  UTS_MAILBOX_RECOVERY_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY,
   UTS_PROVIDER_CLIENT_HEADER,
   UTS_PROVIDER_OBSERVED_AT_HEADER,
   UTS_SIGN_IN_CREATE_PATH,
   UTS_SIGN_IN_CREATE_SCOPE,
   UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
   UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_SIGN_IN_RESOLVE_PATH,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInCreateResponseSchema,
@@ -14,9 +17,10 @@ import {
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
+import { Buffer } from 'node:buffer';
 import type { Env, UtsConfig } from '../env';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 
 /** Web's resolve and create answers are small documents, never held whole beyond this. */
 const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
@@ -66,6 +70,9 @@ export type SignInResolveContext = {
   providerClientId?: string;
   /** When UTS's provider exchange completed, so Web records the real observation instant. */
   observedAt?: string;
+  mailboxRecovery?: 'offer' | { accountId: string; email: string };
+  /** The browser can render the account's own OAuth providers as the next step. */
+  oauthStepUp?: true;
 };
 
 export type SignInResolver = (
@@ -118,7 +125,7 @@ export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInResolver {
   return async (input, signIn) => {
     const startedAt = Date.now();
@@ -127,12 +134,24 @@ export function signInResolver(
       scope: UTS_SIGN_IN_RESOLVE_SCOPE,
       path: UTS_SIGN_IN_RESOLVE_PATH,
       body: input,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      brokerProof,
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
-        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]:
+        [UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER]: [
           UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
+          ...(signIn?.mailboxRecovery === undefined
+            ? []
+            : [UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY]),
+          ...(signIn?.oauthStepUp ? [UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP] : []),
+        ].join(','),
+        ...(typeof signIn?.mailboxRecovery !== 'object'
+          ? {}
+          : {
+              [UTS_MAILBOX_RECOVERY_HEADER]: Buffer.from(
+                JSON.stringify(signIn.mailboxRecovery)
+              ).toString('base64url'),
+            }),
         ...(signIn?.providerClientId === undefined
           ? {}
           : { [UTS_PROVIDER_CLIENT_HEADER]: signIn.providerClientId }),
@@ -235,7 +254,7 @@ export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInCreator {
   return async input => {
     const startedAt = Date.now();
@@ -255,7 +274,7 @@ export function signUpCreator(
       path: UTS_SIGN_IN_CREATE_PATH,
       body: input,
       timeoutMs: 10_000,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      brokerProof,
     });
     if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
     if (posted.status === 'token_failed') return failed('token', posted.reason);

@@ -368,7 +368,7 @@ test.describe('organization model allow list', () => {
     });
   });
 
-  test('a form save adds unseen models to the allow list without disable_new_models', async ({
+  test('enabling the last disabled model restores unrestricted catalog access', async ({
     page,
   }) => {
     await withOrganization(page, baseSettings, async id => {
@@ -379,7 +379,7 @@ test.describe('organization model allow list', () => {
       await expect(modelCheckbox(page, modelC)).toBeChecked();
 
       const settings = await readSettings(id);
-      expect(settings.model_allow_list).toEqual([modelA, modelB, modelC]);
+      expect(settings).not.toHaveProperty('model_allow_list');
       expect(settings.model_deny_list).toEqual([]);
     });
   });

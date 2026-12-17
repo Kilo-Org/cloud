@@ -13,6 +13,7 @@ import {
   platform_integrations as integrations,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
@@ -50,7 +51,7 @@ type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
     ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
-  ) ? ${repositoryId}, false)`;
+  ) ? (${repositoryId}), false)`;
 }
 
 function activeGitHubInstallation() {
@@ -78,6 +79,7 @@ export async function activeFinding(
   const [config] = await db
     .select({ config: agent_configs.config })
     .from(findings)
+    .leftJoin(organizations, eq(organizations.id, findings.owned_by_organization_id))
     .innerJoin(queue, eq(queue.finding_id, findings.id))
     .innerJoin(
       integrations,
@@ -103,7 +105,11 @@ export async function activeFinding(
         eq(findings.id, findingId),
         input.org === null
           ? isNull(findings.owned_by_organization_id)
-          : eq(findings.owned_by_organization_id, input.org),
+          : and(
+              eq(findings.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
         runtime === undefined
           ? undefined
           : input.org === null
@@ -229,6 +235,7 @@ export async function activeReview(
     })
     .from(attempts)
     .innerJoin(reviews, eq(reviews.id, attempts.code_review_id))
+    .leftJoin(organizations, eq(organizations.id, reviews.owned_by_organization_id))
     .innerJoin(
       integrations,
       and(
@@ -253,7 +260,11 @@ export async function activeReview(
         isNull(attempts.retry_of_attempt_id),
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
-          : eq(reviews.owned_by_organization_id, input.org),
+          : and(
+              eq(reviews.owned_by_organization_id, input.org),
+              isNotNull(organizations.id),
+              isNull(organizations.deleted_at)
+            ),
         runtime && input.org === null
           ? eq(reviews.owned_by_user_id, runtime.source.subject)
           : undefined,

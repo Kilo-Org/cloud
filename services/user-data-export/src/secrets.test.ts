@@ -36,15 +36,23 @@ function stsBinding(bundle = okBundle(fullBundle)) {
 describe('readUserDataExportSecret', () => {
   it.each(NAMES)('reads %s from STS', async name => {
     const sts = stsBinding();
-    expect(await readUserDataExportSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readUserDataExportSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
   it.each(NAMES)('refuses %s when the bundle does not serve it', async name => {
     const sts = stsBinding(okBundle({}, [name]));
-    await expect(readUserDataExportSecret({ STS: sts.binding }, name)).rejects.toBeInstanceOf(
-      SecretUnavailableError
-    );
+    await expect(
+      readUserDataExportSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without STS', async () => {
@@ -55,7 +63,10 @@ describe('readUserDataExportSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
 
     for (const name of NAMES) {
       expect(await readUserDataExportSecret(env, name)).toBe('bundle-value');
@@ -67,6 +78,11 @@ describe('readUserDataExportSecret', () => {
     const sts = stsBinding(okBundle({ ...fullBundle, NEXTAUTH_SECRET: '' }));
 
     // The caller applies its own empty-value policy; the reader must not substitute anything.
-    expect(await readUserDataExportSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')).toBe('');
+    expect(
+      await readUserDataExportSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'NEXTAUTH_SECRET'
+      )
+    ).toBe('');
   });
 });

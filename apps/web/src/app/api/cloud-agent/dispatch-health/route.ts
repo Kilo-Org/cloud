@@ -21,7 +21,7 @@ import {
 const DETECTOR_STATEMENT_TIMEOUT_MS = 10_000;
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
 
-/** The external monitor's bearer secret; the `web-health-check` STS token retires it. */
+/** The non-production monitor's bearer secret. Production uses STS without reading it. */
 async function authorizeLegacy(request: Request): Promise<NextResponse | null> {
   const token = extractBearerToken(request.headers.get('authorization'));
   const secret = token

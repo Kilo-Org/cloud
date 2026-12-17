@@ -25,7 +25,7 @@ import {
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
-import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
+import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
   isAutoRoutingUsageCohort,
@@ -310,7 +310,7 @@ async function setRoutingStatementBudget(tx: Transaction, deadline: number) {
   );
 }
 
-function parseRoutingHour(value: string): number {
+export function parseRoutingHour(value: string): number {
   const ms = Date.parse(value);
   if (
     !UTC_HOUR_PATTERN.test(value) ||

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Users } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useOrganizationTrial } from '@/app/api/organizations/hooks';
 import { SubscriptionCard } from '@/components/subscriptions/SubscriptionCard';
 import { SubscriptionGroup } from '@/components/subscriptions/SubscriptionGroup';
 import {
@@ -28,19 +29,23 @@ export function SeatsGroup({
   addOn: ReactNode;
 }) {
   const trpc = useTRPC();
+  const trialQuery = useOrganizationTrial(organizationId);
+  const trial = trialQuery.data;
   const query = useQuery(
     trpc.organizations.subscription.get.queryOptions(
       { organizationId },
-      { enabled: !!organizationId }
+      { enabled: !!organizationId && trial?.isParentManaged === false }
     )
   );
 
-  const subscription = query.data?.subscription ?? null;
+  const subscription = trial?.isParentManaged ? null : (query.data?.subscription ?? null);
   const status = subscription?.status ?? 'ended';
   const isVisible = subscription && (!isSeatsTerminal(status) || showTerminal);
   const paidSeatItemId = query.data?.paidSeatItemId ?? null;
   const paidSeatItem = subscription?.items.data.find(item => item.id === paidSeatItemId) ?? null;
-  const planName = `${capitalize(organizationPlan)} Seats`;
+  const planName = `${capitalize(trial?.plan ?? organizationPlan)} Seats`;
+  const statusQuery = trialQuery.isSuccess && !trialQuery.data.isParentManaged ? query : trialQuery;
+  const checkoutOrganization = trial?.checkoutOrganization;
 
   return (
     <SubscriptionGroup
@@ -52,10 +57,10 @@ export function SeatsGroup({
         <SubscriptionGroup
           title={planName}
           unframed
-          isLoading={query.isLoading}
-          isError={query.isError}
-          error={query.error}
-          onRetry={() => void query.refetch()}
+          isLoading={statusQuery.isLoading}
+          isError={statusQuery.isError}
+          error={statusQuery.error}
+          onRetry={() => void statusQuery.refetch()}
         >
           {isVisible && subscription ? (
             <SubscriptionCard
@@ -79,13 +84,26 @@ export function SeatsGroup({
                   : undefined
               }
             />
-          ) : (
-            <SeatsSubscribeCard
-              key={organizationId}
-              organizationId={organizationId}
-              currentPlan={organizationPlan}
-            />
-          )}
+          ) : checkoutOrganization ? (
+            <>
+              {trial?.isParentManaged && (
+                <p className="text-muted-foreground text-sm">
+                  Seat billing is managed by {checkoutOrganization.name}, your parent organization.
+                </p>
+              )}
+              <SeatsSubscribeCard
+                key={checkoutOrganization.id}
+                organizationId={checkoutOrganization.id}
+                currentPlan={checkoutOrganization.plan}
+              />
+            </>
+          ) : trial?.isParentManaged ? (
+            <p className="text-muted-foreground text-sm">
+              {trial.status === 'subscribed'
+                ? 'Your parent organization manages the subscription.'
+                : "Contact your parent organization's billing owner to subscribe."}
+            </p>
+          ) : null}
         </SubscriptionGroup>
         {addOn}
       </div>

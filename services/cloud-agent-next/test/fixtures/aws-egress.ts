@@ -75,6 +75,12 @@ export async function awsEgressFixture(options: { now?: () => number } = {}) {
     env,
     admission: { serial: async operation => operation(), resolve, persist },
     readContext: async () => structuredClone(context),
+    // These tests cover session admission; the DO's workspace grant has its own tests.
+    workspace: {
+      grant: () => null,
+      resolve: unexpected('workspace resolution'),
+      persist: vi.fn(),
+    },
     operationStorage: {
       get: async () => structuredClone(context.workspace),
       delete: unexpected('deletion'),

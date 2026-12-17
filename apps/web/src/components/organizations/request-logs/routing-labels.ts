@@ -4,7 +4,7 @@ import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { ChatGptSharingLimitCodeSchema } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 import type {
-  RequestLogByokFailoverAttempt,
+  RequestLogRouteFailoverAttempt,
   RequestLogKiloCreditsFallbackReason,
   RequestLogNotSentReason,
   RequestLogRoutingResult,
@@ -439,7 +439,7 @@ export function kiloCreditsFallbackBecause(
 }
 
 /** What a failover attempt ran on, which is not a BYOK key for a ChatGPT or Claude billing attempt. */
-export function attemptRouteNoun(attempt: Pick<RequestLogByokFailoverAttempt, 'provider_type'>): {
+export function attemptRouteNoun(attempt: Pick<RequestLogRouteFailoverAttempt, 'provider_type'>): {
   singular: string;
   plural: string;
 } {
@@ -455,7 +455,7 @@ export function attemptRouteNoun(attempt: Pick<RequestLogByokFailoverAttempt, 'p
 
 /** "The BYOK key failed", "2 BYOK keys failed", or "2 routes failed" for a mix, before the fallback. */
 export function failedRoutesBeforeFallback(
-  attempts: readonly RequestLogByokFailoverAttempt[]
+  attempts: readonly RequestLogRouteFailoverAttempt[]
 ): string {
   const failed = attempts.filter(
     attempt => attempt.outcome !== 'served' && !isKiloCreditsFallbackAttempt(attempt)
@@ -494,7 +494,7 @@ function describeKiloCreditsFallback(
 
 /** Whether the attempt ran on Kilo's route after every BYOK attempt failed, because the setting is on. */
 export function isKiloCreditsFallbackAttempt(
-  attempt: Pick<RequestLogByokFailoverAttempt, 'kilo_credits_fallback'> | undefined
+  attempt: Pick<RequestLogRouteFailoverAttempt, 'kilo_credits_fallback'> | undefined
 ): boolean {
   return attempt?.kilo_credits_fallback === true;
 }
@@ -505,7 +505,7 @@ export function isKiloCreditsFallbackAttempt(
  */
 export function resultOfFinalAttempt(
   result: RequestLogRoutingResult,
-  finalAttempt: RequestLogByokFailoverAttempt | undefined
+  finalAttempt: RequestLogRouteFailoverAttempt | undefined
 ): RequestLogRoutingResult {
   if (!finalAttempt) return result;
   const served = {
@@ -539,7 +539,7 @@ export type FirstRouteFailure = {
  * where the request went next. Null when the first attempt served or is neither of those.
  */
 export function firstRouteFailureOf(
-  attempts: readonly RequestLogByokFailoverAttempt[]
+  attempts: readonly RequestLogRouteFailoverAttempt[]
 ): FirstRouteFailure | null {
   const [first, next] = attempts;
   if (!first || first.outcome === 'served') return null;

@@ -176,6 +176,7 @@ export type CodeReviewComputeFieldProps = {
   savedAllocation: string | null;
   value: string | null;
   onChange: (allocation: SelectableSandboxAllocation | null) => void;
+  disabled?: boolean;
 };
 
 /**
@@ -189,14 +190,15 @@ export function CodeReviewComputeField({
   savedAllocation,
   value,
   onChange,
+  disabled = false,
 }: CodeReviewComputeFieldProps) {
   const trpc = useTRPC();
   const offers = useQuery(
     trpc.organizations.cloudAgentNext.getSandboxSelectionOptions.queryOptions({
       organizationId,
       repositoryType,
-      // Review-ready offers: the same capability dispatch uses, so a stale
-      // Vercel runtime is shown (and refused on save) here too.
+      // Review-ready offers: the same capability dispatch uses, so an
+      // allocation that cannot run a review is shown (and refused on save) here too.
       capability: 'review',
     })
   );
@@ -224,7 +226,7 @@ export function CodeReviewComputeField({
       savedAllocation={savedAllocation}
       value={value}
       onChange={onChange}
-      disabled={offers.isFetching}
+      disabled={disabled || offers.isFetching}
     />
   );
 }

@@ -83,9 +83,6 @@ function isRetryableError(error: unknown): boolean {
 export async function recordUsageInPrimaryRegion(
   payload: UsageRecordRequest
 ): Promise<RemoteUsageRecordOutcome> {
-  // `WEB_INTERNAL_SENDER_AUTH`: the internal secret unless set to `sts` (or the deployment is
-  // confirmed production), then a `web:usage.region-handoff.record` STS token for this deployment's
-  // canonical web origin only. Without one the caller writes locally. A cold mint waits at most
   // `REGION_HANDOFF_TOKEN_WAIT_MS`, taken out of the first attempt's budget, so the whole handoff
   // stays within the attempts' timeouts.
   const startedAt = Date.now();

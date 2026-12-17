@@ -327,6 +327,30 @@ describe('createModelsByProviderIndexLoader', () => {
     );
   });
 
+  it('uses the pinned variant endpoints for aliases without their own tags', async () => {
+    const alias = '~vendor/latest';
+    const free = `${alias}:free`;
+    const snapshot = makeSnapshot();
+    for (const provider of snapshot.providers) {
+      provider.models.push(snapshotModel(alias, provider.slug === 'nvidia' ? 'free' : 'standard'));
+    }
+    const { getProviderSlugsForModel } = createModelsByProviderIndexLoader({
+      fetchSnapshot: async () => snapshot,
+      fetchOpenRouterModels: async () => ({
+        ...storedModels,
+        [alias]: { ...storedModel(alias, []), alias_target: { slug: MODEL } },
+        [free]: { ...storedModel(free, []), alias_target: { slug: FREE_MODEL } },
+      }),
+      fetchVercelModels: async () => ({}),
+      ttlMs: 60_000,
+      nowMs: () => 0,
+    });
+    await expect(getProviderSlugsForModel(free)).resolves.toEqual(new Set(['nvidia']));
+    await expect(getProviderSlugsForModel(alias)).resolves.toEqual(
+      new Set(['deepinfra', 'coreweave'])
+    );
+  });
+
   it('keeps the collapsed providers when no endpoint metadata is stored', async () => {
     const { getProviderSlugsForModel } = loader({});
 

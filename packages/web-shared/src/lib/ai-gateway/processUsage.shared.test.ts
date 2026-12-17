@@ -1,10 +1,12 @@
 import { captureException, captureMessage } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import {
+  computeUsageQuote,
   drainSseStream,
   parseUsageWithRecovery,
   readResponseText,
   selectUsageCostFields,
+  vercelUsageQuote,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import type {
   MicrodollarUsageContext,
@@ -437,6 +439,13 @@ describe('selectUsageCostFields', () => {
     };
   }
 
+  test('preserves sub-microdollar Vercel quotes separately from rounded gateway extras', () => {
+    const { gateway } = vercelGateway({ marketCost: '0.0000004', cost: '0.002' }, 'byok');
+    const quote = computeUsageQuote({}, 'direct-byok', vercelUsageQuote(gateway));
+    expect(quote.upstreamInferenceCost_USD).toBe(0.0000004);
+    expect(quote.costs.market_cost).toBe(2000);
+  });
+
   type Case = {
     name: string;
     usage: Parameters<typeof selectUsageCostFields>[0];
@@ -447,6 +456,12 @@ describe('selectUsageCostFields', () => {
   };
 
   const cases: Case[] = [
+    ...(['partner', 'custom', 'custom-public', 'vercel'] as const).map(provider => ({
+      name: `${provider} keeps the full gateway charge without an OpenRouter fee`,
+      provider,
+      usage: { cost: 0.002, is_byok: true, cost_details: { upstream_inference_cost: 0.02 } },
+      expected: { cost_mUsd: 22000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    })),
     {
       name: 'OpenRouter non-BYOK uses usage.cost',
       usage: { cost: 0.001, is_byok: false, cost_details: { upstream_inference_cost: 0.7 } },
@@ -488,10 +503,90 @@ describe('selectUsageCostFields', () => {
       warns: true,
     },
     {
+      name: 'a direct router charge takes precedence over the undiscounted price',
+      usage: {
+        cost: 0.01,
+        is_byok: false,
+        opencode: { list_cost: 0.03 },
+        cost_details: { upstream_inference_cost: 0.02 },
+      },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 10000, market_cost: 10000, is_byok: false },
+    },
+    {
+      name: 'OpenCode Go reports zero even if the subscription debit is omitted',
+      usage: { opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
+      name: 'a real charge still takes precedence over an OpenCode Go list cost',
+      usage: { cost: 0.00002, opencode: { billing_source: 'go', list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 20, market_cost: 20, is_byok: null },
+    },
+    {
+      name: 'a list price remains a fallback without the OpenCode Go subscription marker',
+      usage: { cost: 0, opencode: { list_cost: 0.00001215 } },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 12, market_cost: 12, is_byok: null },
+    },
+    {
+      name: 'direct BYOK upstream inference without a gateway cost is authoritative',
+      usage: { cost_details: { upstream_inference_cost: 0.0025 } },
+      providerMetadata: vercelGateway({ marketCost: '0.5' }),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2500, market_cost: 2500, is_byok: null },
+    },
+    {
+      name: 'a private gateway BYOK charge without marketCost is extras only',
+      usage: {},
+      providerMetadata: vercelGateway({ cost: '0.002' }, 'byok'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 2000, nonInferenceCost_mUsd: 2000, is_byok: true },
+    },
+    {
+      name: 'a malformed private gateway quote is not a reported zero',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: 'not-a-number' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, is_byok: false },
+    },
+    {
+      name: 'a private gateway reporting zero market cost suppresses estimation',
+      usage: {},
+      providerMetadata: vercelGateway({ marketCost: '0' }, 'system'),
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: false },
+    },
+    {
+      name: 'direct BYOK preserves an explicit zero upstream inference cost',
+      usage: { cost_details: { upstream_inference_cost: 0 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, nonInferenceCost_mUsd: 0, is_byok: true },
+    },
+    {
+      name: 'direct BYOK keeps gateway extras without deducting an assumed OpenRouter fee',
+      usage: { cost: 0.025, cost_details: { upstream_inference_cost: 0.041388 }, is_byok: true },
+      provider: 'direct-byok',
+      expected: {
+        cost_mUsd: 66388,
+        market_cost: 66388,
+        nonInferenceCost_mUsd: 25000,
+        is_byok: true,
+      },
+    },
+    {
+      name: 'a reported sub-microdollar direct cost is not an absent estimate',
+      usage: { cost: 0.0000001 },
+      provider: 'direct-byok',
+      expected: { cost_mUsd: 0, market_cost: 0, is_byok: null },
+    },
+    {
       name: 'missing is_byok with non-zero cost does not warn for providers that never report it',
       usage: { cost: 0.001 },
       provider: 'direct-byok',
-      expected: { cost_mUsd: 1000, is_byok: null },
+      expected: { cost_mUsd: 1000, market_cost: 1000, is_byok: null },
     },
     {
       name: 'BYOK cost below the 5% fee warns',

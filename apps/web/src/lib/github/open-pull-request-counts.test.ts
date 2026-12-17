@@ -43,7 +43,6 @@ beforeEach(() => {
   };
   // The egress route is chosen from the environment, so every test starts on the direct path.
   delete process.env.GITHUB_EGRESS_ORIGIN;
-  delete process.env.GITHUB_EGRESS_ORG_IDS;
 });
 
 afterEach(() => {
@@ -150,7 +149,6 @@ it('sends the kilo-cloud-web User-Agent on each admin stats request', async () =
 
 it('sends admin stats requests through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
   process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
-  delete process.env.GITHUB_EGRESS_ORG_IDS;
   const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
     Response.json([])
   );

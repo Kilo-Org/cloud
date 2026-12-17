@@ -19,6 +19,7 @@ import {
   resetKeySetShards,
   resetSigner,
   restartSigner,
+  fixtureRpcAuth,
 } from './support';
 import { config, env } from './test-env';
 
@@ -181,7 +182,7 @@ describe('SignerKeys entrypoint reads', () => {
       await runInDurableObject(getFeedStub(env, config, 0), (_instance, state) =>
         state.abort('test restore feed 0')
       ).catch(() => undefined);
-      await getFeedStub(env, config, 0).publicKeys();
+      await getFeedStub(env, config, 0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'));
     }
   });
 

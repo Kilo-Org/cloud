@@ -1,4 +1,3 @@
-import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
 import {
   kilo_pass_org_agreements,
   kilo_pass_org_allocation_plan_rows,
@@ -417,23 +416,21 @@ export const organizationSubOrganizationsRouter = createTRPCRouter({
   overview: subOrganizationManagementProcedure
     .output(SubOrganizationOverviewOutputSchema)
     .query(async ({ input, ctx }) => {
-      const canCreateSubOrganizations =
-        (ctx.user.is_admin && !isSupportAccessEnabled()) ||
-        Boolean(
-          (
-            await db
-              .select({ id: organization_memberships.id })
-              .from(organization_memberships)
-              .where(
-                and(
-                  eq(organization_memberships.organization_id, input.organizationId),
-                  eq(organization_memberships.kilo_user_id, ctx.user.id),
-                  inArray(organization_memberships.role, ORGANIZATION_MANAGE_ROLES)
-                )
+      const canCreateSubOrganizations = Boolean(
+        (
+          await db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, input.organizationId),
+                eq(organization_memberships.kilo_user_id, ctx.user.id),
+                inArray(organization_memberships.role, ORGANIZATION_MANAGE_ROLES)
               )
-              .limit(1)
-          )[0]
-        );
+            )
+            .limit(1)
+        )[0]
+      );
       const children = await db
         .select({
           id: organizations.id,

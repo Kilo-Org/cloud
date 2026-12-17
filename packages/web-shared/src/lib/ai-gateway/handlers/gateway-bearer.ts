@@ -2,7 +2,12 @@ import 'server-only';
 import { after, NextResponse } from 'next/server';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_service_accounts,
+  organizations,
+} from '@kilocode/db/schema';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { ORGANIZATION_BOT_ID } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -62,7 +67,7 @@ export type GatewayBearer =
        */
       interactiveSso?: GatewayInteractiveSso;
     }
-  | { kind: 'uts-org-bot'; organizationId: string }
+  | { kind: 'uts-org-bot'; organizationId: string; botUserId?: string }
   | {
       kind: 'uts-cimd';
       subject: string;
@@ -259,6 +264,33 @@ async function getGatewayUtsAccount(
         return refuse({ status: 403, error: 'org_mismatch', reason: 'organization_membership' });
       }
     }
+    if (user.is_bot && subject.startsWith('bot-sa-')) {
+      if (organizationId === undefined) {
+        return refuse({
+          status: 403,
+          error: 'org_mismatch',
+          reason: 'service_account_org_required',
+        });
+      }
+      const [sa] = await readDb
+        .select({ status: organization_service_accounts.status })
+        .from(organization_service_accounts)
+        .where(
+          and(
+            eq(organization_service_accounts.kilo_user_id, subject),
+            eq(organization_service_accounts.organization_id, organizationId),
+            isNull(organization_service_accounts.deleted_at)
+          )
+        )
+        .limit(1);
+      if (!sa || sa.status !== 'active') {
+        return refuse({
+          status: 403,
+          error: 'access_denied',
+          reason: 'service_account_suspended',
+        });
+      }
+    }
     return {
       user: stripGatewayAccountPrivileges(user),
       authFailedResponse: null,
@@ -421,6 +453,9 @@ async function authorizePresentedBearer(
     const requested = requestedOrganizationId(headers);
     if (requested !== null && requested.toLowerCase() !== bearer.organizationId) {
       return refuse({ status: 403, error: 'org_mismatch', reason: 'bot_key_org' });
+    }
+    if (bearer.botUserId !== undefined) {
+      return getGatewayUtsAccount(bearer.botUserId, bearer.organizationId);
     }
     return getGatewayUtsOrganizationBot(bearer.organizationId);
   }

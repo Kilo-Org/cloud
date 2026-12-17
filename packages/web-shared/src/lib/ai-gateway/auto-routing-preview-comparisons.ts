@@ -45,7 +45,7 @@ export async function getPreviewCandidateComparisons({
   deniedModels,
 }: PreviewComparisonInput): Promise<AutoRoutingPreviewComparisons> {
   if (!comparisonContext) return unavailable('no_comparison_context');
-  const { tableVersion, minAccuracy, eligibleCandidates } = comparisonContext;
+  const { tableVersion, tableGeneratedAt, minAccuracy, eligibleCandidates } = comparisonContext;
   if (minAccuracy === null) return unavailable('no_benchmark_numbers');
 
   let denied: Set<string>;
@@ -73,11 +73,13 @@ export async function getPreviewCandidateComparisons({
   return AutoRoutingPreviewComparisonsSchema.parse({
     status: 'available',
     tableVersion,
+    tableGeneratedAt,
     candidates: Array.from(rows, ([key, measurement]): PreviewCandidateComparison => ({
       model: measurement.model,
       variant: measurement.variant,
       avgCostUsdPerBenchmarkCase: measurement.avgCostUsd,
       taskFit: labelTaskFit(measurement, minAccuracy),
+      benchmarkRuns: measurement.benchmarkRuns,
       predicted: key === predictedKey,
       current: key === currentKey,
     })),

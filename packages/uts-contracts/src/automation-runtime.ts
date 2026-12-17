@@ -83,7 +83,7 @@ export const AutomationRuntimeAdmissionSchema = z.strictObject({
 
 export type AutomationRuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 export type WebhookRuntimeAdmissionBinding = {
-  authorizeDispatch(input: AutomationRuntimeAdmission): Promise<boolean>;
+  authorizeDispatch(input: AutomationRuntimeAdmission, auth?: unknown): Promise<boolean>;
 };
 
 const workflowClaims = z.object({

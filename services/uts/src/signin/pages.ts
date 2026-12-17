@@ -480,19 +480,49 @@ export function signUpStepUpPage(view: {
   providers: readonly UtsOAuthProvider[];
   returnTo: string;
 }): Response {
-  const query = escapeHtml(new URLSearchParams({ return_to: view.returnTo }).toString());
-  const tiles = view.providers
+  return page(
+    'Sign in to Kilo',
+    'signup-step-up',
+    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+  );
+}
+
+function stepUpTiles(providers: readonly UtsOAuthProvider[], returnTo: string): string {
+  const query = escapeHtml(new URLSearchParams({ return_to: returnTo }).toString());
+  const tiles = providers
     .map(
       provider =>
         `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${query}">${marked(PROVIDER_MARKS[provider], `Continue with ${providerDisplayName(provider)}`)}</a></li>`
     )
     .join('');
+  return `<ul class="providers" role="list">${tiles}</ul>`;
+}
+
+/**
+ * The account's own sign-in providers as the next step of a sign-in that cannot finish with the
+ * method used. Every tile is shown directly and only links, so the page posts no form.
+ */
+export function existingMethodsPage(view: {
+  tone: 'status' | 'alert';
+  status: 200 | 409;
+  notice: string;
+  providers: readonly UtsOAuthProvider[];
+  returnTo: string;
+  back: string;
+}): Response {
+  const notice =
+    view.tone === 'alert'
+      ? `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>`
+      : `<p class="notice" role="status">${escapeHtml(view.notice)}</p>`;
   return page(
     'Sign in to Kilo',
-    'signup-step-up',
-    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
-<ul class="providers" role="list">${tiles}</ul>
-<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+    'oauth-step-up',
+    `${notice}
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.back)}" class="back-link">Back</a></p>`,
+    view.status
   );
 }
 
@@ -655,6 +685,9 @@ export function messagePage(
 /** The route field that sends an address to the email sign-in without the SSO-domain lookup. */
 export const EMAIL_ROUTE_FIELD = 'route';
 export const EMAIL_ROUTE = 'email';
+export const EMAIL_RECOVERY_START_PATH = '/signin/email/recovery/start';
+export const EMAIL_RECOVERY_CODE_PATH = '/signin/email/recovery/code';
+export const EMAIL_RECOVERY_FIELD = 'mailbox_recovery';
 
 /**
  * The email branch's check step (src/signin/email/routes.ts): the address form posted without a
@@ -669,6 +702,7 @@ export function emailCheckPage(view: {
   deviceCode: string | null;
   siteKey: string;
   refused: boolean;
+  mailboxRecovery?: string;
 }): Response {
   const notice = view.refused
     ? '<p class="notice notice-error" role="alert">The check that you are a person did not pass. Try again.</p>\n'
@@ -681,11 +715,11 @@ export function emailCheckPage(view: {
     'Sign in to Kilo',
     'email-check',
     `${notice}<p>Confirm that you are a person, and we send a sign-in email to <strong>${escapeHtml(view.email)}</strong>.</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-check-form" data-turnstile="required">
+<form method="post" action="${view.mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-check-form" data-turnstile="required">
 <input type="hidden" name="return_to" value="${escapeHtml(view.returnTo)}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
 <input type="hidden" name="email" value="${escapeHtml(view.email)}">
-${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
+${recoveryField(view.mailboxRecovery)}${deviceCode}${turnstileWidget(view.siteKey, 'always')}<button type="submit">${marked(EMAIL_MARK, 'Send the sign-in email')}</button>
 </form>
 <p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`,
     view.refused ? 400 : 200,
@@ -770,10 +804,17 @@ export function ssoContinuationPage(view: { email: string; returnTo: string }): 
  * recipient rule, an org that requires SSO). The address is pre-filled only where the sign-in
  * already proved it (`email_in_use`); otherwise the address is typed.
  */
+function recoveryField(selector: string | undefined) {
+  return selector === undefined
+    ? ''
+    : `<input type="hidden" name="${EMAIL_RECOVERY_FIELD}" value="${escapeHtml(selector)}">\n`;
+}
+
 export function emailRecoveryPage(
   message: string,
   returnTo: string,
-  prefilledEmail?: string | null
+  prefilledEmail?: string | null,
+  mailboxRecovery?: string
 ): Response {
   const back = escapeHtml(returnTo);
   // Only a bare device return takes the tab's code; a named flow uses its own cookie.
@@ -786,10 +827,10 @@ export function emailRecoveryPage(
     'Sign in to Kilo',
     'email-recovery',
     `<p class="notice notice-error" role="alert">${escapeHtml(message)}</p>
-<form method="post" action="${UTS_EMAIL_START_PATH}" id="email-recovery-form">
+<form method="post" action="${mailboxRecovery === undefined ? UTS_EMAIL_START_PATH : EMAIL_RECOVERY_START_PATH}" id="email-recovery-form">
 <input type="hidden" name="return_to" value="${back}">
 <input type="hidden" name="${EMAIL_ROUTE_FIELD}" value="${EMAIL_ROUTE}">
-${deviceCode}<div class="field">
+${recoveryField(mailboxRecovery)}${deviceCode}<div class="field">
 <label for="recovery-email">Email address</label>
 <input id="recovery-email" name="email" type="email" autocomplete="email" maxlength="320" required${value}>
 </div>
@@ -1462,6 +1503,10 @@ export type ConsentView = {
   checkedScopes?: ReadonlySet<string>;
   /** Why a previously submitted choice is not offered any more; the user must choose again. */
   warning?: string;
+  /** True when an org admin can delegate this inference-only consent to a Service Account. */
+  allowServiceAccount?: boolean;
+  /** Submitted Service Account ID preserved across form re-renders. */
+  serviceAccountId?: string;
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
@@ -1554,11 +1599,19 @@ export function consentPage(view: ConsentView): Response {
 <a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
       : ''
   }`;
+  const serviceAccountField = view.allowServiceAccount
+    ? `<fieldset class="picker">
+<legend>Organization Service Account (optional)</legend>
+<label for="consent-service-account">Service Account ID</label>
+<input id="consent-service-account" name="service_account_id" type="text" placeholder="bot-sa-00000000-0000-0000-0000-000000000000" autocomplete="off"${view.serviceAccountId ? ` value="${escapeHtml(view.serviceAccountId)}"` : ''} />
+<p class="hint">Org owners/admins: enter a Service Account ID to connect this app to an org bot instead of your personal account.</p>
+</fieldset>`
+    : '';
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
 </div>`
-    : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${consentBoxes(view.lines, view.checkedScopes)}
+    : `${confirmationField(view.confirmation)}${view.picker === undefined ? '' : organizationPicker(view.picker, undefined, PERSONAL_ORG_VALUE, { required: requiresStepUp, consentedOrgs: view.consentedOrgs })}${serviceAccountField}${consentBoxes(view.lines, view.checkedScopes)}
 <div class="actions">
 ${allowAction}
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

@@ -23,7 +23,7 @@ outputs:
     description: 'Axiom token that writes deployment annotations (ci-vercel-promote)'
     value: ${{ steps.bundle.outputs.AXIOM_ANNOTATION_TOKEN }}
   SENTRY_AUTH_TOKEN:
-    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry)'
+    description: 'Source-map upload token (ci-cloud-agent-sentry and ci-eas-env-sync)'
     value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
   EXPO_TOKEN:
     description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'

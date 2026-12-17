@@ -1,8 +1,7 @@
 import {
-  workerServiceTokensFor,
   HTTP_ATTEMPT_TIMEOUT_MS,
   ServiceTokenError,
-  type MintBinding,
+  workerServiceTokensFor,
 } from '@kilocode/service-token-client';
 import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
@@ -33,26 +32,22 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { RESOURCE_METADATA_PATH, stsVerifyConfig, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { logSafely } from './diagnostics';
+import {
+  RESOURCE_METADATA_PATH,
+  USAGE_INGEST_RESOURCE_ORIGINS,
+  stsVerifyConfig,
+  usageIngestBrokerProof,
+  type StsEnv,
+} from './sts';
 
 /**
  * The STS canary (decision D6c, services/usage-ingest README "STS canary"). It never touches the
  * usage publish or consume paths, their queues or their credentials.
  */
-export type StsCanaryEnv = {
-  STS?: MintBinding;
+export type StsCanaryEnv = StsEnv & {
   /** Exactly `true` runs the scheduled canary; anything else, absent included, skips it. */
   STS_CANARY_ENABLED?: string;
-  /** The STS issuer: the `iss` the verify route accepts and the base of its key-set URL. */
-  STS_URL?: string;
-  /**
-   * The STS environment, `production` or `staging`: the one `env` claim the verify route accepts.
-   * It must be the environment `STS_ISSUERS` names `STS_URL` under.
-   */
-  STS_ENVIRONMENT?: string;
-  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
-  STS_ISSUER_SECONDARY?: string;
   WEB_STS_CANARY_URL?: string;
   /** Staging only: the web app's staging deployment sits behind Vercel deployment protection. */
   USAGE_WRITER_PROTECTION_BYPASS?: string;
@@ -135,12 +130,8 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
-function verifierFor(
-  stsUrl: string,
-  environment: StsEnvironment,
-  additionalIssuers: readonly string[]
-): Verifier<false> {
-  const key = `${stsUrl}|${environment}|${additionalIssuers.join(',')}`;
+function verifierFor(stsUrl: string, environment: StsEnvironment): Verifier<false> {
+  const key = `${stsUrl}|${environment}`;
   if (verifier?.key !== key) {
     verifier = {
       key,
@@ -150,7 +141,6 @@ function verifierFor(
         resourceMetadataUrl: `${USAGE_INGEST_RESOURCE_ORIGINS[environment]}${STS_CANARY_METADATA_PATH}`,
         sts: {
           issuer: stsUrl,
-          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
           jwks: httpJwksSource(stsUrl),
         },
       }),
@@ -216,11 +206,11 @@ export async function handleStsCanaryVerify(
     if (ctx === undefined) void promise;
     else ctx.waitUntil(promise);
   };
-  const result = await verifierFor(
-    configured.stsUrl,
-    configured.environment,
-    configured.stsAdditionalIssuers
-  ).verify(request, { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope }, { waitUntil });
+  const result = await verifierFor(configured.stsUrl, configured.environment).verify(
+    request,
+    { issuer: 'sts', scope: USAGE_INGEST_CANARY_TOKEN.scope },
+    { waitUntil }
+  );
   const run = runIdOf(request);
   if (!result.ok) {
     logSafely('warn', () => ({
@@ -289,7 +279,10 @@ async function runChecks(
   }
   let token: string;
   try {
-    token = await workerServiceTokensFor(env.STS).get(WEB_CANARY_TOKEN, ctx);
+    token = await workerServiceTokensFor(env.STS, { brokerProof: usageIngestBrokerProof(env) }).get(
+      WEB_CANARY_TOKEN,
+      ctx
+    );
     metadata.mint_result = 'issued';
   } catch (error) {
     if (error instanceof ServiceTokenError) {

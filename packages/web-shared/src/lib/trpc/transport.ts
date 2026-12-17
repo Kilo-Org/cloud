@@ -9,7 +9,10 @@ import {
   parseCustomerBillingFailure,
 } from '@kilocode/cloud-agent-sdk';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { isUnconfirmedInitialAdmission } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  isUnconfirmedInitialAdmission,
+  isUnconfirmedMessageSend,
+} from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -248,6 +251,14 @@ export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape>
       ...(supportAccessReason ? { supportAccessReason } : {}),
       ...(isUnconfirmedInitialAdmission(error.code, error.message)
         ? {
+            retryable: false,
+            clientError: { code: error.code, message: error.message, retryable: false },
+          }
+        : {}),
+      ...(isUnconfirmedMessageSend(error.code, error.message)
+        ? {
+            // A resend mints a new message id on this path, so the same request
+            // is not safe to retry. Keep the distinct refusal, not a retry.
             retryable: false,
             clientError: { code: error.code, message: error.message, retryable: false },
           }

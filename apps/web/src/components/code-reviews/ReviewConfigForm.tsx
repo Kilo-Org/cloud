@@ -44,7 +44,7 @@ import {
   defaultCouncilSelections,
   type CouncilSpecialistSelection,
 } from '@/lib/code-reviews/core/council-selection';
-import type { CodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
+import type { StoredCodeReviewSandboxAllocation } from '@kilocode/db/schema-types';
 import {
   COUNCIL_AGGREGATION_STRATEGIES,
   COUNCIL_MAX_REQUIRED_LABELS,
@@ -107,6 +107,8 @@ export type ReviewConfigFormProps = {
   councilUiEnabled?: boolean;
   /** Local dev, or behind the `code-review-md-conversion` flag: gates the conversion button/dialog. */
   conversionUiEnabled?: boolean;
+  /** Organization billing permission. Defaults to editable for personal settings. */
+  canManage?: boolean;
 };
 
 // Labels/descriptions stay web-local; the ids/values themselves are derived
@@ -161,6 +163,7 @@ export function ReviewConfigForm({
   platform = 'github',
   councilUiEnabled = false,
   conversionUiEnabled = false,
+  canManage = true,
 }: ReviewConfigFormProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -311,9 +314,8 @@ export function ReviewConfigForm({
   // Default off. Only offered on a platform whose adapter can prove thread ownership.
   const [autoResolveFixedThreads, setAutoResolveFixedThreads] = useState(false);
   // Organization compute choice; null keeps the dedicated Kilo review container.
-  const [sandboxAllocation, setSandboxAllocation] = useState<CodeReviewSandboxAllocation | null>(
-    null
-  );
+  const [sandboxAllocation, setSandboxAllocation] =
+    useState<StoredCodeReviewSandboxAllocation | null>(null);
   // GitLab-specific: auto-configure webhooks
   const [autoConfigureWebhooks, setAutoConfigureWebhooks] = useState(true);
   // Webhook sync result from last save or explicit setup
@@ -333,6 +335,7 @@ export function ReviewConfigForm({
   const [copiedWebhookUrl, setCopiedWebhookUrl] = useState(false);
   const [copiedWebhookSecret, setCopiedWebhookSecret] = useState(false);
   const [regeneratedSecret, setRegeneratedSecret] = useState<string | null>(null);
+  const [mutationError, setMutationError] = useState<string | null>(null);
 
   const webhookUrl =
     typeof window !== 'undefined'
@@ -381,6 +384,7 @@ export function ReviewConfigForm({
   const orgRegenerateSecretMutation = useMutation(
     trpc.organizations.reviewAgent.rotateGitLabWebhookSecret.mutationOptions({
       onSuccess: data => {
+        setMutationError(null);
         setRegeneratedSecret(data.webhookSecret);
         const updated = data.webhookSync.updated;
         const errors = data.webhookSync.errors.length;
@@ -396,6 +400,7 @@ export function ReviewConfigForm({
         });
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to rotate webhook secret', {
           description: error.message,
         });
@@ -405,6 +410,7 @@ export function ReviewConfigForm({
   const personalRegenerateSecretMutation = useMutation(
     trpc.gitlab.regenerateWebhookSecret.mutationOptions({
       onSuccess: data => {
+        setMutationError(null);
         setRegeneratedSecret(data.webhookSecret);
         const updated = data.webhookSync.updated;
         const errors = data.webhookSync.errors.length;
@@ -418,6 +424,7 @@ export function ReviewConfigForm({
         });
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to regenerate webhook secret', {
           description: error.message,
         });
@@ -426,6 +433,14 @@ export function ReviewConfigForm({
   );
 
   const handleRegenerateSecret = () => {
+    if (
+      !canManage ||
+      orgRegenerateSecretMutation.isPending ||
+      personalRegenerateSecretMutation.isPending
+    ) {
+      return;
+    }
+    setMutationError(null);
     setRegeneratedSecret(null); // Clear any previously shown secret
     if (organizationId) {
       orgRegenerateSecretMutation.mutate({ organizationId });
@@ -480,7 +495,7 @@ export function ReviewConfigForm({
       guidelineSourcesInput: string;
       skipBotPullRequests: boolean;
       autoResolveFixedThreads: boolean;
-      sandboxAllocation: CodeReviewSandboxAllocation | null;
+      sandboxAllocation: StoredCodeReviewSandboxAllocation | null;
     }) =>
       JSON.stringify({
         reviewStyle: state.reviewStyle,
@@ -740,6 +755,7 @@ export function ReviewConfigForm({
   const orgToggleMutation = useMutation(
     trpc.organizations.reviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
+        setMutationError(null);
         const skipped = data.skippedRepositories ?? [];
         setSkippedRepositoriesOnEnable(skipped);
         if (data.isEnabled && skipped.length > 0) {
@@ -756,6 +772,7 @@ export function ReviewConfigForm({
         await refetch();
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -766,6 +783,7 @@ export function ReviewConfigForm({
   const orgSaveMutation = useMutation(
     trpc.organizations.reviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
+        setMutationError(null);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -787,6 +805,7 @@ export function ReviewConfigForm({
         reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to save configuration', {
           description: error.message,
         });
@@ -797,6 +816,7 @@ export function ReviewConfigForm({
   const personalToggleMutation = useMutation(
     trpc.personalReviewAgent.toggleReviewAgent.mutationOptions({
       onSuccess: async data => {
+        setMutationError(null);
         const skipped = data.skippedRepositories ?? [];
         setSkippedRepositoriesOnEnable(skipped);
         if (data.isEnabled && skipped.length > 0) {
@@ -813,6 +833,7 @@ export function ReviewConfigForm({
         await refetch();
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to toggle Code Reviewer', {
           description: error.message,
         });
@@ -823,6 +844,7 @@ export function ReviewConfigForm({
   const personalSaveMutation = useMutation(
     trpc.personalReviewAgent.patchReviewConfig.mutationOptions({
       onSuccess: async data => {
+        setMutationError(null);
         if (data.webhookSync) {
           setWebhookSyncResult(data.webhookSync);
           const { created, updated, deleted, errors } = data.webhookSync;
@@ -844,6 +866,7 @@ export function ReviewConfigForm({
         reconcileSkippedRepositoriesAfterSave(refreshed.data);
       },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to save configuration', {
           description: error.message,
         });
@@ -873,8 +896,12 @@ export function ReviewConfigForm({
 
   const orgReconcileMutation = useMutation(
     trpc.organizations.reviewAgent.reconcileGitLabWebhooks.mutationOptions({
-      onSuccess: data => showWebhookSetupResult(data.webhookSync),
+      onSuccess: data => {
+        setMutationError(null);
+        showWebhookSetupResult(data.webhookSync);
+      },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to set up webhooks', { description: error.message });
       },
     })
@@ -882,8 +909,12 @@ export function ReviewConfigForm({
 
   const personalReconcileMutation = useMutation(
     trpc.personalReviewAgent.reconcileGitLabWebhooks.mutationOptions({
-      onSuccess: data => showWebhookSetupResult(data.webhookSync),
+      onSuccess: data => {
+        setMutationError(null);
+        showWebhookSetupResult(data.webhookSync);
+      },
       onError: error => {
+        setMutationError(error.message);
         toast.error('Failed to set up webhooks', { description: error.message });
       },
     })
@@ -1160,7 +1191,8 @@ export function ReviewConfigForm({
   };
 
   const handleToggle = async (checked: boolean) => {
-    if (isMutationPending) return;
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
     // Enabling with unsaved edits persists the on-screen selection and settings first so
     // enabling never discards edits or enrolls a stale saved repository selection.
     if (checked && hasUnsavedChanges) {
@@ -1209,7 +1241,8 @@ export function ReviewConfigForm({
   };
 
   const handleSave = () => {
-    if (isMutationPending) return;
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
     const patch = buildSavePatch();
     if (!patch) return;
 
@@ -1224,7 +1257,8 @@ export function ReviewConfigForm({
   // request carries no selection, so a stale browser copy cannot write an old
   // scope back, and it works after a reload or a save with auto-setup off.
   const handleSetupWebhooks = () => {
-    if (isMutationPending) return;
+    if (!canManage || isMutationPending) return;
+    setMutationError(null);
     if (organizationId) {
       orgReconcileMutation.mutate({ organizationId });
     } else {
@@ -1284,6 +1318,25 @@ export function ReviewConfigForm({
             />
           )}
 
+          {!canManage && (
+            <Alert>
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>Read-only configuration</AlertTitle>
+              <AlertDescription>
+                Only organization owners, admins, and billing managers can change Code Reviewer
+                settings.
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {mutationError && (
+            <Alert variant="destructive">
+              <AlertCircle className="h-4 w-4" />
+              <AlertTitle>Could not update Code Reviewer configuration</AlertTitle>
+              <AlertDescription>{mutationError}</AlertDescription>
+            </Alert>
+          )}
+
           {/* Enable/Disable Toggle */}
           <div className="flex items-center justify-between rounded-lg border p-4">
             <div className="space-y-0.5">
@@ -1301,7 +1354,7 @@ export function ReviewConfigForm({
               id="enable-agent"
               checked={isEnabled}
               onCheckedChange={handleToggle}
-              disabled={isMutationPending}
+              disabled={isMutationPending || !canManage}
             />
           </div>
 
@@ -1346,6 +1399,7 @@ export function ReviewConfigForm({
                 savedAllocation={configData?.sandboxAllocation ?? null}
                 value={sandboxAllocation}
                 onChange={setSandboxAllocation}
+                disabled={!canManage}
               />
             )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing
@@ -1369,6 +1423,7 @@ export function ReviewConfigForm({
                 <RadioGroup
                   value={repositorySelectionMode}
                   onValueChange={value => setRepositorySelectionMode(value as 'all' | 'selected')}
+                  disabled={!canManage}
                   className="gap-3"
                 >
                   <div className="flex items-start gap-3">
@@ -1417,7 +1472,7 @@ export function ReviewConfigForm({
                         variant="outline"
                         size="sm"
                         onClick={refreshRepositories}
-                        disabled={isRefreshingRepos || isLoadingRepositories}
+                        disabled={isRefreshingRepos || isLoadingRepositories || !canManage}
                       >
                         <RefreshCw className={cn('h-4 w-4', isRefreshingRepos && 'animate-spin')} />
                       </Button>
@@ -1454,6 +1509,7 @@ export function ReviewConfigForm({
                     repositories={selectableRepositories}
                     selectedIds={selectedRepositoryIds}
                     onSelectionChange={setSelectedRepositoryIds}
+                    disabled={!canManage}
                   />
                 ) : null}
               </div>
@@ -1470,6 +1526,7 @@ export function ReviewConfigForm({
                       id="auto-configure-webhooks"
                       checked={autoConfigureWebhooks}
                       onCheckedChange={checked => setAutoConfigureWebhooks(checked === true)}
+                      disabled={!canManage}
                     />
                     <div className="grid gap-1.5 leading-none">
                       <Label
@@ -1491,7 +1548,7 @@ export function ReviewConfigForm({
                       variant="outline"
                       size="sm"
                       onClick={handleSetupWebhooks}
-                      disabled={isMutationPending}
+                      disabled={isMutationPending || !canManage}
                     >
                       {isReconcilePending ? 'Setting up webhooks...' : 'Set up webhooks'}
                     </Button>
@@ -1631,7 +1688,7 @@ export function ReviewConfigForm({
                             variant="outline"
                             size="sm"
                             onClick={handleRegenerateSecret}
-                            disabled={regenerateSecretMutation.isPending}
+                            disabled={regenerateSecretMutation.isPending || !canManage}
                             className="mt-2"
                           >
                             <RefreshCw
@@ -1681,6 +1738,7 @@ export function ReviewConfigForm({
               value={selectedModel}
               onValueChange={setSelectedModel}
               isLoading={isLoadingModels}
+              disabled={!canManage}
               helperText="Applies to all repositories unless overridden below"
             />
 
@@ -1691,6 +1749,7 @@ export function ReviewConfigForm({
                 <Select
                   value={thinkingEffort ?? '__default__'}
                   onValueChange={v => setThinkingEffort(v === '__default__' ? null : v)}
+                  disabled={!canManage}
                 >
                   <SelectTrigger className="w-full">
                     <SelectValue />
@@ -1715,6 +1774,7 @@ export function ReviewConfigForm({
               <Select
                 value={gateThreshold}
                 onValueChange={v => setGateThreshold(v as 'off' | 'all' | 'warning' | 'critical')}
+                disabled={!canManage}
               >
                 <SelectTrigger className="w-full">
                   <SelectValue />
@@ -1739,6 +1799,7 @@ export function ReviewConfigForm({
                 onValueChange={value =>
                   setReviewStyle(value as 'strict' | 'balanced' | 'lenient' | 'roast')
                 }
+                disabled={!canManage}
               >
                 {REVIEW_STYLES.map(style => (
                   <div key={style.value} className="flex items-start space-y-0 space-x-3">
@@ -1774,7 +1835,7 @@ export function ReviewConfigForm({
                 id="use-review-md"
                 checked={useReviewMd}
                 onCheckedChange={setUseReviewMd}
-                disabled={isMutationPending}
+                disabled={isMutationPending || !canManage}
               />
             </div>
 
@@ -1793,7 +1854,7 @@ export function ReviewConfigForm({
                   }}
                   placeholder="acme/review-guidelines"
                   rows={3}
-                  disabled={isMutationPending}
+                  disabled={isMutationPending || !canManage}
                   aria-invalid={!!guidelineSourcesError}
                   aria-describedby="review-guideline-sources-help review-guideline-sources-error"
                 />
@@ -1830,7 +1891,7 @@ export function ReviewConfigForm({
                   id="skip-bot-prs"
                   checked={skipBotPullRequests}
                   onCheckedChange={setSkipBotPullRequests}
-                  disabled={isMutationPending}
+                  disabled={isMutationPending || !canManage}
                 />
               </div>
             )}
@@ -1858,7 +1919,7 @@ export function ReviewConfigForm({
                   id="auto-resolve-fixed-threads"
                   checked={autoResolveFixedThreads}
                   onCheckedChange={setAutoResolveFixedThreads}
-                  disabled={isMutationPending}
+                  disabled={isMutationPending || !canManage}
                 />
               </div>
             )}
@@ -1876,6 +1937,7 @@ export function ReviewConfigForm({
                       id={area.id}
                       checked={focusAreas.includes(area.id)}
                       onCheckedChange={() => handleFocusAreaToggle(area.id)}
+                      disabled={!canManage}
                     />
                     <div className="grid gap-1.5 leading-none">
                       <Label
@@ -1901,6 +1963,7 @@ export function ReviewConfigForm({
                   value={customInstructions}
                   onChange={e => setCustomInstructions(e.target.value)}
                   rows={4}
+                  disabled={!canManage}
                   className="resize-none"
                 />
                 <p className="text-muted-foreground text-sm">
@@ -1920,7 +1983,11 @@ export function ReviewConfigForm({
                       variant="outline"
                       size="sm"
                       onClick={() => setConversionDialogOpen(true)}
-                      disabled={!hasSavedCustomInstructions || hasUnsavedCustomInstructionEdits}
+                      disabled={
+                        !canManage ||
+                        !hasSavedCustomInstructions ||
+                        hasUnsavedCustomInstructionEdits
+                      }
                     >
                       <Sparkles className="mr-2 h-4 w-4" />
                       Help me automate the conversion
@@ -1945,7 +2012,7 @@ export function ReviewConfigForm({
               repositoryEntryCount={
                 repositoryExcludedBaseBranches.filter(entry => entry.branches.length > 0).length
               }
-              disabled={isMutationPending}
+              disabled={isMutationPending || !canManage}
             />
 
             {/* Shared council settings — one place for every council-enabled repository. */}
@@ -1963,7 +2030,7 @@ export function ReviewConfigForm({
                   onChange={setCouncilSelections}
                   modelOptions={modelOptions}
                   isLoadingModels={isLoadingModels}
-                  disabled={isMutationPending}
+                  disabled={isMutationPending || !canManage}
                   defaultModelSlug={selectedModel}
                 />
                 <div className="space-y-2">
@@ -1973,7 +2040,7 @@ export function ReviewConfigForm({
                     onValueChange={value =>
                       setCouncilAggregation(value as CouncilAggregationStrategy)
                     }
-                    disabled={isMutationPending}
+                    disabled={isMutationPending || !canManage}
                   >
                     <SelectTrigger id="council-aggregation" className="w-full">
                       <SelectValue />
@@ -2003,7 +2070,7 @@ export function ReviewConfigForm({
                     value={councilRequiredLabelsInput}
                     onChange={event => setCouncilRequiredLabelsInput(event.target.value)}
                     placeholder="e.g. council, deep review"
-                    disabled={isMutationPending}
+                    disabled={isMutationPending || !canManage}
                     aria-describedby="council-required-labels-help"
                   />
                   <p id="council-required-labels-help" className="text-muted-foreground text-sm">
@@ -2024,7 +2091,7 @@ export function ReviewConfigForm({
               models={modelOptions}
               isLoadingModels={isLoadingModels}
               councilAvailable={councilAvailableForOwner}
-              disabled={isMutationPending}
+              disabled={isMutationPending || !canManage}
               onAddRepository={handleAddOverrideRepository}
               onRemoveRepository={handleRemoveOverrideRepository}
               onOverrideChange={handleOverrideChange}
@@ -2034,7 +2101,7 @@ export function ReviewConfigForm({
 
             {/* Save Button */}
             <div className="flex justify-end pt-2">
-              <Button onClick={handleSave} disabled={isMutationPending}>
+              <Button onClick={handleSave} disabled={isMutationPending || !canManage}>
                 <Save className="mr-2 h-4 w-4" />
                 {isSavePending ? 'Saving...' : 'Save Configuration'}
               </Button>

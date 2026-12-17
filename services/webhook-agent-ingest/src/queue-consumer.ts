@@ -27,11 +27,13 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { z } from 'zod';
-import { readSecret, SecretSourceUnavailableError } from './secrets';
+import { readSecret, SecretSourceUnavailableError, stsBrokerProof } from './secrets';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { deliverExistingChatMessage, ExistingChatDeliveryError } from './existing-chat-delivery';
 import {
   STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS,
   STS_CLOUD_AGENT_NEXT_SESSION_PREPARE,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
 } from '@kilocode/sts-contracts';
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
@@ -42,7 +44,9 @@ import {
   CloudAgentCredentialUnavailableError,
   cloudAgentServiceBearer,
 } from './cloud-agent-service-token';
-import { executionCallbackAcceptance } from './util/callback-sts';
+
+/** The queue invocation's keep-alive: a token renewal runs under it. */
+type WaitUntilContext = { waitUntil(promise: Promise<unknown>): void };
 
 async function rejectCloudAgentRedirect(response: Response): Promise<void> {
   if (response.status < 300 || response.status >= 400) return;
@@ -69,16 +73,9 @@ const TOKEN_CACHE_TTL_SECONDS = 30 * 60;
 
 const MAX_RETRY_ATTEMPTS = 3;
 
-function tokenCacheKey(
-  triggerConfig: TriggerConfig,
-  sharedResourceTokensEnabled: string | boolean | undefined
-): string {
+function tokenCacheKey(triggerConfig: TriggerConfig): string {
   const principal = triggerConfig.userId ?? triggerConfig.orgId;
-  const format =
-    sharedResourceTokensEnabled === true || sharedResourceTokensEnabled === 'true'
-      ? 'modern'
-      : 'legacy';
-  return `webhook-token:${format}:${principal}`;
+  return `webhook-token:modern:${principal}`;
 }
 
 const PrepareSessionResponseSchema = z.object({
@@ -149,7 +146,7 @@ async function getOrMintToken(
     });
     return { token: result.token, cached: false };
   }
-  const cacheKey = tokenCacheKey(triggerConfig, env.SHARED_RESOURCE_TOKENS_ENABLED);
+  const cacheKey = tokenCacheKey(triggerConfig);
 
   const cachedToken = await env.WEBHOOK_TOKEN_CACHE.get(cacheKey);
   if (cachedToken) {
@@ -206,7 +203,8 @@ export async function processKiloclawChatMessage(
     processStatus: string;
   },
   triggerConfig: TriggerConfig,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   if (
     request.processStatus === 'success' ||
@@ -283,17 +281,38 @@ export async function processKiloclawChatMessage(
   // try/catch handles thrown errors.
   let result: PostMessageAsUserResult;
   try {
-    result = await getKiloChat(env).postMessageAsUser({
-      userId,
-      sandboxId,
-      message: renderedPrompt,
-      source: 'webhook',
-      autoCreateConversation: true,
-      correlation: {
-        triggerId: webhook.triggerId,
-        webhookRequestId: webhook.requestId,
+    // Without STS (local dev, tests) or on a failed read the call carries no token; kilo-chat's
+    // auth mode decides whether it admits that.
+    const read = env.STS
+      ? await readStsToken(env.STS, STS_KILO_CHAT_MESSAGES_POST_AS_USER, ctx, {
+          brokerProof: stsBrokerProof(env),
+        })
+      : undefined;
+    if (read !== undefined && read.kind !== 'token') {
+      console.warn(
+        JSON.stringify({
+          event: 'kilo_chat_sts_unavailable',
+          scope: STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope,
+          reason: read.reason,
+          deniedReason: read.deniedReason,
+        })
+      );
+    }
+    const auth = read?.kind === 'token' ? read.token : undefined;
+    result = await getKiloChat(env).postMessageAsUser(
+      {
+        userId,
+        sandboxId,
+        message: renderedPrompt,
+        source: 'webhook',
+        autoCreateConversation: true,
+        correlation: {
+          triggerId: webhook.triggerId,
+          webhookRequestId: webhook.requestId,
+        },
       },
-    });
+      auth
+    );
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     logger.error('KiloClaw Chat message delivery threw', {
@@ -330,7 +349,8 @@ export async function processKiloclawChatMessage(
 
 async function processWebhookMessage(
   message: Message<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   const webhook = message.body;
   let sessionCreated = false;
@@ -424,7 +444,7 @@ async function processWebhookMessage(
           'Creator execution is not supported for KiloClaw triggers'
         );
       }
-      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env);
+      await processKiloclawChatMessage(stub, webhook, request, triggerConfig, env, ctx);
       message.ack();
       return;
     }
@@ -457,14 +477,14 @@ async function processWebhookMessage(
       // The receiver's legacy check is the only consumer of this HMAC. A deployment that admits
       // STS only (production) proves every callback with the per-request capability, so reading
       // the secret and shipping an X-Callback-Token there would send a credential nothing checks.
-      const legacyCallbackAccepted = executionCallbackAcceptance(env)?.legacy === true;
-      const callbackToken = legacyCallbackAccepted
-        ? await deriveCallbackToken({
-            secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
-            scope: 'webhook-execution-callback',
-            resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
-          })
-        : null;
+      const callbackToken =
+        env.ENVIRONMENT !== 'production'
+          ? await deriveCallbackToken({
+              secret: await readSecret(env, 'CALLBACK_TOKEN_SECRET'),
+              scope: 'webhook-execution-callback',
+              resourceParts: [webhook.namespace, webhook.triggerId, webhook.requestId],
+            })
+          : null;
       const callbackCapability = await issueCallbackCapability();
       const callbackTarget = {
         url: callbackUrl,
@@ -559,7 +579,7 @@ async function processWebhookMessage(
       let prepareResponse: Response;
       try {
         const serviceBearer = await cloudAgentServiceBearer(
-          env.STS,
+          env,
           STS_CLOUD_AGENT_NEXT_SESSION_PREPARE
         );
         prepareResponse = await env.CLOUD_AGENT.fetch(
@@ -676,10 +696,7 @@ async function processWebhookMessage(
 
     let initiateResponse: Response;
     try {
-      const bypassBearer = await cloudAgentServiceBearer(
-        env.STS,
-        STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS
-      );
+      const bypassBearer = await cloudAgentServiceBearer(env, STS_CLOUD_AGENT_NEXT_BALANCE_BYPASS);
       initiateResponse = await env.CLOUD_AGENT.fetch(
         new Request('https://cloud-agent/trpc/initiateFromKilocodeSessionV2', {
           method: 'POST',
@@ -831,7 +848,8 @@ async function processWebhookMessage(
 
 export async function handleWebhookDeliveryBatch(
   batch: MessageBatch<WebhookDeliveryMessage>,
-  env: Env
+  env: Env,
+  ctx?: WaitUntilContext
 ): Promise<void> {
   logger.info('Processing webhook delivery batch', {
     queue: batch.queue,
@@ -839,7 +857,7 @@ export async function handleWebhookDeliveryBatch(
   });
 
   for (const message of batch.messages) {
-    await processWebhookMessage(message, env);
+    await processWebhookMessage(message, env, ctx);
   }
 
   logger.info('Webhook delivery batch processed', {

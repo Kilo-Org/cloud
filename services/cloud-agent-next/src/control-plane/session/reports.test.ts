@@ -255,6 +255,28 @@ describe('projectSettledMessageFailure', () => {
     });
   });
 
+  it('attributes a GitHub repository-access denial to the user and stores its sentence', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_repository_access_denied' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_authentication',
+      diagnostic: {
+        errorMessageRedacted:
+          'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
+      },
+    });
+    // The route records the denial as a reason without a subtype, so the public
+    // subtype and the message facts stay as they are.
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
   it('keeps the wrapper IP allow-list subtype path attributed to the user', () => {
     const report = buildControlPlaneMessageReport({
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
@@ -270,6 +292,67 @@ describe('projectSettledMessageFailure', () => {
       failureReason: 'source_control_configuration',
       diagnostic: { errorMessageRedacted: expect.stringContaining('IP allow list') },
     });
+  });
+
+  it('keeps the legacy report and callback classification for a BYOC AWS account quota before activation', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'byoc_aws_quota_exceeded',
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: settled,
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'container_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'container_limit_reached',
+      diagnostic: {
+        errorMessageRedacted:
+          'Concurrent container limit reached. Stop an existing container before starting another.',
+      },
+    });
+    expect(projectSettledMessageFailure(settled, {})).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'container_limit_reached',
+    });
+  });
+
+  it('reports and projects an enabled BYOC AWS account quota with compute-account guidance', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: 'byoc_aws_quota_exceeded',
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: settled,
+      computeAccountLimitCode: true,
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+      diagnostic: { errorMessageRedacted: 'Compute account limit reached' },
+    });
+
+    const failure = projectSettledMessageFailure(settled, {}, { computeAccountLimitCode: true });
+    expect(failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'compute_account_limit_reached',
+      message:
+        'The compute account reached its quota limit. Free unused resources or request a quota increase in the compute account, then try again.',
+    });
+    expect(failure?.message).not.toContain('container');
   });
 
   it('returns undefined for a non-terminal message', () => {

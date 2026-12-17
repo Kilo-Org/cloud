@@ -19,11 +19,13 @@ import {
   controlPlaneWorkspaceStoppedPayloadSchema,
   gitLabReviewRecoveryWarningSchema,
   reviewPublicationRecoveryProviderSchema,
+  reviewPublicationSummaryWriteSchema,
   type ControlPlaneEventsNotification,
   type ControlPlaneOutcome,
   type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
+  type ControlPlaneSessionEventsFrame,
   type ControlPlaneWorkspaceStoppedPayload,
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
@@ -192,6 +194,21 @@ type SessionPeerReads = {
 };
 
 /**
+ * The summary write stop signal is log-only telemetry. The warning keeps its
+ * text, reason and provider, but the value never becomes session content, also
+ * when it is outside the enum.
+ */
+function withoutSummaryWriteTelemetry(
+  event: ControlPlaneSessionEventsFrame['events'][number]
+): ControlPlaneSessionEventsFrame['events'][number] {
+  if (event.type !== 'error' || event.properties.reviewPublicationSummaryWrite === undefined)
+    return event;
+  const properties = { ...event.properties };
+  delete properties.reviewPublicationSummaryWrite;
+  return { ...event, properties };
+}
+
+/**
  * How this sandbox reaches its chats' Session DOs: the owner that names them, notifications and
  * their retries, workspace stops replayed until a chat acknowledges them, and Session Sync lease
  * binds for the connected runtime incarnation.
@@ -300,19 +317,28 @@ export function createSessionPeers(
         const provider = reviewPublicationRecoveryProviderSchema.safeParse(
           event.properties.reviewPublicationRecoveryProvider
         );
+        const summaryWrite = reviewPublicationSummaryWriteSchema.safeParse(
+          event.properties.reviewPublicationSummaryWrite
+        );
+        const bitbucket = provider.success && provider.data === 'bitbucket';
         logger
           .withFields({
             event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
+            // The Bitbucket stop signal is countable per session; GitLab keeps its fields.
+            ...(bitbucket ? { sessionId: frame.sessionId } : {}),
             reason: reason.data,
+            ...(bitbucket && summaryWrite.success ? { summaryWrite: summaryWrite.data } : {}),
           })
           .warn('Review publication recovery warning');
       }
     }
-    const events = frame.events.filter(event => {
-      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
-      logReviewPublicationResult(frame.sessionId, event.properties);
-      return false;
-    });
+    const events = frame.events
+      .filter(event => {
+        if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
+        logReviewPublicationResult(frame.sessionId, event.properties);
+        return false;
+      })
+      .map(withoutSummaryWriteTelemetry);
     if (events.length === 0) return;
     notifications.enqueue(frame.sessionId, {
       kind: 'events',
@@ -522,12 +548,18 @@ export function createSessionPeers(
           return target.onRoute(notification.payload);
         case 'outcome': {
           // The first RPC argument is the merge-base outcome, byte-for-byte.
-          // The bounded subtype travels as the optional second argument, which
-          // a Session DO from the merge base ignores.
-          const { assistantUnknownSubtype, ...outcome } = notification.payload;
-          return assistantUnknownSubtype === undefined
+          // The bounded subtype and the observed branch travel as the optional
+          // second argument, which a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, branch, branchRepoFullName, ...outcome } =
+            notification.payload;
+          const diagnostic = {
+            ...(assistantUnknownSubtype === undefined ? {} : { assistantUnknownSubtype }),
+            ...(branch === undefined ? {} : { branch }),
+            ...(branchRepoFullName === undefined ? {} : { branchRepoFullName }),
+          };
+          return Object.keys(diagnostic).length === 0
             ? target.onOutcome(outcome)
-            : target.onOutcome(outcome, { assistantUnknownSubtype });
+            : target.onOutcome(outcome, diagnostic);
         }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);

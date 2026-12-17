@@ -1,17 +1,12 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import {
-  useOrganizationWithMembers,
-  useOrganizationTrialStatus,
-} from '@/app/api/organizations/hooks';
+import { useOrganizationTrial, useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { FreeTrialWarningDialog } from './FreeTrialWarningDialog';
 import { FreeTrialWarningBanner } from './FreeTrialWarningBanner';
 import { UpgradeTrialDialog } from './UpgradeTrialDialog';
-import {
-  getDaysRemainingInTrial,
-  isStatusReadOnly,
-} from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { isStatusReadOnly } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
 import { OrganizationUpgradeProvider } from '@/contexts/OrganizationUpgradeContext';
 import { LockableContainerProvider } from '@/contexts/LockableContainerContext';
 import { useRoleTesting } from '@/contexts/RoleTestingContext';
@@ -36,19 +31,17 @@ export function OrganizationTrialWrapper({
   const [showUpgradeDialog, setShowUpgradeDialog] = useState(false);
 
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
-  const trialStatus = useOrganizationTrialStatus(organizationId);
+  const { data: trial, isError } = useOrganizationTrial(organizationId);
   const { assumedRole } = useRoleTesting();
 
-  const isTrialLoading = trialStatus === 'loading' || trialStatus === 'error';
-  const isLocked = !isTrialLoading && isStatusReadOnly(trialStatus);
-  const daysRemaining = organizationData
-    ? getDaysRemainingInTrial(
-        organizationData.free_trial_end_at ?? null,
-        organizationData.created_at
-      )
-    : 0;
-
-  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : assumedRole || role;
+  const trialStatus = isError ? undefined : trial?.status;
+  const isLocked = trialStatus !== undefined && isStatusReadOnly(trialStatus);
+  const currentRole = assumedRole === 'KILO ADMIN' ? 'owner' : (assumedRole ?? role);
+  const checkoutOrganization =
+    !isError && canManageOrganizationBilling(currentRole) ? trial?.checkoutOrganization : null;
+  const contactBilling = trial?.isParentManaged
+    ? "Contact your parent organization's billing owner to subscribe."
+    : "Contact your organization's billing owner to subscribe.";
 
   // Provide upgrade dialog trigger to all child components via context
   const contextValue = useMemo(
@@ -67,36 +60,39 @@ export function OrganizationTrialWrapper({
         }}
       >
         {/* Trial Lock Dialog - shows on top of everything when in lock state */}
-        {isLocked && organizationData && !isTrialLoading && !softLockDismissed && (
+        {isLocked && trial && organizationData && !softLockDismissed && (
           <FreeTrialWarningDialog
             trialStatus={trialStatus}
-            daysExpired={Math.abs(daysRemaining)}
+            daysExpired={Math.abs(trial.daysRemaining)}
             organization={organizationData}
             onClose={
               trialStatus === 'trial_expired_soft' ? () => setSoftLockDismissed(true) : undefined
             }
-            onUpgradeClick={() => setShowUpgradeDialog(true)}
+            onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+            contactBilling={contactBilling}
           />
         )}
 
         {/* Upgrade Dialog - separate from lock dialog */}
-        {showUpgradeDialog && organizationData && (
+        {showUpgradeDialog && checkoutOrganization && (
           <UpgradeTrialDialog
             open={showUpgradeDialog}
             onOpenChange={setShowUpgradeDialog}
-            organizationId={organizationId}
-            organizationName={organizationData.name}
-            currentPlan={organizationData.plan}
+            organizationId={checkoutOrganization.id}
+            organizationName={checkoutOrganization.name}
+            currentPlan={checkoutOrganization.plan}
           />
         )}
 
         <div className="w-full">
-          {trialStatus !== 'subscribed' && !isTrialLoading && organizationData && (
+          {trialStatus && trialStatus !== 'subscribed' && trial && (
             <FreeTrialWarningBanner
-              organization={organizationData}
-              daysRemaining={daysRemaining}
-              userRole={currentRole}
-              onUpgradeClick={() => setShowUpgradeDialog(true)}
+              plan={trial.plan}
+              trialStatus={trialStatus}
+              trialEndsAt={trial.trialEndsAt}
+              daysRemaining={trial.daysRemaining}
+              onUpgradeClick={checkoutOrganization ? contextValue.openUpgradeDialog : undefined}
+              contactBilling={contactBilling}
             />
           )}
 

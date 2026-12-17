@@ -20,7 +20,7 @@ describe('createSessionForCloudAgent destination availability', () => {
     await stub.clear();
     await expect(stub.isDeleted()).resolves.toBe(true);
 
-    const ctx = createExecutionContext();
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'cloud-agent-next' } });
     const rpc = new SessionIngestRPC(ctx, env);
     await expect(
       rpc.createSessionForCloudAgent({

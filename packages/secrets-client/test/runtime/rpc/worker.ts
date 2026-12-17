@@ -56,7 +56,13 @@ let secrets: Secrets | undefined;
 
 export default {
   async fetch(_request: Request, env: Env, ctx: SecretsExecutionContext): Promise<Response> {
-    secrets ??= createWorkerSecrets(env.STS);
+    secrets ??= createWorkerSecrets(env.STS, {
+      brokerProof: {
+        key: 'synthetic-secrets-client-runtime-key',
+        caller: 'o11y',
+        environment: 'development',
+      },
+    });
     const value = await secrets.get('O11Y_CF_AE_API_TOKEN', ctx);
     // The request keeps working past the broker's probe, as a relay batch does after its read.
     const work = Promise.withResolvers<void>();

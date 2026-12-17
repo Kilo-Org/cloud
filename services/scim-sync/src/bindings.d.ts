@@ -11,6 +11,7 @@ declare global {
    */
   type Env = Omit<ScimSyncBindings, 'STS'> & {
     SCIM_PROTECTION_BYPASS?: string;
+    STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: Service & BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
   };
 }

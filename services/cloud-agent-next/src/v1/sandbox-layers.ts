@@ -13,6 +13,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import {
   allocationSupportsMultiRepository,
+  sandboxAllocationSchema,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
@@ -29,6 +30,7 @@ import {
   environmentWorkspace,
   ISOLATED_CONTAINER_WORKSPACE_PATH,
 } from '../shared/environment-workspace.js';
+import { isRetiredSandboxAllocation } from '../sandbox-selection.js';
 import type { V1Provider, V1ResolvedPlacement, V1Size } from './admission.js';
 import { PROVIDER_SIZES } from './admission.js';
 import { conflict, forbidden, invalid, unavailable } from './errors.js';
@@ -65,6 +67,10 @@ export type SandboxLayerDeps = {
   loadEnvironment(environmentId: string): Promise<SandboxEnvironment | null>;
   resolvePlacement(input: { provider?: V1Provider; size?: V1Size }): Promise<V1ResolvedPlacement>;
   mergeProfile(args: MergeProfileConfigurationArgs): Promise<MergeProfileConfigurationResult>;
+  /**
+   * Authorizes the repository for this owner and returns a token for its metadata (the default
+   * branch). The token never leaves the Worker: the Sandbox DO issues the clone's placeholder.
+   */
   resolveGitCredential(repository: SandboxRepositoryRequest): Promise<SandboxGitCredential>;
   resolveDefaultBranch(
     repository: SandboxRepositoryRequest,
@@ -122,10 +128,6 @@ export type SandboxLayers = {
   networkSecrets: Record<string, unknown> | undefined;
   setupCommands: string[];
   startCommands: string[];
-  /** The Git token for `git`, when the launch repository is cloned. */
-  launchCredential: string | null;
-  /** Per-repository Git credentials for a multi-repository workspace. */
-  hostCredentials: Array<{ url: string; token: string; platform: 'github' | 'gitlab' }>;
 };
 
 export function environmentOwner(principal: SandboxPrincipal): EnvironmentOwner {
@@ -164,10 +166,15 @@ export function cloneUrlOf(repository: {
 
 /**
  * The environment's saved allocation as one provider and size this API offers.
- * An allocation the API cannot express is refused instead of silently running on
+ * A retired allocation is skipped, so the default placement applies. Any other
+ * allocation the API cannot express is refused instead of silently running on
  * another instance.
  */
-function placementOfSavedAllocation(saved: string): { provider: V1Provider; size: V1Size } {
+function placementOfSavedAllocation(
+  saved: string
+): { provider: V1Provider; size: V1Size } | undefined {
+  const allocation = sandboxAllocationSchema.safeParse(saved);
+  if (allocation.success && isRetiredSandboxAllocation(allocation.data)) return undefined;
   for (const provider of Object.keys(PROVIDER_SIZES) as V1Provider[]) {
     for (const [size, allocation] of Object.entries(PROVIDER_SIZES[provider])) {
       if (allocation === saved) return { provider, size: size as V1Size };
@@ -276,7 +283,6 @@ type ResolvedRepository = {
   fullName: string;
   cloneUrl: string;
   branch: string;
-  credential: string;
 };
 
 async function resolveRepositories(
@@ -299,7 +305,6 @@ async function resolveRepositories(
       fullName: source.fullName,
       cloneUrl: cloneUrlOf({ platform, fullName: source.fullName, cloneUrl: source.cloneUrl }),
       branch,
-      credential: resolvedCredential.token,
     });
   }
   return resolved;
@@ -538,11 +543,7 @@ export async function resolveSandboxLayers(
   // The provider stores the final merged secrets: a profile may add a secret or
   // override the environment's representation. Validate before any registration.
   const secretError = networkSecretProviderError(
-    placement.provider === 'kilo-managed'
-      ? 'cloudflare-containers'
-      : placement.provider === 'aws-ec2'
-        ? 'aws-ec2'
-        : 'vercel',
+    placement.provider === 'kilo-managed' ? 'cloudflare-containers' : 'aws-ec2',
     profile?.networkSecrets
   );
   if (secretError !== null) throw invalid('invalid_network_secrets', secretError);
@@ -558,7 +559,10 @@ export async function resolveSandboxLayers(
     deps.principal.userId,
     input.worktreeId
   );
-  let roots: ControlPlaneWorkspaceRoot[] | null = null;
+  // A workspace root of a V2 environment always carries the branch to clone.
+  // A member without an explicit branch uses the branch resolved for its
+  // repository, so the sandbox layer never receives a root without one.
+  let roots: Array<ControlPlaneWorkspaceRoot & { branch: string }> | null = null;
   let environmentSetupCommandCount = 0;
   if (environment !== undefined) {
     const [first] = resolved;
@@ -596,7 +600,7 @@ export async function resolveSandboxLayers(
             directory: root.directory,
             repoFullName: member.repoFullName,
             git: { url: repository.cloneUrl, platform: repository.platform },
-            branch: member.branch,
+            branch: member.branch ?? repository.branch,
           },
         ];
       });
@@ -640,17 +644,5 @@ export async function resolveSandboxLayers(
     networkSecrets: profile?.networkSecrets,
     setupCommands: profile?.setupCommands ?? [],
     startCommands: profile?.startCommands ?? [],
-    launchCredential: launchRepository?.credential ?? null,
-    // Every non-launch repository keeps its own token, including several on one
-    // host. The wrapper selects the matching record for the root it clones or
-    // fetches, so the launch token is never reused for another repository.
-    hostCredentials:
-      roots === null
-        ? []
-        : resolved.slice(1).map(repository => ({
-            url: repository.cloneUrl,
-            token: repository.credential,
-            platform: repository.platform,
-          })),
   };
 }

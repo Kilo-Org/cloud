@@ -9,6 +9,8 @@ import {
   createUtsUserGate,
   mergeProtectedResourceMetadata,
   type UtsFeedBinding,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -69,10 +71,17 @@ export const attributionUserGate = createUtsUserGate({
  * The UTS settings of the user routes. A deployment without the feed binding answers 500 rather
  * than admitting a token it cannot verify (the gate fails closed).
  */
-export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> & { UTS_FEED?: UtsFeedBinding };
+export type AttributionUserBearerEnv = Pick<Env, 'ENVIRONMENT'> &
+  StsFeedEnv & {
+    UTS_FEED?: UtsFeedBinding;
+  };
 
 function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
-  return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
+  return {
+    environment: env.ENVIRONMENT,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'kilo-ai-attribution'),
+  };
 }
 
 /**

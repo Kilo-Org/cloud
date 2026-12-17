@@ -1,9 +1,9 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from '../env';
-import { auditRegistryNs, auditStreamNs, auditVerifierNs } from '../env';
+import { auditRegistryNs, auditStreamNs } from '../env';
 import { ARCHIVE_PREFIX } from '../relay/archive';
-import { legacyFloorOverride } from './legacy-floor';
+import { getVerifierDOStub } from './VerifierDO';
 
 /** One exact hourly part of a day, checkpointed before its Axiom forward. */
 export type DailyPartEntry = { key: string; digest: string; events: number; posted: boolean };
@@ -179,6 +179,7 @@ export class RegistryDO extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     retryable(this.prototype.legacyFloor);
+    retryable(this.prototype.legacyHead);
     retryable(this.prototype.stsBundleCustody);
     retryable(this.prototype.noteCustodyStream);
     retryable(this.prototype.noteAxiomAcked);
@@ -186,9 +187,16 @@ export class RegistryDO extends DurableObject<Env> {
     /* oxlint-enable typescript/unbound-method */
   }
 
+  async legacyHead(stream: string): Promise<number | undefined> {
+    return (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq;
+  }
+
   async legacyFloor(stream: string): Promise<number> {
-    const stored = (await this.ctx.storage.get<{ seq: number }>(`head:${stream}`))?.seq ?? 0;
-    return Math.max(stored, legacyFloorOverride(this.env, stream));
+    const [head, verifierFloor] = await Promise.all([
+      this.legacyHead(stream),
+      getVerifierDOStub(this.env, stream).legacyFloor(),
+    ]);
+    return Math.max(head ?? 0, verifierFloor);
   }
 
   /** Adds `stream` to the durable custody inventory the delete-gate sweep enumerates. */
@@ -242,13 +250,11 @@ export class RegistryDO extends DurableObject<Env> {
       throw new TypeError('invalid axiom ack receipt');
     }
     const key = `axiom_acked:${stream}`;
-    const floor = await this.legacyFloor(stream);
+    const existing = this.ctx.storage.kv.get<AxiomAckState>(key);
     // The prune clock is the incoming receipt's own ack time (when a caller supplies
     // one, as every direct delivery does); a fold-only legacy call prunes by wall clock.
     const now = receipt?.ackedAt ?? Date.now();
-    // One synchronous storage turn: a concurrent custody seed can never overwrite a
-    // receipt that landed while its remote calls were in flight (and vice versa).
-    return this.ctx.storage.transactionSync((): 'ok' | 'conflict' => {
+    const storeAck = (floor: number, cached?: AxiomAckState): 'ok' | 'conflict' | 'overflow' => {
       const kv = this.ctx.storage.kv;
       // Bounded receipt pruning, in this same turn as the fold: up to
       // RECEIPT_PRUNE_SCAN_LIMIT of the stream's receipts (rotating past a stored
@@ -310,15 +316,14 @@ export class RegistryDO extends DurableObject<Env> {
       ) {
         return 'conflict';
       }
-      const current = kv.get<AxiomAckState>(key) ?? {
-        through: floor,
-        ahead: [],
-        baselineSeq: floor,
-        baselineAt: 0,
-        baselineSeeded: false,
-      };
-      // A row written before the override floor was honored can sit below it: the floor
-      // raises the fold start, so contiguous ahead ranges fold in instead of trapping.
+      const current = cached ??
+        kv.get<AxiomAckState>(key) ?? {
+          through: floor,
+          ahead: [],
+          baselineSeq: floor,
+          baselineAt: 0,
+          baselineSeeded: false,
+        };
       const startThrough = Math.max(current.through, floor);
       if (toSeq <= startThrough && current.ahead.length === 0) {
         if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
@@ -335,11 +340,7 @@ export class RegistryDO extends DurableObject<Env> {
         ...current.ahead,
         [fromSeq, toSeq] as [number, number],
       ]);
-      // A receipt that does not fit would be discarded, and the batch's ack settled without it:
-      // fail the delivery so the queue retries after an earlier ack closes a gap.
-      if (ahead.length > MAX_AHEAD_RANGES) {
-        throw new Error('axiom ack ahead buffer full');
-      }
+      if (ahead.length > MAX_AHEAD_RANGES) return 'overflow';
       if (receipt !== undefined && receiptKey !== null && existingReceipt === undefined) {
         kv.put(receiptKey, { digest: receipt.digest, key: receipt.key, ackedAt: receipt.ackedAt });
       }
@@ -350,13 +351,23 @@ export class RegistryDO extends DurableObject<Env> {
       kv.put(key, {
         through,
         ahead,
-        baselineSeq: baselineReached ? floor : baselineSeq,
+        baselineSeq: baselineReached ? 0 : baselineSeq,
         baselineAt: baselineReached ? 0 : (current.baselineAt ?? 0),
         baselineSeeded: current.baselineSeeded ?? false,
       });
       pruneExpiredReceipts(through);
       return 'ok';
-    });
+    };
+
+    if (existing !== undefined) {
+      const result = this.ctx.storage.transactionSync(() => storeAck(0, existing));
+      if (result !== 'overflow') return result;
+    }
+    // A newer floor can free space. Re-read the row in the transaction after the RPC.
+    const floor = await this.legacyFloor(stream);
+    const result = this.ctx.storage.transactionSync(() => storeAck(floor));
+    if (result === 'overflow') throw new Error('axiom ack ahead buffer full');
+    return result;
   }
 
   /**
@@ -500,7 +511,7 @@ export class RegistryDO extends DurableObject<Env> {
       const wave = ordered.slice(at, at + 8);
       const results = await Promise.all(
         wave.map(async stream => {
-          const verifier = auditVerifierNs(this.env).getByName(`holes:${stream}`);
+          const verifier = getVerifierDOStub(this.env, stream);
           await verifier.check(stream);
           const [counts, holes] = await Promise.all([
             auditStreamNs(this.env).getByName(stream).custodyCounts(),

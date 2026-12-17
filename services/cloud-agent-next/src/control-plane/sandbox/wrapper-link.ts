@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   parseRuntimeHarness,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
   RUNTIME_HARNESS_HEADER,
@@ -53,6 +55,10 @@ const wrapperSocketAttachmentSchema = z.object({
   transferGrants: z.literal(true).optional(),
   previewTunnel: z.literal(true).optional(),
   supportsGitSigning: z.literal(true).optional(),
+  /** The wrapper advertised the automatic-git fields and the outcome branch. */
+  autoGit: z.literal(true).optional(),
+  /** The wrapper runs sandbox v1 interactive terminals (`sandbox.terminal.*`). */
+  sandboxTerminals: z.literal(true).optional(),
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
@@ -60,6 +66,8 @@ const wrapperSocketAttachmentSchema = z.object({
   runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
   /** The wrapper advertised review-publication target support on the upgrade. */
   reviewPublication: z.literal(true).optional(),
+  /** The wrapper advertised review expected-head commit support on the upgrade. */
+  reviewExpectedHead: z.literal(true).optional(),
   kiloCliVersion: SandboxRuntimeVersionSchema.optional(),
   wrapperVersion: SandboxRuntimeVersionSchema.optional(),
   billingCheckedAt: z.number().finite().nonnegative().optional(),
@@ -124,6 +132,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
       }
     },
     capturesWorkspace: (ws: WebSocket) => attachment(ws)?.workspaceSnapshots === true,
+    runsTerminals: (ws: WebSocket) => attachment(ws)?.sandboxTerminals === true,
     /** Whether any socket is open on this sandbox, a status socket included. */
     socketsOpen: () => ctx.getWebSockets().length > 0,
     /** The hash of the credential a wrapper hello must present. */
@@ -350,6 +359,9 @@ export async function acceptWrapperSocket(
       : {}),
     ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
       ? { reviewPublication: true as const }
+      : {}),
+    ...(request.headers.get(REVIEW_EXPECTED_HEAD_HEADER) === REVIEW_EXPECTED_HEAD_VERSION
+      ? { reviewExpectedHead: true as const }
       : {}),
     ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
       ? { cloudWakeups: true as const }

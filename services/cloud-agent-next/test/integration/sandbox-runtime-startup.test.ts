@@ -750,7 +750,6 @@ describe('downloaded startup in the allocation owner', () => {
     it.each([
       { name: 'preinstalled mode', env: { RUNTIME_STARTUP_MODE: 'preinstalled' } },
       { name: 'all-in-one image', env: { NATIVE_RUNTIME_IMAGE: 'all-in-one' } },
-      { name: 'retired cohort setting', env: { RUNTIME_INTERACTIVE_ORG_IDS: OTHER_ORG } },
     ])('rejects $name before allocating instead of rolling back', async ({ env }) => {
       const h = await setup(KILO2_SANDBOX, {}, { ...kilo2Env, ...env });
       await requestPrepare(h, isolatedTarget);
@@ -784,7 +783,6 @@ describe('downloaded startup in the allocation owner', () => {
         setEnv(instance, {
           RUNTIME_STARTUP_MODE: 'preinstalled',
           NATIVE_RUNTIME_IMAGE: 'all-in-one',
-          RUNTIME_INTERACTIVE_ORG_IDS: TARGET_ORG,
         });
       });
       const calls = { ...h.provider.calls };

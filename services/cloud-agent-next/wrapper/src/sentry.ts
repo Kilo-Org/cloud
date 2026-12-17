@@ -47,6 +47,9 @@ export async function createWrapperSentryReporter(options: {
       // SDK init installs Vercel signal hooks even with default integrations disabled.
       client = new sdk.NodeClient(clientOptions);
       client.init();
+      // v11 keeps a client whose transport factory failed instead of throwing from
+      // init(). Without a transport the client cannot send, so report nothing.
+      if (!client.getTransport()) client = undefined;
     }
   } catch {
     client = undefined;

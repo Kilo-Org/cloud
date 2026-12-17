@@ -1,5 +1,5 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
-import { and, eq, gt, inArray, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
   endBrowserSessionsOf,
@@ -15,6 +15,7 @@ import {
   credentialRemovalFences,
   deviceSessions,
   emailCodes,
+  EMAIL_SIGN_IN_PURPOSES,
   gatePasses,
   orgBotKeys,
   personalAccessTokens,
@@ -166,6 +167,8 @@ export async function flagBotKeys(
     .where(
       and(
         eq(keys.createdBy, subject),
+        // Org-owned service-account bot keys survive their creator's departure.
+        isNull(keys.botUserId),
         // A key an admin kept after an earlier flag still authenticates, so a later removal,
         // block or demotion of its creator re-flags it for a fresh review window.
         inArray(keys.status, ['active', 'kept']),
@@ -276,7 +279,7 @@ export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: 
     .set({ status: 'consumed', consumedAt: now })
     .where(
       and(
-        eq(c.purpose, 'sign_in'),
+        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
         inArray(c.status, ['pending', 'exhausted']),
         inArray(c.email, [...addresses])
       )
@@ -311,7 +314,7 @@ async function consumeSignInEmailCodes(tx: UtsDb, subject: string) {
     .set({ status: 'consumed', consumedAt: now })
     .where(
       and(
-        eq(c.purpose, 'sign_in'),
+        inArray(c.purpose, EMAIL_SIGN_IN_PURPOSES),
         inArray(c.status, ['pending', 'exhausted']),
         sql`${c.email} IN (
           SELECT ${m.verifiedEmail} FROM ${m}

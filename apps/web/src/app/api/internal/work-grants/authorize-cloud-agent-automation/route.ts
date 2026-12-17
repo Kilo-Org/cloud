@@ -55,7 +55,6 @@ export async function POST(request: Request): Promise<Response> {
       return outcome(403);
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
-    if (security && process.env.UTS_SECURITY_ANALYSIS_RUNTIME !== 'on') return outcome(403);
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
     if (unbound && cloudAgentSessionId !== (await automationWorkspaceId(source)))
       return outcome(403);
@@ -85,12 +84,15 @@ export async function POST(request: Request): Promise<Response> {
         source.organizationId === null
           ? `user/${source.subject}/`
           : `org/${source.organizationId}/`;
+      if (!source.target.startsWith(prefix)) return outcome(403);
+      const triggerId = source.target.slice(prefix.length);
+      if (triggerId.length === 0) return outcome(403);
       const [trigger] = await db
         .select({ id: triggers.id })
         .from(triggers)
         .where(
           and(
-            sql`${prefix} || ${triggers.trigger_id} = ${source.target}`,
+            eq(triggers.trigger_id, triggerId),
             source.organizationId === null
               ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
               : eq(triggers.organization_id, source.organizationId),

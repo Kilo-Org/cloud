@@ -32,17 +32,14 @@ import { formatUserCode, importUserCodeKey, newUserCode, userCodeHash } from './
 export type DeviceDeps = SignInDeps & {
   userCodeSecret: string;
   scopes: ScopeRegistry;
-  thirdParty?: { clients: ThirdPartyClients; store: ThirdPartyAccess } | undefined;
+  thirdParty: { clients: ThirdPartyClients; store: ThirdPartyAccess };
 };
 
 export async function resolveDeviceClient(
-  clients: ThirdPartyClients | undefined,
+  clients: ThirdPartyClients,
   clientId: string,
   address: string | null
 ) {
-  if (clients === undefined) {
-    return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
-  }
   const resolved = await clients(clientId, address);
   switch (resolved.kind) {
     case 'client':
@@ -104,7 +101,7 @@ export async function handleDeviceAuthorization(
   const client =
     identity.kind === 'first_party'
       ? identity.client
-      : await resolveDeviceClient(deps.thirdParty?.clients, identity.clientId, network.clientIp);
+      : await resolveDeviceClient(deps.thirdParty.clients, identity.clientId, network.clientIp);
   if (client instanceof Response) return client;
   if (!client.deviceGrant) {
     return oauthError('unauthorized_client', 400, 'this client does not use the device grant');

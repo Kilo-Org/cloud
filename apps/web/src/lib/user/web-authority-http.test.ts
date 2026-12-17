@@ -144,24 +144,13 @@ describe('the membership-removed sender', () => {
 });
 
 proof('Web primary to local UTS receiver', () => {
-  const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-  const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
   const browser = process.env.UTS_BROWSER_SESSIONS;
-  const copy = process.env.UTS_WEB_ACCOUNT_COPY;
   beforeEach(() => {
-    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-    process.env.UTS_WEB_ACCOUNT_COPY = 'off';
-    process.env.UTS_BROWSER_SESSIONS = 'off';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
   });
   afterEach(async () => {
-    if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
-    if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
     if (browser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = browser;
-    if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = copy;
     const ids = fixtureIds.splice(0);
     if (ids.length === 0) return;
     await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
@@ -171,7 +160,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('discriminates the dispatch window from the committed receiver deletion fence', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     await withWebAuthorityWriter(tx =>
@@ -212,7 +200,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('refuses an in-flight unblocked snapshot after sync and survives a sender restart', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     await blockUser({ kiloUserId: user.id, reason: 'fixture' });
@@ -249,7 +236,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('writes a credential fence for an unimported Web account using the exact removed legacy identifier', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const legacySubject = randomUUID();
     const linking = {
@@ -261,7 +247,7 @@ proof('Web primary to local UTS receiver', () => {
       hosted_domain: null,
       display_name: null,
     };
-    await expect(linkAuthProviderToUser(linking)).resolves.toMatchObject({ success: true });
+    await db.insert(user_auth_provider).values(linking);
     const old = await snapshot(user.id);
     await expect(unlinkAuthProviderFromUser(user.id, 'github')).resolves.toMatchObject({
       success: true,
@@ -286,7 +272,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('fences the stale passkey snapshot and requires recovery for an unattested downgrade', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const credentialId = randomBytes(32).toString('base64url');
     await db.insert(passkey_credentials).values({
@@ -312,7 +297,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('refuses an older snapshot after the primary mailbox authority moves', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     const old = await snapshot(user.id);
     const updated = `${randomUUID()}@gmail.com`;
@@ -330,8 +314,8 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('retains the exact normalized identity on a flag-off replay of a previously imported account', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+  it('retains the exact normalized identity on a copy-off replay of a previously imported account', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     const user = await setupUser();
     const mixed = `Local-${randomUUID()}@EXAMPLE.test`;
     await db.insert(user_auth_provider).values({
@@ -355,7 +339,7 @@ proof('Web primary to local UTS receiver', () => {
       status: 200,
       body: { account_id: user.id },
     });
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     const active = await snapshot(user.id);
     expect(active.verified_identities).toEqual(previous);
     await expect(rawImport(active)).resolves.toMatchObject({
@@ -365,7 +349,6 @@ proof('Web primary to local UTS receiver', () => {
   });
 
   it('retries an actual unconfirmed SCIM move with removal off, then revokes only mailbox-origin sessions with protection on', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await setupUser();
     await db.insert(user_auth_provider).values({
       kilo_user_id: user.id,

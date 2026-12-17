@@ -701,6 +701,14 @@ describe('applyMetadataChanges', () => {
       gitUrl: 'https://github.com/acme/widgets',
       gitBranch: 'kilo/feature',
     });
+    // The branch alone is a non-status change, so the open UI is notified even
+    // when the completion already published the same idle status.
+    expect(notifyUserSessionEvent).toHaveBeenCalledWith(
+      env,
+      'usr_1',
+      expect.objectContaining({ type: 'session.updated' }),
+      undefined
+    );
   });
 
   it('does not record a branch for a session outside a workspace or a cleared branch', async () => {

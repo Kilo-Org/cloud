@@ -1347,10 +1347,7 @@ export class EnvironmentBuildCoordinator {
       build,
       environmentId: this.environmentId,
       reference: input.reference,
-      capture: {
-        ...capture,
-        baseImage: this.deps.provider.publishedSnapshotBase(target, capture.baseImage),
-      },
+      capture,
       target,
       now,
     });

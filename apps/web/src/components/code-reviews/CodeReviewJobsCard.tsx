@@ -194,6 +194,7 @@ export function CodeReviewJobsCard({
   const prLabel = platform === 'gitlab' ? 'merge requests' : 'pull requests';
   const changeLabel = platform === 'gitlab' ? 'merge request' : 'pull request';
   const platformLabel = platform === 'gitlab' ? 'GitLab' : 'GitHub';
+  const manualJobSupported = platform !== 'bitbucket';
   const urlPlaceholder =
     platform === 'gitlab'
       ? 'https://gitlab.com/group/project/-/merge_requests/123'
@@ -435,15 +436,17 @@ export function CodeReviewJobsCard({
           </CardTitle>
           <CardDescription>{description}</CardDescription>
         </div>
-        <Button className="w-full gap-2 sm:w-auto" onClick={() => setManualJobDialogOpen(true)}>
-          <Plus className="h-4 w-4" />
-          New job
-        </Button>
+        {manualJobSupported && (
+          <Button className="w-full gap-2 sm:w-auto" onClick={() => setManualJobDialogOpen(true)}>
+            <Plus className="h-4 w-4" />
+            New job
+          </Button>
+        )}
       </CardHeader>
     );
   }
 
-  const manualJobDialog = (
+  const manualJobDialog = manualJobSupported ? (
     <Dialog open={manualJobDialogOpen} onOpenChange={handleManualJobDialogOpenChange}>
       <DialogContent className="grid max-h-[85vh] max-w-lg grid-rows-[auto_minmax(0,1fr)_auto]">
         <DialogHeader>
@@ -663,7 +666,7 @@ export function CodeReviewJobsCard({
         </DialogFooter>
       </DialogContent>
     </Dialog>
-  );
+  ) : null;
 
   // Retrigger mutation for failed/cancelled/interrupted reviews
   const retriggerMutation = useMutation(

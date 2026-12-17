@@ -5,7 +5,7 @@ import {
   validateLegacyGitHubRequest,
 } from './github-legacy-policy.js';
 
-const repository = { owner: 'acme', repo: 'repo' };
+const repository = { owner: 'acme', repo: 'repo', source: 'user' } as const;
 
 describe('frozen legacy GitHub request policy', () => {
   it.each([
@@ -147,6 +147,22 @@ describe('frozen legacy GitHub request policy', () => {
     expect(
       validateLegacyGitHubRequest('POST', url, { ...repository, permissionScope: 'repository' })
     ).toEqual({ failure: 'invalid_upstream_request' });
+    // Installation-source capabilities must never escalate to a personal user OAuth token.
+    expect(
+      validateLegacyGitHubRequest('POST', url, { ...repository, source: 'installation' })
+    ).toEqual({
+      failure: 'invalid_upstream_request',
+    });
+    expect(
+      validateLegacyGitHubRequest('POST', url, {
+        ...repository,
+        source: 'installation',
+        permissionScope: 'repository',
+      })
+    ).toEqual({ failure: 'invalid_upstream_request' });
+    expect(
+      validateLegacyGitHubRequest('POST', url, { owner: repository.owner, repo: repository.repo })
+    ).toEqual({ failure: 'invalid_upstream_request' });
   });
   it.each([
     ['GET', 'https://github.com/public/other.git/info/refs?service=git-upload-pack'],
@@ -271,6 +287,91 @@ describe('frozen legacy GitHub request policy', () => {
     ['DELETE', 'https://api.github.com/repos/acme/repo/labels/%252e%252e', 'invalid_upstream_url'],
   ])('rejects traversal in label names %s %s', (method, url, failure) => {
     expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({ failure });
+  });
+
+  it.each([
+    ['GET', 'https://api.github.com/repos/acme/repo'],
+    ['HEAD', 'https://api.github.com/repos/acme/repo/languages'],
+    ['GET', 'https://api.github.com/repos/acme/repo/topics'],
+    ['GET', 'https://api.github.com/repos/acme/repo/license'],
+    ['GET', 'https://api.github.com/repos/acme/repo/readme'],
+    ['GET', 'https://api.github.com/repos/acme/repo/contents/docs/a.md'],
+    ['GET', 'https://api.github.com/repos/acme/repo/branches/main'],
+    ['GET', 'https://api.github.com/repos/acme/repo/tags'],
+    ['GET', 'https://api.github.com/repos/acme/repo/tarball/main'],
+    ['GET', 'https://api.github.com/repos/acme/repo/zipball/main'],
+    ['GET', 'https://api.github.com/repos/acme/repo/releases'],
+    ['GET', 'https://api.github.com/repos/acme/repo/releases/1'],
+    ['GET', 'https://api.github.com/repos/acme/repo/releases/1/assets'],
+    ['GET', 'https://api.github.com/repos/acme/repo/commits/abc123'],
+    ['HEAD', 'https://api.github.com/repos/acme/repo/commits/abc123/statuses'],
+    ['GET', 'https://api.github.com/repos/acme/repo/statuses/abc123'],
+    ['GET', 'https://api.github.com/repos/acme/repo/compare/main...feat'],
+    ['GET', 'https://api.github.com/repos/acme/repo/git/refs/heads/main'],
+    ['GET', 'https://api.github.com/repos/acme/repo/git/commits/abc123'],
+    ['GET', 'https://api.github.com/repos/acme/repo/git/blobs/abc123'],
+    ['GET', 'https://api.github.com/repos/acme/repo/git/trees/abc123'],
+    ['GET', 'https://api.github.com/repos/acme/repo/pulls/42'],
+    ['GET', 'https://api.github.com/repos/acme/repo/pulls/42/files'],
+    ['GET', 'https://api.github.com/repos/acme/repo/issues/7/comments'],
+    ['GET', 'https://api.github.com/repos/acme/repo/labels'],
+    ['GET', 'https://api.github.com/repos/acme/repo/labels/kind%2Fbug'],
+    ['GET', 'https://api.github.com/repos/acme/repo/issues/7/labels/kind%2Fbug'],
+    ['GET', 'https://api.github.com/repos/acme/repo/milestones/3'],
+    ['GET', 'https://api.github.com/repos/acme/repo/assignees'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/workflows'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/workflows/ci.yml/runs'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/runs/9/jobs'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/runs/9/artifacts'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/artifacts/4'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/caches'],
+    ['GET', 'https://api.github.com/repos/acme/repo/check-runs/11'],
+    ['GET', 'https://api.github.com/repos/acme/repo/check-suites/12'],
+    ['GET', 'https://uploads.github.com/repos/acme/repo/releases/1/assets'],
+    ['HEAD', 'https://uploads.github.com/repos/acme/repo/releases/assets/9'],
+  ])('allows repository read %s %s within the session ceiling', (method, url) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
+      failure: null,
+      credential: 'pinned',
+    });
+  });
+
+  it.each([
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/secrets'],
+    ['HEAD', 'https://api.github.com/repos/acme/repo/actions/secrets/DEPLOY_TOKEN'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/variables'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/permissions'],
+    ['GET', 'https://api.github.com/repos/acme/repo/actions/runners'],
+    ['GET', 'https://api.github.com/repos/acme/repo/dependabot/secrets'],
+    ['GET', 'https://api.github.com/repos/acme/repo/dependabot/alerts'],
+    ['GET', 'https://api.github.com/repos/acme/repo/codespaces/secrets'],
+    ['GET', 'https://api.github.com/repos/acme/repo/environments'],
+    ['GET', 'https://api.github.com/repos/acme/repo/environments/production'],
+    ['GET', 'https://api.github.com/repos/acme/repo/hooks'],
+    ['HEAD', 'https://api.github.com/repos/acme/repo/hooks/1'],
+    ['GET', 'https://api.github.com/repos/acme/repo/keys'],
+    ['GET', 'https://api.github.com/repos/acme/repo/collaborators'],
+    ['GET', 'https://api.github.com/repos/acme/repo/collaborators/other'],
+    ['GET', 'https://api.github.com/repos/acme/repo/invitations'],
+    ['GET', 'https://api.github.com/repos/acme/repo/branches/main/protection'],
+    ['GET', 'https://api.github.com/repos/acme/repo/branches/main%2Fprotection'],
+    ['GET', 'https://api.github.com/repos/acme/repo/tags/protection'],
+    ['HEAD', 'https://api.github.com/repos/acme/repo/tags/protection'],
+    ['GET', 'https://api.github.com/repos/acme/repo/rulesets'],
+    ['GET', 'https://api.github.com/repos/acme/repo/code-scanning/alerts'],
+    ['GET', 'https://api.github.com/repos/acme/repo/secret-scanning/alerts'],
+    ['GET', 'https://api.github.com/repos/acme/repo/security-advisories'],
+    ['GET', 'https://api.github.com/repos/acme/repo/vulnerability-alerts'],
+    ['GET', 'https://api.github.com/repos/acme/repo/deployments'],
+    ['GET', 'https://api.github.com/repos/acme/repo/pages'],
+    ['GET', 'https://api.github.com/repos/acme/repo/properties/values'],
+    ['GET', 'https://api.github.com/repos/acme/repo/autolinks'],
+    ['GET', 'https://uploads.github.com/repos/acme/repo/releases'],
+    ['GET', 'https://uploads.github.com/repos/acme/repo/hooks'],
+  ])('rejects sensitive repository read %s %s outside the ceiling', (method, url) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
+      failure: 'invalid_upstream_request',
+    });
   });
 
   it('canonicalizes the method and decoded repository path', () => {

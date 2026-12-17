@@ -163,6 +163,7 @@ function makeTicketStore(): TicketStore {
 
 type TestEnv = {
   STS: ReturnType<typeof testSts>;
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   HYPERDRIVE: {
     connectionString: string;
   };
@@ -174,6 +175,7 @@ type TestEnv = {
 
 function makeEnv(secret: string | null, ticketStore: TicketStore = makeTicketStore()): TestEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts(secret === null ? {} : { NEXTAUTH_SECRET: secret }),
     HYPERDRIVE: { connectionString: 'postgres://test' },
     CONNECTION_TICKET_DO: ticketStore.namespace,

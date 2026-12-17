@@ -1091,7 +1091,11 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
   });
 
   test('known non-admin elevation procedures are classified', () => {
-    const routes = ['codeIndexing.search', 'organizations.securityAgent.getAuditReport'];
+    const routes = [
+      'autoRoutingAnalytics.getDailySavings',
+      'codeIndexing.search',
+      'organizations.securityAgent.getAuditReport',
+    ];
 
     for (const route of routes) {
       expect(
@@ -1688,7 +1692,8 @@ describe('privileged inventory covers every staff role reference', () => {
   test('a grant fails once its guard is removed, unawaited or outside its block', () => {
     const guarded = [
       'async function list(ctx) {',
-      '  if (ctx.user.is_admin && !isSupportAccessEnabled()) {',
+      '  if (ctx.user.is_admin && !isReadOnlyStaffRequest(ctx)) {',
+
       "    await requireStaffAuthority(ctx, { actionClass: 'support_read' });",
       '    return everything();',
       '  }',
@@ -2185,16 +2190,6 @@ describe('support never-list payment and credential procedures use real membersh
       key: 'byok.delete',
       opening: String.raw`const \{\s*organizationId,\s*id\s*\} = input;\s*if \(organizationId\) \{\s*${member('organizationId', 'ORGANIZATION_BILLING_ROLES')};?\s*\}`,
       inventoryId: null,
-    },
-    {
-      key: 'organizations.vercelCompute.add',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('addForOwner')}`,
-      inventoryId: 'trpc.organizations',
-    },
-    {
-      key: 'organizations.vercelCompute.remove',
-      opening: String.raw`${member(String.raw`input\.organizationId`, 'ORGANIZATION_MANAGE_ROLES')};?\s*return ${call('removeForOwner')}`,
-      inventoryId: 'trpc.organizations',
     },
   ];
 

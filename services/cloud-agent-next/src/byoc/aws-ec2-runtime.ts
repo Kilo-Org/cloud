@@ -7,7 +7,6 @@ import {
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { logger } from '../logger.js';
 import {
   awsAccountAccess,
@@ -15,6 +14,7 @@ import {
   type AwsBootstrapSnapshot,
 } from './aws-account-access.js';
 import { ByocAwsProviderError } from './aws-errors.js';
+import { readAwsEc2HostAmiIds } from './aws-ec2-release-config.js';
 import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import {
   awsEc2TierSupport,
@@ -33,7 +33,7 @@ import { ProviderLifecycleError } from '../sandbox-control/provider-failure.js';
  */
 async function approvedHostImages(env: Env, ctx?: SecretsExecutionContext): Promise<string> {
   try {
-    return await readCloudAgentNextSecret(env, 'AWS_EC2_HOST_AMI_IDS', ctx);
+    return await readAwsEc2HostAmiIds(env, ctx);
   } catch (error) {
     if (error instanceof SecretUnavailableError && error.retryable) throw error;
     throw new ByocAwsProviderError('byoc_aws_not_ready');

@@ -8,13 +8,11 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { clearUtsAccountRecoveryInWeb } from '@kilocode/web-shared/lib/uts-bff/credential-recovery-clear';
 import { insertTestUser as seedUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const flags = {
-  scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-  outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-  copy: process.env.UTS_WEB_ACCOUNT_COPY,
   browserSessions: process.env.UTS_BROWSER_SESSIONS,
 };
 
@@ -26,22 +24,22 @@ async function insertTestUser(email: string) {
   return user;
 }
 
+async function subjectKey(userId: string) {
+  const [key] = await keyUtsImportSubjects([userId]);
+  if (!key) throw new Error('missing UTS import subject key');
+  return key.subject_key;
+}
+
 function restore(key: string, value: string | undefined) {
   if (value === undefined) delete process.env[key];
   else process.env[key] = value;
 }
 
 beforeEach(() => {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
 });
 
 afterEach(async () => {
-  restore('UTS_WEB_AUTHORITY_SCRUB', flags.scrub);
-  restore('UTS_WEB_AUTHORITY_OUTBOX', flags.outbox);
-  restore('UTS_WEB_ACCOUNT_COPY', flags.copy);
   restore('UTS_BROWSER_SESSIONS', flags.browserSessions);
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
@@ -105,7 +103,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
     ]);
     await db.insert(uts_account_import_outbox).values([
       {
-        subject_key: randomUUID(),
+        subject_key: await subjectKey(conflicted.id),
         user_id: conflicted.id,
         source_version: 4,
         status: 'conflict',
@@ -114,7 +112,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
         available_at: new Date('2099-01-01T00:00:00Z'),
       },
       {
-        subject_key: randomUUID(),
+        subject_key: await subjectKey(refused.id),
         user_id: refused.id,
         source_version: 9,
         status: 'refused',
@@ -123,7 +121,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
         available_at: new Date('2099-01-01T00:00:00Z'),
       },
       {
-        subject_key: randomUUID(),
+        subject_key: await subjectKey(other.id),
         user_id: other.id,
         source_version: 13,
         status: 'completed',
@@ -203,7 +201,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       source_version: 21,
     });
     await db.insert(uts_account_import_outbox).values({
-      subject_key: randomUUID(),
+      subject_key: await subjectKey(subject.id),
       user_id: subject.id,
       source_version: 21,
       status: 'pending',
@@ -265,7 +263,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       dead_reason: 'credential_recovery_required',
     });
     await db.insert(uts_account_import_outbox).values({
-      subject_key: randomUUID(),
+      subject_key: await subjectKey(subject.id),
       user_id: subject.id,
       source_version: 6,
       status: 'conflict',
@@ -298,7 +296,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       source_version: 31,
     });
     await db.insert(uts_account_import_outbox).values({
-      subject_key: randomUUID(),
+      subject_key: await subjectKey(subject.id),
       user_id: subject.id,
       source_version: 31,
       status: 'pending',
@@ -332,7 +330,7 @@ describe('clearUtsAccountRecoveryInWeb', () => {
       source_version: 17,
     });
     await db.insert(uts_account_import_outbox).values({
-      subject_key: randomUUID(),
+      subject_key: await subjectKey(subject.id),
       user_id: subject.id,
       source_version: 4,
       status: 'conflict',

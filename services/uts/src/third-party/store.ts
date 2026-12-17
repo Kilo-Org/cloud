@@ -79,6 +79,7 @@ export type GrantConsentInput = {
   orgId: string | null;
   /** A canonical scope set: unique and in ascending byte order. */
   scopes: readonly string[];
+  serviceAccountId?: string | null;
 };
 
 export type GrantConsentResult =
@@ -427,6 +428,7 @@ export function identityStoreThirdParty(
               eq(thirdPartyConsents.clientId, input.clientId),
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+              sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
               eq(thirdPartyConsents.status, 'active')
             )
           )
@@ -449,6 +451,7 @@ export function identityStoreThirdParty(
               // status, and no selected SSO activation, so a picker offers exactly what it reuses.
               sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
               isNull(thirdPartyConsents.selectedSsoActivation),
+              isNull(thirdPartyConsents.serviceAccountId),
               eq(thirdPartyConsents.status, 'active')
             )
           );

@@ -1,3 +1,4 @@
+import { stsBrokerProof, type Env } from './env';
 import {
   SecretUnavailableError,
   workerSecretsFor,
@@ -9,7 +10,6 @@ import {
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { Env } from './env';
 
 /** Read-only upstream credentials the STS policy grants this Worker. */
 export type InternalReadProxySecretName =
@@ -33,7 +33,8 @@ async function readProxySecret(
 ): Promise<string | null> {
   if (env.STS === undefined) return null;
   try {
-    const value = await workerSecretsFor(env.STS).get(name, ctx);
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    const value = await secrets.get(name, ctx);
     return value === '' ? null : value;
   } catch (error) {
     if (
@@ -111,7 +112,8 @@ export async function readDoRpcHmacSecrets(
   let bundled: Readonly<Partial<Record<string, string>>> = {};
   if (needed.length > 0 && env.STS !== undefined) {
     try {
-      bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
+      const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+      bundled = (await secrets.getMany(needed, ctx)).values;
     } catch (error) {
       if (directPrevious.kind !== 'valid') throw error;
       console.warn(
@@ -192,7 +194,8 @@ export async function readRequiredProxySecrets(
   }
   let values: Readonly<Partial<Record<string, string>>>;
   try {
-    values = (await workerSecretsFor(env.STS).getMany(names, ctx)).values;
+    const secrets = workerSecretsFor(env.STS, { brokerProof: stsBrokerProof(env) });
+    values = (await secrets.getMany(names, ctx)).values;
   } catch {
     return names.map((): RequiredProxySecretResult => ({
       ok: false,

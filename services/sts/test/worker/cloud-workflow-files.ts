@@ -6,6 +6,7 @@
 export const CLOUD_WORKFLOW_FILES = [
   'check-deployment-changes.yml',
   'check-md-table-padding.yml',
+  'check-vercel-firewall-rules.yml',
   'ci.yml',
   'cloud-agent-runtime-publish.yml',
   'cloud-agent-sentry-sourcemaps.yml',
@@ -37,6 +38,7 @@ export const CLOUD_WORKFLOW_FILES = [
   'notify-production-deploy-failure.yml',
   'prod-operator-script.yml',
   'promote-vercel-deployment.yml',
+  'reconcile-env-vars.yml',
   'redeploy-web.yml',
   'sbom.yml',
   'setup-smoke.yml',
@@ -44,7 +46,9 @@ export const CLOUD_WORKFLOW_FILES = [
   'stale-prs.yaml',
   'sts-deployment-watch-health.yml',
   'sts-deployment-watch.yml',
+  'sync-env-vars.yml',
   'trufflehog.yml',
   'uts-production-migrations.yml',
+  'validate-env-vars.yml',
   'worker-version-deploy.yml',
 ] as const;

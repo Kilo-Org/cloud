@@ -7,10 +7,10 @@ import {
   type SandboxKind,
 } from '../sandbox-placement.js';
 import type { RuntimeHarness } from '../shared/control-plane-runtime-contract.js';
-import { PROVIDER_DESCRIPTORS } from '../shared/sandbox-provider.js';
+import { isRetiredSandboxProvider, PROVIDER_DESCRIPTORS } from '../shared/sandbox-provider.js';
 import type { AgentSandboxProvider, Env } from '../types.js';
 import { ProviderCreationError } from './provider.js';
-import { RetiredSandboxProviderError } from './retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from './retired-provider.js';
 
 export type StartupMode = 'preinstalled' | 'downloaded';
 export type NativeRuntimeImage = 'all-in-one' | 'runtime-free';
@@ -91,7 +91,6 @@ type StartupEnv = Pick<
   | 'RUNTIME_STARTUP_MODE'
   | 'NATIVE_RUNTIME_IMAGE'
   | 'RUNTIME_RELEASE_DESCRIPTOR'
-  | 'RUNTIME_INTERACTIVE_ORG_IDS'
   | 'RUNTIME_RELEASE_DESCRIPTOR_KILO2'
   | 'RUNTIME_KILO2_ORG_IDS'
   | 'RUNTIME_KILO2_ALL_SESSION_ORG_IDS'
@@ -101,11 +100,9 @@ function startupTarget(
   env: StartupEnv,
   provider: AgentSandboxProvider
 ): { mode: 'downloaded'; image: 'runtime-free' } {
-  if (PROVIDER_DESCRIPTORS[provider].retired) throw new RetiredSandboxProviderError('create');
+  if (isRetiredSandboxProvider(provider)) throw new RetiredSandboxProviderError(provider, 'create');
   if (PROVIDER_DESCRIPTORS[provider].requiresCustomerCredential)
     return { mode: 'downloaded', image: 'runtime-free' };
-  if (env.RUNTIME_INTERACTIVE_ORG_IDS !== undefined)
-    throw new ProviderCreationError('invalid_configuration');
   const selected = runtimeStartupConfigSchema.safeParse({
     mode: env.RUNTIME_STARTUP_MODE ?? 'downloaded',
     image: env.NATIVE_RUNTIME_IMAGE ?? 'runtime-free',

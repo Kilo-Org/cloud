@@ -549,7 +549,6 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         actor,
         nextAuthSecret,
         resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-        params.env.SHARED_RESOURCE_TOKENS_ENABLED,
         finding.owned_by_organization_id ?? undefined
       );
       return runSandboxExtraction({
@@ -571,6 +570,7 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
         findingId,
         finding,
         analysis,
+        ctx: params.ctx,
       });
     },
     maybeAutoRemediateAnalysis: async ({ findingId }) => {

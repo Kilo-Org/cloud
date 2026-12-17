@@ -20,6 +20,7 @@ import {
   type AwsStackProxy,
 } from '../../src/aws-stack-proxy/aws-stack-proxy-do.js';
 import { createAwsEc2SetupService } from '../../src/byoc/aws-ec2-setup.js';
+import { logger } from '../../src/logger.js';
 import type { Env } from '../../src/types.js';
 const namespace = (env as unknown as { AWS_STACK_PROXY: DurableObjectNamespace<AwsStackProxy> })
   .AWS_STACK_PROXY;
@@ -132,6 +133,112 @@ describe('AWS stack proxy DO', () => {
     stubSts(installationId, 403);
     const link = await connect(proxy);
     await expect(link.prove()).rejects.toThrow('Link closed with 4401');
+  });
+
+  it('logs replayed egress failure diagnostics with their interval end time', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(4);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:01:00.000Z',
+          counts: [
+            {
+              reason: 'upstream_connect_or_tls_failed',
+              destinationBucket: 'kilo_worker',
+              protocol: 'https',
+              count: 3,
+            },
+          ],
+        },
+      });
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+          counts: [
+            {
+              reason: 'audit_failed',
+              destinationBucket: 'models_dev',
+              protocol: 'http',
+              count: 5,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() => {
+        const logged = fields.mock.calls.map(([value]) => value);
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'upstream_connect_or_tls_failed',
+          destinationBucket: 'kilo_worker',
+          protocol: 'https',
+          count: 3,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:01:00.000Z',
+        });
+        expect(logged).toContainEqual({
+          logTag: 'aws_stack_proxy_egress_failures',
+          reason: 'audit_failed',
+          destinationBucket: 'models_dev',
+          protocol: 'http',
+          count: 5,
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:02:00.000Z',
+        });
+      });
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress failure diagnostics');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('ignores egress diagnostics below protocol 4 without closing the link', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(3);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:00:00.000Z',
+          counts: [
+            {
+              reason: 'listener_max_connections',
+              destinationBucket: 'unknown',
+              protocol: 'https',
+              count: 1,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() =>
+        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+          reason: 'protocol_unsupported',
+        })
+      );
+      expect(fields.mock.calls.map(([value]) => value)).not.toContainEqual(
+        expect.objectContaining({ logTag: 'aws_stack_proxy_egress_failures' })
+      );
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress diagnostics ignored');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
   });
 
   it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {

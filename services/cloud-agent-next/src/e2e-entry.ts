@@ -28,14 +28,17 @@ import type { Env } from './types.js';
 // token. Wrapped once, at module load; every other request is untouched.
 globalThis.fetch = withAccessFetch(globalThis.fetch.bind(globalThis), () => workerEnv);
 
-export { SandboxContainment, SandboxSmallContainment } from './legacy-runtime-tombstones.js';
+export {
+  SandboxContainment,
+  SandboxSmallContainment,
+  VercelSnapshotBuild,
+} from './legacy-runtime-tombstones.js';
 export { SandboxControlV2 as SandboxControl } from './control-plane/sandbox/sandbox-do.js';
 export { SandboxSessionV2 as SandboxSession } from './control-plane/session/session-do.js';
 export { CloudAgentWorkspaceDO as CloudAgentWorkspace } from './control-plane/workspace/workspace-do.js';
 export { SandboxContainers } from './sandbox-containers/SandboxContainers.js';
 export { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 export { EnvironmentBuild } from './environment-build/environment-build-do.js';
-export { VercelSnapshotBuild } from './persistence/VercelSnapshotBuild.js';
 export { UserKiloFacade } from './kilo-facade/user-kilo-facade.js';
 export { PreviewTunnel } from './preview-tunnel/preview-tunnel-do.js';
 export { AwsStackProxy } from './aws-stack-proxy/aws-stack-proxy-do.js';

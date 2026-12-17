@@ -1,23 +1,17 @@
-import type { MintBinding } from '@kilocode/service-token-client';
 import {
-  STS_ISSUERS,
-  StsEnvironmentSchema,
-  stsAdditionalIssuers,
-  type StsEnvironment,
-} from '@kilocode/sts-contracts';
+  brokerProofFromEnv,
+  type BrokerProofEnv,
+  type MintBinding,
+} from '@kilocode/service-token-client';
+import { STS_ISSUERS, StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 
-/**
- * The STS settings the publish routes, the usage writer and the STS canary use. The canary keeps
- * its own verifier and token client, so neither path changes the other's caches.
- */
-export type StsEnv = {
+/** STS settings shared by the publish routes, the usage writer and the STS canary. */
+export type StsEnv = BrokerProofEnv & {
   STS?: MintBinding;
   /** The STS issuer: the `iss` the publish verifier accepts and the base of its key-set URL. */
   STS_URL?: string;
   /** `production` or `development`: the one `env` claim accepted; must match `STS_URL`. */
   STS_ENVIRONMENT?: string;
-  /** A second STS issuer origin accepted beside `STS_URL` during the dedicated-zone cutover. */
-  STS_ISSUER_SECONDARY?: string;
 };
 
 /**
@@ -33,10 +27,19 @@ export const USAGE_INGEST_RESOURCE_ORIGINS: Readonly<Record<StsEnvironment, stri
 
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
+export function usageIngestBrokerProof(
+  env: Pick<StsEnv, 'STS_BROKER_CALLER_HMAC_KEY' | 'STS_ENVIRONMENT'>
+) {
+  return brokerProofFromEnv(
+    env,
+    'usage-ingest',
+    env.STS_ENVIRONMENT === 'development' ? 'development' : 'production'
+  );
+}
+
 export type StsVerifyConfig = {
   stsUrl: string;
   environment: StsEnvironment;
-  stsAdditionalIssuers: readonly string[];
 };
 
 /**
@@ -45,14 +48,12 @@ export type StsVerifyConfig = {
  * tests' stand-in). Shared by the publish metadata and the STS canary; `null`: not configured.
  */
 export function stsVerifyConfig(
-  env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT' | 'STS_ISSUER_SECONDARY'>
+  env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT'>
 ): StsVerifyConfig | null {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!env.STS_URL || !environment.success) return null;
   const resolved = environment.data;
-  const additional = stsAdditionalIssuers(resolved, env.STS_URL, env.STS_ISSUER_SECONDARY);
-  if (additional === null) return null;
-  const base = { stsUrl: env.STS_URL, environment: resolved, stsAdditionalIssuers: additional };
+  const base = { stsUrl: env.STS_URL, environment: resolved };
   if (STS_ISSUERS[resolved] === env.STS_URL) return base;
   // Production names its own issuer: a deployed block never accepts a loopback stand-in.
   if (resolved === 'production') return null;

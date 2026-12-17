@@ -7,13 +7,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
-
 afterEach(async () => {
-  enableSupportAccess(false);
   // eslint-disable-next-line drizzle/enforce-delete-with-where
   await db.delete(support_access_grants);
 });
@@ -48,7 +42,6 @@ async function adminWithGrant(
 
 describe('allowlisted support read call sites', () => {
   test('reads the granted organization’s usage and user labels, and checks the grant on every query', async () => {
-    enableSupportAccess(true);
     const { admin, organization, owner } = await adminWithGrant();
     const other = await createTestOrganization('Unrelated', owner.id, 0);
     const { usageAnalytics } = await createSessionCallerForUser(admin.id);
@@ -120,7 +113,6 @@ describe('allowlisted support read call sites', () => {
   });
 
   test('usageStats admits an allowlisted support read when on', async () => {
-    enableSupportAccess(true);
     const { admin, organization } = await adminWithGrant();
     const caller = await createSessionCallerForUser(admin.id);
 
@@ -130,7 +122,6 @@ describe('allowlisted support read call sites', () => {
   });
 
   test('a non-allowlisted organization read still denies support when on', async () => {
-    enableSupportAccess(true);
     const { admin, organization } = await adminWithGrant();
     const caller = await createSessionCallerForUser(admin.id);
 
@@ -139,18 +130,7 @@ describe('allowlisted support read call sites', () => {
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
-  test('off leaves the same non-allowlisted read available to an admin', async () => {
-    enableSupportAccess(false);
-    const { admin, organization } = await adminWithGrant();
-    const caller = await createSessionCallerForUser(admin.id);
-
-    await expect(
-      caller.organizations.bitbucket.getStatus({ organizationId: organization.id })
-    ).resolves.toBeDefined();
-  });
-
   test('a support read admits only an available admin account', async () => {
-    enableSupportAccess(true);
     const { admin, organization } = await adminWithGrant('support_read', {
       blocked_at: new Date().toISOString(),
     });
@@ -162,17 +142,14 @@ describe('allowlisted support read call sites', () => {
   });
 
   test('a bearer staff credential never reaches the support or legacy staff branch', async () => {
-    for (const enabled of [true, false]) {
-      enableSupportAccess(enabled);
-      const { admin, organization } = await adminWithGrant();
-      const caller = await createCallerForUser(admin.id);
+    const { admin, organization } = await adminWithGrant();
+    const caller = await createCallerForUser(admin.id);
 
-      await expect(
-        caller.organizations.usageStats({ organizationId: organization.id })
-      ).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
-      });
-    }
+    await expect(
+      caller.organizations.usageStats({ organizationId: organization.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'BEARER_NOT_ALLOWED' }),
+    });
   });
 });

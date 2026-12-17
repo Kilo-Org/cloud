@@ -5,11 +5,10 @@ import {
 } from '@kilocode/sts-contracts';
 import { readStsToken, senderAuth } from '@kilocode/worker-utils/sts-sender';
 import {
-  productionWebInternalAuth,
   webInternalCredential,
   type WebInternalCredentialFailure,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readKiloclawBillingSecret } from './secrets.js';
+import { kiloclawBillingBrokerProof, readKiloclawBillingSecret } from './secrets.js';
 import type { BillingWorkerEnv } from './types.js';
 
 /** The resolved credential as the header a request carries. */
@@ -42,9 +41,9 @@ export function isNonRetryableSenderCredentialError(error: unknown): boolean {
 }
 
 /**
- * The credential for the web app's billing side-effects route. Production pins STS through
- * `productionWebInternalAuth`; local development keeps the `WEB_INTERNAL_AUTH` switch and its
- * legacy default.
+ * The credential for the web app's billing side-effects route: production pins an STS bearer;
+ * outside production, requests keep the legacy shared-secret header (Web's receiver only admits
+ * the shared key outside production).
  */
 export async function billingSideEffectsCredential(
   env: BillingWorkerEnv,
@@ -52,14 +51,14 @@ export async function billingSideEffectsCredential(
   ctx?: SecretsExecutionContext
 ): Promise<SenderCredential> {
   const credential = await webInternalCredential(
-    productionWebInternalAuth(env, env.WORKER_ENV === 'production'),
+    env.WORKER_ENV === 'production' ? { auth: 'sts', STS: env.STS } : { auth: 'legacy' },
     STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
     {
       header: 'x-internal-api-key',
       secret: () => readKiloclawBillingSecret(env, 'INTERNAL_API_SECRET', ctx),
     },
     url,
-    { ctx }
+    { ctx, brokerProof: () => kiloclawBillingBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') {
     throw new SenderCredentialError(credential.reason, credential.reason === 'token_unavailable');
@@ -83,7 +82,9 @@ export async function kiloclawPlatformCredential(
     if (!secret) throw new SenderCredentialError('secret_missing', false);
     return { header: 'x-internal-api-key', value: secret };
   }
-  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx);
+  const read = await readStsToken(env.STS, STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE, ctx, {
+    brokerProof: kiloclawBillingBrokerProof(env),
+  });
   if (read.kind === 'unavailable') {
     throw new SenderCredentialError(read.reason, read.reason === 'token_unavailable');
   }

@@ -5,7 +5,6 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -15,8 +14,8 @@ import {
   INTERNAL_API_KEY_HEADER,
   INTERNAL_PROCEDURES,
   checkInternalApiKey,
-  logMisconfigured,
   logStsRefusal,
+  requiresInternalSts,
   serviceTokenRefusalCause,
   verifyServiceToken,
 } from '../internal-service-auth.js';
@@ -213,20 +212,13 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 /**
- * Decide the service header under `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this
+ * Decide the service credential. An STS token must carry this
  * procedure's scope; an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
-  const acceptance = internalCredentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT, {
-    production: ctx.env.ENVIRONMENT === 'production',
-  });
-  if (acceptance === null) {
-    logMisconfigured('accept_mode');
-    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });
-  }
   const headers = ctx.request.headers;
-  const credential = acceptance.sts ? headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER) : null;
-  if (credential === null && acceptance.legacy) {
+  const credential = headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER);
+  if (credential === null && !requiresInternalSts(ctx.env)) {
     const key = await checkInternalApiKey(
       headers.get(INTERNAL_API_KEY_HEADER),
       ctx.env,
@@ -245,9 +237,6 @@ async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<
       });
     }
     return { method: 'legacy_shared_secret' };
-  }
-  if (!acceptance.sts) {
-    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid or missing internal API key' });
   }
   if (credential !== null && headers.has(INTERNAL_API_KEY_HEADER)) {
     // Two credentials: answer neither, so no request is decided by the weaker one.

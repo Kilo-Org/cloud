@@ -97,6 +97,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   spend_alert_settings,
   spend_alert_rules,
@@ -134,6 +135,7 @@ import {
   code_review_feedback_events,
   code_review_memory_proposals,
   user_github_app_tokens,
+  github_signing_key_cleanups,
   platform_oauth_credentials,
   platform_access_token_credentials,
   platform_integrations,
@@ -246,7 +248,7 @@ import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
   type AuthProviderId,
-  type VercelComputeCredentialEnvelope,
+  type ByocCredentialEnvelope,
 } from '@kilocode/db/schema-types';
 
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
@@ -1230,8 +1232,7 @@ describe('User', () => {
     it('checks UTS and commits the first-link copy marker without synchronously importing', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
-        UTS_BROWSER_SESSIONS: 'off',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
       const email = 'copy-new-account@example.test';
@@ -1268,16 +1269,14 @@ describe('User', () => {
     });
 
     it.each([
-      [true, 'EMAIL-ALREADY-USED', 'off', 'on'],
-      [null, 'SIGNUP-UNAVAILABLE', 'on', 'off'],
-      [null, 'SIGNUP-UNAVAILABLE', 'off', 'on'],
+      [true, 'EMAIL-ALREADY-USED'],
+      [null, 'SIGNUP-UNAVAILABLE'],
     ] as const)(
-      'does not create an account when the issuer email lookup returns %p (%s, copy %s, browser %s)',
-      async (exists, error, copy, browser) => {
+      'does not create an account when the issuer email lookup returns %p (%s)',
+      async (exists, error) => {
         jest.replaceProperty(process, 'env', {
           ...process.env,
-          UTS_WEB_ACCOUNT_COPY: copy,
-          UTS_BROWSER_SESSIONS: browser,
+          UTS_BROWSER_SESSIONS: 'on',
         });
         mockUtsEmailExists.mockResolvedValue(exists);
         const email = `copy-conflict-${exists}@example.test`;
@@ -1305,10 +1304,9 @@ describe('User', () => {
       }
     );
 
-    it('does not ask UTS about signup when both copy flags are off', async () => {
+    it('does not ask UTS about signup when local Web browser sessions are off', async () => {
       jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'off',
         UTS_BROWSER_SESSIONS: 'off',
       });
       mockUtsEmailExists.mockResolvedValue(null);
@@ -2404,8 +2402,7 @@ describe('User', () => {
     it('fully revokes a WorkOS claim when any replaced method never proved the mailbox', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser({
         google_user_email: `workos-mixed-${randomUUID()}@example.com`,
@@ -3639,6 +3636,35 @@ describe('User', () => {
     const userId = 'oauth/google/Legacy.User';
     const deletedEmail = `deleted+${userId}@deleted.invalid`;
 
+    it('erases closed-turn attribution only for the deleted account', async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      // The same session id under both accounts: only the deleted account's rows go.
+      const sessionId = `ses_closed_turn_delete_${crypto.randomUUID()}`;
+      for (const owner of [user, other]) {
+        await db
+          .insert(cli_sessions_v2)
+          .values({ session_id: sessionId, kilo_user_id: owner.id, created_on_platform: 'cli' });
+        await db.insert(session_closed_turns).values({
+          session_id: sessionId,
+          kilo_user_id: owner.id,
+          turn_message_id: 'msg_start',
+          closed_at: new Date().toISOString(),
+          reason: 'completed',
+          requested_model: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+          auto: true,
+          continuation_message_ids: ['msg_compaction'],
+        });
+      }
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+      expect(
+        await db
+          .select({ user: session_closed_turns.kilo_user_id })
+          .from(session_closed_turns)
+          .where(inArray(session_closed_turns.kilo_user_id, [user.id, other.id]))
+      ).toEqual([{ user: other.id }]);
+    });
+
     it('keeps pending session erases and purges only this account’s ledger after cleanup', async () => {
       const user = await insertTestUser();
       const other = await insertTestUser();
@@ -3677,8 +3703,7 @@ describe('User', () => {
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser();
       try {
@@ -3689,8 +3714,7 @@ describe('User', () => {
             primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
           )
         );
-        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db
           .select()
           .from(uts_web_authority_outbox)
@@ -4231,7 +4255,7 @@ describe('User', () => {
           algorithm: 'rsa-aes-256-gcm',
           version: 1,
         },
-      } satisfies VercelComputeCredentialEnvelope;
+      } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
       const organizationCredentialId = randomUUID();
       const otherPersonalId = randomUUID();
@@ -4390,6 +4414,51 @@ describe('User', () => {
         });
       } finally {
         await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
+      }
+    });
+
+    it('enqueues KMS signing key cleanup when deleting an account', async () => {
+      const user = await insertTestUser();
+      const kmsKeyArn =
+        'arn:aws:kms:us-east-1:111122223333:key/11111111-2222-4333-8444-555555555555';
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+      await db.insert(user_github_app_tokens).values({
+        kilo_user_id: user.id,
+        github_app_type: 'standard',
+        credential_source: 'github_app',
+        github_user_id: '42',
+        github_login: 'octocat',
+        access_token_encrypted: 'encrypted-access',
+        access_token_expires_at: expiresAt,
+        refresh_token_encrypted: 'encrypted-refresh',
+        refresh_token_expires_at: expiresAt,
+        connection_generation: randomUUID(),
+        signing_key_kms_key_arn: kmsKeyArn,
+        signing_public_key: 'ssh-ed25519 AAAA',
+        signing_key_updated_at: new Date().toISOString(),
+        signing_key_version: 1,
+      });
+      try {
+        await softDeleteUser(user.id);
+        await expect(
+          db
+            .select({
+              kmsKeyArn: github_signing_key_cleanups.kms_key_arn,
+              reason: github_signing_key_cleanups.reason,
+            })
+            .from(github_signing_key_cleanups)
+            .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn))
+        ).resolves.toEqual([{ kmsKeyArn, reason: 'user_deleted' }]);
+        await expect(
+          db
+            .select()
+            .from(user_github_app_tokens)
+            .where(eq(user_github_app_tokens.kilo_user_id, user.id))
+        ).resolves.toEqual([]);
+      } finally {
+        await db
+          .delete(github_signing_key_cleanups)
+          .where(eq(github_signing_key_cleanups.kms_key_arn, kmsKeyArn));
       }
     });
 
@@ -6884,22 +6953,17 @@ describe('User', () => {
     });
 
     describe('UTS import erasure', () => {
-      const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
       const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
-        process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-        process.env.UTS_BROWSER_SESSIONS = 'off';
+        process.env.UTS_BROWSER_SESSIONS = 'on';
       });
       afterEach(() => {
-        if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-        else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
         if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
         else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
-      it('scrubs the import relation even when the issuer flag is unset', async () => {
-        delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+      it('scrubs the import relation and fails closed on lookup errors', async () => {
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
@@ -6946,6 +7010,9 @@ describe('User', () => {
       });
 
       it('completes deletion when the optional UTS import relation does not exist', async () => {
+        // Disable copy mode so the deletion path does not write authority markers while the
+        // import relation is absent; scrub cleanup itself still runs.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
@@ -6971,6 +7038,9 @@ describe('User', () => {
         const unqueued = await insertTestUser();
         const queued = await insertTestUser();
         await enqueueUtsAccountImport(queued.id);
+        // Disable copy mode before deletion so authority markers do not touch the outbox rows
+        // this fixture's trigger rejects.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         await db.execute(sql`
         CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;
@@ -10463,7 +10533,7 @@ describe('User', () => {
     test('delivers the pending mirror before removing the provider row', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10514,7 +10584,7 @@ describe('User', () => {
     test('keeps the provider row and enqueues no removal when the mirror delivery retries', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10547,7 +10617,7 @@ describe('User', () => {
     test('unlinks without a delivery once the pending import completed', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10571,7 +10641,7 @@ describe('User', () => {
     test('skips the delivery when the snapshot keeps no method besides the removed one', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       // The mirror leaves an unapproved LinkedIn method out, so the snapshot holds only Google.
       const user = await seedCopyUser('linkedin');
@@ -10591,7 +10661,7 @@ describe('User', () => {
     test('skips the delivery when an SSO-required snapshot keeps no WorkOS method', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: `copy-sso-${randomUUID()}@gmail.com`,
@@ -10668,7 +10738,7 @@ describe('User', () => {
     test('keeps the provider row while a mailbox proof correction is pending', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10700,7 +10770,7 @@ describe('User', () => {
     test('refuses the removal when the mirror changed after the delivery', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedCopyUser();
       try {
@@ -10766,7 +10836,7 @@ describe('User', () => {
     test('captures linking and unlinking by the exact persisted provider subject', async () => {
       const env = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_ACCOUNT_COPY: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await seedUserWithOpenAiProvider();
       try {

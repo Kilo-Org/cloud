@@ -30,7 +30,7 @@ describe('automation issuer to runtime compatibility', () => {
         secret,
         expiresInSeconds: 30 * 24 * 60 * 60,
       });
-      const control = await generateControlToken(user, secret, 'production', true, organizationId);
+      const control = await generateControlToken(user, secret, 'production', organizationId);
       const adapters = {
         getPrincipal: async () => principal,
         getMembership: async () => ({
@@ -108,49 +108,23 @@ describe('automation issuer to runtime compatibility', () => {
     }
   );
 
-  it.each([undefined, false, 'false', true, 'true'])(
-    'uses the intended receiver for flag %s',
-    async flag => {
-      const user = { id: 'oauth/test-user', api_token_pepper: null };
-      const modernControl = flag === true || flag === 'true';
-      const tokens: [string, string, boolean][] = [
-        [
-          await generateControlToken(user, secret, 'production', flag),
-          'cloud-agent-next',
-          modernControl,
-        ],
-        [
-          await generateTriageToken(user, secret, 'production', flag),
-          'kilo-gateway',
-          modernControl,
-        ],
-        [await generateInternalServiceToken(user.id, secret), 'session-ingest', true],
-      ];
-      for (const [token, audience, modern] of tokens) {
-        const auth = await verifyKiloTokenForPolicy(token, secret, {
-          audience,
-          mode: 'allow-legacy',
-        });
-        expect(auth.claims.exp - auth.claims.iat).toBe(3600);
-        if (modern) {
-          await expect(verifyKiloToken(token, secret)).rejects.toThrow('audience');
-          for (const other of [
-            'cloud-agent-next',
-            'kilo-gateway',
-            'session-ingest',
-            'kilo-api',
-          ].filter(value => value !== audience)) {
-            await expect(
-              verifyKiloTokenForPolicy(token, secret, { audience: other, mode: 'allow-legacy' })
-            ).rejects.toThrow('audience');
-          }
-        } else {
-          await expect(verifyKiloToken(token, secret)).resolves.toHaveProperty(
-            'kiloUserId',
-            user.id
-          );
-        }
+  it('only admits automation tokens at their intended receivers', async () => {
+    const user = { id: 'oauth/test-user', api_token_pepper: null };
+    const tokens = [
+      [await generateControlToken(user, secret, 'production'), 'cloud-agent-next'],
+      [await generateTriageToken(user, secret, 'production'), 'kilo-gateway'],
+      [await generateInternalServiceToken(user.id, secret), 'session-ingest'],
+    ] as const;
+    for (const [token, audience] of tokens) {
+      const auth = await verifyKiloTokenForPolicy(token, secret, { audience, mode: 'required' });
+      expect(auth.claims.exp - auth.claims.iat).toBe(3600);
+      await expect(verifyKiloToken(token, secret)).rejects.toThrow('audience');
+      for (const other of ['cloud-agent-next', 'kilo-gateway', 'session-ingest', 'kilo-api']) {
+        if (other === audience) continue;
+        await expect(
+          verifyKiloTokenForPolicy(token, secret, { audience: other, mode: 'allow-legacy' })
+        ).rejects.toThrow('audience');
       }
     }
-  );
+  });
 });

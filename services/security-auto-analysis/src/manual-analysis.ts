@@ -24,11 +24,14 @@ import {
   getSecurityFindingById,
   prepareActiveAnalysisRestart,
   releaseOrphanedStartReservation,
+  settlePreparedActiveRestartClaim,
   transitionManualAnalysisQueueFromStart,
   tryAcquireAnalysisStartLease,
   type SecurityFindingRecord,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
+import { GitHubEgressRouteError } from './github-egress.js';
+import { gitTokenReadAuth } from './git-token-rpc-auth.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
@@ -133,9 +136,11 @@ type ManualAnalysisRepository = { token: string; githubRepo: string };
  */
 async function resolveManualAnalysisRepository(
   env: CloudflareEnv,
+  db: WorkerDb,
   finding: SecurityFindingRecord,
   actorUserId: string,
-  owner: QueueOwner
+  owner: QueueOwner,
+  ctx: ExecutionContext | undefined
 ): Promise<ManualAnalysisRepository | null> {
   const orgId = owner.type === 'org' ? owner.id : undefined;
   if (finding.provider_repository_id) {
@@ -143,13 +148,18 @@ async function resolveManualAnalysisRepository(
     try {
       resolved = await resolveFindingRepository({
         env,
+        db,
         providerRepositoryId: finding.provider_repository_id,
         userId: actorUserId,
         orgId,
         expectedIntegrationId: finding.platform_integration_id,
+        ctx,
       });
     } catch (error) {
-      if (error instanceof RetryableGitHubRepositoryError) {
+      if (
+        error instanceof RetryableGitHubRepositoryError ||
+        error instanceof GitHubEgressRouteError
+      ) {
         throw new RetryableManualAnalysisStartError(error.message);
       }
       throw error;
@@ -158,14 +168,18 @@ async function resolveManualAnalysisRepository(
       ? { token: resolved.token, githubRepo: resolved.fullName }
       : null;
   }
-  const lookup = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: finding.repo_full_name,
     userId: actorUserId,
     orgId,
     ...(finding.platform_integration_id
       ? { expectedIntegrationId: finding.platform_integration_id }
       : {}),
-  });
+  };
+  const auth = await gitTokenReadAuth(env, ctx);
+  const lookup = await (auth === undefined
+    ? env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return lookup.success ? { token: lookup.token, githubRepo: finding.repo_full_name } : null;
 }
 
@@ -307,22 +321,61 @@ export async function processManualAnalysisStart(params: {
   let repository: ManualAnalysisRepository | null;
   let config: Awaited<ReturnType<typeof getSecurityAgentConfigForOwner>>;
   let nextAuthSecret: string;
-  let callbackTokenSecret: string;
+  const readCallbackToken = () =>
+    params.env.ENVIRONMENT === 'development'
+      ? readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx)
+      : undefined;
+  let callbackTokenSecret: string | undefined;
 
   if (isActiveRestart) {
-    [repository, config, nextAuthSecret, callbackTokenSecret] = await Promise.all([
-      resolveManualAnalysisRepository(params.env, finding, actor.id, owner),
+    try {
+      repository = await resolveManualAnalysisRepository(
+        params.env,
+        params.db,
+        finding,
+        actor.id,
+        owner,
+        params.ctx
+      );
+    } catch (error) {
+      if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
+        throw error;
+      }
+      // On a restart redelivery after `prepareActiveAnalysisRestart` moved the
+      // queue row to `pending`, settle that command's claim on the final
+      // delivery so stale reconciliation cannot requeue it to the scheduled
+      // consumer. A first-delivery failure has no restart claim, so the active
+      // run stays untouched.
+      await settlePreparedActiveRestartClaim(params.db, {
+        findingId: finding.id,
+        commandId: params.command.commandId,
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        errorMessage: error.message,
+      });
+      await releaseOrphanedStartReservation(params.db, finding.id);
+      return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
+    }
+    if (!repository) {
+      await settlePreparedActiveRestartClaim(params.db, {
+        findingId: finding.id,
+        commandId: params.command.commandId,
+        failureCode: 'GITHUB_TOKEN_UNAVAILABLE',
+        errorMessage: 'GitHub token unavailable',
+      });
+      await releaseOrphanedStartReservation(params.db, finding.id);
+      return { status: 'token-missing' };
+    }
+
+    [config, nextAuthSecret, callbackTokenSecret] = await Promise.all([
       getSecurityAgentConfigForOwner(params.db, owner),
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+      readCallbackToken(),
     ]);
-    if (!repository) return { status: 'token-missing' };
 
     const authToken = await generateControlToken(
       actor,
       nextAuthSecret,
       resolveRuntimeEnvironment(params.env.ENVIRONMENT),
-      params.env.SHARED_RESOURCE_TOKENS_ENABLED,
       owner.type === 'org' ? owner.id : undefined
     );
     const restart = await prepareActiveAnalysisRestart(params.db, {
@@ -352,7 +405,32 @@ export async function processManualAnalysisStart(params: {
       return { status: 'duplicate' };
     }
 
-    repository = await resolveManualAnalysisRepository(params.env, finding, actor.id, owner);
+    try {
+      repository = await resolveManualAnalysisRepository(
+        params.env,
+        params.db,
+        finding,
+        actor.id,
+        owner,
+        params.ctx
+      );
+    } catch (error) {
+      if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
+        throw error;
+      }
+      // The last allowed delivery gives up before launch. Settle the claim and
+      // release the pending reservation so stale reconciliation cannot requeue
+      // this manual request for scheduled auto-analysis.
+      await transitionManualAnalysisQueueFromStart(params.db, {
+        findingId: finding.id,
+        claimToken,
+        status: 'failed',
+        failureCode: 'TEMP_TOKEN_FAILURE',
+        errorMessage: error.message,
+      });
+      await releaseOrphanedStartReservation(params.db, finding.id);
+      return { status: 'failed', resultCode: 'TEMP_TOKEN_FAILURE' };
+    }
     if (!repository) {
       await transitionManualAnalysisQueueFromStart(params.db, {
         findingId: finding.id,
@@ -368,7 +446,7 @@ export async function processManualAnalysisStart(params: {
     config = await getSecurityAgentConfigForOwner(params.db, owner);
     [nextAuthSecret, callbackTokenSecret] = await Promise.all([
       readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+      readCallbackToken(),
     ]);
   }
 

@@ -14,7 +14,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import {
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -38,7 +38,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { ACTIVE_MEASUREMENT_REVISION, PROBE_REVISION } from './measurement-revision';
 import { dropIneligibleAgenticResults, pairsMissingProbeResults } from './probe/eligibility';
 import { shrinkRouteAccuracy } from './routing-table-builder';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret } from './secrets';
 
 export const MIN_ACCURACY_GRID = [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9] as const;
 export const ACCURACY_NOISE_BAND_GRID = [0, 0.02, 0.05, 0.08, 0.1] as const;
@@ -292,19 +292,20 @@ export async function fetchProductionAutoMetrics(
   ctx?: SecretsExecutionContext
 ): Promise<ProductionAutoMetrics | null> {
   try {
-    // The route reads a bearer either way: production pins an STS
-    // `web:auto-routing.production-profile.read` token; elsewhere `WEB_INTERNAL_AUTH` selects it
-    // or the internal secret.
+    // The route reads a bearer either way: production and the local stack send an STS
+    // `web:auto-routing.production-profile.read` token; any other development deployment sends
+    // the internal secret.
     const url = `${env.KILO_WEB_API_BASE_URL}/api/internal/auto-routing-benchmark/production-profile`;
     const credential = await webInternalCredential(
-      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+      webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
       {
         header: 'authorization',
         secret: () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
         format: secret => `Bearer ${secret}`,
       },
-      url
+      url,
+      { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return null;
     const response = await fetch(url, {

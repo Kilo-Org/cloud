@@ -6,7 +6,7 @@ import { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-toke
 import type { PublishEnvironment } from './usage-publish-credential';
 
 /**
- * The STS side of `USAGE_PUBLISHER_AUTH=sts`. `usage-publisher.ts` imports this module only for an
+ * Production STS publication. `usage-publisher.ts` imports this module only for an
  * STS publication, so a `legacy` deployment never loads it.
  */
 

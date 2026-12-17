@@ -1835,7 +1835,10 @@ describe('/api/auto-routing/custom-routers', () => {
     beforeEach(() => {
       // A Kilo admin outside the organization reaches the write only through
       // the shared staff guard; these tests start after it admitted them.
-      jest.mocked(requireStaffAuthorityForRequest).mockImplementation(async auth => auth);
+      jest.mocked(requireStaffAuthorityForRequest).mockImplementation(async (auth, params) => {
+        await params.authorize?.(auth.user);
+        return auth;
+      });
     });
 
     async function orgRouter() {
@@ -1854,25 +1857,18 @@ describe('/api/auto-routing/custom-routers', () => {
       );
     }
 
-    test('a Kilo admin outside the organization records the delete', async () => {
+    test('refuses a Kilo admin outside the organization and records no admin row', async () => {
       const organization = await orgRouter();
       const admin = await insertTestUser({ is_admin: true });
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(204);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'success',
-          target_type: 'organization',
-          target_id: organization.id,
-          metadata: { slug: 'team', heldRoles: [] },
-        }),
-      ]);
+      expect((await deleteOrgRouter(organization.id)).status).toBe(403);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
     test('an organization owner deleting its own router records no admin row', async () => {
@@ -1882,25 +1878,18 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
-    test('a Kilo admin outside the organization records a failed delete with its status', async () => {
+    test('refuses a Kilo admin outside the organization on a missing delete', async () => {
       const organization = await createTestOrganization('Audited', user.id, 0);
       const admin = await insertTestUser({ is_admin: true });
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(404);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'failure',
-          target_type: 'organization',
-          target_id: organization.id,
-          metadata: { slug: 'team', heldRoles: [], errorCode: '404' },
-        }),
-      ]);
+      expect((await deleteOrgRouter(organization.id)).status).toBe(403);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
     test('an organization owner whose delete fails records no admin row', async () => {
@@ -1910,73 +1899,53 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(await db.select().from(admin_action_audit_logs)).toEqual([]);
     });
 
-    test('a Kilo admin holding only a member role writes through the staff admission', async () => {
+    test('refuses a Kilo admin holding only a member role without calling the staff guard', async () => {
       const organization = await orgRouter();
       const admin = await insertTestUser({ is_admin: true });
       await addUserToOrganization(organization.id, admin.id, 'member');
       signIn(admin);
 
-      expect((await deleteOrgRouter(organization.id)).status).toBe(204);
-      expect(jest.mocked(requireStaffAuthorityForRequest)).toHaveBeenCalledTimes(1);
-      const rows = await db
-        .select()
-        .from(admin_action_audit_logs)
-        .where(eq(admin_action_audit_logs.actor_id, admin.id));
-      expect(rows).toEqual([
-        expect.objectContaining({
-          action: 'organization.custom_router.delete',
-          outcome: 'success',
-          metadata: { slug: 'team', heldRoles: ['member'] },
-        }),
-      ]);
+      const response = await deleteOrgRouter(organization.id);
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          code: 'forbidden',
+          message:
+            'Only organization owners, admins, and billing managers can edit organization routers',
+        },
+      });
+      expect(jest.mocked(requireStaffAuthorityForRequest)).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
     });
 
-    test.each([
-      {
-        refusal: 'the staff guard refusal',
-        refuse: (params: Parameters<typeof requireStaffAuthorityForRequest>[1]) =>
-          staffStepUpRefusal(params, '/api/auto-routing/custom-routers'),
-        body: { stepUp: { actionClass: 'support_write' } },
-      },
-      {
-        refusal: 'the editor refusal when support policy denies the admission',
-        refuse: () => {
-          throw new TRPCError({
-            code: 'FORBIDDEN',
-            message: 'Explicit support access is required for this organization',
-          });
-        },
-        body: {
-          error: {
-            code: 'forbidden',
-            message:
-              'Only organization owners, admins, and billing managers can edit organization routers',
-          },
-        },
-      },
-    ])(
-      'a Kilo admin holding only a member role gets $refusal, keeps the router and records no admin row',
-      async ({ refuse, body }) => {
-        const organization = await orgRouter();
-        const admin = await insertTestUser({ is_admin: true });
-        await addUserToOrganization(organization.id, admin.id, 'member');
-        signIn(admin);
-        jest
-          .mocked(requireStaffAuthorityForRequest)
-          .mockImplementation(async (_auth, params) => refuse(params));
+    test('a Kilo admin holding only a member role keeps the router and records no admin row', async () => {
+      const organization = await orgRouter();
+      const admin = await insertTestUser({ is_admin: true });
+      await addUserToOrganization(organization.id, admin.id, 'member');
+      signIn(admin);
 
-        const response = await deleteOrgRouter(organization.id);
+      const response = await deleteOrgRouter(organization.id);
 
-        expect(response.status).toBe(403);
-        await expect(response.json()).resolves.toMatchObject(body);
-        expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
-        expect(
-          await db
-            .select()
-            .from(admin_action_audit_logs)
-            .where(eq(admin_action_audit_logs.actor_id, admin.id))
-        ).toEqual([]);
-      }
-    );
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toMatchObject({
+        error: {
+          code: 'forbidden',
+          message:
+            'Only organization owners, admins, and billing managers can edit organization routers',
+        },
+      });
+      expect(await db.select().from(auto_routing_custom_routers)).toHaveLength(1);
+      expect(
+        await db
+          .select()
+          .from(admin_action_audit_logs)
+          .where(eq(admin_action_audit_logs.actor_id, admin.id))
+      ).toEqual([]);
+    });
   });
 });

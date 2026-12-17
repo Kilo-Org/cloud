@@ -9,22 +9,11 @@ import {
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
-import {
-  serviceBindingCallerSchema,
-  serviceBindingProps,
-} from '@kilocode/worker-utils/service-binding-caller';
-import { expectedSecret, secretUnavailableResponse } from '../secrets';
-import {
-  callbackAuthMisconfigured,
-  executionCallbackAcceptance,
-  executionCallbackStsCheck,
-  EXECUTION_CALLBACK_WORKLOAD,
-  mixedCredentials,
-} from '../util/callback-sts';
+import { expectedSecret, secretsSource, secretUnavailableResponse } from '../secrets';
+import { executionCallbackStsCheck } from '../util/callback-sts';
 import { CALLBACK_CAPABILITY_HEADER, presentedCapabilityHash } from '../util/callback-capability';
 
 const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
-const callbackBindingCaller = serviceBindingCallerSchema([EXECUTION_CALLBACK_WORKLOAD]);
 
 type CallbackResource = { namespace: string; triggerId: string; requestId: string };
 
@@ -72,7 +61,7 @@ async function legacyCheck(
 }
 
 /**
- * The per-request check for binding and STS callbacks. The capability must be live for this exact
+ * The per-request check for STS callbacks. The capability must be live for this exact
  * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
@@ -101,22 +90,13 @@ async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
 ): Promise<Response | 'sts' | null> {
-  const acceptance = executionCallbackAcceptance(c.env);
-  if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
-  if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
-    if (
-      c.req.header('Authorization') !== undefined ||
-      c.req.header(CALLBACK_TOKEN_HEADER) !== undefined
-    ) {
-      return mixedCredentials();
-    }
-    return capabilityCheck(c, resource);
+  const source = secretsSource(c.env);
+  if (source === undefined) {
+    return secretUnavailableResponse('execution-callback', 'unsupported_environment');
   }
-  if (!acceptance.sts) {
-    return acceptance.legacy ? legacyCheck(c, resource) : c.json(resError('Unauthorized'), 401);
+  if (source === 'secrets-store' && !c.req.raw.headers.has('authorization')) {
+    return legacyCheck(c, resource);
   }
-  const authorization = c.req.header('Authorization') ?? null;
-  if (authorization === null && acceptance.legacy) return legacyCheck(c, resource);
   // The receiver refuses a request carrying both credentials, so no request is decided by the
   // weaker one. Acceptance is recorded only after the per-request capability check passes.
   let stsWorkload: string | undefined;

@@ -78,6 +78,7 @@ describe('gmail-push wrangler.jsonc', () => {
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: productionVar('WORKER_ENV'),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
@@ -104,6 +105,7 @@ describe('gmail-push wrangler.jsonc', () => {
     const getBundle = vi.fn();
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: assignments[0].slice('WORKER_ENV='.length),
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /* eslint-disable max-lines */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BROWSER_TOOL_MESSAGE,
   CLAIM_TAB_MESSAGE,
@@ -12,7 +12,6 @@ import {
   evaluateTabCode,
   executeWebMcpToolInTab,
   getInspectableTab,
-  getPageSnapshotInTabWithScripting,
   getViewportScreenshotWithTabsApi,
   isInspectablePageUrl,
   isTabDebuggerRequest,
@@ -310,17 +309,122 @@ describe('tab debugger helpers', () => {
     });
   });
 
-  it('reports Firefox scripting snapshot errors instead of a phantom success', async () => {
+  it('rejects BigInt scripting eval results without calling JSON.stringify', async () => {
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
     const scriptingApi: BrowserScriptingApi = {
-      executeScript: () => [{ error: 'Page snapshot timed out.' }],
+      executeScript: () => [{ result: 1n }],
+    };
+    let result: Awaited<ReturnType<typeof evalInTabWithScripting>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evalInTabWithScripting({
+        code: 'return 1n;',
+        scriptingApi,
+        tabId: 7,
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({
+      error: 'Eval result was not JSON-serializable.',
+      ok: false,
+    });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('checks object serializability for scripting evals by default', async () => {
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: { nested: { value: 1n } } }],
     };
 
     await expect(
-      getPageSnapshotInTabWithScripting({ scriptingApi, tabId: 7 })
+      evalInTabWithScripting({
+        code: 'return { nested: { value: 1n } };',
+        scriptingApi,
+        tabId: 7,
+      })
     ).resolves.toStrictEqual({
-      error: 'Failed to read page snapshot: Page snapshot timed out.',
+      error: 'Eval result was not JSON-serializable.',
       ok: false,
     });
+  });
+
+  it('skips JSON.stringify when requested for scripting eval results', async () => {
+    const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: () => [{ result: value }],
+    };
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof evalInTabWithScripting>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evalInTabWithScripting({
+        code: 'return output;',
+        scriptingApi,
+        skipSerializabilityCheck: true,
+        tabId: 7,
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({ ok: true, value });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('does not JSON.stringify primitives or oversized strings in eval results', async () => {
+    const hugeValue = 'x'.repeat(8001);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const send = (value: unknown) => () => Promise.resolve({ result: { type: 'string', value } });
+    let numberResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let hugeResult: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      numberResult = await evaluateTabCode({ code: 'return 42;', send: send(42) });
+      hugeResult = await evaluateTabCode({
+        code: 'return document.documentElement.outerHTML;',
+        send: send(hugeValue),
+      });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(numberResult).toStrictEqual({ ok: true, value: 42 });
+    expect(hugeResult).toStrictEqual({
+      ok: true,
+      value: {
+        originalLength: 8001,
+        truncated: true,
+        type: 'string',
+        value: 'x'.repeat(8000),
+      },
+    });
+    expect(stringifyCalls).toBe(0);
+  });
+
+  it('skips JSON.stringify for CDP returnByValue eval objects', async () => {
+    const value = { lines: ['- button "Go" [ref=e1]'], refs: [{ ref: 'e1' }] };
+    const send = () => Promise.resolve({ result: { type: 'object', value } });
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let result: Awaited<ReturnType<typeof evaluateTabCode>> | null = null;
+    let stringifyCalls = 0;
+
+    try {
+      result = await evaluateTabCode({ code: 'return value;', send });
+      stringifyCalls = stringifySpy.mock.calls.length;
+    } finally {
+      stringifySpy.mockRestore();
+    }
+
+    expect(result).toStrictEqual({ ok: true, value });
+    expect(stringifyCalls).toBe(0);
   });
 
   it('rejects non-serializable Firefox scripting eval results', async () => {
@@ -343,78 +447,6 @@ describe('tab debugger helpers', () => {
       error: 'Eval result was not JSON-serializable.',
       ok: false,
     });
-  });
-
-  it('passes the snapshot timeout into the injected scan', async () => {
-    const calls: Parameters<BrowserScriptingApi['executeScript']>[0][] = [];
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => {
-        calls.push(details);
-        return [
-          { result: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' } },
-        ];
-      },
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 123,
-      })
-    ).resolves.toStrictEqual({
-      ok: true,
-      value: { nodes: [], text: 'page text', title: 'Kilo', url: 'https://kilo.ai/' },
-    });
-    expect(
-      calls.map(call => ({ args: call.args, target: call.target, world: call.world }))
-    ).toStrictEqual([
-      {
-        args: ['123', '24000', '0', ''],
-        target: { tabId: 7 },
-        world: 'MAIN',
-      },
-    ]);
-  });
-
-  it('reports find offsets into the original text when lowercasing changes its length', async () => {
-    // Each İ lowercases to two characters, so offsets taken from the lowered text would drift.
-    document.body.innerHTML = '<p>İİİİ before the match. Kilo extension docs.</p>';
-    const scriptingApi: BrowserScriptingApi = {
-      executeScript: details => [{ result: details.func(...details.args) }],
-    };
-
-    const result = await getPageSnapshotInTabWithScripting({
-      query: 'Kilo extension',
-      scriptingApi,
-      tabId: 7,
-    });
-
-    expect(result.ok).toBe(true);
-    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only snapshot shape
-    const snapshot = (result as { value: unknown }).value as {
-      text: string;
-      textMatches: { excerpt: string; offset: number }[];
-    };
-    const [match] = snapshot.textMatches;
-    expect(match?.excerpt).toContain('Kilo extension');
-    // The offset must index the ORIGINAL text, not its lowered (longer) form.
-    expect(match?.offset).toBe(snapshot.text.indexOf('Kilo extension'));
-  });
-
-  it('times out Firefox scripting snapshot requests', async () => {
-    const scriptingApi: BrowserScriptingApi = {
-      // eslint-disable-next-line promise/prefer-await-to-then
-      executeScript: () => Promise.race([]),
-    };
-
-    await expect(
-      getPageSnapshotInTabWithScripting({
-        scriptingApi,
-        tabId: 7,
-        timeoutMs: 1,
-      })
-    ).resolves.toStrictEqual({ error: 'Page evaluation timed out.', ok: false });
   });
 
   it('captures a viewport screenshot for the selected tab and restores the active tab', async () => {
@@ -460,6 +492,82 @@ describe('tab debugger helpers', () => {
       { name: 'captureVisibleTab', options: { format: 'png' }, windowId: 3 },
       { name: 'update', tabId: 1, updateProperties: { active: true } },
     ]);
+  });
+
+  it('decodes only the PNG header when reading viewport screenshot dimensions', async () => {
+    const header = new Uint8Array(24);
+
+    header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    new DataView(header.buffer).setUint32(16, 1280);
+    new DataView(header.buffer).setUint32(20, 720);
+    const headerBase64 = btoa(String.fromCodePoint(...header));
+    const pngDataUrl = `data:image/png;base64,${headerBase64}${'A'.repeat(500_000)}`;
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const tabsApi: BrowserTabsApi = {
+      captureTab: () => pngDataUrl,
+      query: () => [],
+    };
+
+    let result: Awaited<ReturnType<typeof getViewportScreenshotWithTabsApi>> | null = null;
+    let atobInputs: string[] = [];
+
+    try {
+      result = await getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi });
+      atobInputs = atobSpy.mock.calls.map(([input]) => input);
+    } finally {
+      atobSpy.mockRestore();
+    }
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { height: 720, width: 1280 },
+    });
+    expect(atobInputs).toStrictEqual([headerBase64]);
+    expect(atobInputs[0]?.length).toBeLessThanOrEqual(32);
+  });
+
+  it('handles inline whitespace in the PNG data URL', async () => {
+    const header = new Uint8Array(24);
+
+    header.set([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+    new DataView(header.buffer).setUint32(16, 64);
+    new DataView(header.buffer).setUint32(20, 32);
+    const headerBase64 = btoa(String.fromCodePoint(...header));
+    const pngDataUrl = `data:image/png;base64,${headerBase64.slice(0, 8)} \n${headerBase64.slice(8)}`;
+    const tabsApi: BrowserTabsApi = {
+      captureTab: () => pngDataUrl,
+      query: () => [],
+    };
+
+    await expect(getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })).resolves.toMatchObject({
+      ok: true,
+      value: { height: 32, width: 64 },
+    });
+  });
+
+  it('falls back to zero dimensions when the PNG header is missing, truncated, or invalid', async () => {
+    const invalidHeader = btoa('not a png header at all!');
+    const dataUrls = [
+      'data:image/png;base64,AAAA',
+      `data:image/png;base64,${invalidHeader}`,
+      `data:image/png;base64,${'!'.repeat(32)}`,
+    ];
+
+    await Promise.all(
+      dataUrls.map(dataUrl => {
+        const tabsApi: BrowserTabsApi = {
+          captureTab: () => dataUrl,
+          query: () => [],
+        };
+
+        return expect(
+          getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi })
+        ).resolves.toMatchObject({
+          ok: true,
+          value: { height: 0, width: 0 },
+        });
+      })
+    );
   });
 
   it('captures the tab itself when the browser can, without activating any tab', async () => {
@@ -955,6 +1063,34 @@ describe('tab debugger helpers', () => {
         type: CLAIM_TAB_MESSAGE,
       })
     ).toBe(true);
+  });
+
+  it('rejects the removed legacy snapshot and viewport screenshot message shapes', () => {
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.snapshot' })).toBe(false);
+    expect(
+      isTabDebuggerRequest({
+        query: 'x',
+        tabId: 7,
+        textStart: 0,
+        timeoutMs: 100,
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(isTabDebuggerRequest({ tabId: 7, type: 'kilo.tabs.viewportScreenshot' })).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.snapshot',
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: 'kilo.tabs.viewportScreenshot',
+      })
+    ).toBe(false);
   });
 
   it('reports a browser-internal tab as not inspectable', async () => {

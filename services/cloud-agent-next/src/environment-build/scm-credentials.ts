@@ -1,22 +1,20 @@
 import { z } from 'zod';
-import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import {
   bitbucketCloneUrl,
   type EnvironmentReferenceRepository,
 } from '@kilocode/cloud-agent-profile';
 import { isValidSandboxId } from '../sandbox-id.js';
-import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { resolveAdditionalMembers } from '../sandbox-control/session-credential-members.js';
 import {
-  grantScmEntries,
-  resolveAdditionalMembers,
-  selectScmEntry,
-} from '../sandbox-control/session-credential-members.js';
-import {
-  repositorySchema,
-  scmSchema,
   refreshScmCapability,
   type AdditionalScmRepository,
 } from '../sandbox-control/session-credentials.js';
+import {
+  addContainedScmEntryIssues,
+  containedScmAdditionalRepositorySchema,
+  containedScmGrantFields,
+  resolveContainedScmCredential,
+} from '../sandbox-control/contained-scm-grant.js';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
 import type { Env } from '../types.js';
@@ -33,22 +31,8 @@ const buildScmShape = z
     userId: z.string().min(1),
     orgId: z.string().min(1).optional(),
     provider: z.literal('aws-ec2'),
-    containmentEnabled: z.literal(true),
-    outboundContainerId: z.string().min(1),
-    preparedAt: z.number().int().nonnegative(),
-    expiresAt: z.number().int().positive(),
-    repository: repositorySchema,
-    scm: scmSchema,
-    additionalRepositories: z
-      .array(
-        z
-          .object({
-            repository: repositorySchema.refine(repository => repository.type !== 'git'),
-            scm: scmSchema,
-          })
-          .strict()
-      )
-      .optional(),
+    ...containedScmGrantFields,
+    additionalRepositories: z.array(containedScmAdditionalRepositorySchema).optional(),
   })
   .strict();
 
@@ -71,23 +55,7 @@ export const buildScmGrantSchema = buildScmShape.superRefine((grant, ctx) => {
   ) {
     ctx.addIssue({ code: 'custom', message: 'Invalid build SCM authority' });
   }
-  for (const entry of grantScmEntries(grant)) {
-    const alias = entry.scm.alias ? parseControlPlaneCredential(entry.scm.alias) : null;
-    if (
-      entry.repository.type !== entry.scm.purpose ||
-      entry.scm.nativeToken !== undefined ||
-      !entry.scm.capability ||
-      !entry.scm.capability.credential.startsWith(CURRENT_CAPABILITY_PREFIX[entry.scm.purpose]) ||
-      entry.scm.capability.outboundContainerId !== grant.outboundContainerId ||
-      alias?.sandboxId !== grant.sandboxId ||
-      alias.purpose !== entry.scm.purpose ||
-      (entry.repository.type === 'github' &&
-        (entry.repository.authentication !== 'managed' ||
-          entry.repository.accessPurpose !== 'workflow' ||
-          entry.repository.allowUserAuthorization))
-    )
-      ctx.addIssue({ code: 'custom', message: 'Invalid build repository authority' });
-  }
+  addContainedScmEntryIssues(grant, ctx, 'Invalid build repository authority');
 });
 export type BuildScmGrant = z.infer<typeof buildScmGrantSchema>;
 
@@ -178,43 +146,5 @@ export async function resolveBuildScmCredential(input: {
   outboundContainerId: string;
   now?: number;
 }): Promise<{ grant: BuildScmGrant; credential: string } | null> {
-  const now = input.now ?? Date.now();
-  const parsed = buildScmGrantSchema.safeParse(input.grant);
-  const alias = parseControlPlaneCredential(input.credential);
-  if (
-    !parsed.success ||
-    alias?.sandboxId !== parsed.data.sandboxId ||
-    input.outboundContainerId !== parsed.data.outboundContainerId ||
-    now < parsed.data.preparedAt ||
-    now >= parsed.data.expiresAt
-  )
-    return null;
-  try {
-    const url = new URL(input.url);
-    if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null;
-    const entry = selectScmEntry(parsed.data, input.credential, url);
-    if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
-      return null;
-    const scm = await refreshScmCapability(
-      input.env,
-      parsed.data,
-      entry.repository,
-      input.outboundContainerId,
-      now,
-      entry.scm
-    );
-    const grant = buildScmGrantSchema.parse({
-      ...parsed.data,
-      ...(entry.additionalIndex === undefined
-        ? { scm }
-        : {
-            additionalRepositories: parsed.data.additionalRepositories?.map((value, index) =>
-              index === entry.additionalIndex ? { ...value, scm } : value
-            ),
-          }),
-    });
-    return scm.capability ? { grant, credential: scm.capability.credential } : null;
-  } catch {
-    return null;
-  }
+  return resolveContainedScmCredential({ ...input, schema: buildScmGrantSchema });
 }

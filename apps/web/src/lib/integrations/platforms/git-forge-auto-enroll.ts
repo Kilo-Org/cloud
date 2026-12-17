@@ -106,17 +106,13 @@ function logItemError(platform: string, resourceId: string, error: unknown): voi
 
 /**
  * Whether this request may schedule the silent enrollment: it must be a UTS browser session, so
- * the consent it carries is the caller's own, and the deployment feature is not switched off.
+ * the consent it carries is the caller's own.
  */
 export function isGitForgeAutoEnrollCandidate(ctx: {
   browserSessionFamily?: string | null;
   webSessionId?: string;
 }): ctx is { browserSessionFamily: 'uts'; webSessionId: string } {
-  return (
-    process.env.UTS_FORGE_GRANT_AUTO_ENROLL !== 'off' &&
-    ctx.browserSessionFamily === 'uts' &&
-    ctx.webSessionId !== undefined
-  );
+  return ctx.browserSessionFamily === 'uts' && ctx.webSessionId !== undefined;
 }
 
 async function deferredRedis(): Promise<RedisClient | null> {

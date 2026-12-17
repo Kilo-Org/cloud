@@ -23,9 +23,10 @@ import type { HonoExecutionContext } from '@kilocode/worker-utils/sts-sender';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { stsBrokerProof, readCloudAgentNextSecret } from '../secrets.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
+import { cloudAgentFeedEnv } from '../uts/feed-auth.js';
 import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
 import {
   V1_ENTITLEMENT_EXEMPT_ROUTES,
@@ -47,7 +48,10 @@ export type V1Auth = {
    * used for the balance receiver and for chat metadata; it never reaches a sandbox or response.
    */
   token: string;
-  /** Re-proves the credential against the live revocation state; used by long-lived streams. */
+  /**
+   * Re-proves the credential against the live revocation state; used by long-lived streams.
+   * Throws a 503 `V1Failure` when the check cannot run, distinct from a revoked credential.
+   */
   revalidate: () => Promise<boolean>;
 };
 
@@ -73,8 +77,7 @@ function utsEnvironment(env: Env): UtsEnvironment | null {
 
 function gateEnvOf(env: Env, ctx?: HonoExecutionContext): GateEnv {
   return {
-    environment: env.ENVIRONMENT,
-    feed: env.UTS_FEED,
+    ...cloudAgentFeedEnv(env),
     workerEnv: env,
     ...(ctx === undefined ? {} : { ctx }),
   };
@@ -138,7 +141,9 @@ async function lookupPatAtUts(
 ): Promise<unknown> {
   const environment = utsEnvironment(gateEnv.workerEnv);
   if (environment === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx);
+  const caller = await readStsToken(gateEnv.workerEnv.STS, STS_UTS_PAT_LOOKUP, gateEnv.ctx, {
+    brokerProof: stsBrokerProof(gateEnv.workerEnv),
+  });
   if (caller.kind !== 'token') return { status: 'unavailable', retryAfterSeconds: 2 };
   const issuer = UTS_ENDPOINTS[environment].issuer;
   const timeout = AbortSignal.timeout(4_500);
@@ -302,7 +307,9 @@ async function revalidateOrg(
   proof: UtsAuthOrgProof
 ): Promise<boolean> {
   if (orgId === null) return true;
-  return (await authorizeOrganization(gateEnv, { userId, orgId, proof })) === 'admitted';
+  const decision = await authorizeOrganization(gateEnv, { userId, orgId, proof });
+  if (decision === 'unavailable') throw authenticationUnavailable();
+  return decision === 'admitted';
 }
 
 /**
@@ -359,10 +366,22 @@ export async function authenticateV1(
       token: workerToken,
       revalidate: async () => {
         if (Math.floor(Date.now() / 1000) >= decision.pat.expiresAt) return false;
-        const again = await v1AuthGate
-          .checkPatRecord({ sub: userId, patId }, gateEnv, waitUntil, 'refresh')
-          .catch(() => null);
-        return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, patProof));
+        let again: Awaited<ReturnType<typeof v1AuthGate.checkPatRecord>>;
+        try {
+          again = await v1AuthGate.checkPatRecord(
+            { sub: userId, patId },
+            gateEnv,
+            waitUntil,
+            'refresh'
+          );
+        } catch {
+          throw authenticationUnavailable();
+        }
+        if (!again.ok) {
+          if (again.status === 503) throw authenticationUnavailable();
+          return false;
+        }
+        return revalidateOrg(gateEnv, userId, orgId, patProof);
       },
     };
   }
@@ -396,10 +415,17 @@ export async function authenticateV1(
     token: workerToken,
     revalidate: async () => {
       if (Math.floor(Date.now() / 1000) >= claims.exp) return false;
-      const again = await v1AuthGate
-        .checkTokenRecord(record, gateEnv, waitUntil, 'refresh')
-        .catch(() => null);
-      return again?.ok === true && (await revalidateOrg(gateEnv, userId, orgId, interactiveProof));
+      let again: Awaited<ReturnType<typeof v1AuthGate.checkTokenRecord>>;
+      try {
+        again = await v1AuthGate.checkTokenRecord(record, gateEnv, waitUntil, 'refresh');
+      } catch {
+        throw authenticationUnavailable();
+      }
+      if (!again.ok) {
+        if (again.status === 503) throw authenticationUnavailable();
+        return false;
+      }
+      return revalidateOrg(gateEnv, userId, orgId, interactiveProof);
     },
   };
 }

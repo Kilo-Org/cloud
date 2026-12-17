@@ -24,7 +24,7 @@ export async function handleEmbeddingModelsRequest(request: Request): Promise<Ne
     // Resolve the member's policy once, then evaluate each catalog model
     // against it — the policy context is a transaction + several queries.
     const policy =
-      bearer?.kind === 'uts-org-bot'
+      bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined
         ? await resolveOrganizationDefaultModelPolicy({ organizationId: auth.organizationId })
         : await resolveOrganizationMemberModelPolicy({
             organizationId: auth.organizationId,

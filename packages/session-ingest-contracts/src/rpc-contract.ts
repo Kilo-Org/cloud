@@ -52,6 +52,10 @@ const statusTransitionIdSchema = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$
  * than the stored one counts as stale and its summary is dropped, so every summary change must
  * carry a new `transitionId`.
  *
+ * `gitBranch` is the branch the wrapper observed checked out. Ingest applies it as a normal
+ * metadata change, so it also updates the worktree row and notifies the user's browser even
+ * when the status itself did not change.
+ *
  * The schema is strict: a receiver that predates a field rejects the whole publication, status
  * included. Deploy a new field to the receiver before any sender sends it, and do not roll the
  * receiver back past a sender that sends it.
@@ -65,6 +69,7 @@ export const publishCloudAgentSessionStatusSchema = z
     occurredAt: z.iso.datetime(),
     transitionId: statusTransitionIdSchema,
     lastActivityAt: z.iso.datetime().optional(),
+    gitBranch: z.string().min(1).max(MAX_GIT_BRANCH_LENGTH).optional(),
     rename: z
       .object({ title: sessionTitleSchema, transitionId: statusTransitionIdSchema })
       .strict()
@@ -1688,96 +1693,136 @@ export const getSessionMessagesPageInputSchema = z
   .superRefine((params, ctx) => refineMessageCursor(params.cursor, 'cursor', ctx));
 
 export type SessionIngestRpcMethods = {
-  publishCloudAgentSessionStatus: (params: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  publishCloudAgentSessionStatus: (
+    params: PublishCloudAgentSessionStatusParams,
+    auth?: string
+  ) => Promise<void>;
   publishCloudAgentSessionLiveState: (
-    params: PublishCloudAgentSessionLiveStateParams
+    params: PublishCloudAgentSessionLiveStateParams,
+    auth?: string
   ) => Promise<void>;
   recordCloudAgentSessionHarness: (
-    params: RecordCloudAgentSessionHarnessParams
+    params: RecordCloudAgentSessionHarnessParams,
+    auth?: string
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   inspectCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (
-    params: RetireCloudAgentWorktreeIfSoleMemberParams
+    params: RetireCloudAgentWorktreeIfSoleMemberParams,
+    auth?: string
   ) => Promise<RetireCloudAgentWorktreeIfSoleMemberResult>;
   recordCloudAgentWorktreeCleanup: (
-    params: RecordCloudAgentWorktreeCleanupParams
+    params: RecordCloudAgentWorktreeCleanupParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionState>;
   completeCloudAgentWorktreeDeletion: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   deleteCloudAgentWorktreeContent: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: string
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   canDestroyCloudAgentWorktreeSandbox: (
-    params: CanDestroyCloudAgentWorktreeSandboxParams
+    params: CanDestroyCloudAgentWorktreeSandboxParams,
+    auth?: string
   ) => Promise<CanDestroyCloudAgentWorktreeSandboxResult>;
   createSessionForCloudAgent: (
-    params: CreateSessionForCloudAgentParams
+    params: CreateSessionForCloudAgentParams,
+    auth?: string
   ) => Promise<CreateSessionForCloudAgentResult>;
   registerCloudAgentWorkspace: (
-    params: RegisterCloudAgentWorkspaceParams
+    params: RegisterCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<RegisterCloudAgentWorkspaceResult>;
   setGeneratedTitleForCloudAgent: (
-    params: SetGeneratedTitleForCloudAgentParams
+    params: SetGeneratedTitleForCloudAgentParams,
+    auth?: string
   ) => Promise<{ applied: boolean }>;
-  canGenerateTitleForCloudAgent: (params: CanGenerateTitleForCloudAgentParams) => Promise<boolean>;
-  deleteSessionForCloudAgent: (params: DeleteSessionForCloudAgentParams) => Promise<void>;
+  canGenerateTitleForCloudAgent: (
+    params: CanGenerateTitleForCloudAgentParams,
+    auth?: string
+  ) => Promise<boolean>;
+  deleteSessionForCloudAgent: (
+    params: DeleteSessionForCloudAgentParams,
+    auth?: string
+  ) => Promise<void>;
   deleteHostedWorkspaceSession: (
-    params: DeleteHostedWorkspaceSessionParams
+    params: DeleteHostedWorkspaceSessionParams,
+    auth?: string
   ) => Promise<DeleteHostedWorkspaceSessionResult>;
   assertHostedWorkspaceSessionDeletable: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
   prepareManagedPersonalSessionDelete: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
   ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
   confirmManagedPersonalSessionTeardown: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: string
   ) => Promise<void>;
   eraseManagedPersonalSession: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: string
   ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   getCloudAgentRootSessionSnapshot: (
-    params: GetCloudAgentRootSessionSnapshotParams
+    params: GetCloudAgentRootSessionSnapshotParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionSnapshotResult>;
   listCloudAgentRootSessions: (
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
   ) => Promise<CloudAgentRootSessionsPage>;
   listCloudAgentWorkspaces: (
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceResult>;
   resolveTenantCloudAgentRootSession: (
     organizationId: HostedTenantOrganizationId,
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: string
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   listTenantCloudAgentRootSessions: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: string
   ) => Promise<CloudAgentRootSessionsPage>;
   listTenantCloudAgentWorkspaces: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: string
   ) => Promise<CloudAgentWorkspacesPage>;
   getTenantCloudAgentWorkspace: (
     organizationId: HostedTenantOrganizationId,
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (
-    params: GetCloudAgentWorkspaceStatusParams
+    params: GetCloudAgentWorkspaceStatusParams,
+    auth?: string
   ) => Promise<GetCloudAgentWorkspaceStatusResult>;
   getCloudAgentRootSessionMessages: (
-    params: GetCloudAgentRootSessionMessagesParams
+    params: GetCloudAgentRootSessionMessagesParams,
+    auth?: string
   ) => Promise<GetCloudAgentRootSessionMessagesResult>;
-  getSessionMessages: (params: GetSessionMessagesParams) => Promise<GetSessionMessagesResult>;
+  getSessionMessages: (
+    params: GetSessionMessagesParams,
+    auth?: string
+  ) => Promise<GetSessionMessagesResult>;
 };

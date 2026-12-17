@@ -3,6 +3,7 @@ import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import { awsEc2RequestRejected } from '../byoc/aws-errors.js';
 import {
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ByocConfigurationSchema,
   awsEc2ImageIdSchema,
@@ -21,6 +22,7 @@ import {
 import type { AwsEc2ObjectStore } from '../agent-sandbox/aws/object-store.js';
 import { logger } from '../logger.js';
 import { renderAwsLaunchDocument } from './aws-launch-document.js';
+import { logControlDiagnostic, type ControlDiagnosticFields } from './diagnostics.js';
 import {
   ProviderCreationError,
   ProviderStoppedError,
@@ -91,6 +93,29 @@ type Runtime = {
 };
 type Readiness = 'ready' | 'pending';
 
+/**
+ * The teardown step a diagnostic names. One value per decision, so a stuck
+ * teardown reports the step that waits, not a shared bucket.
+ */
+type TeardownStep =
+  | 'find_instance'
+  | 'verify_root'
+  | 'stop'
+  | 'egress_revoke'
+  | 'read_clean_stop'
+  | 'delete_launch'
+  | 'delete_clean_stop'
+  | 'terminate'
+  | 'instance_absent'
+  | 'list_volumes'
+  | 'volume_delete'
+  | 'root_volume'
+  | 'retain'
+  | 'destroy';
+
+/** What one teardown pass observed, beside the workspace identity. */
+type TeardownObservation = { vmState?: string; volumeCount?: number };
+
 /** The stack proxy's egress grant for one allocation, keyed by the VM's private address. */
 export type AwsEc2Egress = {
   grant(workspace: AwsEc2Workspace & { instanceId: string; privateIp: string }): Promise<void>;
@@ -144,15 +169,110 @@ export function createAwsEc2Lifecycle(deps: {
     await deps.storage.put(workspace);
     return workspace;
   }
+  /**
+   * One stable line per teardown step transition, addressed by the logical
+   * sandbox id because the provider call can run outside the Durable Object log
+   * context. It carries no account, instance or volume id. A `coalesce` report
+   * writes a changed observation once and counts an unchanged re-drive instead;
+   * the discriminator keeps unrelated steps in separate episodes.
+   */
+  function reportTeardown(input: {
+    event: string;
+    step: TeardownStep;
+    outcome: string;
+    workspace: AwsEc2Workspace;
+    observation?: TeardownObservation;
+    level?: 'info' | 'warn' | 'error';
+    coalesce?: string;
+    coalesceIgnoredFields?: readonly string[];
+    extra?: ControlDiagnosticFields;
+  }): void {
+    logControlDiagnostic(
+      input.event,
+      {
+        sandboxId: deps.sandboxId,
+        generation: input.workspace.generation,
+        step: input.step,
+        outcome: input.outcome,
+        vmState: input.observation?.vmState,
+        volumeCount: input.observation?.volumeCount,
+        ...input.extra,
+      },
+      input.level,
+      input.coalesce
+        ? {
+            coalesceIdentity: `${input.event}:${input.coalesce}:${deps.sandboxId}:${input.workspace.generation}`,
+            coalesceIgnoredFields: input.coalesceIgnoredFields,
+          }
+        : undefined
+    );
+  }
+  /** A destroy pass that waits; the step names what it waits for. */
+  function pendingStep(
+    workspace: AwsEc2Workspace,
+    step: TeardownStep,
+    observation?: TeardownObservation
+  ): 'pending' {
+    reportTeardown({
+      event: 'aws_ec2_destroy_pending',
+      step,
+      outcome: 'pending',
+      workspace,
+      observation,
+      coalesce: 'wait',
+    });
+    return 'pending';
+  }
+  /** Reports an AWS rejection at the step that made it, then lets it propagate. */
+  async function awsStep<T>(
+    workspace: AwsEc2Workspace,
+    step: TeardownStep,
+    run: () => Promise<T>,
+    observation?: TeardownObservation
+  ): Promise<T> {
+    try {
+      return await run();
+    } catch (error) {
+      // Only an AWS rejection is a teardown error; our own guard failures are not.
+      if (error instanceof AwsRequestError)
+        reportTeardown({
+          event: 'aws_ec2_teardown_error',
+          step,
+          outcome: 'error',
+          workspace,
+          observation,
+          level: 'error',
+          coalesce: `step:${step}`,
+          extra: {
+            statusCode: error.status === 0 ? undefined : error.status,
+            errorCode: error.code,
+          },
+        });
+      throw error;
+    }
+  }
   async function forRef(ref: string) {
     const current = await read();
     if (!current || awsEc2Ref(current) !== ref) throw new ProviderStoppedError();
     return current;
   }
-  async function findVm(workspace: AwsEc2Workspace, ec2: LifecycleEc2Client) {
-    const vm = workspace.instanceId
-      ? await ec2.describeInstance(workspace.instanceId)
-      : await ec2.findGeneration(workspace.config, workspace.generation);
+  /**
+   * The workspace's VM, or null. `report` wraps the AWS read only: the
+   * ownership guard below it is our own rejection, so a teardown pass reports
+   * an AWS failure without mislabeling a foreign VM as one.
+   */
+  async function findVm(
+    workspace: AwsEc2Workspace,
+    ec2: LifecycleEc2Client,
+    report?: { step: TeardownStep; observation?: TeardownObservation }
+  ) {
+    const read = () =>
+      workspace.instanceId
+        ? ec2.describeInstance(workspace.instanceId)
+        : ec2.findGeneration(workspace.config, workspace.generation);
+    const vm = report
+      ? await awsStep(workspace, report.step, read, report.observation)
+      : await read();
     if (vm) assertAwsEc2Ownership(vm, workspace.config, workspace.generation);
     return vm;
   }
@@ -342,7 +462,7 @@ export function createAwsEc2Lifecycle(deps: {
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
-    const vm = await findVm(workspace, ec2);
+    const vm = await findVm(workspace, ec2, { step: 'find_instance' });
     if (!vm) {
       if (
         !workspace.instanceId &&
@@ -355,7 +475,10 @@ export function createAwsEc2Lifecycle(deps: {
     if (retainedRoot !== undefined) {
       if (
         (vm.state !== 'running' && vm.state !== 'stopped') ||
-        (await checkedRoot(workspace, vm, ec2)) !== retainedRoot
+        (await awsStep(workspace, 'verify_root', () => checkedRoot(workspace, vm, ec2), {
+          vmState: vm.state,
+          volumeCount: vm.volumes.length,
+        })) !== retainedRoot
       )
         return 'pending';
       assertAwsEc2Instance(
@@ -369,6 +492,7 @@ export function createAwsEc2Lifecycle(deps: {
         workspace = await write({ ...workspace, phase: 'stopping' });
     }
     if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
+    const observed = { vmState: vm.state, volumeCount: vm.volumes.length };
     if (vm.state === 'running') {
       if (workspace.allocation.resumeSubmittedAt !== undefined) {
         workspace = await write({
@@ -376,7 +500,7 @@ export function createAwsEc2Lifecycle(deps: {
           allocation: { ...workspace.allocation, resumeSubmittedAt: undefined },
         });
       }
-      await ec2.stop(vm.id);
+      await awsStep(workspace, 'stop', () => ec2.stop(vm.id), observed);
     }
     if (vm.state === 'terminated')
       return retainedRoot === undefined ? destroy(workspace) : 'pending';
@@ -387,14 +511,32 @@ export function createAwsEc2Lifecycle(deps: {
     )
       return 'pending';
     // The VM recorded its clean stop through its grant before it powered off.
-    const cleanStop = await objects.cleanStopExists(hostObjectKey(workspace, 'stopped'));
+    const cleanStop = await awsStep(
+      workspace,
+      'read_clean_stop',
+      () => objects.cleanStopExists(hostObjectKey(workspace, 'stopped')),
+      observed
+    );
     const released = await releaseEgress(workspace);
     if (!released) return 'pending';
-    workspace = await withdrawLaunch(released, objects);
+    workspace = await awsStep(
+      workspace,
+      'delete_launch',
+      () => withdrawLaunch(released, objects),
+      observed
+    );
     await write({
       ...workspace,
       phase: 'retained',
       allocation: { ...workspace.allocation, cleanStop },
+    });
+    reportTeardown({
+      event: 'aws_ec2_workspace_retained',
+      step: 'retain',
+      outcome: 'retained',
+      workspace,
+      observation: observed,
+      extra: { diskSizeGiB: AWS_EC2_ROOT_VOLUME_GIB },
     });
     return 'ready';
   }
@@ -403,43 +545,122 @@ export function createAwsEc2Lifecycle(deps: {
     workspace = await write({ ...workspace, phase: 'destroying' });
     if (!workspace.instanceId && workspace.submittedAt === undefined) {
       await deps.storage.delete(awsEc2Ref(workspace));
+      reportTeardown({
+        event: 'aws_ec2_destroy_finished',
+        step: 'destroy',
+        outcome: 'finished',
+        workspace,
+        observation: { vmState: 'absent', volumeCount: 0 },
+      });
       return 'ready';
     }
     const { ec2, objects } = await deps.runtime(workspace.config);
     // A terminated VM's address can go to the next sandbox, so its grant must end first.
     const released = await releaseEgress(workspace);
-    if (!released) return 'pending';
+    if (!released) return pendingStep(workspace, 'egress_revoke');
     workspace = released;
-    const vm = await findVm(workspace, ec2);
+    const vm = await findVm(workspace, ec2, { step: 'find_instance' });
     if (vm) {
+      const vmObserved = { vmState: vm.state, volumeCount: vm.volumes.length };
       if (!workspace.instanceId) workspace = await write({ ...workspace, instanceId: vm.id });
       if (vm.state !== 'terminated') {
-        if (vm.state !== 'shutting-down') await ec2.terminate(vm.id);
-        return 'pending';
+        if (vm.state !== 'shutting-down') {
+          await awsStep(workspace, 'terminate', () => ec2.terminate(vm.id), vmObserved);
+          reportTeardown({
+            event: 'aws_ec2_terminate_requested',
+            step: 'terminate',
+            outcome: 'requested',
+            workspace,
+            observation: vmObserved,
+            coalesce: 'requested',
+          });
+        }
+        return pendingStep(workspace, 'terminate', vmObserved);
       }
+      reportTeardown({
+        event: 'aws_ec2_terminate_observed',
+        step: 'terminate',
+        outcome: 'observed',
+        workspace,
+        observation: vmObserved,
+        coalesce: 'observed',
+      });
     } else if (
       workspace.submittedAt === undefined ||
       now() - workspace.submittedAt < AWS_LAUNCH_RECOVERY_MS + AWS_ABSENCE_SETTLE_MS
     ) {
-      return 'pending';
+      return pendingStep(workspace, 'instance_absent', { vmState: 'absent' });
     }
-    await withdrawLaunch(workspace, objects);
-    if (workspace.instanceId) await objects.deleteCleanStop(hostObjectKey(workspace, 'stopped'));
-    const volumes = await ec2.generationVolumes(workspace.config, workspace.generation);
+    const observed = { vmState: vm?.state ?? 'absent' };
+    await awsStep(workspace, 'delete_launch', () => withdrawLaunch(workspace, objects), observed);
+    if (workspace.instanceId)
+      await awsStep(
+        workspace,
+        'delete_clean_stop',
+        () => objects.deleteCleanStop(hostObjectKey(workspace, 'stopped')),
+        observed
+      );
+    const volumes = await awsStep(
+      workspace,
+      'list_volumes',
+      () => ec2.generationVolumes(workspace.config, workspace.generation),
+      observed
+    );
     if (volumes.length) {
+      const disk = { ...observed, volumeCount: volumes.length };
       for (const volume of volumes) {
         if (
           volume.tags.get(AWS_EC2_TAGS.installation) !== workspace.config.installation ||
           volume.tags.get(AWS_EC2_TAGS.generation) !== workspace.generation
         )
           throw new ProviderCreationError('invalid_configuration');
-        if (volume.state === 'available' && volume.attachments.length === 0)
-          await ec2.deleteVolume(volume.id);
+        if (volume.state === 'available' && volume.attachments.length === 0) {
+          await awsStep(workspace, 'volume_delete', () => ec2.deleteVolume(volume.id), disk);
+          reportTeardown({
+            event: 'aws_ec2_volume_delete',
+            step: 'volume_delete',
+            outcome: 'requested',
+            workspace,
+            observation: disk,
+            coalesce: `volume:${volume.id}`,
+            coalesceIgnoredFields: ['vmState', 'volumeCount'],
+            extra: { volumeState: volume.state },
+          });
+        } else {
+          // An attached volume outlives the generation; one that is not
+          // available is still being deleted or created.
+          const reason = volume.attachments.length > 0 ? 'attached' : 'not_available';
+          reportTeardown({
+            event: 'aws_ec2_volume_delete',
+            step: 'volume_delete',
+            outcome: 'skipped',
+            workspace,
+            observation: disk,
+            coalesce: `volume:${volume.id}`,
+            coalesceIgnoredFields: ['vmState', 'volumeCount'],
+            extra: { reason, volumeState: volume.state },
+          });
+        }
       }
-      return 'pending';
+      return pendingStep(workspace, 'volume_delete', disk);
     }
-    if (workspace.rootVolume && (await ec2.describeVolume(workspace.rootVolume))) return 'pending';
+    const rootVolume = workspace.rootVolume;
+    if (
+      rootVolume &&
+      (await awsStep(workspace, 'root_volume', () => ec2.describeVolume(rootVolume), {
+        ...observed,
+        volumeCount: 0,
+      }))
+    )
+      return pendingStep(workspace, 'root_volume', { ...observed, volumeCount: 0 });
     await deps.storage.delete(awsEc2Ref(workspace));
+    reportTeardown({
+      event: 'aws_ec2_destroy_finished',
+      step: 'destroy',
+      outcome: 'finished',
+      workspace,
+      observation: { ...observed, volumeCount: 0 },
+    });
     return 'ready';
   }
 
@@ -541,10 +762,24 @@ export function createAwsEc2Lifecycle(deps: {
             (await findVm(workspace, ec2))
           )
             throw new ProviderCreationError('stopping');
-          await withdrawLaunch(workspace, objects);
-          if (workspace.instanceId)
-            await objects.deleteCleanStop(hostObjectKey(workspace, 'stopped'));
-          await deps.storage.delete(awsEc2Ref(workspace));
+          const reaping = workspace;
+          const absent = { vmState: 'absent', volumeCount: 0 };
+          await awsStep(reaping, 'delete_launch', () => withdrawLaunch(reaping, objects), absent);
+          if (reaping.instanceId)
+            await awsStep(
+              reaping,
+              'delete_clean_stop',
+              () => objects.deleteCleanStop(hostObjectKey(reaping, 'stopped')),
+              absent
+            );
+          await deps.storage.delete(awsEc2Ref(reaping));
+          reportTeardown({
+            event: 'aws_ec2_destroy_finished',
+            step: 'destroy',
+            outcome: 'finished',
+            workspace: reaping,
+            observation: absent,
+          });
           return false;
         }
         if (verifiedGeneration !== undefined && vm.state !== 'stopped')

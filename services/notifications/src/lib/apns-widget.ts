@@ -1,4 +1,7 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { signApnsJwt, type ApnsCredentials } from './apns-live-activity';
+
+const WIDGET_APNS_TIMEOUT_MS = 10_000;
 
 /** WidgetKit pushes contain no product data: they only request an authenticated reload. */
 export function buildWidgetApnsRequest(params: {
@@ -38,12 +41,19 @@ export async function sendWidgetApns(params: {
         authorizationJwt,
       });
       try {
-        const response = await (params.fetchFn ?? fetch)(request.url, {
-          method: 'POST',
-          headers: request.headers,
-          body: request.body,
-          signal: AbortSignal.timeout(10_000),
-        });
+        const response = await fetchWithTimeout(
+          params.fetchFn ?? fetch,
+          request.url,
+          {
+            method: 'POST',
+            headers: request.headers,
+            body: request.body,
+          },
+          WIDGET_APNS_TIMEOUT_MS
+        );
+        // The status is all this path needs: cancel any answer body so its stream
+        // cannot outlive the bounded request or keep the timeout timer pending.
+        void response.body?.cancel().catch(() => undefined);
         if (response.status === 410) await params.onGone(token);
         if (!response.ok) console.warn('Widget APNs hint rejected', { status: response.status });
       } catch {

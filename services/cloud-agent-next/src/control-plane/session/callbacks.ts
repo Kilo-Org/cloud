@@ -44,6 +44,7 @@ export type MessageCallbacksDependencies = {
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
   getWebhookCallbackSenderAuth?: () => string | undefined;
+  computeAccountLimitCodeEnabled?: () => boolean;
   getAssistantAnswerForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
@@ -171,7 +172,13 @@ function redactCallbackTargetUrl(callbackUrl: string): string {
 }
 
 export function lastSeenBranch(metadata: SessionMetadata): string | undefined {
-  return metadata.repository?.upstreamBranch ?? metadata.workspace?.branchName;
+  // The observed branch wins once the agent switches; the requested upstream
+  // branch only names what the user asked for at admission.
+  return (
+    metadata.workspace?.observedBranchName ??
+    metadata.workspace?.branchName ??
+    metadata.repository?.upstreamBranch
+  );
 }
 
 export function createMessageCallbacks(
@@ -270,7 +277,9 @@ export function createMessageCallbacks(
     // only enrich it (workspace subtype, assistant reason, provider ownership).
     // Every terminal callback carries the structured failure, matching the
     // shared safe-failure projection.
-    const failure = projectSettledMessageFailure(message, facts ?? {});
+    const failure = projectSettledMessageFailure(message, facts ?? {}, {
+      computeAccountLimitCode: dependencies.computeAccountLimitCodeEnabled?.() ?? false,
+    });
     // A workspace subtype carries a specific cause ("Repository clone timed
     // out"); the generic control reason would hide it from receivers that match
     // on error text. Non-workspace failures keep the friendlier control copy.

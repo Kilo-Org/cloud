@@ -52,7 +52,6 @@ export function validateRuntimeTarget(config: unknown, environment: string) {
       'RUNTIME_STARTUP_MODE',
       'NATIVE_RUNTIME_IMAGE',
       'RUNTIME_RELEASE_DESCRIPTOR',
-      'RUNTIME_INTERACTIVE_ORG_IDS',
       'RUNTIME_KILO2_ORG_IDS',
       'RUNTIME_KILO2_ALL_SESSION_ORG_IDS',
       'RUNTIME_RELEASE_DESCRIPTOR_KILO2',

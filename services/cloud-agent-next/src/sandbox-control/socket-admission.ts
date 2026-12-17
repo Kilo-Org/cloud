@@ -3,6 +3,11 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from '../types.js';
 import { parseSandboxLaunchBearer, verifySandboxLaunchCredential } from './credential.js';
 import { getSandboxControlStub, isSandboxControlId } from './stub.js';
+import { V1_TERMINAL_WRAPPER_PATH } from '../control-plane/sandbox/v1-terminals.js';
+import {
+  SANDBOX_TERMINAL_CAPABILITY_HEADER,
+  sandboxTerminalIdSchema,
+} from '../shared/sandbox-terminal-protocol.js';
 
 export function rejectSandboxWrapperUpgrade(): Response {
   const pair = new WebSocketPair();
@@ -60,4 +65,35 @@ export async function admitSandboxWrapperUpgrade(
     return verdict.refusal === 'rejected' ? rejectSandboxWrapperUpgrade() : verdict.refusal;
   }
   return getSandboxControlStub(env, sandboxId).fetch(request);
+}
+
+/**
+ * Admits the wrapper's dial-back for one sandbox v1 terminal. The Worker checks the signed
+ * launch credential, as for the control socket; the Sandbox DO then checks the single-use
+ * capability against the client connection waiting for it. The request to the DO is new: only
+ * the upgrade and the capability go on.
+ */
+export async function admitSandboxTerminalUpgrade(
+  request: Request,
+  env: Pick<Env, 'NEXTAUTH_SECRET' | 'SANDBOX_CONTROL'>,
+  sandboxId: string,
+  terminalId: string,
+  ctx?: SecretsExecutionContext
+): Promise<Response> {
+  const verdict = await verifyWrapperLaunch(request, env, sandboxId, ctx);
+  if (!verdict.ok) {
+    return verdict.refusal === 'rejected'
+      ? new Response('Terminal refused', { status: 403 })
+      : verdict.refusal;
+  }
+  const terminal = sandboxTerminalIdSchema.safeParse(terminalId);
+  const capability = request.headers.get(SANDBOX_TERMINAL_CAPABILITY_HEADER);
+  if (!terminal.success || capability === null) return new Response('Not found', { status: 404 });
+  const headers = new Headers({
+    Upgrade: 'websocket',
+    [SANDBOX_TERMINAL_CAPABILITY_HEADER]: capability,
+  });
+  return getSandboxControlStub(env, sandboxId).fetch(
+    new Request(`https://sandbox-control${V1_TERMINAL_WRAPPER_PATH}${terminal.data}`, { headers })
+  );
 }

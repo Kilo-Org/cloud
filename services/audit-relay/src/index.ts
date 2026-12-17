@@ -1,8 +1,3 @@
-import {
-  CREDENTIAL_ISSUANCE_METADATA_PATH,
-  CREDENTIAL_ISSUANCE_PATH,
-  handleCredentialIssuanceIngress,
-} from './credential-issuance-ingress';
 import { getSignerDOStub, type CheckpointPublicKey } from './dos/SignerDO';
 import type { Env } from './env';
 import { handleQueue } from './queue';
@@ -65,14 +60,8 @@ async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
 }
 
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (
-      (request.method === 'POST' && url.pathname === CREDENTIAL_ISSUANCE_PATH) ||
-      (request.method === 'GET' && url.pathname === CREDENTIAL_ISSUANCE_METADATA_PATH)
-    ) {
-      return handleCredentialIssuanceIngress(request, env, ctx);
-    }
     if (
       (request.method === 'GET' || request.method === 'HEAD') &&
       url.pathname === '/.well-known/audit-checkpoint-keys.json'

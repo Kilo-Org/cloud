@@ -148,6 +148,66 @@ describe('agent conversation events', () => {
     expect(getConversationScrollKey(items)).toBe('tc-agent:running');
   });
 
+  it('uses only the list length and tail item for multi-item scroll keys', () => {
+    const tailMessage = createAssistantMessage('tail');
+    const items: GroupedConversationItem[] = [
+      { event: createUserMessage('first'), type: 'event' },
+      { event: tailMessage, type: 'event' },
+    ];
+
+    Object.defineProperty(items, 0, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        throw new Error('interior scroll-key item read');
+      },
+    });
+
+    expect(getConversationScrollKey(items)).toBe(`2|${tailMessage.id}:${tailMessage.text.length}`);
+    expect(getConversationScrollKey([])).toBe('');
+  });
+
+  it('changes the multi-item scroll key on append, tail growth, and tool completion', () => {
+    const firstMessage = createAssistantMessage('first');
+    const tailMessage = createAssistantMessage('streaming');
+    const twoItems: GroupedConversationItem[] = [
+      { event: firstMessage, type: 'event' },
+      { event: tailMessage, type: 'event' },
+    ];
+    const firstKey = getConversationScrollKey(twoItems);
+
+    const grownTailKey = getConversationScrollKey([
+      twoItems[0]!,
+      { event: { ...tailMessage, text: 'streaming more' }, type: 'event' },
+    ]);
+    const appendedKey = getConversationScrollKey([
+      ...twoItems,
+      { event: createUserMessage('next'), type: 'event' },
+    ]);
+
+    const toolCall = {
+      arguments: { filePath: 'src/auth.ts' },
+      id: 'tc-agent',
+      name: 'read',
+      source: 'agent' as const,
+      type: 'tool-call' as const,
+    };
+    const runningKey = getConversationScrollKey([
+      twoItems[0]!,
+      { toolCall, type: 'tool-exchange' },
+    ]);
+    const result = createToolResult({ ok: true, toolCallId: toolCall.id, value: 'done' });
+    const completedKey = getConversationScrollKey([
+      twoItems[0]!,
+      { result, toolCall, type: 'tool-exchange' },
+    ]);
+
+    expect(grownTailKey).not.toBe(firstKey);
+    expect(appendedKey).not.toBe(firstKey);
+    expect(runningKey).not.toBe(firstKey);
+    expect(completedKey).not.toBe(runningKey);
+  });
+
   it('keeps the result id in the scroll key once the tool exchange completes', () => {
     const toolCall = {
       arguments: { filePath: 'src/auth.ts' },

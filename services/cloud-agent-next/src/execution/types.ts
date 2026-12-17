@@ -82,6 +82,11 @@ export type TurnFinalization = {
 
 /** Session policy extends per-turn finalization with session-only gates. */
 export type SessionFinalization = TurnFinalization & {
+  /**
+   * Create the session's generated `kilo/<slug>` branch. `false` keeps the
+   * explicit upstream branch, or the repository default branch.
+   */
+  autoBranch?: boolean;
   gateThreshold?: GateThreshold;
 };
 

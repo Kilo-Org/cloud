@@ -1,9 +1,17 @@
 import {
+  brokerProofFromEnv,
   SecretUnavailableError,
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
 import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-sender';
+
+export type StsBrokerEnv = { STS_BROKER_CALLER_HMAC_KEY?: string; STS_ENVIRONMENT?: string };
+
+export function stsBrokerProof(env: StsBrokerEnv) {
+  const environment = env.STS_ENVIRONMENT === 'development' ? 'development' : 'production';
+  return brokerProofFromEnv(env, 'auto-routing-benchmark', environment);
+}
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
@@ -14,7 +22,7 @@ import { honoExecutionCtx, type StsBinding } from '@kilocode/worker-utils/sts-se
  * both.
  *
  * `INTERNAL_API_SECRET` has no production read: the non-production legacy gateway arm
- * (`BENCHMARK_CASE_GATEWAY_AUTH=legacy`, local `pnpm dev`) reads it from its local STS bundle and
+ * reads it from its local STS bundle and
  * signs the gateway assignment with it. It never verifies a case capability; only
  * `BENCHMARK_CASE_CAPABILITY_SECRET` does. Production pins the gateway arm to STS, so the policy
  * no longer grants the name.
@@ -27,7 +35,7 @@ export const BINDINGS = {
 
 export type AutoRoutingBenchmarkSecretName = keyof typeof BINDINGS;
 
-export type AutoRoutingBenchmarkSecretsEnv = {
+export type AutoRoutingBenchmarkSecretsEnv = StsBrokerEnv & {
   /** The one `STS` binding: `service: "sts"`, entrypoint `SecretsBroker`. */
   STS?: StsBinding;
 };
@@ -54,7 +62,7 @@ export async function readAutoRoutingBenchmarkSecret(
   if (binding === undefined) {
     throw new Error('the STS service binding is missing');
   }
-  return workerSecretsFor(binding).get(name, ctx);
+  return workerSecretsFor(binding, { brokerProof: stsBrokerProof(env) }).get(name, ctx);
 }
 
 /**

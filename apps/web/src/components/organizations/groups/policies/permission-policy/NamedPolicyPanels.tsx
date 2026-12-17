@@ -57,11 +57,16 @@ export function NamedPolicyEditorPanel({
       </p>
     );
   }
-  const existing = policyId ? list.data.policies.find(policy => policy.id === policyId) : undefined;
+  const selected = policyId ? list.data.policies.find(policy => policy.id === policyId) : undefined;
+  const existing = selected?.compatible && selected.schema_version === 2 ? selected : undefined;
   if (policyId && !existing) {
     return (
       <p role="alert" className="type-body text-muted-foreground p-5">
-        Policy not found.
+        {selected
+          ? selected.schema_version === list.data.activeSchemaVersion
+            ? `This schema ${selected.schema_version} policy cannot be edited because its document is invalid.`
+            : `This schema ${selected.schema_version} policy cannot be edited while schema ${list.data.activeSchemaVersion} is active.`
+          : 'Policy not found.'}
       </p>
     );
   }
@@ -75,7 +80,7 @@ export function NamedPolicyEditorPanel({
       selectNameOnOpen={!existing}
       busy={create.isPending || update.isPending}
       submitLabel={existing ? 'Save changes' : 'Create policy'}
-      onSubmit={async ({ kind, ...policy }) => {
+      onSubmit={async ({ kind, schema_version: _schemaVersion, ...policy }) => {
         if (existing) {
           await update.mutateAsync({ organizationId, policyId: existing.id, ...policy });
         } else {
@@ -148,10 +153,13 @@ function NamedPolicyEditorForm({
   const disabled = readOnly || busy;
   const lockFieldId = useId();
   const [name, setName] = useState(policy.name);
-  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => ({
-    view: 'rules',
-    document: policy.kind === 'agent_permissions' ? policy.document : {},
-  }));
+  const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => {
+    return {
+      schemaVersion: 2,
+      view: 'rules',
+      document: policy.kind === 'agent_permissions' ? policy.document : {},
+    };
+  });
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
   );
@@ -184,19 +192,20 @@ function NamedPolicyEditorForm({
           setError(parsed.error);
           return;
         }
-        await onSubmit({ kind, name: trimmedName, document: parsed.value });
+        await onSubmit({ kind, name: trimmedName, schema_version: 2, document: parsed.value });
       } else {
         const document = Object.fromEntries(
           clientConfigurationFields
             .filter(field => clientConfiguration[field.key])
             .map(field => [field.key, true])
         );
-        await onSubmit({
+        const next = {
           kind,
           name: trimmedName,
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
-        });
+        };
+        await onSubmit({ ...next, schema_version: 2 });
       }
     } catch (mutationError) {
       setError(

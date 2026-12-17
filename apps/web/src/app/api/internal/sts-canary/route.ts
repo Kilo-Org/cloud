@@ -4,10 +4,7 @@ import { getCache } from '@vercel/functions';
 import { createHttpServiceTokens } from '@kilocode/service-token-client';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
 import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  stsAdditionalIssuersOfDeployment,
-  stsIssuerOfDeployment,
-} from '@kilocode/web-shared/lib/sts-deployment';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { createStsCanaryHandler, stsCanaryConfiguration } from '@/lib/sts-canary';
@@ -54,12 +51,8 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   const config = stsCanaryConfiguration(process.env, APP_URL, STS_URL, USAGE_INGEST_URL);
   if (config === null) return null;
   const { environment, metadataUrl, verifyUrl } = config;
-  // Map a pre-flip production `STS_URL` to the current primary (step-3 rolling release) and
-  // use the mapped issuer for every STS call this handler makes.
   const stsIssuer = stsIssuerOfDeployment(process.env, STS_URL);
   if (stsIssuer === null) return null;
-  const additionalIssuers = stsAdditionalIssuersOfDeployment(process.env, environment, stsIssuer);
-  if (additionalIssuers === null) return null;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {
     const getIdentityToken = deploymentStsIdentity(stsIssuer);
@@ -70,7 +63,6 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
         resourceMetadataUrl: metadataUrl,
         sts: {
           issuer: stsIssuer,
-          ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
           jwks: httpJwksSource(stsIssuer),
         },
       }),

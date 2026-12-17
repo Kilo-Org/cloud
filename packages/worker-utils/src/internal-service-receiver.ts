@@ -2,7 +2,6 @@ import {
   LOCAL_STS_ISSUER,
   STS_ISSUERS,
   StsEnvironmentSchema,
-  cleanOriginBeside,
   stsIssuerOf,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -11,6 +10,7 @@ import {
   failureResponse,
   httpJwksSource,
   type BearerInspection,
+  type Caller,
   type FailureReason,
   type Verifier,
 } from '@kilocode/verify';
@@ -87,9 +87,6 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
  *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=development`).
- * - `STS_ISSUER_SECONDARY`: an optional second STS issuer origin accepted beside the primary
- *   during the dedicated-zone cutover; empty or absent accepts the primary alone, and an invalid
- *   value refuses every STS request with 500.
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
@@ -99,7 +96,6 @@ export type InternalReceiverEnv = {
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_ISSUER?: string;
-  STS_ISSUER_SECONDARY?: string;
   STS_RESOURCE_ORIGIN?: string;
   WORKER_ENV?: string;
 };
@@ -197,33 +193,51 @@ export type AdmitOptions = {
   onRefusal?: (response: Response, reason: InternalServiceRefusalReason) => Response;
 };
 
+export const InternalRpcAuthModeSchema = z.enum(['expand', 'enforce']);
+export type InternalRpcAuthMode = z.infer<typeof InternalRpcAuthModeSchema>;
+
+export type InternalRpcRouteContract = Pick<
+  InternalRouteContract,
+  'label' | 'scope' | 'workloads' | 'localWorkloads'
+>;
+
+export type InternalRpcReceiverEnv = Pick<InternalReceiverEnv, 'STS_ENVIRONMENT' | 'STS_ISSUER'>;
+
+export type InternalRpcAdmitOptions = {
+  waitUntil: (promise: Promise<unknown>) => void;
+  mode?: string;
+  expectedCaller?: string;
+  sink?: InternalAuthSink;
+};
+
+export type InternalRpcRefusalReason =
+  | FailureReason
+  | 'missing_token'
+  | 'malformed_token'
+  | 'workload_not_allowed'
+  | 'caller_mismatch';
+
+export type InternalRpcUnavailableReason =
+  | FailureReason
+  | 'auth_mode'
+  | 'sts_environment'
+  | 'sts_issuer';
+
+export type InternalRpcAdmission =
+  | { status: 'admitted'; mode: 'sts'; workload: string }
+  | { status: 'admitted'; mode: 'legacy_tokenless' }
+  | { status: 'refused'; reason: InternalRpcRefusalReason }
+  | { status: 'unavailable'; reason: InternalRpcUnavailableReason };
+
+const InternalRpcTokenSchema = z.string().min(1).regex(/^\S+$/);
+
 const NO_STORE = { 'cache-control': 'no-store' };
 
 type StsRouteConfig = {
   environment: StsEnvironment;
   origin: string;
   issuer: string;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; empty accepts the primary alone. */
-  additionalIssuers: readonly string[];
-  /** The loopback issuer of a local development run, never a deployed environment. */
-  local: boolean;
 };
-
-/**
- * The `additionalIssuers` for one derived primary, or null when a non-empty
- * `STS_ISSUER_SECONDARY` is not a clean secondary origin beside it (fail closed).
- */
-function secondaryIssuers(
-  env: InternalReceiverEnv,
-  environment: StsEnvironment,
-  issuer: string
-): readonly string[] | null {
-  const configured = env.STS_ISSUER_SECONDARY;
-  if (configured === undefined || configured === '') return [];
-  const secondary = cleanOriginBeside(environment, issuer, configured);
-  if (secondary === null) return null;
-  return [secondary];
-}
 
 const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   localhost: true,
@@ -266,14 +280,10 @@ function stsRouteConfig(
         : config.resourceOrigins[resolved];
     const resource = resourceOrigin(configured);
     if (resource === undefined) return { error: 'resource_origin' };
-    const additionalIssuers = secondaryIssuers(env, resolved, issuer);
-    if (additionalIssuers === null) return { error: 'sts_issuer' };
     return {
       environment: resolved,
       origin: resource.origin,
       issuer,
-      additionalIssuers,
-      local: issuer === LOCAL_STS_ISSUER,
     };
   }
 
@@ -302,14 +312,122 @@ function stsRouteConfig(
     }
     issuer = configuredIssuer;
   }
-  const additionalIssuers = secondaryIssuers(env, resolved, issuer);
-  if (additionalIssuers === null) return { error: 'sts_issuer' };
   return {
     environment: resolved,
     origin: resource.origin,
     issuer,
-    additionalIssuers,
-    local: issuer === LOCAL_STS_ISSUER,
+  };
+}
+
+function cacheStsVerifiers(audience: string) {
+  const verifiers = new Map<string, Verifier<false>>();
+  return (environment: StsEnvironment, issuer: string, resourceMetadataUrl?: string) => {
+    const key = `${environment}|${issuer}|${resourceMetadataUrl ?? ''}`;
+    const held = verifiers.get(key);
+    if (held !== undefined) return held;
+    const verifier = createVerifier({
+      audience,
+      environment,
+      resourceMetadataUrl,
+      sts: { issuer, jwks: httpJwksSource(issuer) },
+    });
+    verifiers.set(key, verifier);
+    return verifier;
+  };
+}
+
+function allowedStsWorkload(
+  caller: Caller,
+  route: InternalRpcRouteContract,
+  issuer: string
+): string | null {
+  if (caller.kind !== 'service') return null;
+  const workload = caller.workload;
+  const allowed =
+    route.workloads.includes(workload) ||
+    (issuer === LOCAL_STS_ISSUER && route.localWorkloads?.includes(workload));
+  return allowed ? workload : null;
+}
+
+/** Create at module scope to reuse the STS verifier across RPC calls. */
+export function createInternalRpcReceiver(config: { receiver: string; audience: string }) {
+  const verifierFor = cacheStsVerifiers(config.audience);
+  const { receiver } = config;
+
+  function misconfigured(
+    route: string,
+    reason: 'auth_mode' | 'sts_environment' | 'sts_issuer'
+  ): InternalRpcAdmission {
+    console.error(JSON.stringify({ event: 'internal_rpc_misconfigured', receiver, route, reason }));
+    return { status: 'unavailable', reason };
+  }
+
+  function refused(route: string, reason: InternalRpcRefusalReason): InternalRpcAdmission {
+    console.warn(JSON.stringify({ event: 'internal_rpc_sts_refused', receiver, route, reason }));
+    return { status: 'refused', reason };
+  }
+
+  return {
+    async admit(
+      token: unknown,
+      env: InternalRpcReceiverEnv,
+      route: InternalRpcRouteContract,
+      options: InternalRpcAdmitOptions
+    ): Promise<InternalRpcAdmission> {
+      const mode = InternalRpcAuthModeSchema.safeParse(
+        options.mode === undefined ? 'expand' : options.mode
+      );
+      if (!mode.success) return misconfigured(route.label, 'auth_mode');
+
+      if (token === undefined) {
+        if (mode.data === 'enforce') return refused(route.label, 'missing_token');
+        console.log(
+          JSON.stringify({
+            event: 'internal_rpc_legacy_tokenless',
+            receiver,
+            route: route.label,
+            caller: options.expectedCaller,
+          })
+        );
+        return { status: 'admitted', mode: 'legacy_tokenless' };
+      }
+
+      const parsedToken = InternalRpcTokenSchema.safeParse(token);
+      if (!parsedToken.success) return refused(route.label, 'malformed_token');
+
+      const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
+      if (!environment.success) return misconfigured(route.label, 'sts_environment');
+      const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+      if (issuer === null) return misconfigured(route.label, 'sts_issuer');
+
+      const result = await verifierFor(environment.data, issuer).verify(
+        `Bearer ${parsedToken.data}`,
+        { issuer: 'sts', scope: route.scope },
+        { waitUntil: options.waitUntil }
+      );
+      if (!result.ok) {
+        const { reason } = result;
+        if (result.status !== 503) return refused(route.label, reason);
+        console.warn(
+          JSON.stringify({
+            event: 'internal_rpc_sts_unavailable',
+            receiver,
+            route: route.label,
+            reason,
+          })
+        );
+        return { status: 'unavailable', reason };
+      }
+
+      const workload = allowedStsWorkload(result.caller, route, issuer);
+      if (workload === null) return refused(route.label, 'workload_not_allowed');
+      if (options.expectedCaller !== undefined && workload !== options.expectedCaller) {
+        return refused(route.label, 'caller_mismatch');
+      }
+
+      observeInternalAuth(receiver, route.label, 'sts', workload, options.sink);
+      return { status: 'admitted', mode: 'sts', workload };
+    },
   };
 }
 
@@ -365,7 +483,7 @@ export type InternalServiceReceiver = {
 export function createInternalServiceReceiver(
   config: InternalServiceReceiverConfig
 ): InternalServiceReceiver {
-  const verifiers = new Map<string, Verifier<false>>();
+  const verifierFor = cacheStsVerifiers(config.audience);
   const resourcePath = config.resourcePath ?? '';
   const metadataPath = `${RESOURCE_METADATA_PATH}${resourcePath}`;
   const authorizationHeader = config.authorizationHeader ?? 'authorization';
@@ -411,39 +529,14 @@ export function createInternalServiceReceiver(
     return observeRefusal(options, response, reason);
   }
 
-  function verifierFor({
-    environment,
-    origin,
-    issuer,
-    additionalIssuers,
-  }: StsRouteConfig): Verifier<false> {
-    const key = `${environment}|${origin}|${issuer}|${additionalIssuers.join(',')}`;
-    const held = verifiers.get(key);
-    if (held !== undefined) return held;
-    // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
-    // Workers over a binding, which serves no key set.
-    const verifier = createVerifier({
-      audience: config.audience,
-      environment,
-      resourceMetadataUrl: `${origin}${metadataPath}`,
-      // The registry is the default `STS_SCOPE_REGISTRY`, where every receiver scope lives.
-      sts: {
-        issuer,
-        ...(additionalIssuers.length === 0 ? {} : { additionalIssuers }),
-        jwks: httpJwksSource(issuer),
-      },
-    });
-    verifiers.set(key, verifier);
-    return verifier;
-  }
-
   async function stsCheck(
     request: Request,
     route: InternalRouteContract,
     sts: StsRouteConfig,
     options: AdmitOptions
   ): Promise<Response | null> {
-    const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
+    const metadataUrl = `${sts.origin}${metadataPath}`;
+    const metadata = `resource_metadata="${metadataUrl}"`;
     if (
       route.legacyHeader !== undefined &&
       request.headers.has(authorizationHeader) &&
@@ -466,7 +559,7 @@ export function createInternalServiceReceiver(
         options
       );
     }
-    const result = await verifierFor(sts).verify(
+    const result = await verifierFor(sts.environment, sts.issuer, metadataUrl).verify(
       request.headers.get(authorizationHeader),
       { issuer: 'sts', scope: route.scope },
       { waitUntil: options.waitUntil },
@@ -475,13 +568,8 @@ export function createInternalServiceReceiver(
     if (!result.ok) {
       return refused(route, failureResponse(result), result.reason, options);
     }
-    const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    // A local development run also answers to its own driver workload; every deployed environment,
-    // production included, checks only the route's deployed senders.
-    const allowed = sts.local
-      ? [...route.workloads, ...(route.localWorkloads ?? [])]
-      : route.workloads;
-    if (workload === null || !allowed.includes(workload)) {
+    const workload = allowedStsWorkload(result.caller, route, sts.issuer);
+    if (workload === null) {
       return refused(
         route,
         Response.json(

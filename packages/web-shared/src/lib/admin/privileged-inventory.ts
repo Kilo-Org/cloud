@@ -109,6 +109,7 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   impactReferrals: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   maintenance: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   internalBotUsers: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  serviceAccounts: { read: 'platform_read', write: 'sensitive_write', target: 'organization' },
   kiloclawCreditRenewals: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   kiloclawInstances: platform,
   kiloclawProviders: platform,
@@ -143,6 +144,11 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
 
 const adminRootPolicies: Record<string, AdminAreaPolicy> = {
   getPermissions: { read: 'platform_read', write: 'platform_write', target: 'none' },
+  lookupSafetyIdentifier: {
+    read: 'platform_read',
+    write: 'platform_read',
+    target: 'none',
+  },
 };
 
 function adminEntry(id: string, route: string, policy: AdminAreaPolicy): PrivilegedInventoryEntry {
@@ -438,6 +444,14 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     write: 'support_write',
     target: 'organization',
   }),
+  {
+    // Not admin-only: the staff admission only adds the baseline model name.
+    id: 'trpc.autoRoutingAnalytics.getDailySavings',
+    surface: 'trpc',
+    route: 'autoRoutingAnalytics.getDailySavings',
+    read: 'platform_read',
+    target: 'none',
+  },
   {
     id: 'trpc.organizations.securityAgent.getAuditReport',
     surface: 'trpc',
@@ -832,7 +846,8 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     reads: [
       {
         snippet:
-          'if(denial!==undefined&&denial.isPlatformAdmin&&isSupportAccessEnabled()&&(denial.status===403||denial.status===503))',
+          'if(denial!==undefined&&denial.isPlatformAdmin&&(denial.status===403||denial.status===503))',
+
         use: 'ui_hint',
       },
       { snippet: 'isGlobalAdmin:user.is_admin&&!isSupport', use: 'ui_hint' },
@@ -1086,34 +1101,20 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     ],
   },
   {
-    id: 'internal.routers.codeIndexing',
-    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
-    actionClass: 'support_read',
+    // Daily savings show the baseline model name only to admitted staff;
+    // everyone else gets the same figures without it.
+    id: 'internal.routers.autoRoutingAnalytics',
+    file: 'apps/web/src/routers/auto-routing-analytics-router.ts',
+    actionClass: 'platform_read',
     surface: 'trpc',
     reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'grant', guard: 'requireStaffAuthority' }],
   },
   {
-    id: 'internal.routers.githubApps',
-    file: 'apps/web/src/routers/github-apps-router.ts',
-    actionClass: 'support_write',
+    id: 'internal.routers.codeIndexing',
+    file: 'apps/web/src/routers/code-indexing/code-indexing-router.ts',
+    actionClass: 'support_read',
     surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          "canCancel=status==='pending'&&((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin'||integration.kilo_requester_user_id===ctx.user.id)",
-        use: 'ui_hint',
-      },
-      {
-        snippet:
-          "canUninstall:((ctx.user.is_admin&&!isSupportAccessEnabled())||role==='owner'||role==='admin')&&(await canUninstallGitHubInstallation(integration))",
-        use: 'ui_hint',
-      },
-      {
-        snippet: 'if(!input.organizationId||!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-    ],
+    reads: [{ snippet: 'if(!ctx.user.is_admin)', use: 'prefilter' }],
   },
   {
     id: 'internal.routers.organizationCodeReviews',
@@ -1121,43 +1122,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'support_read',
     surface: 'trpc',
     reads: [{ snippet: 'canTriggerManualReview:ctx.user.is_admin', use: 'ui_hint' }],
-  },
-  {
-    id: 'internal.routers.organizationMembers',
-    file: 'apps/web/src/routers/organizations/organization-members-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet: 'legacyStaff=user.is_admin&&!isSupportAccessEnabled()',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSelfRemoval&&(!user.is_admin||isSupportAccessEnabled()))',
-        use: 'grant',
-        guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        // Owner authority for staff below owner: the owner-role admission keeps
-        // its own kind, so only a real membership is an ordinary owner.
-        snippet: 'if(!ctx.user.is_admin||isSupportAccessEnabled())',
-        use: 'prefilter',
-      },
-    ],
-  },
-  {
-    id: 'internal.routers.organizationSubOrganizations',
-    file: 'apps/web/src/routers/organizations/organization-sub-organizations-router.ts',
-    actionClass: 'support_write',
-    surface: 'trpc',
-    reads: [
-      {
-        snippet:
-          'canCreateSubOrganizations=(ctx.user.is_admin&&!isSupportAccessEnabled())||Boolean((await db.select({id:organization_memberships.id}).from(organization_memberships).where(and(eq(organization_memberships.organization_id,input.organizationId),eq(organization_memberships.kilo_user_id,ctx.user.id),inArray(organization_memberships.role,ORGANIZATION_MANAGE_ROLES))).limit(1))[0])',
-        use: 'ui_hint',
-      },
-    ],
   },
   {
     id: 'internal.routers.user',
@@ -1230,11 +1194,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
         snippet: 'if(!ctx.user.is_admin)',
         use: 'grant',
         guard: 'requireOrganizationStaffAuthority',
-      },
-      {
-        snippet: 'if(isSupportAccessEnabled()||!ctx.user.is_admin||membershipAllowsAll)',
-        use: 'grant',
-        guard: 'requireStaffAuthority',
       },
     ],
   },
@@ -1545,6 +1504,10 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.internalBotUsers.remove': 'userId',
+  'admin.serviceAccounts.create': 'organizationId',
+  'admin.serviceAccounts.update': 'organizationId',
+  'admin.serviceAccounts.setStatus': 'organizationId',
+  'admin.serviceAccounts.delete': 'organizationId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.readProxy.revokeToken': 'tokenId',
   'admin.readProxy.revokeAllForUser': 'targetUserId',

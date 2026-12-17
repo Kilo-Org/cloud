@@ -406,7 +406,7 @@ describe('prepareKiloFilesystem', () => {
       feed: createFeedFactory(),
       scheduler: createScheduler(),
       probe: createProbe(true),
-      sandboxProvider: 'vercel',
+      sandboxProvider: 'aws-ec2',
       artifacts: true,
       prepareFilesystem: async (_env, _directory, sandboxProvider, enabled) => {
         providers.push(sandboxProvider);
@@ -414,7 +414,7 @@ describe('prepareKiloFilesystem', () => {
       },
     });
     await runtime.ensure();
-    expect(providers).toEqual(['vercel']);
+    expect(providers).toEqual(['aws-ec2']);
     expect(artifacts).toEqual([true]);
     await runtime.shutdown();
   });
@@ -690,6 +690,90 @@ describe('Kilo startup lifecycle', () => {
     expect(closed).toBe(1);
     expect(scheduler.intervalCount()).toBe(0);
     expect(() => runtime.client).toThrow('not started');
+  });
+});
+
+describe('Kilo catalog recovery restart', () => {
+  function setup(options: { idle?: () => boolean | Promise<boolean> } = {}) {
+    const spawner = createSpawner();
+    const feed = createFeedFactory();
+    const probe = createProbe(true);
+    const scheduler = createScheduler();
+    const created = createRuntime({
+      spawner,
+      feed,
+      probe,
+      scheduler,
+      isIdle: options.idle ?? (() => true),
+    });
+    return { ...created, spawner, feed };
+  }
+
+  it('restarts a healthy idle runtime with the catalog reason and diagnostic', async () => {
+    const h = setup();
+    const first = await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(true);
+    expect(h.spawner.spawnCount()).toBe(2);
+    expect(h.restarts).toEqual([{ reason: 'catalog' }]);
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarting', kiloRestartReason: 'catalog' },
+    });
+    expect(h.nativeDiagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: { phase: 'kilo_restarted', kiloRestartReason: 'catalog' },
+    });
+    expect(h.logs.some(line => line.includes('reason=catalog'))).toBe(true);
+    const second = await h.runtime.ensure();
+    expect(second).not.toBe(first);
+    expect(h.runtime.isRetiredClient(first)).toBe(true);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses when the caller does not authorize the restart', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => false)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while a terminal keeps the runtime busy', async () => {
+    const h = setup({ idle: () => false });
+    await h.runtime.ensure();
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses while an observed session execution keeps the runtime busy', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const feed = h.feed.feeds.at(-1);
+    if (!feed) throw new Error('feed was not opened');
+    feed.callbacks.onEvent({
+      type: 'session.status',
+      properties: { sessionID: 'ses_busy', status: { type: 'busy' } },
+      nativeRuntimeId: feed.nativeRuntimeId,
+    });
+    await waitFor(() => h.runtime.sessionState('ses_busy') !== undefined);
+    expect(await h.runtime.restartIdleCatalog(() => true)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
+  });
+
+  it('refuses after the caller cancels', async () => {
+    const h = setup();
+    await h.runtime.ensure();
+    const controller = new AbortController();
+    controller.abort(new Error('Stopped'));
+    expect(await h.runtime.restartIdleCatalog(() => true, controller.signal)).toBe(false);
+    expect(h.spawner.spawnCount()).toBe(1);
+    expect(h.restarts).toEqual([]);
+    await h.runtime.shutdown();
   });
 });
 

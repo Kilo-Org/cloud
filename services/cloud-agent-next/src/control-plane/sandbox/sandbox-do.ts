@@ -19,21 +19,15 @@ import { admitGitSigningAttempt } from './git-sign-quota.js';
 
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
-import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
-import type {
-  SandboxEgressAdmission,
-  SandboxEgressAdmissionResult,
-} from '../../egress/egress-admission.js';
-import {
-  admitVercelEgressForward,
-  createEgressIdentityCache,
-} from '../../egress/vercel-egress-admission.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
-import { verifiedVercelSandboxIdentityContract } from '../../scm-broker/vercel-identity.js';
-import type {
-  ControlPlaneScmForwardAdmission,
-  ControlPlaneScmForwardAdmissionResult,
-} from '../../shared/control-plane-protocol.js';
+import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
+import { resolveAwsEc2ByocConfiguration } from '../../byoc/aws-credential-resolver.js';
+import type { ByocSource } from '../../byoc/owner.js';
+import {
+  admitScopedScmRequest,
+  type ScopedScmIdentityVerification,
+} from '../../scm-broker/scoped-admission.js';
+import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
 import {
   readWorkspaceSnapshot,
@@ -113,7 +107,6 @@ import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease
 import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import { type CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
 import {
   isUtsRuntimeHandle,
   RuntimeHandleVerificationUnavailable,
@@ -124,7 +117,6 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   acceptedHandleIssuerLocator,
-  listAcceptedHandleStringsByScopeId,
   lookupAcceptedHandle,
   type ScopeBackingAnswer,
   type ScopeHandleResolution,
@@ -198,6 +190,12 @@ import { workspaceDirectory } from './workspace-placement.js';
 
 import { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
+import { createWorkspaceScm } from './workspace-scm.js';
+import {
+  resolveWorkspaceScmCredential,
+  workspaceScmClaims,
+  type WorkspaceScmGrant,
+} from './workspace-scm-grant.js';
 import {
   createLaunchState,
   ensureCompute,
@@ -294,6 +292,8 @@ import {
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
 import { listSandboxProcesses, type SandboxProcessRecord } from './sandbox-processes.js';
+import { V1Terminals } from './v1-terminals.js';
+import { networkSecretEnvironment } from '../../network-secrets/grants.js';
 import { WorkspaceIo } from './workspace-io.js';
 import {
   createWorkspacePrepareState,
@@ -335,12 +335,6 @@ import {
   resolveControlReply,
   scanPreviewServices,
 } from './control-requests.js';
-import {
-  confirmValidatorStopped,
-  initializeValidator,
-  validatorStatus,
-  type SnapshotValidatorInput,
-} from './snapshot-validator.js';
 
 import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-identity.js';
 import {
@@ -391,7 +385,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
-      this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
@@ -410,6 +403,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
+  private readonly terminals: V1Terminals;
   /** The owners plus the process and file APIs, which are built from the owners. */
   private readonly allOwners: FrameOwners & StorageInitOwners & AllocationEventOwners;
   private readonly initialized: Promise<void>;
@@ -420,7 +414,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * a reserve and a teardown would otherwise interleave on the same record.
    */
   private providerStorageQueue: Promise<unknown> = Promise.resolve();
-  private readonly egressIdentities = createEgressIdentityCache();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
     capture: input => this.worktreeCapture(input),
@@ -484,13 +477,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ctx: this.ctx,
       sandboxId: this.sandboxId,
       operationStorage: this.ctx.storage,
-      persistRuntimeLocator: (allocationName, locator) =>
-        this.enqueue(() => this.owners.provider.storeLocator(allocationName, pin.byoc, locator)),
-      // Authoritative live grants: read at create and on every credential
-      // refresh, never frozen into the adapter at construction.
-      readContainedGrants: () => this.owners.credentials.activeGrants(Date.now()),
-      readAcceptedRuntimeProxyHandles: () =>
-        listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
       serializeWorkspaceStorage: run => this.serializeProviderStorage(run),
     });
@@ -580,6 +566,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     },
+    workspaceScm: createWorkspaceScm(this.db, {
+      platform: (): Platform => this.platform,
+      env: (): Env => this.env,
+      provider: (): AgentSandboxProvider => this.owners.provider.kind(),
+      outboundContainerId: (): string | null => this.owners.credentials.outboundContainerId(),
+      membership: (userId, organizationId) =>
+        this.organizationMembershipFor(userId, organizationId),
+      allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
+      issueMs: (): number => this.workspaceScmIssueMs(),
+    }),
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
@@ -614,6 +610,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.processes = new WorkspaceProcesses(this.platform, this.db, {
       ...this.owners,
       io: this.io,
+    });
+    this.terminals = new V1Terminals({
+      supported: async () => {
+        const socket = this.owners.wrapper.bound(await this.owners.allocation.read());
+        if (socket === null) return null;
+        return this.owners.wrapper.runsTerminals(socket);
+      },
+      request: frame => this.io.request(frame),
+      environment: () => {
+        const grants = this.owners.workspace.networkSecretGrants();
+        return grants === undefined ? undefined : networkSecretEnvironment(grants);
+      },
     });
     this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.initialized = ctx.blockConcurrencyWhile(() =>
@@ -690,21 +698,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await ensureCompute(this.platform, this.db, this.owners, input);
   }
 
-  async initializeSnapshotValidator(input: SnapshotValidatorInput): Promise<void> {
-    await this.initialized;
-    await initializeValidator(this.platform, this.ctx.storage, this.owners, input);
-  }
-
-  async getSnapshotValidatorStatus(): Promise<{ physical: string; connection: string }> {
-    await this.initialized;
-    return validatorStatus(this.ctx.storage, this.owners);
-  }
-
-  async confirmSnapshotValidatorStopped(providerRef: string): Promise<void> {
-    await this.initialized;
-    await confirmValidatorStopped(this.platform, this.ctx.storage, this.owners, providerRef);
-  }
-
   /** Passive read of the allocation: it never probes the provider or the wrapper. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
@@ -778,7 +771,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         sandboxSelection,
         environment,
         {
-          ...(input.profileId === undefined ? {} : { profileId: z.uuid().parse(input.profileId) }),
           ...(stopEpoch === undefined ? {} : { stopEpoch }),
           ...(intentAt === undefined ? {} : { intentAt }),
         }
@@ -900,14 +892,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return { stopEpoch: stop.epoch, stopAt: stop.at };
       }
       if (alreadyStopped && routes.length === 0) return { stopEpoch: stop.epoch, stopAt: stop.at };
-      // Rebuild the Vercel policy before entering stopping; refresh is a no-op once stopping.
-      const policyApplied = await this.owners.credentials.refreshPolicy();
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
-        reason: policyApplied
-          ? 'preparation_cancelled'
-          : this.owners.credentials.refusedStopReason(),
+        reason: 'preparation_cancelled',
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
@@ -1420,29 +1408,43 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     }
+    const request = {
+      target: { url: input.url, method: input.method },
+      authorization: { authorization: `Bearer ${input.credential}` },
+    };
+    // Only the platform outbound handler supplies this container identity.
+    const authenticate = async (context: {
+      outboundContainerId: string | null;
+    }): Promise<ScopedScmIdentityVerification> =>
+      context.outboundContainerId === input.outboundContainerId
+        ? { ok: true, isCurrent: () => true }
+        : { ok: false, status: 403, code: 'invalid_identity' };
     try {
-      const result = await admitScmRequest(
-        {
-          target: { url: input.url, method: input.method },
-          authorization: { authorization: `Bearer ${input.credential}` },
-        },
-        {
-          ...this.scmAdmissionDependencies(),
-          readContext: async () => {
-            const context = await this.readScmAdmissionContext();
-            return {
-              ...context,
-              available: providerUsesOutboundCredentialProxy(context.provider),
-              identityBinding: '',
-            };
-          },
-          // Only the platform outbound handler supplies this container identity.
-          authenticate: async context =>
-            context.outboundContainerId === input.outboundContainerId
-              ? { ok: true, isCurrent: () => true }
-              : { ok: false, status: 403, code: 'invalid_identity' },
-        }
-      );
+      const result = (await this.workspaceScmClaim(request))
+        ? await admitScopedScmRequest(request, {
+            ...this.workspaceScmAdmissionDependencies(),
+            readContext: async () => {
+              const context = await this.readWorkspaceScmAdmissionContext();
+              return {
+                ...context,
+                available: providerUsesOutboundCredentialProxy(context.provider),
+                identityBinding: '',
+              };
+            },
+            authenticate,
+          })
+        : await admitScmRequest(request, {
+            ...this.scmAdmissionDependencies(),
+            readContext: async () => {
+              const context = await this.readScmAdmissionContext();
+              return {
+                ...context,
+                available: providerUsesOutboundCredentialProxy(context.provider),
+                identityBinding: '',
+              };
+            },
+            authenticate,
+          });
       return result.ok && result.authority.type === 'managed'
         ? { credential: result.authority.capability }
         : null;
@@ -1451,36 +1453,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  async admitScmForward(
-    input: ControlPlaneScmForwardAdmission
-  ): Promise<ControlPlaneScmForwardAdmissionResult> {
-    await this.initialized;
-    return admitVercelScmForward(input, {
-      ...this.scmAdmissionDependencies(),
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
-  /** Admits one request to the sandbox egress proxy route, without the lifecycle queue. */
-  async admitEgressForward(input: SandboxEgressAdmission): Promise<SandboxEgressAdmissionResult> {
-    await this.initialized;
-    return admitVercelEgressForward(input, {
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      pin: this.owners.provider.pin(),
-      identities: this.egressIdentities,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
   private readonly awsEgressAdmission = createAwsSandboxEgress({
     env: this.env,
     admission: this.scmAdmissionDependencies(),
     readContext: () => this.readScmAdmissionContext(),
+    workspace: {
+      grant: allocation => this.owners.workspaceScm.authority(allocation),
+      resolve: request => this.workspaceScmAdmissionDependencies().resolve(request),
+      persist: grant => this.owners.workspaceScm.persist(grant),
+    },
     operationStorage: this.ctx.storage,
     readPolicy: () => ({
       allowlist: this.owners.provider.pin()?.egressAllowlist,
@@ -1490,7 +1471,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
     ],
+    resolveEc2Configuration: source => this.resolveAwsEc2Configuration(source),
   });
+
+  /** The BYOC stack that an EC2 sandbox's egress identity must still belong to. */
+  private resolveAwsEc2Configuration(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
+    return resolveAwsEc2ByocConfiguration(this.env, source);
+  }
 
   /**
    * The stack proxy's signing endpoint for this sandbox, or null when its proxy
@@ -1525,7 +1512,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     request: AwsScmAdmission
   ): Promise<ControlPlaneScmForwardAdmissionResult> {
     await this.initialized;
-    return this.awsEgressAdmission.admitScm(proof, request);
+    // One admission answers each request, so the egress audit records it once.
+    return (await this.workspaceScmClaim(request))
+      ? this.awsEgressAdmission.admitWorkspaceScm(proof, request)
+      : this.awsEgressAdmission.admitScm(proof, request);
   }
 
   async resolveAwsNetworkSecret(
@@ -1538,6 +1528,73 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.awsEgressAdmission.resolveWorkspaceNetworkSecret(proof, request, () =>
       this.workspaceNetworkSecretAuthority()
     );
+  }
+
+  /**
+   * The workspace's repository grant that SCM admission may use now, or null. Every provider's
+   * admission reads it here; it carries no Kilo token, so it never authorizes model use.
+   */
+  private async workspaceScmAuthority(): Promise<WorkspaceScmGrant | null> {
+    return this.owners.workspaceScm.authority(await this.owners.allocation.read());
+  }
+
+  /**
+   * Whether the workspace grant, not a session grant, answers this SCM request: it holds the
+   * presented alias, or it manages the target host of a request without one. The admission it
+   * routes to re-reads the grant in the serial queue.
+   */
+  private async workspaceScmClaim(
+    request: Pick<AwsScmAdmission, 'target' | 'authorization'>
+  ): Promise<boolean> {
+    const grant = await this.workspaceScmAuthority();
+    if (grant === null) return false;
+    try {
+      return workspaceScmClaims(grant, request);
+    } catch {
+      // A malformed request is refused by the session admission's own validation.
+      return false;
+    }
+  }
+
+  private workspaceScmAdmissionDependencies() {
+    return {
+      serial: <T>(operation: () => Promise<T>) => this.enqueue(operation),
+      resolve: (request: {
+        grant: WorkspaceScmGrant;
+        credential: string;
+        url: string;
+        outboundContainerId: string;
+      }) =>
+        resolveWorkspaceScmCredential({
+          env: this.env,
+          grant: request.grant,
+          credential: request.credential,
+          url: request.url,
+          outboundContainerId: request.outboundContainerId,
+          deadlineAt: Date.now() + this.workspaceScmIssueMs(),
+        }),
+      persist: (grant: WorkspaceScmGrant) => this.owners.workspaceScm.persist(grant),
+      memberIds: (grant: WorkspaceScmGrant) => [grant.workspaceId],
+    };
+  }
+
+  /** The bound on one workspace broker exchange: the session grant issuance bound. */
+  private workspaceScmIssueMs(): number {
+    return this.timerOverrides?.grantIssueMs ?? this.sandboxTimers().providerStopAttemptMs;
+  }
+
+  private async readWorkspaceScmAdmissionContext() {
+    const context = await this.readScmAdmissionContext();
+    const grant = this.owners.workspaceScm.authority(context.allocation);
+    return {
+      ...context,
+      allocation: {
+        ...context.allocation,
+        active: context.allocation.kind !== 'stopped' && context.allocation.kind !== 'stopping',
+      },
+      grants: grant === null ? [] : [grant],
+      liveMemberIds: grant === null ? [] : [grant.workspaceId],
+    };
   }
 
   private scmAdmissionDependencies() {
@@ -1653,7 +1710,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : this.owners.credentials.outboundContainerId(),
       physicalName: this.owners.provider.allocationName(),
       byoc: this.owners.provider.pin()?.byoc,
-      locator: this.owners.provider.pin()?.locator ?? null,
       grants: listScopeGrants(this.db),
       liveSessionIds: (await listRoutes(this.db))
         .filter(route => route.state !== 'failed')
@@ -2114,48 +2170,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return { type: 'denied' };
   }
 
-  /**
-   * Vercel network policy entry point (spec §10 runtime credential proxy). The
-   * caller-supplied `networkPolicy` is accepted for RPC compatibility but its
-   * value is ignored: the policy is rebuilt from the stored grants so this
-   * cannot become a second source of truth, and the caller must own the sandbox:
-   * a sandbox has one owner.
-   */
-  async updateNetworkPolicy(input: {
-    ownerId: string;
-    networkPolicy?: unknown;
-    requiredContainment: CredentialContainmentRequirements;
-  }): Promise<void> {
-    await this.initialized;
-    await this.enqueue(async () => {
-      const owner = await this.owners.sessions.owner();
-      if (owner === null || owner !== input.ownerId) {
-        throw new Error('Sandbox owner mismatch');
-      }
-      if (
-        PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy'
-      ) {
-        throw new Error('Sandbox network policy requires a Vercel provider');
-      }
-      const state = await this.owners.allocation.read();
-      if (
-        (state.kind !== 'connected' && state.kind !== 'disconnected') ||
-        state.providerRef === null
-      ) {
-        throw new Error('Sandbox network policy requires a running instance');
-      }
-      if (
-        (!input.requiredContainment.kilocode && !input.requiredContainment.github) ||
-        !this.matchesContainment(input.requiredContainment)
-      ) {
-        throw new Error('Sandbox credential containment mismatch');
-      }
-      if (!(await this.owners.credentials.refreshPolicy())) {
-        throw new Error('Sandbox credential policy is unavailable');
-      }
-    });
-  }
-
   async reportStartupFailure(
     input: {
       allocationId: string;
@@ -2218,6 +2232,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Only the authorized Session DO forwards this internal path, using stored ownership.
       if (url.pathname === '/status-stream')
         return openStatusSocket(this.platform, this.owners, request, url);
+      // Internal terminal paths: the `/v1` handler and the dial-back route build them.
+      const terminal = this.terminals.upgrade(request, url);
+      if (terminal !== null) return terminal;
       const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
       if (token === null)
         return new Response('Invalid or missing Authorization header', { status: 401 });
@@ -2323,15 +2340,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       provider: this.owners.provider.kind(),
       configuration: this.owners.provider.pin()?.configuration ?? null,
     };
-  }
-
-  private matchesContainment(required: CredentialContainmentRequirements): boolean {
-    const stored = this.owners.provider.containment();
-    return (
-      stored.kilocode === required.kilocode &&
-      stored.github === required.github &&
-      stored.worktreeScoped === (required.worktreeScoped ?? true)
-    );
   }
 
   private async admitRuntimeProxyOrigin(
@@ -2477,6 +2485,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): ReturnType<WorkspaceProcesses['signal']> {
     await this.initialized;
     return this.processes.signal(input);
+  }
+
+  /** Starts one interactive terminal on the bound wrapper. */
+  async createWorkspaceTerminal(
+    input: Parameters<V1Terminals['create']>[0]
+  ): ReturnType<V1Terminals['create']> {
+    await this.initialized;
+    return this.terminals.create(input);
+  }
+
+  async closeWorkspaceTerminal(terminalId: string): ReturnType<V1Terminals['close']> {
+    await this.initialized;
+    return this.terminals.close(terminalId);
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {

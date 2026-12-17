@@ -46,6 +46,7 @@ const STS_DENIED = {
  */
 function makeEnv(): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsServing(TEST_JWT_SECRET),
     NEXTAUTH_SECRET: { get: async () => 'legacy-signer-production-never-reads' },
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -413,7 +414,7 @@ describe('authenticateBearer', () => {
     ['a revoked subject', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
     ['an expired token', { iat: 1_000, exp: 1_600 }, 401],
     ['a token for another environment', { env: 'development' }, 401],
-    ['an STS issuer', { iss: 'https://sts.kiloapps.io' }, 401],
+    ['an STS issuer', { iss: 'https://sts.kilo-sts.dev' }, 401],
     ['a delegated actor', { act: { sub: 'fixture-actor' } }, 403],
     ['a token without a session', { sid: undefined }, 401],
   ])('refuses %s with the verifier response', async (_name, claims, status) => {
@@ -508,7 +509,11 @@ describe('authenticateToken signer-read labels', () => {
 
   it.each<[string, Partial<AuthEnv>, string | RegExp]>([
     ['binding_missing', { STS: undefined }, /STS service binding is missing/],
-    ['empty', { STS: stsServing('') }, /not configured/],
+    [
+      'empty',
+      { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: stsServing('') },
+      /not configured/,
+    ],
   ])('labels a %s signer read and keeps its error', async (reason, override, error) => {
     const logs = captureLabels();
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });

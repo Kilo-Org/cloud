@@ -91,6 +91,7 @@ import {
   organization_group_policy_settings,
   organization_guardrails,
   byoc_connections,
+  organization_service_accounts,
   organization_user_limits,
   organization_user_usage,
   organization_invitations,
@@ -163,6 +164,7 @@ import {
   impact_advocate_reward_redemptions,
   impact_conversion_reports,
   github_branch_pull_requests,
+  github_signing_key_cleanups,
   user_github_app_tokens,
   github_install_states,
   github_connection_attempts,
@@ -194,6 +196,7 @@ import {
   agent_briefing_context_preferences,
   agent_briefing_preferences,
   cli_sessions_v2,
+  session_closed_turns,
   cli_session_retirements,
   web_session_revoked_sessions,
   web_session_signout_attempts,
@@ -369,8 +372,7 @@ export type CreateOrUpdateUserOptions = {
    *
    * The only caller is SCIM directory-sync provisioning
    * (`apps/web/src/lib/scim/directory-sync.ts`). Production admits only an STS
-   * `web:scim.sync` token; outside production `SCIM_SYNC_RECEIVER_AUTH` still
-   * admits the shared secret (`apps/web/src/lib/internal-api-auth.ts`). Do not
+   * `web:scim.sync` token; outside production the receiver also admits the shared secret. Do not
    * set it on any path a user can reach.
    */
   skipSignupAdmission?: boolean;
@@ -2290,6 +2292,10 @@ export async function anonymizeCloudUserData(
     .delete(organization_user_limits)
     .where(eq(organization_user_limits.kilo_user_id, userId));
   await tx.delete(organization_user_usage).where(eq(organization_user_usage.kilo_user_id, userId));
+  await tx
+    .update(organization_service_accounts)
+    .set({ created_by_user_id: null })
+    .where(eq(organization_service_accounts.created_by_user_id, userId));
 
   // User-owned resources (these would have been CASCADE-deleted if we
   // deleted the user row, but since we keep it, we delete them explicitly)
@@ -2482,6 +2488,18 @@ export async function anonymizeCloudUserData(
         inArray(coding_plan_subscriptions.status, ['active', 'past_due'])
       )
     );
+  const githubSigningKeys = await tx
+    .select({ kmsKeyArn: user_github_app_tokens.signing_key_kms_key_arn })
+    .from(user_github_app_tokens)
+    .where(eq(user_github_app_tokens.kilo_user_id, userId));
+  for (const key of githubSigningKeys) {
+    if (key.kmsKeyArn) {
+      await tx
+        .insert(github_signing_key_cleanups)
+        .values({ kms_key_arn: key.kmsKeyArn, reason: 'user_deleted' })
+        .onConflictDoNothing();
+    }
+  }
   await tx.delete(user_github_app_tokens).where(eq(user_github_app_tokens.kilo_user_id, userId));
   await tx.delete(byok_api_keys).where(eq(byok_api_keys.kilo_user_id, userId));
   // Only the connections this person owns: the organization's shared-services
@@ -2669,6 +2687,8 @@ export async function anonymizeCloudUserData(
     .update(cli_sessions_v2)
     .set({ briefing_excerpt: null, briefing_excerpt_scope_changed_at: sql`now()` })
     .where(eq(cli_sessions_v2.kilo_user_id, userId));
+  // After the session rows, matching session deletion's parent-then-cascade lock order.
+  await tx.delete(session_closed_turns).where(eq(session_closed_turns.kilo_user_id, userId));
   await tx
     .delete(agent_briefing_snapshots)
     .where(eq(agent_briefing_snapshots.kilo_user_id, userId));
@@ -3077,8 +3097,14 @@ export async function softDeleteUser(userId: string) {
   if (!user) return;
 
   await assertUserCanBeSoftDeleted(userId);
+  const holdRequired = await requiresWebAuthorityHold(userId);
+  if (!webAuthorityEnabled() && holdRequired) {
+    throw new WebAuthorityHoldUnavailable(
+      'Hold-enrolled authority deletion requires active copy transport'
+    );
+  }
   let erasedDeviceSessionIds: string[] = [];
-  if (await requiresWebAuthorityHold(userId)) {
+  if (holdRequired) {
     const effects = [
       { kind: 'revoke', body: { actor: 'system:account-deletion', reason: 'account_deleted' } },
     ] as const;

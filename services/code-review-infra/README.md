@@ -29,29 +29,7 @@ and any other value refuses every read.
 
 ### Cloud Agent Next caller credential
 
-The confirmed production deployment (`ENVIRONMENT=production`) is pinned to `sts` whatever the
-switch says, so it never sends the shared key or a native binding. Only a non-production
-deployment reads `CLOUD_AGENT_NEXT_CALLER_AUTH`:
-
-Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
-shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
-and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
-Cloud Agent Next has retired its native-binding admission, so `binding` is refused there; use
-`sts` wherever the receiver admits STS, or `legacy`/unset outside production.
-
-`sts` keeps the URL transport and sends the scoped service token for each call over the `STS`
-binding instead: `cloud-agent-next:session.prepare` for `prepareSession`,
-`cloud-agent-next:session.update` for `updateSession`, and
-`cloud-agent-next:balance.bypass` in `x-kilo-balance-bypass-authorization` wherever the skip
-flag is set (a skipped `prepareSession` needs both tokens; the authority preflight requires the
-bypass workload to match the action's). The customer bearer and skip flag stay unchanged, and a
-failed mint sends nothing. `services/sts/policy/kilo-code-review-worker.yaml` grants the three
-scopes to this workload.
-
-Use `sts`, not `binding`: Cloud Agent Next no longer admits a native binding caller. `legacy`
-remains only as a non-production rollback arm; `sts` needs the receiver's
-`INTERNAL_CREDENTIAL_ACCEPT` to admit STS (production is `sts-only`). Keep the shared-key path
-while web, webhook ingestion, or security analysis still uses it.
+Production sends route-scoped STS tokens to Cloud Agent Next over HTTP. Calls keep their customer bearer and balance skips carry a separate scoped bypass token. A failed mint sends nothing. Local development keeps the shared-key header.
 
 ### Production secret rollback
 
@@ -67,22 +45,9 @@ those bindings are not the retired STS grants. The shipped policy no longer gran
 restore that grant in `services/sts/policy/kilo-code-review-worker.yaml` and deploy it first,
 because production reads every secret over STS and the plain binding does not serve it there.
 
-### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
+### Status writes
 
-The review Durable Object writes `running` and failure status to the web app's
-`POST /api/internal/code-review-status/{reviewId}` itself. Its credential is
-`CODE_REVIEW_STATUS_CALLBACK_AUTH` (`src/status-callback-auth.ts`):
-
-- production (`ENVIRONMENT=production`) always sends `sts`, whatever the switch says: a
-  `web:code-review.status-callback` STS bearer minted over the `STS` binding
-  (`props.caller` `kilo-code-review-worker`) and the private review-attempt proof. The token is
-  minted only for the web app's canonical origin (`API_URL`); a request never follows redirects
-  and never falls back to the legacy credential;
-- outside production, absent, empty or `legacy` sends the `X-Callback-Token` derived from
-  `CALLBACK_TOKEN_SECRET`, as before; `sts` selects the same scoped bearer.
-
-Cloud Agent Next has its own `CALLBACK_SENDER_AUTH_CODE_REVIEW` switch; do not enable it until
-callbacks registered before the attempt proof was introduced have drained.
+Production status writes to the canonical Web origin carry a scoped STS bearer and the private review-attempt proof. Local development uses a derived callback token. Writes do not follow redirects or fall back after an STS failure.
 
 ### Review route credentials
 

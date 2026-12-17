@@ -1,3 +1,4 @@
+import { stsBrokerProof, type AutoRoutingBenchmarkSecretsEnv } from './secrets';
 import * as z from 'zod';
 import {
   DEFAULT_BENCHMARK_ORG_ID,
@@ -20,7 +21,6 @@ import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { AutoRoutingBenchmarkSecretsEnv } from './secrets';
 
 /**
  * The Worker's full `STS` handle: the secret bundle and the web service-token mint. Declared
@@ -136,7 +136,8 @@ async function mintBotToken(
   const credential = await readStsToken(
     env.STS,
     { audience: 'uts', scope: UTS_BOT_TOKEN_MINT_SCOPE },
-    ctx
+    ctx,
+    { brokerProof: stsBrokerProof(env) }
   );
   if (credential.kind !== 'token') {
     throw new Error(`Benchmark UTS mint unavailable: ${credential.reason}`);

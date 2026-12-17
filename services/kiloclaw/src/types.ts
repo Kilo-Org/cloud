@@ -24,14 +24,12 @@ export type KiloClawEnv = {
   BACKEND_API_URL?: string;
 
   // STS SecretsBroker binding (caller `kiloclaw`): mints scoped tokens for web internal calls.
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: StsBinding;
-  // Web internal sender switch: absent/`legacy` = INTERNAL_API_SECRET, `sts` = STS bearer.
-  WEB_INTERNAL_AUTH?: string;
 
   // Auth secrets
   NEXTAUTH_SECRET?: string;
   INTERNAL_API_SECRET?: string;
-  INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
   STS_ISSUER?: string;
   STS_RESOURCE_ORIGIN?: string;

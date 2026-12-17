@@ -23,6 +23,7 @@ import {
 } from '@kilocode/db/schema-types';
 import type { AccountImportDelivery, WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import {
   defineTestUserInsert,
   deleteTransactionalEmailLogForUsers,
@@ -99,9 +100,7 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 
 const users: string[] = [];
 const organizationIds: string[] = [];
-const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
-const initialRoleFree = process.env.UTS_WEB_MIRROR_ROLE_FREE;
-const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
+const initialBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 const admission = jest.mocked(verifyInternalServiceCall);
 const deployment = {
   environment: 'development',
@@ -129,8 +128,7 @@ const call = (
   );
 
 beforeEach(() => {
-  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-  delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
@@ -160,12 +158,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
-  if (initialRoleFree === undefined) delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
-  else process.env.UTS_WEB_MIRROR_ROLE_FREE = initialRoleFree;
-  if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
-  else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
+  if (initialBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = initialBrowserSessions;
   if (organizationIds.length > 0) {
     await db
       .delete(organization_invitations)
@@ -282,6 +276,456 @@ it('refuses mailbox enrollment on an account whose only method did not verify it
     .from(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, fixture.id));
   expect(providers).toEqual([{ provider: 'linkedin' }]);
+});
+
+function recoveryHeaders(fixture: { id: string; email: string }) {
+  return {
+    'x-uts-resolve-capabilities': 'mailbox_unverified,bound_mailbox_recovery_v1',
+    'x-uts-provider-observed-at': new Date().toISOString(),
+    'x-uts-mailbox-recovery': Buffer.from(
+      JSON.stringify({ accountId: fixture.id, email: fixture.email })
+    ).toString('base64url'),
+  };
+}
+
+it('enrolls a mailbox only with its original exact OAuth identity and publishes the email method', async () => {
+  const fixture = await seed('linkedin');
+  const oauth = { provider: 'linkedin', subject: fixture.subject };
+  const headers = recoveryHeaders(fixture);
+  expect(
+    await (
+      await call(oauth, {
+        'x-uts-resolve-capabilities': headers['x-uts-resolve-capabilities'],
+      })
+    ).json()
+  ).toEqual({ outcome: 'mailbox_unverified', accountId: fixture.id });
+  for (const body of [
+    { ...oauth, subject: randomUUID() },
+    { ...oauth, provider: 'gitlab' },
+  ]) {
+    expect(await (await call(body, headers)).json()).toEqual({ outcome: 'refused' });
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await (await call(oauth, headers)).json()).toEqual({
+    outcome: 'ready',
+    accountId: fixture.id,
+    mailboxRecovery: true,
+  });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: fixture.id,
+      verified_identities: [
+        expect.objectContaining({ provider: 'email', provider_subject: fixture.email }),
+      ],
+    })
+  );
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+      .orderBy(user_auth_provider.provider)
+  ).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
+  await db
+    .delete(user_auth_provider)
+    .where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  expect(await (await call(oauth, headers)).json()).toEqual({ outcome: 'refused' });
+});
+
+it('requires the issuer-qualified OpenAI key for recovery ownership', async () => {
+  const fixture = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'openai',
+    provider_account_id: 'bare-openai-subject',
+    kilo_user_id: fixture.id,
+    email: `${randomUUID()}@example.com`,
+    avatar_url: '',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (
+        await call({ provider: 'openai', subject: 'bare-openai-subject' }, recoveryHeaders(fixture))
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)).reason)).toEqual([
+      'recovery_mismatch',
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+it.each([
+  ['gitlab', 'gitlab-subject', 'gitlab-subject'],
+  ['apple', 'apple-subject', 'apple-subject'],
+  ['google', 'google-subject', 'google-subject'],
+  ['openai', 'openai-subject', 'https://auth.openai.com#openai-subject'],
+  ['anthropic', 'claude-subject', `${CLAUDE_OIDC_ISSUER}#claude-subject`],
+] as const)(
+  'accepts %s ownership through its exact Web key without an email hint',
+  async (provider, subject, stored) => {
+    const fixture = await seed(null);
+    await db.insert(user_auth_provider).values({
+      provider: provider === 'anthropic' ? 'claude' : provider,
+      provider_account_id: stored,
+      kilo_user_id: fixture.id,
+      email: `${randomUUID()}@example.com`,
+      avatar_url: '',
+    });
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const answer = await (await call({ provider, subject }, recoveryHeaders(fixture))).json();
+      const providers = await db
+        .select({ provider: user_auth_provider.provider })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+      expect(providers).toContainEqual({ provider: 'email' });
+      // Outside production, Web's mirror refuses unapproved continuity providers after ownership.
+      if (provider === 'gitlab' || provider === 'google')
+        expect(answer).toEqual({ outcome: 'ready', accountId: fixture.id, mailboxRecovery: true });
+      else
+        expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)).reason)).toEqual([
+          'unsupported_provider',
+        ]);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+);
+
+it('refuses recovery against another owner, changed primary, alias, or existing email method', async () => {
+  const fixture = await seed('linkedin');
+  const other = await seed('linkedin');
+  expect(
+    await (
+      await call({ provider: 'linkedin', subject: other.subject }, recoveryHeaders(fixture))
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  await db
+    .update(user_auth_provider)
+    .set({ kilo_user_id: other.id })
+    .where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  expect(
+    await (
+      await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  await db
+    .update(user_auth_provider)
+    .set({ kilo_user_id: fixture.id })
+    .where(eq(user_auth_provider.provider_account_id, fixture.subject));
+  const alias = fixture.email.replace('@gmail.com', '+alias@gmail.com');
+  expect(
+    await (
+      await call(
+        { provider: 'linkedin', subject: fixture.subject },
+        recoveryHeaders({ ...fixture, email: alias })
+      )
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: fixture.email,
+    kilo_user_id: other.id,
+    email: fixture.email,
+    avatar_url: '',
+  });
+  expect(
+    await (
+      await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  await db
+    .delete(user_auth_provider)
+    .where(
+      and(
+        eq(user_auth_provider.provider, 'email'),
+        eq(user_auth_provider.provider_account_id, fixture.email)
+      )
+    );
+  await db
+    .update(kilocode_users)
+    .set({ google_user_email: `${randomUUID()}@gmail.com` })
+    .where(eq(kilocode_users.id, fixture.id));
+  expect(
+    await (
+      await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it.each(['mailbox_unconfirmed', 'hold_required', 'reserved'] as const)(
+  'keeps the %s enrollment fence for valid recovery',
+  async fence => {
+    const fixture = await seed('linkedin');
+    if (fence === 'reserved') mockEmailReserved.mockResolvedValue(true);
+    else
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: fixture.id, source_version: 50, [fence]: true });
+    expect(
+      await (
+        await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(
+      await db
+        .select({ provider: user_auth_provider.provider })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+    ).toEqual([{ provider: 'linkedin' }]);
+    expect(mockSend).not.toHaveBeenCalled();
+  }
+);
+
+it('refuses invalid recovery headers without using them as ordinary sign-in', async () => {
+  const fixture = await seed('linkedin');
+  const headers = recoveryHeaders(fixture);
+  for (const change of [
+    {
+      'x-uts-mailbox-recovery': `${headers['x-uts-mailbox-recovery']}, ${headers['x-uts-mailbox-recovery']}`,
+    },
+    { 'x-uts-mailbox-recovery': '**' },
+    { 'x-uts-provider-observed-at': '' },
+    { 'x-uts-provider-observed-at': new Date(Date.now() - 601_000).toISOString() },
+    { 'x-uts-provider-observed-at': new Date(Date.now() + 5000).toISOString() },
+    { 'x-uts-resolve-capabilities': 'mailbox_unverified' },
+  ]) {
+    expect(
+      (await call({ provider: 'linkedin', subject: fixture.subject }, { ...headers, ...change }))
+        .status
+    ).toBe(400);
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
+it('retries recovery during an import handoff hold without inserting the email method', async () => {
+  const fixture = await seed('linkedin');
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'linkedin',
+    receipt_method: fixture.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(
+    await (
+      await call({ provider: 'linkedin', subject: fixture.subject }, recoveryHeaders(fixture))
+    ).json()
+  ).toEqual({ outcome: 'retry' });
+  expect(
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, fixture.id))
+  ).toEqual([{ provider: 'linkedin' }]);
+});
+
+it('logs one category without mailbox or identity data when ordinary email enrollment refuses', async () => {
+  const fixture = await seed('linkedin');
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+      outcome: 'refused',
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.refused',
+          provider: 'email',
+          reason: 'primary_unverified',
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+const stepUpHeaders = () => ({
+  ...workerHeaders,
+  'x-uts-resolve-capabilities': 'mailbox_unverified,oauth_step_up_v1',
+  'x-uts-provider-observed-at': new Date().toISOString(),
+});
+
+const providersOf = async (id: string) =>
+  (
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, id))
+      .orderBy(user_auth_provider.provider)
+  ).map(row => row.provider);
+
+it('names the providers that prove an unverified account to a step-up caller, and enrolls nothing', async () => {
+  const fixture = await seed('linkedin');
+  await db.insert(user_auth_provider).values({
+    provider: 'claude',
+    provider_account_id: randomUUID(),
+    kilo_user_id: fixture.id,
+    email: 'other@example.com',
+    avatar_url: '',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (await call({ provider: 'email', subject: fixture.email }, stepUpHeaders())).json()
+    ).toEqual({
+      outcome: 'mailbox_step_up',
+      accountId: fixture.id,
+      providers: ['anthropic', 'linkedin'],
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.step_up',
+          provider: 'email',
+          reason: 'primary_unverified',
+          providers: ['anthropic', 'linkedin'],
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await providersOf(fixture.id)).toEqual(['claude', 'linkedin']);
+});
+
+it('refuses a step-up caller when the unverified account holds no OAuth provider', async () => {
+  const fixture = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: `${fixture.id}@example.com`,
+    kilo_user_id: fixture.id,
+    email: `${fixture.id}@example.com`,
+    avatar_url: '',
+  });
+  expect(
+    await (await call({ provider: 'email', subject: fixture.email }, stepUpHeaders())).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(await providersOf(fixture.id)).toEqual(['email']);
+});
+
+it('names the colliding account providers only to a step-up caller', async () => {
+  const fixture = await seed('linkedin');
+  const collision = { provider: 'google', subject: randomUUID(), emailHint: fixture.email };
+  expect(await (await call(collision)).json()).toEqual({ outcome: 'email_in_use' });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await (await call(collision, stepUpHeaders())).json()).toEqual({
+      outcome: 'email_in_use',
+      providers: ['linkedin'],
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.step_up',
+          provider: 'google',
+          reason: 'collision_primary_unverified',
+          providers: ['linkedin'],
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await providersOf(fixture.id)).toEqual(['linkedin']);
+});
+
+it('keeps the plain collision answer when the colliding account can enroll its mailbox', async () => {
+  const fixture = await seed('google');
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: randomUUID(), emailHint: fixture.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'email_in_use' });
+});
+
+it('refuses a step-up collision the mailbox fences would refuse', async () => {
+  const quarantined = await seed('linkedin');
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: quarantined.id,
+    source_version: 42,
+    mailbox_unconfirmed: true,
+  });
+  const noOAuth = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: `${noOAuth.id}@example.com`,
+    kilo_user_id: noOAuth.id,
+    email: `${noOAuth.id}@example.com`,
+    avatar_url: '',
+  });
+  const conflicting = await seed('linkedin');
+  const other = await seed('github');
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: conflicting.email,
+    kilo_user_id: other.id,
+    email: conflicting.email,
+    avatar_url: '',
+  });
+  for (const fixture of [quarantined, noOAuth, conflicting])
+    expect(
+      await (
+        await call(
+          { provider: 'google', subject: randomUUID(), emailHint: fixture.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+
+  const reserved = await seed('linkedin');
+  mockEmailReserved.mockResolvedValueOnce(true);
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: reserved.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(mockEmailReserved).toHaveBeenCalledWith(reserved.id, reserved.email);
+  mockEmailReserved.mockResolvedValueOnce(null);
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: reserved.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'retry' });
+
+  const held = await seed('linkedin');
+  await db.insert(uts_auth_import_handoffs).values({
+    id: randomUUID(),
+    user_id: held.id,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    cancelled: false,
+    receipt_provider: 'linkedin',
+    receipt_method: held.subject,
+    receipt_at: new Date().toISOString(),
+    hold_until: new Date(Date.now() + 60_000).toISOString(),
+  });
+  expect(
+    await (
+      await call(
+        { provider: 'google', subject: randomUUID(), emailHint: held.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'retry' });
 });
 
 it('refuses an email sign-in for an account with an active deletion request', async () => {
@@ -553,7 +997,6 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
       primary_email: input.email,
       sso_authority: {
         app_organization_id: id,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },
@@ -679,7 +1122,6 @@ it('copies an SSO member with no recorded WorkOS proof from the identity UTS aut
       app_user_id: id,
       sso_authority: {
         app_organization_id: input.appOrganizationId,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },
@@ -799,60 +1241,49 @@ async function seedPendingWorkosRestoration() {
   return { id, input, token };
 }
 
-it.each(['legacy', 'role-free'])(
-  'copies a newer WorkOS restoration invite on the %s wire without granting membership early',
-  async wire => {
-    if (wire === 'role-free') process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
-    const { id, input, token } = await seedPendingWorkosRestoration();
-    const removal = and(
-      eq(organization_membership_removals.organization_id, input.appOrganizationId),
-      eq(organization_membership_removals.kilo_user_id, id)
-    );
-    const authority = {
-      app_organization_id: input.appOrganizationId,
-      workos_connection_id: input.connection,
-      workos_organization_id: input.organization,
-    };
+it('copies a newer WorkOS restoration invite without granting membership early or mirroring roles', async () => {
+  const { id, input, token } = await seedPendingWorkosRestoration();
+  const removal = and(
+    eq(organization_membership_removals.organization_id, input.appOrganizationId),
+    eq(organization_membership_removals.kilo_user_id, id)
+  );
+  const authority = {
+    app_organization_id: input.appOrganizationId,
+    workos_connection_id: input.connection,
+    workos_organization_id: input.organization,
+  };
 
-    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-    expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
-    expect(
-      await db.query.organization_membership_removals.findFirst({ where: removal })
-    ).toBeDefined();
-    expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
-    expect(mockSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        app_user_id: id,
-        sso_authority: wire === 'legacy' ? { ...authority, role: 'member' } : authority,
-      })
-    );
-    expect(await mockMirror(id)).toEqual({
-      outcome: 'unsupported_snapshot',
-      reason: 'workos_authority_unsynced',
-    });
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(
+    await db.query.organization_membership_removals.findFirst({ where: removal })
+  ).toBeDefined();
+  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+  expect(mockSend).toHaveBeenLastCalledWith(
+    expect.objectContaining({ app_user_id: id, sso_authority: authority })
+  );
+  expect(await mockMirror(id)).toEqual({
+    outcome: 'unsupported_snapshot',
+    reason: 'workos_authority_unsynced',
+  });
 
-    expect(
-      await acceptOrganizationInvite(id, token, {
-        provider: 'workos',
-        ssoSourceOrganizationId: input.appOrganizationId,
-      })
-    ).toMatchObject({ success: true });
-    expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'admin' });
-    expect(
-      await db.query.organization_membership_removals.findFirst({ where: removal })
-    ).toBeUndefined();
-    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-    expect(mockSend).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        app_user_id: id,
-        sso_authority: wire === 'legacy' ? { ...authority, role: 'admin' } : authority,
-      })
-    );
-  }
-);
+  expect(
+    await acceptOrganizationInvite(id, token, {
+      provider: 'workos',
+      ssoSourceOrganizationId: input.appOrganizationId,
+    })
+  ).toMatchObject({ success: true });
+  expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'admin' });
+  expect(
+    await db.query.organization_membership_removals.findFirst({ where: removal })
+  ).toBeUndefined();
+  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+  expect(mockSend).toHaveBeenLastCalledWith(
+    expect.objectContaining({ app_user_id: id, sso_authority: authority })
+  );
+});
 
 it('does not finish WorkOS sign-in when the restoration invitation expires during import', async () => {
-  process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
   const { id, input, token } = await seedPendingWorkosRestoration();
   mockSend.mockImplementationOnce(async snapshot => {
     await db
@@ -1142,7 +1573,6 @@ it('links the live WorkOS identity onto the pre-SSO account that holds the prove
       primary_email: input.email,
       sso_authority: {
         app_organization_id: input.appOrganizationId,
-        role: 'member',
         workos_connection_id: input.connection,
         workos_organization_id: input.organization,
       },
@@ -1430,18 +1860,20 @@ it('finds and enrolls a verified mixed-case primary with no normalized email', a
   );
 });
 
-it('requires service authorization and enables exact copy at browser cutover', async () => {
+it('requires service authorization and a UTS deployment for exact copy', async () => {
   const fixture = await seed('google');
   admission.mockResolvedValueOnce({
     ok: false,
     response: new Response(null, { status: 403 }),
   });
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
-  process.env.UTS_BROWSER_SESSIONS = 'off';
-  expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
-  expect(mockSend).not.toHaveBeenCalled();
-  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const env = jest.replaceProperty(process, 'env', { ...process.env, VERCEL_ENV: 'preview' });
+  try {
+    expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(404);
+    expect(mockSend).not.toHaveBeenCalled();
+  } finally {
+    env.restore();
+  }
   expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
     outcome: 'ready',
     accountId: fixture.id,

@@ -50,6 +50,7 @@ function sourceEnv(
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => bundle);
   const storeGet = vi.fn(async () => STORE_VALUE);
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...(environment === undefined ? {} : { ENVIRONMENT: environment }),
     INTERNAL_API_SECRET: { get: storeGet },
     CALLBACK_TOKEN_SECRET: { get: storeGet },

@@ -54,7 +54,6 @@ export type WorktreeChangesContext = {
   sandboxId: string;
   worktreeId?: NonNullable<SessionMetadata['workspace']>['worktreeId'];
   provider: AgentSandboxProvider;
-  providerRuntime?: NonNullable<SessionMetadata['workspace']>['providerRuntime'];
   repository: { type: string; source: string };
   baseRef?: string;
   /** The explicit repository roots reported by the wrapper. */
@@ -123,7 +122,6 @@ export function worktreeChangesContext(
     sandboxId,
     worktreeId: metadata.workspace?.worktreeId,
     provider: getSandboxProvider(metadata),
-    providerRuntime: metadata.workspace?.providerRuntime,
     repository: {
       type: repository.type,
       source: repository.type === 'github' ? repository.repo : repository.url,

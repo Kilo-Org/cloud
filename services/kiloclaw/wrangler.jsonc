@@ -151,9 +151,6 @@
     "NF_IMAGE_PATH_TEMPLATE": "ghcr.io/kilo-org/kiloclaw:{tag}",
     "NF_IMAGE_CREDENTIALS_ID": "kiloclaw",
     "BACKEND_API_URL": "https://app.kilo.ai",
-    // Cutover: web internal calls mint scoped STS bearer tokens via the STS binding above
-    // (web dual-accept receivers for instance-ready and scheduled-action-side-effects are live).
-    "WEB_INTERNAL_AUTH": "sts",
     // Shared, non-per-instance origins. OpenClaw's origin check
     // (src/gateway/origin-check.ts) does exact string matching only —
     // wildcard host patterns like `https://*.kiloclaw.ai` would be stored
@@ -187,9 +184,7 @@
     "PROACTIVE_REFRESH_THRESHOLD_HOURS": "72",
     // Defaults to "production". For local dev, override to "development" in .dev.vars.
     "WORKER_ENV": "production",
-    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
     "STS_ENVIRONMENT": "production",
-    "STS_ISSUER_SECONDARY": "https://sts.kiloapps.io",
     "STS_RESOURCE_ORIGIN": "https://claw.kilosessions.ai",
     // PostHog product telemetry (public project token, safe to commit).
     "NEXT_PUBLIC_POSTHOG_KEY": "phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z",

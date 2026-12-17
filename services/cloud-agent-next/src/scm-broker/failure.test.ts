@@ -156,6 +156,45 @@ describe('SCM failures survive issuance and build authorization', () => {
     ).rejects.toMatchObject({ kind: 'denied' });
   });
 
+  it.each(['no_installation_found', 'repository_not_installed', 'integration_mismatch'] as const)(
+    'carries the GitHub %s lookup denial to the caller',
+    reason => {
+      expect(new ScmCapabilityIssueError('github', reason)).toMatchObject({
+        kind: 'denied',
+        githubCapabilityDenialReason: reason,
+      });
+    }
+  );
+
+  it('keeps an unnamed failure and another platform without a GitHub denial reason', () => {
+    expect(
+      new ScmCapabilityIssueError('github', 'rpc_error').githubCapabilityDenialReason
+    ).toBeUndefined();
+    expect(
+      new ScmCapabilityIssueError('gitlab', 'no_integration_found').githubCapabilityDenialReason
+    ).toBeUndefined();
+  });
+
+  it('keeps an ambiguous installation lookup out of the repository-access denials', () => {
+    const error = new ScmCapabilityIssueError(
+      'github',
+      'no_installation_found',
+      'ambiguous_eligible_installations'
+    );
+
+    expect(error.kind).toBe('denied');
+    expect(error.githubCapabilityDenialReason).toBeUndefined();
+  });
+
+  it('keeps a managed lookup miss as a repository-access denial', () => {
+    expect(
+      new ScmCapabilityIssueError('github', 'no_installation_found', 'managed_lookup_miss')
+    ).toMatchObject({
+      kind: 'denied',
+      githubCapabilityDenialReason: 'no_installation_found',
+    });
+  });
+
   it.each(['github', 'gitlab', 'bitbucket'] as const)(
     'keeps %s transport and unknown failures retryable',
     platform => {

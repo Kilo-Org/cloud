@@ -8,8 +8,10 @@ import {
 import { CONTROL_PLANE_TIMERS } from '../../../src/shared/control-plane-timers.js';
 import { DrainSessionError, type WrapperKiloClient } from '../kilo-api.js';
 import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
-import type { Harness } from './harness.js';
+import type { Harness, ModelCatalogCheck } from './harness.js';
 import { createKiloHarness } from './kilo-harness.js';
+import { createKilo2Harness } from './kilo2-harness.js';
+import { createKilo2Lifecycle } from './kilo2-lifecycle.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
 import { nativeTurnError } from './kilo2-native-error.js';
@@ -97,7 +99,8 @@ type FakeClient = ReturnType<typeof createFakeClient>;
 function createFakeClient(
   onDispatch: (id: string) => void = () => undefined,
   onDrain: (opts: DrainCall) => void = () => undefined,
-  nativeDrain = true
+  nativeDrain = true,
+  catalogCheck?: Harness['checkModelCatalog']
 ) {
   const prompts: PromptCall[] = [];
   const summaries: SummaryCall[] = [];
@@ -183,6 +186,7 @@ function createFakeClient(
       }),
       // The native v2 capability is explicit; the real v1 adapter never exposes it.
       ...(nativeDrain ? { drainSession: client.drainSession } : {}),
+      ...(catalogCheck === undefined ? {} : { checkModelCatalog: catalogCheck }),
     },
     prompts,
     summaries,
@@ -287,11 +291,23 @@ function createHarness(
     clientThrowsWhileRestarting?: boolean;
     runCondense?: TurnManagerDeps['runCondense'];
     runAutoCommit?: TurnManagerDeps['runAutoCommit'];
+    readCurrentBranch?: (directory: string) => Promise<string>;
     flushArtifacts?: () => void;
     materializeAttachments?: (
       message: { prompt?: string; parts?: unknown[] },
       deps?: { signal?: AbortSignal }
     ) => Promise<{ prompt?: string; parts?: unknown[] }>;
+    catalogCheck?: (
+      input: { sessionId: string; directory: string; model: string; signal?: AbortSignal },
+      context: { key: string; call: number }
+    ) => Promise<ModelCatalogCheck>;
+    catalogRestart?: (input: {
+      key: string;
+      directory: string;
+      canRestart: () => boolean;
+      signal?: AbortSignal;
+      replaceClient: () => void;
+    }) => Promise<boolean>;
   } = {}
 ) {
   const frames: ControlPlaneWrapperFrame[] = [];
@@ -303,6 +319,8 @@ function createHarness(
   const runtimes = new Map<string, TurnKiloRuntime>();
   const envs = new Map<string, Record<string, string>>();
   const retiredClients = new WeakSet<Harness>();
+  const catalogChecks: Array<{ key: string; sessionId: string; model: string }> = [];
+  const catalogRestarts: Array<{ key: string }> = [];
   const timeouts: Array<{ handler: () => void; ms: number; cancelled: boolean }> = [];
   const executionTrees = new Map<string, number[]>();
   const states = new Map<string, ReturnType<TurnKiloRuntime['sessionState']>>();
@@ -346,6 +364,9 @@ function createHarness(
     runCondense:
       options.runCondense ?? (async () => ({ wasAborted: false, success: true }) as never),
     runAutoCommit: options.runAutoCommit ?? ((async () => ({ success: true })) as never),
+    ...(options.readCurrentBranch === undefined
+      ? {}
+      : { readCurrentBranch: options.readCurrentBranch }),
   });
 
   function observeDispatch(id: string, key?: string): void {
@@ -354,10 +375,18 @@ function createHarness(
     }
   }
 
-  function ensureRuntime(spec: ControlPlaneRouteSpec): void {
-    const key = runtimeKey(spec);
-    if (clients.has(key)) return;
-    const fake = createFakeClient(
+  function buildFakeClient(key: string): FakeClient {
+    const check: Harness['checkModelCatalog'] | undefined =
+      options.catalogCheck === undefined
+        ? undefined
+        : async input => {
+            catalogChecks.push({ key, sessionId: input.sessionId, model: input.model });
+            return options.catalogCheck!(input, {
+              key,
+              call: catalogChecks.filter(entry => entry.key === key).length,
+            });
+          };
+    return createFakeClient(
       id => observeDispatch(id, key),
       opts =>
         manager.observeKiloEvent(
@@ -370,9 +399,21 @@ function createHarness(
             key
           )
         ),
-      options.nativeDrain
+      options.nativeDrain,
+      check
     );
-    clients.set(key, fake);
+  }
+
+  function replaceClient(key: string): void {
+    const previous = clients.get(key);
+    if (previous) retiredClients.add(previous.client);
+    clients.set(key, buildFakeClient(key));
+  }
+
+  function ensureRuntime(spec: ControlPlaneRouteSpec): void {
+    const key = runtimeKey(spec);
+    if (clients.has(key)) return;
+    clients.set(key, buildFakeClient(key));
     flags.set(key, {});
     envs.set(key, {});
     runtimes.set(key, {
@@ -399,6 +440,23 @@ function createHarness(
       isSuspected: () => flags.get(key)?.suspected ?? false,
       isRestarting: () => flags.get(key)?.restarting ?? false,
       isUnavailable: () => flags.get(key)?.unavailable ?? false,
+      restartIdleCatalog: async (canRestart, signal) => {
+        catalogRestarts.push({ key });
+        if (signal?.aborted) return false;
+        if (!canRestart()) return false;
+        if (options.catalogRestart) {
+          return options.catalogRestart({
+            key,
+            directory: spec.directory,
+            canRestart,
+            ...(signal === undefined ? {} : { signal }),
+            replaceClient: () => replaceClient(key),
+          });
+        }
+        replaceClient(key);
+        manager.onRuntimeRestart({ directory: spec.directory, reason: 'catalog', key });
+        return true;
+      },
     });
   }
 
@@ -417,6 +475,11 @@ function createHarness(
     nativeDiagnostics,
     scheduler,
     timeouts,
+    catalogChecks,
+    catalogRestarts,
+    replaceClient(spec: ControlPlaneRouteSpec): void {
+      replaceClient(runtimeKey(spec));
+    },
     fireTimeout(ms: number) {
       const timeout = timeouts.find(timer => timer.ms === ms && !timer.cancelled);
       if (!timeout) throw new Error(`No pending ${ms}ms timeout`);
@@ -447,26 +510,7 @@ function createHarness(
       flags.set(runtimeKey(spec), { ...flags.get(runtimeKey(spec)), ...next });
     },
     retireClient(spec: ControlPlaneRouteSpec): void {
-      const key = runtimeKey(spec);
-      retiredClients.add(clients.get(key)!.client);
-      clients.set(
-        key,
-        createFakeClient(
-          id => observeDispatch(id, key),
-          opts =>
-            manager.observeKiloEvent(
-              kiloEvent(
-                'session.drained',
-                {
-                  sessionID: opts.sessionId,
-                  token: opts.token,
-                },
-                key
-              )
-            ),
-          options.nativeDrain
-        )
-      );
+      replaceClient(runtimeKey(spec));
     },
     setDispatchObservation(enabled: boolean): void {
       observeDispatches = enabled;
@@ -3156,6 +3200,138 @@ describe('turn finalization', () => {
   });
 });
 
+describe('branch observation', () => {
+  it('reports the current branch on a completed turn even when auto-commit is off', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/switched';
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: false } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual([spec.directory]);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      type: 'session.outcome',
+      status: 'completed',
+      branch: 'feature/switched',
+    });
+  });
+
+  it('observes the launch repository when an environment lists it second', async () => {
+    const directories: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async directory => {
+        directories.push(directory);
+        return 'feature/launch';
+      },
+    });
+    const spec = routeSpec({
+      directory: '/workspace',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      roots: [
+        {
+          directory: '/workspace/other',
+          repoFullName: 'acme/other',
+          git: { url: 'https://github.com/acme/other.git', platform: 'github' },
+          branch: 'feature/other',
+        },
+        {
+          directory: '/workspace/launch',
+          repoFullName: 'acme/launch',
+          git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+          branchMode: 'working',
+        },
+      ],
+    });
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    expect(directories).toEqual(['/workspace/launch']);
+    expect(h.frames.find(frame => frame.type === 'session.outcome')).toMatchObject({
+      branch: 'feature/launch',
+      branchRepoFullName: 'acme/launch',
+    });
+  });
+
+  it('does not settle the turn when a follow-up arrives during the branch read', async () => {
+    const read = Promise.withResolvers<string>();
+    const calls: string[] = [];
+    const h = createHarness({
+      nativeDrain: false,
+      readCurrentBranch: async directory => {
+        calls.push(directory);
+        return read.promise;
+      },
+    });
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(calls).toEqual([DIRECTORY]);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+    read.resolve('feature/switched');
+    await settle();
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+
+    const outcomes = h.frames.filter(frame => frame.type === 'session.outcome');
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+
+  it('does not auto-commit from a native branch read invalidated by a follow-up', async () => {
+    const firstRead = Promise.withResolvers<string>();
+    let reads = 0;
+    const commits: string[] = [];
+    const h = createHarness({
+      readCurrentBranch: async () => {
+        reads += 1;
+        return reads === 1 ? firstRead.promise : 'feature/follow-up';
+      },
+      runAutoCommit: (async () => {
+        commits.push('commit');
+        return { success: true };
+      }) as never,
+    });
+    h.registerRoute(routeSpec());
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(reads).toBe(1);
+
+    h.manager.submit(SESSION_ID, promptPayload('m2', { finalization: { autoCommit: true } }));
+    await settle();
+    firstRead.resolve('feature/stale');
+    await settle();
+
+    expect(commits).toEqual([]);
+    expect(outcomeFrames(h.frames)).toHaveLength(0);
+
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(commits).toHaveLength(1);
+    const outcomes = outcomeFrames(h.frames);
+    expect(outcomes).toHaveLength(1);
+    expect(outcomes[0]).toMatchObject({ lastMessageId: 'm2', status: 'completed' });
+  });
+});
+
 describe('turn drain completion', () => {
   it('captures child and resumed-parent edits only after paired native completion', async () => {
     const drained = Promise.withResolvers<boolean>();
@@ -5056,6 +5232,7 @@ describe('Bitbucket review publication recovery', () => {
       fatal: false,
       gitLabReviewRecoveryWarning: 'recovery_failed',
       reviewPublicationRecoveryProvider: 'bitbucket',
+      reviewPublicationSummaryWrite: 'not_attempted',
     },
   };
 
@@ -5091,6 +5268,153 @@ describe('Bitbucket review publication recovery', () => {
           fatal: false,
           gitLabReviewRecoveryWarning: 'unverified',
           reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'not_attempted',
+        },
+      },
+    ]);
+  });
+
+  it('records a summary write that exited non-zero in the seal warning', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+        },
+      },
+    ]);
+  });
+
+  it('records a zero-exit write the classifier did not credit', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        0,
+        runtimeKey(spec),
+        INLINE_RESPONSE
+      )
+    );
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    expect(
+      eventFrames(h.frames).filter(
+        event =>
+          event.properties.gitLabReviewRecoveryWarning !== undefined &&
+          event.properties.reviewPublicationRecoveryProvider === 'bitbucket'
+      )
+    ).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review summary was not verified as published',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'unverified',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_zero',
+        },
+      },
+    ]);
+  });
+
+  it('records the stop signal when the recovery turn fails after a non-zero write', async () => {
+    const h = createHarness();
+    const spec = bitbucketReviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.observeKiloEvent(completedKiloTurn());
+    await settle();
+    expect(h.client(spec).prompts).toHaveLength(2);
+    h.manager.observeActivity({
+      activity: {
+        type: 'message',
+        message: { sessionId: KILO_SESSION, id: 'msg_assistant', role: 'assistant' },
+      },
+      nativeRuntimeId: 'rt',
+      runtimeKey: runtimeKey(spec),
+    });
+    h.manager.observeActivity(
+      bitbucketPost(
+        `bb comments create 42 --input - < ${SCRATCH}`,
+        1,
+        runtimeKey(spec),
+        SUMMARY_RESPONSE
+      )
+    );
+    // The recovery turn fails after the failed write, so the review stays completed.
+    h.manager.observeKiloEvent(
+      kiloEvent('session.turn.close', {
+        sessionID: KILO_SESSION,
+        reason: 'error',
+        error: {
+          name: 'APIError',
+          data: { statusCode: 503, message: 'Assistant service is unavailable' },
+        },
+      })
+    );
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'completed' }]);
+    expect(bitbucketWarnings(h.frames)).toEqual([
+      {
+        type: 'error',
+        properties: {
+          error: 'Review publication recovery failed',
+          fatal: false,
+          gitLabReviewRecoveryWarning: 'recovery_failed',
+          reviewPublicationRecoveryProvider: 'bitbucket',
+          reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
         },
       },
     ]);
@@ -6995,4 +7319,430 @@ describe('native failure frames through the event feed', () => {
       ]);
     }
   );
+});
+
+describe('Code Review startup catalog recovery', () => {
+  const reviewSpec = () =>
+    routeSpec({
+      createdOnPlatform: 'code-review',
+      githubReviewTarget: {
+        repo: 'acme/widgets',
+        pullRequestNumber: 42,
+        appType: 'standard',
+        botUserId: '123',
+      },
+    });
+
+  it.each([
+    {
+      placement: 'directory-keyed explicit allocation',
+      extra: {},
+    },
+    {
+      placement: 'per-session dedicated placement',
+      extra: { runtimeIsolation: 'per-session' as const },
+    },
+  ])(
+    'restarts once, rechecks the catalog and submits the same prompt once: $placement',
+    async ({ extra }) => {
+      const h = createHarness({
+        catalogCheck: async (_input, { call }) =>
+          call === 1
+            ? { state: 'transient_failure', kind: 'http', status: 500 }
+            : { state: 'ready' },
+      });
+      h.setExecutionTree(KILO_SESSION, []);
+      const spec = routeSpec({
+        createdOnPlatform: 'code-review',
+        githubReviewTarget: {
+          repo: 'acme/widgets',
+          pullRequestNumber: 42,
+          appType: 'standard',
+          botUserId: '123',
+        },
+        ...extra,
+      });
+      h.registerRoute(spec);
+      const previous = h.client(spec);
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+
+      expect(h.catalogRestarts).toEqual([{ key: runtimeKey(spec) }]);
+      expect(h.catalogChecks).toHaveLength(2);
+      const current = h.client(spec);
+      expect(current).not.toBe(previous);
+      expect(previous.prompts).toHaveLength(0);
+      expect(current.prompts).toHaveLength(1);
+      expect(current.prompts[0]).toMatchObject({ sessionId: KILO_SESSION, messageId: 'm1' });
+      expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery recovered'));
+      expect(h.diagnostics).toContainEqual({
+        event: 'wrapper.lifecycle',
+        fields: {
+          phase: 'catalog_recovery',
+          catalogFailureKind: 'http',
+          catalogFailureStatus: 500,
+          catalogRecoveryOutcome: 'recovered',
+          sessionId: SESSION_ID,
+          kiloSessionId: KILO_SESSION,
+        },
+      });
+    }
+  );
+
+  it('keeps one restart and one dispatch for a persistent transient failure', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.catalogChecks).toHaveLength(2);
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(1);
+    expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery unresolved'));
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'unresolved',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+  });
+
+  it('retains the old path for a non-transient catalog result', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'unavailable' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart a review runtime shared with another route', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'http', status: 500 }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.registerRoute(
+      routeSpec({
+        sessionId: 'workspace_sibling',
+        kiloSessionId: 'ses_sibling',
+      })
+    );
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not probe or restart while a native execution is live', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+    });
+    h.setState(KILO_SESSION, runningState);
+    h.setExecutionTree(KILO_SESSION, [1]);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogChecks).toEqual([]);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(previous.prompts).toHaveLength(1);
+  });
+
+  it('does not restart for a later prompt after the review prompt was dispatched', async () => {
+    const h = createHarness({ catalogCheck: async () => ({ state: 'ready' }) });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
+  });
+
+  it('keeps the existing path when the runtime refuses the idle restart', async () => {
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'http', status: 500 }),
+      catalogRestart: async () => false,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.client(spec)).toBe(previous);
+    expect(previous.prompts).toHaveLength(1);
+    expect(h.logs).toContainEqual(expect.stringContaining('catalog recovery not restarted'));
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'http',
+        catalogFailureStatus: 500,
+        catalogRecoveryOutcome: 'restart_failed',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+  });
+
+  it('preserves cancellation during the restart without dispatching a prompt', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(previous.prompts).toHaveLength(0);
+
+    h.manager.abort(SESSION_ID);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'cancelled' }]);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'cancelled',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    restart.resolve(true);
+    await settle();
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('preserves cancellation during the post-restart catalog recheck', async () => {
+    const verify = Promise.withResolvers<ModelCatalogCheck>();
+    const h = createHarness({
+      catalogCheck: async (_input, { call }) =>
+        call === 1 ? { state: 'transient_failure', kind: 'http', status: 500 } : verify.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogChecks).toHaveLength(2);
+
+    h.manager.abort(SESSION_ID);
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'cancelled' }]);
+    verify.resolve({ state: 'ready' });
+    await settle();
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'http',
+        catalogFailureStatus: 500,
+        catalogRecoveryOutcome: 'cancelled',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('records a delivery timeout during restart separately from cancellation', async () => {
+    const restart = Promise.withResolvers<boolean>();
+    const h = createHarness({
+      catalogCheck: async () => ({ state: 'transient_failure', kind: 'network' }),
+      catalogRestart: async () => restart.promise,
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogRestarts).toHaveLength(1);
+
+    h.advance(120_000);
+    h.manager.tick();
+    await settle();
+    expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'prompt_failed' }]);
+    expect(h.diagnostics).toContainEqual({
+      event: 'wrapper.lifecycle',
+      fields: {
+        phase: 'catalog_recovery',
+        catalogFailureKind: 'network',
+        catalogRecoveryOutcome: 'delivery_failed',
+        sessionId: SESSION_ID,
+        kiloSessionId: KILO_SESSION,
+      },
+    });
+    restart.resolve(true);
+    await settle();
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(0);
+  });
+
+  it('preserves the initial-turn fence across a same-binding re-registration', async () => {
+    const h = createHarness({ catalogCheck: async () => ({ state: 'ready' }) });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    h.registerRoute({ ...spec, attemptId: 'attempt-2' });
+    h.manager.submit(SESSION_ID, promptPayload('m2'));
+    await settle();
+
+    expect(h.catalogChecks).toHaveLength(1);
+    expect(h.catalogRestarts).toEqual([]);
+    expect(h.client(spec).prompts.map(prompt => prompt.messageId)).toEqual(['m1', 'm2']);
+  });
+
+  it('keeps recovery eligibility through a same-binding re-registration during the probe', async () => {
+    const probe = Promise.withResolvers<ModelCatalogCheck>();
+    const h = createHarness({
+      catalogCheck: async (_input, { call }) => (call === 1 ? probe.promise : { state: 'ready' }),
+    });
+    h.setExecutionTree(KILO_SESSION, []);
+    const spec = reviewSpec();
+    h.registerRoute(spec);
+    const previous = h.client(spec);
+    h.manager.submit(SESSION_ID, promptPayload('m1'));
+    await settle();
+    expect(h.catalogChecks).toHaveLength(1);
+
+    h.registerRoute({ ...spec, attemptId: 'attempt-2' });
+    probe.resolve({ state: 'transient_failure', kind: 'network' });
+    await settle();
+
+    expect(h.catalogRestarts).toHaveLength(1);
+    expect(h.catalogChecks).toHaveLength(2);
+    expect(previous.prompts).toHaveLength(0);
+    expect(h.client(spec).prompts).toHaveLength(1);
+  });
+
+  it('recovers after a delayed catalog status transition and submits once', async () => {
+    let modelReads = 0;
+    let statusReads = 0;
+    let promptPosts = 0;
+    let useReadyCatalog = false;
+    const stub = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === '/api/model') {
+          modelReads += 1;
+          return Response.json({
+            data: useReadyCatalog ? [{ providerID: 'kilo', id: 'test/model' }] : [],
+          });
+        }
+        if (url.pathname === '/api/rpc/kilocode.gateway/catalog.status') {
+          statusReads += 1;
+          if (!useReadyCatalog && statusReads === 1)
+            return Response.json({ type: 'rpc.unavailable' }, { status: 400 });
+          return Response.json({
+            output: { failure: useReadyCatalog ? null : { kind: 'http', status: 500 } },
+          });
+        }
+        if (url.pathname.endsWith('/prompt')) promptPosts += 1;
+        return new Response(null, { status: 204 });
+      },
+    });
+    const makeHarness = () =>
+      createKilo2Harness({
+        server: { url: stub.url.toString(), authorization: 'Basic test' },
+        directory: DIRECTORY,
+        lifecycle: createKilo2Lifecycle(),
+        wait: async () => {},
+      });
+    let harness = makeHarness();
+    let restarts = 0;
+    const spec = routeSpec({ createdOnPlatform: 'code-review' });
+    const runtime: TurnKiloRuntime = {
+      nativeRuntimeId: 'rt',
+      directory: DIRECTORY,
+      env: {},
+      get client() {
+        return harness;
+      },
+      ensure: async () => harness,
+      isSuspected: () => false,
+      isRestarting: () => false,
+      isUnavailable: () => false,
+      isRetiredClient: () => false,
+      sessionState: () => undefined,
+      liveTreeExecutions: () => [],
+      refreshActivity: async () => undefined,
+      restartIdleCatalog: async canRestart => {
+        if (!canRestart()) return false;
+        restarts += 1;
+        useReadyCatalog = true;
+        harness = makeHarness();
+        return true;
+      },
+    };
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const manager = createTurnManager({
+      timers: { wrapper: SESSION_TIMERS } as never,
+      emit: frame => frames.push(frame),
+      runtimes: { get: key => (key === runtimeKey(spec) ? runtime : undefined) },
+      materializeAttachments: (async (input: { prompt?: string; parts?: unknown[] }) =>
+        input) as never,
+      runCondense: async () => ({ success: true, wasAborted: false }) as never,
+      runAutoCommit: async () => ({ success: true }) as never,
+    });
+    try {
+      manager.registerRoute(spec);
+      manager.submit(SESSION_ID, promptPayload('m1'));
+      const deadline = Date.now() + 5_000;
+      while (restarts === 0 && Date.now() < deadline) await Bun.sleep(10);
+      await settle();
+
+      expect(restarts).toBe(1);
+      expect(statusReads).toBe(2);
+      expect(modelReads).toBe(3);
+      expect(promptPosts).toBe(1);
+    } finally {
+      await stub.stop(true);
+    }
+  });
 });

@@ -198,15 +198,9 @@ describe('ensureInternalBotUser', () => {
     expect(await membershipsOf(user.id)).toHaveLength(0);
   }, 30_000);
 
-  it('enqueues revoke only for retired internal bots in account-copy-only mode without creating copy markers', async () => {
-    const saved = {
-      copy: process.env.UTS_WEB_ACCOUNT_COPY,
-      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-    };
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
+  it('queues only retired bot revocations without copying the bots', async () => {
+    const saved = { copy: process.env.UTS_BROWSER_SESSIONS };
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     try {
       const retiredBotId = `bot-internal-ret-${randomUUID().slice(0, 8)}`;
       const ordinaryBotId = `bot-internal-ord-${randomUUID().slice(0, 8)}`;
@@ -263,12 +257,8 @@ describe('ensureInternalBotUser', () => {
         .where(inArray(uts_account_import_outbox.user_id, allIds));
       expect(copies).toEqual([]);
     } finally {
-      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
-      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
-      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
+      if (saved.copy === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved.copy;
     }
   });
 

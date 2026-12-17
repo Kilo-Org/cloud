@@ -15,6 +15,7 @@ import {
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
 import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-status.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
@@ -120,7 +121,7 @@ export const getHostedWorkspaceStatus = protectedProcedure
     const workspace = await getAuthorizedHostedWorkspace(ctx, input, {
       sessionLimit: ROOT_STATUS_ATTEMPTS,
     });
-    const status = await ctx.env.SESSION_INGEST.getCloudAgentWorkspaceStatus({
+    const status = await sessionIngest(ctx.env, ctx.executionCtx).getCloudAgentWorkspaceStatus({
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
       authorizedWorkspace: {

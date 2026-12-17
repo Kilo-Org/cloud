@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
+import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { AccountBlockedError, RetryAfterError, trpcErrorFormatter } from './transport';
 
@@ -170,6 +171,32 @@ describe('trpcErrorFormatter retry-after data', () => {
 
     expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).not.toHaveProperty(
       'retryAfterSeconds'
+    );
+  });
+});
+
+describe('trpcErrorFormatter unconfirmed message send data', () => {
+  test('keeps the refusal distinct without calling it retryable', () => {
+    const error = new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+    });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).toMatchObject({
+      retryable: false,
+      clientError: {
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+        retryable: false,
+      },
+    });
+  });
+
+  test('leaves an ordinary 503 without the retryable projection', () => {
+    const error = new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'busy' });
+
+    expect(trpcErrorFormatter({ shape: shapeFor(error), error } as never).data).not.toHaveProperty(
+      'clientError'
     );
   });
 });

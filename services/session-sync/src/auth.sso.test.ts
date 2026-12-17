@@ -43,6 +43,7 @@ const fixture = createUtsFixture();
 
 function env(feed: Awaited<typeof fixture>['feed']): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: 'postgres://synthetic' } as Hyperdrive,
     ENVIRONMENT: 'development',

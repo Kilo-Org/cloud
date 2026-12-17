@@ -6,12 +6,13 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
 import { getEffectiveProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
-import { sendUpstreamAttemptWithByokFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
+import { sendUpstreamWithFailover } from '@kilocode/web-shared/lib/ai-gateway/providers/route-failover';
 import type { SendUpstreamAttemptResult } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-attempt';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
@@ -42,7 +43,10 @@ import {
   invalidPathResponse,
   paidModelAuthRequiredResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  freeAliasTargetMismatchResponse,
+  unknownModelResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
@@ -156,8 +160,7 @@ export async function handleLlmProxyRequest(
   options?: { benchmark?: BenchmarkCaseContext }
 ): Promise<NextResponseType<unknown>> {
   const requestStartedAt = performance.now();
-  // Wall-clock start for bouncer's `occurredAt`; the monotonic clock above
-  // cannot date the event.
+  // Bouncer and UTC pricing windows need wall time, not the monotonic latency clock above.
   const requestStartedAtMs = Date.now();
   const benchmark = options?.benchmark;
 
@@ -261,14 +264,9 @@ export async function handleLlmProxyRequest(
     settings: undefined,
     plan: undefined,
   };
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its
-  // target. Started here so the funding read overlaps authentication.
-  const balanceModel = resolveOpenRouterModelAlias(requestedModelLowerCased);
-  // Some early returns never await it, so keep those paths from surfacing a lookup failure.
-  void balanceModel.catch(() => {});
-  const balanceAndSettingsPromise = callerPromise.then(async caller =>
+  const balanceAndSettingsPromise = callerPromise.then(caller =>
     caller.kind === 'signed-in'
-      ? readGatewayBalance(caller.user, caller.organizationId, await balanceModel, {
+      ? readGatewayBalance(caller.user, caller.organizationId, requestedModelLowerCased, {
           // A benchmark case never initiates a purchase for its payer, and it reads the
           // primary: the same payer may have just been debited by an earlier case request.
           noAutoTopUp: Boolean(benchmark),
@@ -424,15 +422,11 @@ export async function handleLlmProxyRequest(
     });
   const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
-  // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
-  const servedModelLowerCased = (
-    await resolveOpenRouterModelAlias(effectiveModelIdLowerCased)
-  ).toLowerCase();
   // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
   // neither are ids a BYOK key's owner pays for.
   const isPubliclyFreeModel =
     !isPrivateCustomLlm &&
-    (await isFreeModel(servedModelLowerCased)) &&
+    (await isFreeModel(effectiveModelIdLowerCased)) &&
     !(await isOwnerByokModelId(effectiveModelIdLowerCased));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
@@ -451,10 +445,14 @@ export async function handleLlmProxyRequest(
     if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
       return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
     }
+    const target = await resolveOpenRouterModelAlias(effectiveModelIdLowerCased);
+    if (target !== effectiveModelIdLowerCased && !(await isFreeModel(target))) {
+      return freeAliasTargetMismatchResponse();
+    }
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller: freeModelCaller,
-      model: servedModelLowerCased,
+      model: effectiveModelIdLowerCased,
       feature,
     });
     if (rateLimited) return rateLimited;
@@ -585,8 +583,9 @@ export async function handleLlmProxyRequest(
   });
 
   const promptInfo = extractPromptInfo(requestBodyParsed);
+  const requestStartDate = new Date(requestStartedAtMs);
   const bouncerUsageFields = {
-    occurredAt: new Date(requestStartedAtMs),
+    occurredAt: requestStartDate,
     clientAttributed: usageBase.clientAttributed,
     requestedLogprobs: requestedLogprobs(requestBodyParsed.body),
     samples: requestedSamples(requestBodyParsed.body),
@@ -702,7 +701,7 @@ export async function handleLlmProxyRequest(
     providerContext,
     request: sentRequest,
     failoverAttempts,
-  } = await sendUpstreamAttemptWithByokFailover(
+  } = await sendUpstreamWithFailover(
     {
       providerContext: route,
       request: requestBodyParsed,
@@ -732,7 +731,7 @@ export async function handleLlmProxyRequest(
     // fixed at admission, and a key failover would change it and bill a different account.
     benchmark ? [] : failoverRoutes
   );
-  if (failoverAttempts) providerMetadataCapture?.captureByokFailoverAttempts(failoverAttempts);
+  if (failoverAttempts) providerMetadataCapture?.captureRouteFailoverAttempts(failoverAttempts);
   const terminalStatus = benchmarkTerminalNoChargeStatus(benchmark, attempt);
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
@@ -753,8 +752,10 @@ export async function handleLlmProxyRequest(
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
   usageContext.user_byok = !!providerContext.userByok;
   // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
-  usageContext.custom_llm_pricing =
-    providerContext.customLlmPricing ?? customLlm?.definition.pricing ?? null;
+  const customPricing = providerContext.customLlmPricing ?? customLlm?.definition.pricing;
+  usageContext.custom_llm_pricing = customPricing
+    ? resolveRequestPricing(customPricing, requestStartDate)
+    : null;
 
   return await respondToUpstream({
     upstream: attempt,

@@ -240,7 +240,7 @@ export async function readBotKeys(
   }>(sql`select coalesce((select jsonb_agg(
       jsonb_strip_nulls(jsonb_build_object(
         'id', ${keys.id}, 'org', ${keys.orgId}, 'name', ${keys.name}, 'audience', ${keys.audience},
-        'scope', ${keys.scope}, 'last_four', ${keys.lastFour}, 'created_by', ${keys.createdBy},
+        'scope', ${keys.scope}, 'last_four', ${keys.lastFour}, 'created_by', ${keys.createdBy}, 'bot_user_id', ${keys.botUserId},
         'created_at', ${keys.createdAt}, 'expires_at', ${keys.expiresAt}, 'status', ${keys.status},
         'flagged_at', ${keys.flaggedAt}, 'stops_at', case when ${keys.status} = 'flagged'
           then ${keys.flaggedAt} + make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS}) end, 'kept_by', ${keys.keptBy}, 'kept_at', ${keys.keptAt}

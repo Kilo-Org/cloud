@@ -120,12 +120,12 @@ async function harness() {
   const env = {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },
     INTERNAL_API_SECRET: { get: async () => 'synthetic-internal-secret' },
-    PR_REFRESH_SENDER_AUTH: 'legacy',
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
     HYPERDRIVE: { connectionString: 'postgres://fixture' },
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     SESSION_INGEST: ingest,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     STS: {
       mintTokens: async () => ({
         status: 'ok',

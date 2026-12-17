@@ -91,20 +91,6 @@ const nextConfig = {
       afterFiles: [
         // /config.json is handled by src/app/config.json/route.ts which merges
         // Kilo-specific schema additions on top of the upstream opencode schema.
-        // PostHog reverse proxy rewrites — specific routes MUST come before the catch-all
-        {
-          source: '/ingest/static/:path*',
-          destination: 'https://us-assets.i.posthog.com/static/:path*',
-        },
-        {
-          source: '/ingest/decide',
-          destination: 'https://us.i.posthog.com/decide',
-        },
-        // Catch-all must be last — otherwise it swallows /decide and /static
-        {
-          source: '/ingest/:path*',
-          destination: 'https://us.i.posthog.com/:path*',
-        },
         // RFC 9728 §3.1 document for the web STS canary route. The path is the canary's own
         // resource path, so this rewrite serves only that resource; it must stay equal to
         // `STS_CANARY_METADATA_PATH` in src/lib/sts-canary-metadata.ts.
@@ -147,6 +133,11 @@ const nextConfig = {
         source: '/organizations/:id/subscription',
         destination: '/organizations/:id/subscriptions',
         permanent: true,
+      },
+      {
+        source: '/admin/:tool(safety-identifiers|bulk-block|blacklisted-domains)',
+        destination: '/admin/abuse?tool=:tool',
+        permanent: false,
       },
     ];
   },

@@ -6,10 +6,8 @@ import {
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
+import { LOOKUP_VALUE_MAX_LENGTH } from '@kilocode/db/lookup-ids';
 import { ROUTING_CLASSIFIER_MODEL } from './auto-routing-usage-cohort';
-
-// Matches the cap in the usage_hourly dictionaries.
-export const DIMENSION_MAX_LENGTH = 256;
 
 function knownCode(column: SQL, codes: Record<string, number>): SQL {
   return sql`CASE WHEN ${column} = ANY(${sql.param(Object.values(codes))}::smallint[]) THEN ${column} END`;
@@ -46,14 +44,14 @@ export function usageHourlyRequestSource(
       mu.organization_id,
       meta.id IS NOT NULL AS has_metadata,
       meta.api_kind_id,
-      left(mu.model, ${DIMENSION_MAX_LENGTH}) AS model,
-      left(mu.requested_model, ${DIMENSION_MAX_LENGTH}) AS requested_model,
+      left(mu.model, ${LOOKUP_VALUE_MAX_LENGTH}) AS model,
+      left(mu.requested_model, ${LOOKUP_VALUE_MAX_LENGTH}) AS requested_model,
       meta.auto_model_id,
-      left(mu.provider, ${DIMENSION_MAX_LENGTH}) AS provider,
-      left(mu.inference_provider, ${DIMENSION_MAX_LENGTH}) AS inference_provider,
+      left(mu.provider, ${LOOKUP_VALUE_MAX_LENGTH}) AS provider,
+      left(mu.inference_provider, ${LOOKUP_VALUE_MAX_LENGTH}) AS inference_provider,
       meta.feature_id,
       meta.mode_id,
-      left(mu.project_id, ${DIMENSION_MAX_LENGTH}) AS project,
+      left(mu.project_id, ${LOOKUP_VALUE_MAX_LENGTH}) AS project,
       COALESCE(meta.is_user_byok, false) AS is_user_byok,
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,

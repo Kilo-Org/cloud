@@ -266,7 +266,7 @@ it('composes live OpenAI registration and production origin with the durable mai
     'VERCEL_TARGET_ENV',
     'UTS_ACCOUNT_IMPORT_PROVIDERS',
     'OPENAI_CLIENT_ID',
-    'UTS_ACCOUNT_IMPORT_RECORD_PROOF',
+    'UTS_BROWSER_SESSIONS',
     'UTS_ACCOUNT_IMPORT_LAZY',
   ] as const;
   const saved = names.map(name => [name, process.env[name]] as const);
@@ -277,7 +277,7 @@ it('composes live OpenAI registration and production origin with the durable mai
     VERCEL_TARGET_ENV: 'production',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: 'oaiapp_fixture',
-    UTS_ACCOUNT_IMPORT_RECORD_PROOF: 'off',
+    UTS_BROWSER_SESSIONS: 'off',
     UTS_ACCOUNT_IMPORT_LAZY: 'off',
   });
   const legacy = { issuer: proof.issuer, clientId: proof.clientId, teamId: null };
@@ -1031,7 +1031,7 @@ function stageMirrorBatchEnvironment(clientId: string): () => void {
     VERCEL: '1',
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    UTS_WEB_ACCOUNT_COPY: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
     UTS_ACCOUNT_IMPORT_PROVIDERS: 'openai',
     OPENAI_CLIENT_ID: clientId,
   };
@@ -1284,16 +1284,13 @@ it('answers a mixed batch exactly as reading each account alone, across one cont
         passkeys: [expect.objectContaining({ name: 'Parity passkey' })],
       },
     });
-    expect(byId.get(ids.sso)).toMatchObject({
-      outcome: 'snapshot',
-      snapshot: {
-        sso_authority: {
-          app_organization_id: organization.id,
-          role: 'owner',
-          workos_connection_id: `connection-${suffix}`,
-          workos_organization_id: `organization-${suffix}`,
-        },
-      },
+    const sso = byId.get(ids.sso);
+    if (sso?.outcome !== 'snapshot' || sso.snapshot.status === 'deleted')
+      throw new Error('Expected a live SSO mirror snapshot');
+    expect(sso.snapshot.sso_authority).toEqual({
+      app_organization_id: organization.id,
+      workos_connection_id: `connection-${suffix}`,
+      workos_organization_id: `organization-${suffix}`,
     });
     expect(byId.get(ids.registration)).toMatchObject({
       outcome: 'snapshot',

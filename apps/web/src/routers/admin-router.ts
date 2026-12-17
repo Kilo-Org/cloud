@@ -87,6 +87,7 @@ import { bulkUserCreditsRouter } from '@/routers/admin/bulk-user-credits-router'
 import { creditCampaignsRouter } from '@/routers/admin/credit-campaigns-router';
 import { pullAnthropicUserProfileStatus } from '@/lib/admin/anthropic-user-profile-status';
 import { adminInternalBotUsersRouter } from '@/routers/admin/internal-bot-users-router';
+import { adminServiceAccountsRouter } from '@/routers/admin/service-accounts-router';
 import { cloudBillingSkusRouter } from '@/routers/admin/cloud-billing-skus-router';
 import { emailTestingRouter } from '@/routers/admin/email-testing-router';
 import { extendClawTrialRouter } from '@/routers/admin/extend-claw-trial-router';
@@ -218,6 +219,10 @@ import {
   ALL_REPO_IDS,
 } from '@/lib/github/open-pull-request-counts';
 import { GitHubOrganizationInstallationLookupInputSchema } from '@/lib/admin/github-installation-lookup-input';
+import { safetyIdentifierInput } from '@/lib/admin/safety-identifier-input';
+import { lookupSafetyIdentifier } from '@/lib/admin/safety-identifier-lookup';
+import { sanitizedExceptionName } from '@kilocode/worker-utils/scheduled-job-observability';
+import { getPostgresErrorCode } from '@/lib/db-errors';
 import { lookupGitHubOrganizationInstallation } from '@/lib/admin/github-installation-lookup';
 import { GitHubInstallationUninstallInputSchema } from '@/lib/admin/github-installation-uninstall-input';
 import { uninstallGitHubOrganizationInstallation } from '@/lib/admin/github-installation-uninstall';
@@ -713,6 +718,28 @@ export const adminRouter = createTRPCRouter({
       canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
+  lookupSafetyIdentifier: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'exempt',
+        reason: 'Mutation-typed read to keep IPs and safety identifiers out of request URLs',
+      },
+    })
+    .input(safetyIdentifierInput)
+    .mutation(async ({ input }) => {
+      try {
+        return await lookupSafetyIdentifier(input);
+      } catch (error) {
+        console.error('Safety identifier lookup failed', {
+          exception_name: sanitizedExceptionName(error),
+          database_error_code: getPostgresErrorCode(error),
+        });
+        throw new TRPCError({
+          code: 'INTERNAL_SERVER_ERROR',
+          message: 'Safety identifier lookup failed',
+        });
+      }
+    }),
   utsAccount: adminUtsAccountRouter,
   utsRecovery: adminUtsRecoveryRouter,
   signingKeys: adminUtsSigningKeysRouter,
@@ -3535,6 +3562,7 @@ export const adminRouter = createTRPCRouter({
   bulkUserCredits: bulkUserCreditsRouter,
   creditCampaigns: creditCampaignsRouter,
   internalBotUsers: adminInternalBotUsersRouter,
+  serviceAccounts: adminServiceAccountsRouter,
   cloudBillingSkus: cloudBillingSkusRouter,
   emailTesting: emailTestingRouter,
   botRequests: adminBotRequestsRouter,

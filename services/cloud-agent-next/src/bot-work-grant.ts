@@ -1,3 +1,5 @@
+import { stsBrokerProof } from './secrets.js';
+import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
 import { TRPCError } from '@trpc/server';
 import { decodeJwt } from 'jose';
 import { z } from 'zod';
@@ -27,9 +29,14 @@ import { createVerifier, MAX_AUTHORIZATION_LENGTH, type Verifier } from '@kiloco
 import { runtimeAuthorizationMaximumLifetimeMs } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { WEB_PRODUCTION_ORIGINS } from '@kilocode/worker-utils/web-internal-credential';
-import { userBearerFamily, utsEnvironmentOf } from '@kilocode/worker-uts-auth';
+import {
+  runWithFeedAuthWaitUntil,
+  userBearerFamily,
+  utsEnvironmentOf,
+} from '@kilocode/worker-uts-auth';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { Env } from './types.js';
+import { cloudAgentFeedEnv } from './uts/feed-auth.js';
 import { DEFAULT_BACKEND_URL } from './constants.js';
 import {
   delegationCallerToken,
@@ -91,14 +98,19 @@ export const botLeaseSchema = z.strictObject({
 });
 export type BotLease = z.infer<typeof botLeaseSchema>;
 
-const verifiers = new Map<string, Verifier<false>>();
+const verifiers = new WeakMap<ReturnType<typeof feedReaderSources>, Map<string, Verifier<false>>>();
 function verifierFor(env: Env, audience: string): Verifier<false> {
   const environment = utsEnvironmentOf(env.ENVIRONMENT);
   if (!environment || !env.UTS_FEED) throw botDependencyUnavailable();
   const key = `${environment}:${audience}`;
-  const cached = verifiers.get(key);
+  const sources = feedReaderSources(env.UTS_FEED, cloudAgentFeedEnv(env).feedAuth);
+  let byAudience = verifiers.get(sources);
+  if (byAudience === undefined) {
+    byAudience = new Map();
+    verifiers.set(sources, byAudience);
+  }
+  const cached = byAudience.get(key);
   if (cached) return cached;
-  const sources = feedReaderSources(env.UTS_FEED);
   const resourceOrigin = resourceOriginOf(environment, audience);
   if (resourceOrigin === null) throw botDependencyUnavailable();
   const verifier = createVerifier({
@@ -120,7 +132,7 @@ function verifierFor(env: Env, audience: string): Verifier<false> {
       },
     },
   });
-  verifiers.set(key, verifier);
+  byAudience.set(key, verifier);
   return verifier;
 }
 
@@ -138,11 +150,20 @@ async function verifyLaunchClaims(
   scope: string,
   ctx: SecretsExecutionContext | undefined
 ) {
-  const result = await verifierFor(env, workerAudience).verify(
-    `Bearer ${token}`,
-    { issuer: 'uts', scope, requiresSession: true },
-    { waitUntil: promise => ctx?.waitUntil(promise) }
-  );
+  const verify = () =>
+    verifierFor(env, workerAudience).verify(
+      `Bearer ${token}`,
+      { issuer: 'uts', scope, requiresSession: true },
+      { waitUntil: promise => ctx?.waitUntil(promise) }
+    );
+  const result =
+    ctx === undefined
+      ? await verify()
+      : await runWithFeedAuthWaitUntil(
+          cloudAgentFeedEnv(env).feedAuth,
+          promise => ctx.waitUntil(promise),
+          verify
+        );
   if (!result.ok) {
     if (result.status === 503) throw botDependencyUnavailable();
     throw botGrantDenied();
@@ -262,7 +283,9 @@ async function post(
   scope: string,
   body: object
 ): Promise<Response> {
-  const auth = await readStsToken(env.STS, { audience, scope }, ctx);
+  const auth = await readStsToken(env.STS, { audience, scope }, ctx, {
+    brokerProof: stsBrokerProof(env),
+  });
   if (auth.kind !== 'token') throw botDependencyUnavailable();
   // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending, so a
   // redirect is surfaced as a 3xx response and refused like any other non-success.
@@ -292,13 +315,27 @@ export async function authorizeBotSession(input: {
   if ('requestId' in input.binding) {
     const binding = env.WEBHOOK_RUNTIME_ADMISSION;
     if (!binding) throw botDependencyUnavailable();
+    let admissionAuth: string | undefined;
+    if (env.STS !== undefined) {
+      const read = await readStsToken(
+        env.STS,
+        STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+        input.ctx,
+        { brokerProof: stsBrokerProof(env) }
+      );
+      if (read.kind !== 'token') throw botDependencyUnavailable();
+      admissionAuth = read.token;
+    }
     const allowed = await binding
-      .authorizeDispatch({
-        source: input.binding,
-        cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
-        phase: input.phase,
-        ...(input.repository === undefined ? {} : { repository: input.repository }),
-      })
+      .authorizeDispatch(
+        {
+          source: input.binding,
+          cloudAgentSessionId: BOT_SESSION_ID.parse(input.sessionId),
+          phase: input.phase,
+          ...(input.repository === undefined ? {} : { repository: input.repository }),
+        },
+        admissionAuth
+      )
       .catch(() => {
         throw botDependencyUnavailable();
       });
@@ -426,7 +463,11 @@ export async function revokeBotRuntime(
   const revoked = await revokeRuntimeDelegation(
     {
       environment,
-      callerToken: delegationCallerToken(env.STS, promise => ctx.waitUntil(promise)),
+      callerToken: delegationCallerToken(
+        env.STS,
+        promise => ctx.waitUntil(promise),
+        stsBrokerProof(env)
+      ),
     },
     { delegationId: botDelegationId(sessionId), fetchTimeoutMs: 4_000 }
   );
@@ -477,7 +518,8 @@ export async function requestBotRuntime(input: {
         environment,
         callerToken: delegationCallerToken(
           env.STS,
-          ctx === undefined ? undefined : promise => ctx.waitUntil(promise)
+          ctx === undefined ? undefined : promise => ctx.waitUntil(promise),
+          stsBrokerProof(env)
         ),
       },
       { delegationId: request.delegationId, fetchTimeoutMs: 4_000 }

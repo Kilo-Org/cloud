@@ -68,20 +68,13 @@ export function deviceCodeGrant(
     'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals'
   >,
   signIn: SignInAccess,
-  thirdPartyClients?: ThirdPartyClients
+  thirdPartyClients: ThirdPartyClients
 ): DeviceCodeGrant {
   return async (request: Request, params: Params): Promise<Response> => {
     const identity = requestClient(params);
     if (identity instanceof Response) return identity;
     if (identity.kind === 'first_party' && !identity.client.deviceGrant) {
       return oauthError('unauthorized_client', 400, 'this client does not use the device grant');
-    }
-    if (identity.kind === 'third_party' && thirdPartyClients === undefined) {
-      return oauthError(
-        'unauthorized_client',
-        400,
-        'this endpoint serves first-party clients only'
-      );
     }
     const deviceCode = required(params, 'device_code');
     if (deviceCode instanceof Response) return deviceCode;

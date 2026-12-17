@@ -2338,6 +2338,7 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
       EXPO_ACCESS_TOKEN: env.EXPO_ACCESS_TOKEN,
       WORKER_ENV: workerEnv,
       STS: sts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
     };
     return runInDurableObject(getDO(userId), (_instance, state) =>
       new NotificationChannelDO(state, objectEnv as never).dispatchPush(

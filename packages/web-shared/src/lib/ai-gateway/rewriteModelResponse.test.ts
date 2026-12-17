@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { after } from 'next/server';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import {
   rewriteModelResponse,
   logUnrewrittenResponse,
@@ -2398,20 +2398,128 @@ describe('Vercel provider metadata rewriting', () => {
   });
 });
 
-const CUSTOM_LLM_TIERS: CustomPricingTiers = [
+const CUSTOM_LLM_TIERS: ModelPricing = [
   {
     start_context_length: 0,
-    pricing: {
-      prompt_per_million: 0.75,
-      completion_per_million: 3.75,
-      input_cache_read_per_million: 0.075,
-      input_cache_write_per_million: 0.0416666666667,
-    },
+    input: 0.75,
+    output: 3.75,
+    cache_read: 0.075,
+    cache_write: 0.0416666666667,
   },
 ];
 
+describe.each(usageShapes)('$kind custom model reasoning prices', shape => {
+  test.each([false, true])('bills reasoning as part of output, stream=%s', async stream => {
+    const details =
+      shape.kind === 'chat_completions'
+        ? { completion_tokens_details: { reasoning_tokens: 100_000 } }
+        : {
+            output_tokens_details:
+              shape.kind === 'messages'
+                ? { thinking_tokens: 100_000 }
+                : { reasoning_tokens: 100_000 },
+          };
+    const { payload } = await rewriteUsageFixture(
+      shape,
+      stream,
+      {
+        requested_model: 'acme/custom',
+        provider: 'custom',
+        api_kind: shape.kind,
+        user_byok: false,
+        is_free: false,
+        custom_llm_pricing: [{ start_context_length: 0, input: 1, output: 2, reasoning: 5 }],
+      },
+      { ...shape.tokens, ...details }
+    );
+    // One million input tokens, 400k visible output tokens and 100k reasoning tokens.
+    expect(payload.usage.cost).toBe(2.3);
+  });
+});
+
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
+    test('prefers a precise direct quote over metadata', async () => {
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'provider/model',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+        },
+        { ...shape.tokens, opencode: { list_cost: 0.0000001 } },
+        { provider_metadata: { gateway: { marketCost: '0.5' } } }
+      );
+      expect(payload.usage).toMatchObject({
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 0.0000001 },
+      });
+    });
+
+    test('preserves OpenCode Go metadata without counting list price as a charge', async () => {
+      const opencode = { billing_source: 'go', list_cost: 0.00001215, allowance: 0.00000729 };
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'opencode-go/deepseek-v4.1-flash',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+        },
+        { ...shape.tokens, cost: 0, opencode }
+      );
+      expect(payload.usage).toMatchObject({
+        ...shape.tokens,
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 0 },
+      });
+      expect(payload.usage.opencode).toEqual(opencode);
+    });
+
+    test.each([
+      { upstreamByok: false, expected: 0.01 },
+      { upstreamByok: true, expected: 0.02 },
+    ])(
+      'reports the direct router inference price for upstream BYOK=$upstreamByok',
+      async ({ upstreamByok, expected }) => {
+        const { payload } = await rewriteUsageFixture(
+          shape,
+          stream,
+          {
+            requested_model: 'provider/model',
+            provider: 'direct-byok',
+            is_free: false,
+            user_byok: true,
+            api_kind: shape.kind,
+            custom_llm_pricing: null,
+          },
+          {
+            ...shape.tokens,
+            cost: 0.01,
+            is_byok: upstreamByok,
+            cost_details: { upstream_inference_cost: 0.02, upstream_inference_prompt_cost: 0.003 },
+          }
+        );
+        expect(payload.usage).toMatchObject({
+          cost: 0,
+          is_byok: true,
+          cost_details: {
+            upstream_inference_cost: expected,
+            upstream_inference_prompt_cost: 0.003,
+          },
+        });
+      }
+    );
+
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
       describe.each([false, true])('upstream BYOK=%s', upstreamByok => {
         test.each([

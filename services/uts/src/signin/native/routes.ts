@@ -298,6 +298,7 @@ async function resolvedAccount(
         terminal: true,
       };
     case 'refused':
+    case 'mailbox_step_up':
       return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
     case 'email_in_use':
     case 'missing':
@@ -494,9 +495,6 @@ export async function handleNativeChallenge(
   const clientFailed = clientRefusal(deps);
   if (clientFailed !== null) return clientFailed;
   if (read.method === 'email') {
-    if (deps.config.nativeEmailSignin !== true) {
-      return refusal('method_unavailable', 'native email sign-in is not enabled');
-    }
     const email = deps.methods.email;
     if (email.status === 'unavailable') return retryLater();
     if (email.status !== 'on') {
@@ -626,9 +624,6 @@ export async function handleNativeEmailStart(
   if (clientFailed !== null) return clientFailed;
   const email = mailAddress(read.email);
   if (email === null) return refusal('invalid_request', 'enter a valid email address');
-  if (deps.config.nativeEmailSignin !== true) {
-    return refusal('method_unavailable', 'native email sign-in is not enabled');
-  }
   const setting = deps.methods.email;
   if (setting.status === 'unavailable') return retryLater();
   if (setting.status !== 'on') {
@@ -929,9 +924,6 @@ async function settleIdentity(
   if (method === 'email_otp') {
     const email = mailAddress(body.email);
     if (email === null) return refusal('invalid_request', 'enter a valid email address');
-    if (deps.config.nativeEmailSignin !== true) {
-      return refusal('method_unavailable', 'native email sign-in is not enabled');
-    }
     const setting = deps.methods.email;
     if (setting.status !== 'on') {
       return refusal('method_unavailable', 'email sign-in is not available');

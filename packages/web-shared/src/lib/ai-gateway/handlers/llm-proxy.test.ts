@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
-import type { CustomPricingTiers, OrganizationSettings } from '@kilocode/db/schema-types';
+import type { ModelPricing, OrganizationSettings } from '@kilocode/db/schema-types';
 import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { simHash64 } from '@kilocode/web-shared/lib/bouncer/simhash';
 import { randomUUID } from 'crypto';
@@ -4640,7 +4640,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
     }
   });
 
-  it('applies free-model rate limiting to a latest alias by the free model it serves', async () => {
+  it('requires authentication for an ordinary alias even when its target is free', async () => {
     setAnonymousAuth();
     mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
       modelId === '~vendor/latest' ? 'test/free-model:free' : modelId
@@ -4650,37 +4650,91 @@ describe('POST /api/v1/chat/completions request handling', () => {
     const { handleLlmProxyRequest } = await import('./llm-proxy');
     const response = await handleLlmProxyRequest(makeRequest(makeBody('~vendor/latest')) as never);
 
-    expect(response.status).toBe(429);
-    expect(mockedIsFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
-      kind: 'ip',
-      ipAddress: '127.0.0.1',
-    });
+    expect(response.status).toBe(401);
+    expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  it('reads the balance for a latest alias as the free model it serves', async () => {
-    setUserAuth();
+  it('requires credits for an ordinary alias even when its target is free', async () => {
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+    mockedIsAutoTopUpInFlight.mockResolvedValue(false);
     mockedResolveOpenRouterModelAlias.mockImplementation(async modelId =>
       modelId === '~vendor/latest' ? 'test/free-model:free' : modelId
     );
 
     const { handleLlmProxyRequest } = await import('./llm-proxy');
-    const freeResponse = await handleLlmProxyRequest(
-      makeRequest(makeBody('~vendor/latest')) as never
-    );
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('~vendor/latest')));
 
-    expect(freeResponse.status).toBe(200);
-    expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledTimes(1);
-    // Free models are not usage-funded, so the read requests no auto top-up.
-    expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBeUndefined();
-
-    mockedGetBalanceAndOrgSettings.mockClear();
-    mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
-    const paidResponse = await handleLlmProxyRequest(
-      makeRequest(makeBody('openai/gpt-4o')) as never
-    );
-
-    expect(paidResponse.status).toBe(200);
+    expect(response.status).toBe(402);
     expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBe('usage');
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it.each(['signed-in', 'anonymous'])(
+    'rejects a free alias pointing to a paid model for %s callers',
+    async caller => {
+      if (caller === 'anonymous') setAnonymousAuth();
+      const alias = '~vendor/latest-free';
+      mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+        id === alias ? 'vendor/paid' : id
+      );
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: 'invalid_request',
+        message: expect.stringContaining('paid model'),
+      });
+      expect(mockedGetProvider).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('refuses a free alias that moves to a paid model after admission', async () => {
+    const alias = '~vendor/latest-free';
+    let target = 'vendor/model:free';
+    const onUpstreamFailure = jest.fn();
+    const route = { provider, userByok: null, isFree: true, bypassAccessCheck: false };
+    const fallback = jest.fn(async () => route);
+    mockedResolveOpenRouterModelAlias.mockImplementation(async id => (id === alias ? target : id));
+    mockedGetProvider.mockImplementationOnce(async () => {
+      target = 'vendor/paid';
+      return {
+        kind: 'provider',
+        routes: [async () => ({ ...route, onUpstreamFailure }), fallback],
+      };
+    });
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error_type: 'invalid_request' });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    expect(onUpstreamFailure).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
+  it('serves a free alias to a free target with zero credits and no auto top-up', async () => {
+    const alias = '~vendor/latest-free';
+    mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+    mockedResolveOpenRouterModelAlias.mockImplementation(async id =>
+      id === alias ? 'vendor/model:free' : id
+    );
+    mockedGetProvider.mockResolvedValue(
+      providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+    );
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody(alias)));
+
+    expect(response.status).toBe(200);
+    expect(mockedGetBalanceAndOrgSettings.mock.calls[0]?.[3]).toBeUndefined();
+    expect(mockedIsFreeModelRateLimited).toHaveBeenCalled();
+    expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+      requested_model: alias,
+      is_free: true,
+    });
   });
 
   it.each([
@@ -9410,15 +9464,11 @@ describe('custom LLM requests', () => {
     expect(mockedUpstreamRequest).not.toHaveBeenCalled();
   });
 
-  const pricing: CustomPricingTiers = [
+  const pricing: ModelPricing = [
     {
       start_context_length: 0,
-      pricing: {
-        prompt_per_million: 1,
-        completion_per_million: 2,
-        input_cache_read_per_million: null,
-        input_cache_write_per_million: null,
-      },
+      input: 1,
+      output: 2,
     },
   ];
 
@@ -12398,15 +12448,11 @@ describe('BYOK failover', () => {
   );
 
   describe('with a partner route', () => {
-    const partnerPricing: CustomPricingTiers = [
+    const partnerPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 0.5,
-          completion_per_million: 1.5,
-          input_cache_read_per_million: null,
-          input_cache_write_per_million: null,
-        },
+        input: 0.5,
+        output: 1.5,
       },
     ];
 
@@ -12471,7 +12517,7 @@ describe('BYOK failover', () => {
           expect.objectContaining({ customLlmPricing: null })
         );
         expect(console.warn).toHaveBeenCalledWith(
-          '[byok-failover] Upstream failed, trying the next route',
+          '[route-failover] Upstream failed, trying the next route',
           expect.objectContaining({
             failedProviderType: 'partner',
             nextProviderType: 'openrouter',
@@ -12513,7 +12559,7 @@ describe('BYOK failover', () => {
     expect(failovers[1]).toHaveBeenCalledTimes(1);
     expect(sentApiKeys()).toEqual(['primary-byok-key', 'next-byok-key']);
     expect(console.warn).toHaveBeenCalledWith(
-      '[byok-failover] Skipping a failover route the policy refuses',
+      '[route-failover] Skipping a failover route the policy refuses',
       { providerIds: ['anthropic'] }
     );
   });
@@ -12543,7 +12589,7 @@ describe('BYOK failover', () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(sentApiKeys()).toEqual(['primary-byok-key', 'next-byok-key']);
     expect(consoleError).toHaveBeenCalledWith(
-      '[byok-failover] Skipping a failover route that could not be resolved',
+      '[route-failover] Skipping a failover route that could not be resolved',
       { errorType: 'TypeError' }
     );
     expect(JSON.stringify(consoleError.mock.calls)).not.toMatch(/byok-key/);

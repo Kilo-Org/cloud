@@ -18,6 +18,17 @@ const GIT_TOKEN_SERVICE_RPC_STUB = `
         status: 403,
       });
     }
+
+    // The managed lookup refuses as the deployed service does for an owner with no installation.
+    async getCloudAgentAuthForRepo(params) {
+      return params.githubRepo === 'o/ambiguous'
+        ? {
+            success: false,
+            reason: 'no_installation_found',
+            rejectionProvenance: 'ambiguous_eligible_installations',
+          }
+        : { success: false, reason: 'no_installation_found', rejectionProvenance: 'managed_lookup_miss' };
+    }
   }
 `;
 

@@ -1,5 +1,5 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
 import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -56,7 +56,7 @@ export type RewriteModelResponseParams = {
   kind: GatewayRequest['kind'];
   isFree: boolean;
   userByok: boolean;
-  customLlmPricing: CustomPricingTiers | null;
+  customLlmPricing: ModelPricing | null;
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
   providerMetadataCapture?: Pick<

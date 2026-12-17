@@ -11,8 +11,8 @@ import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
-  isSupportAccessEnabled,
 } from '@kilocode/web-shared/lib/admin/support-access';
+
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { userIsSuperadmin } from '@/lib/admin/admin-permissions';
@@ -45,16 +45,6 @@ const ReasonSchema = z.string().trim().min(10).max(2000);
 const TicketReferenceSchema = z.string().trim().max(200).optional();
 const ActionClassSchema = z.enum(['support_read', 'support_write']);
 
-function assertSupportAccessEnabled(): void {
-  if (!isSupportAccessEnabled()) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Support access is disabled',
-      cause: { supportAccessReason: 'support_access_disabled' },
-    });
-  }
-}
-
 async function dbUserIsSuperadmin(userId: string): Promise<boolean> {
   const user = await db.query.kilocode_users.findFirst({
     where: eq(kilocode_users.id, userId),
@@ -84,8 +74,8 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
-      assertSupportAccessEnabled();
       // Both classes are checked here: the resolver knows the organization, and
+
       // a read grant is cross-organization read authority in its own right.
       const checkStepUp = (utsPasskeyVerifiedAt: Date | undefined) =>
         supportStepUpPort.requireFresh({
@@ -165,68 +155,62 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       let durationSeconds = input.durationSeconds;
-      if (isSupportAccessEnabled()) {
-        // The organization is a property of the grant, and the proof must name
-        // it, so read it before the proof is claimed. A missing grant refuses
-        // here without spending a proof.
-        const [grant] = await db
-          .select({
-            organization_id: support_access_grants.organization_id,
-            actor_kilo_user_id: support_access_grants.actor_kilo_user_id,
-            status: support_access_grants.status,
-            action_class: support_access_grants.action_class,
-            request_expires_at: support_access_grants.request_expires_at,
-            requested_duration_seconds: support_access_grants.requested_duration_seconds,
-          })
-          .from(support_access_grants)
-          .where(eq(support_access_grants.id, input.grantId))
-          .limit(1);
-        if (!grant) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'Grant not found' });
-        }
-        // The transaction's approvability rules run here first, before the
-        // single-use proof is claimed. approveSupportGrant re-checks them under
-        // the grant locks.
-        const requester = await db.query.kilocode_users.findFirst({
-          where: eq(kilocode_users.id, grant.actor_kilo_user_id),
-        });
-        assertGrantApprovable({
-          approverKiloUserId: ctx.user.id,
-          grant,
-          requester,
-        });
-        // The transaction marks an elapsed pending window expired, then answers
-        // the same conflict. Reading the window here keeps the proof unspent.
-        if (
-          grant.request_expires_at !== null &&
-          Date.parse(grant.request_expires_at) <= Date.now()
-        ) {
-          throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
-        }
-        await assertSupportOrganizationLive(grant.organization_id);
-        // The proof names this grant and the window this approval issues, and the approval
-        // issues exactly that window, so a proof confirmed for one grant or duration approves
-        // no other.
-        durationSeconds = Math.min(
-          input.durationSeconds ?? grant.requested_duration_seconds,
-          SUPPORT_WRITE_MAX_DURATION_SECONDS
-        );
-        await supportStepUpPort.requireFresh({
-          userId: ctx.user.id,
-          action: 'support_approval',
-          actionClass: 'support_write',
-          organizationId: grant.organization_id,
-          approval: { grantId: input.grantId, durationSeconds },
-          credential: ctx.credential,
-          webSessionId: ctx.webSessionId ?? null,
-          utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
-          route: ctx.trpcPath ?? null,
-          method: ctx.trpcType ?? null,
-          surface: 'trpc',
-        });
+      // The organization is a property of the grant, and the proof must name
+      // it, so read it before the proof is claimed. A missing grant refuses
+      // here without spending a proof.
+      const [grant] = await db
+        .select({
+          organization_id: support_access_grants.organization_id,
+          actor_kilo_user_id: support_access_grants.actor_kilo_user_id,
+          status: support_access_grants.status,
+          action_class: support_access_grants.action_class,
+          request_expires_at: support_access_grants.request_expires_at,
+          requested_duration_seconds: support_access_grants.requested_duration_seconds,
+        })
+        .from(support_access_grants)
+        .where(eq(support_access_grants.id, input.grantId))
+        .limit(1);
+      if (!grant) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Grant not found' });
       }
+      // The transaction's approvability rules run here first, before the
+      // single-use proof is claimed. approveSupportGrant re-checks them under
+      // the grant locks.
+      const requester = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, grant.actor_kilo_user_id),
+      });
+      assertGrantApprovable({
+        approverKiloUserId: ctx.user.id,
+        grant,
+        requester,
+      });
+      // The transaction marks an elapsed pending window expired, then answers
+      // the same conflict. Reading the window here keeps the proof unspent.
+      if (grant.request_expires_at !== null && Date.parse(grant.request_expires_at) <= Date.now()) {
+        throw new TRPCError({ code: 'CONFLICT', message: 'Grant is not pending' });
+      }
+      await assertSupportOrganizationLive(grant.organization_id);
+      // The proof names this grant and the window this approval issues, and the approval
+      // issues exactly that window, so a proof confirmed for one grant or duration approves
+      // no other.
+      durationSeconds = Math.min(
+        input.durationSeconds ?? grant.requested_duration_seconds,
+        SUPPORT_WRITE_MAX_DURATION_SECONDS
+      );
+      await supportStepUpPort.requireFresh({
+        userId: ctx.user.id,
+        action: 'support_approval',
+        actionClass: 'support_write',
+        organizationId: grant.organization_id,
+        approval: { grantId: input.grantId, durationSeconds },
+        credential: ctx.credential,
+        webSessionId: ctx.webSessionId ?? null,
+        utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
+        route: ctx.trpcPath ?? null,
+        method: ctx.trpcType ?? null,
+        surface: 'trpc',
+      });
       const approved = await approveSupportGrant({
         approverKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -246,7 +230,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       const grant = await denySupportGrant({
         approverKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -265,7 +248,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       const grant = await cancelSupportGrant({
         actorKiloUserId: ctx.user.id,
         grantId: input.grantId,
@@ -315,7 +297,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     )
     .mutation(async ({ ctx, input }) => {
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
-      assertSupportAccessEnabled();
       if (!(await dbUserIsSuperadmin(ctx.user.id))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
       }
@@ -359,7 +340,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
     .input(z.object({ grantId: z.uuid() }))
     .mutation(async ({ ctx, input }) => {
       addAdminAuditMetadata({ grantId: input.grantId });
-      assertSupportAccessEnabled();
       if (!(await dbUserIsSuperadmin(ctx.user.id))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
       }
@@ -402,7 +382,6 @@ export const adminSupportAccessRouter = createTRPCRouter({
   viewAccess: adminProcedure
     .input(z.object({ organizationId: z.uuid() }))
     .query(async ({ ctx, input }) => {
-      if (!isSupportAccessEnabled()) return { grantRequired: false, expiresAt: null };
       const [memberships, grants] = await Promise.all([
         loadEffectiveMembershipRows(ctx.user.id, input.organizationId),
         getActiveSupportGrantsForOrganization(input.organizationId),

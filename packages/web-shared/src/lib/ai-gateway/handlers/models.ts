@@ -106,7 +106,7 @@ export async function handleModelsRequest(
           kiloUserId: auth.user.id,
           countryCode,
           endpoint: 'openrouter/models',
-          organizationBot: bearer?.kind === 'uts-org-bot',
+          organizationBot: bearer?.kind === 'uts-org-bot' && bearer.botUserId === undefined,
         }),
         'perCaller',
         readDb

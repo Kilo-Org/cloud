@@ -3,10 +3,14 @@ import { eq, sql } from 'drizzle-orm';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 
-const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
 const createdUserIds: string[] = [];
+
+function setStepUpEnabled(enabled: boolean): void {
+  setAdminStepUpEnabledForTest(enabled);
+}
 
 async function admin() {
   const user = await insertTestUser({ is_admin: true, web_session_pepper: 'router-pepper' });
@@ -25,7 +29,8 @@ async function withoutProofsTable<T>(run: () => Promise<T>): Promise<T> {
 }
 
 afterEach(async () => {
-  process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+  setAdminStepUpEnabledForTest(undefined);
+
   for (const userId of createdUserIds.splice(0)) {
     await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
   }
@@ -33,7 +38,8 @@ afterEach(async () => {
 
 describe('stepUp.getStatus', () => {
   it('returns an off placeholder without touching step-up tables', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setStepUpEnabled(false);
+
     const user = await admin();
     const caller = await createSessionCallerForUser(user.id);
 
@@ -50,7 +56,8 @@ describe('stepUp.getStatus', () => {
   });
 
   it('returns an unavailable placeholder when the status read fails while on', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
+
     const user = await admin();
     const caller = await createSessionCallerForUser(user.id);
 
@@ -65,8 +72,9 @@ describe('stepUp.getStatus', () => {
   });
 
   it('refuses a bearer credential whether or not step-up is on', async () => {
-    for (const value of ['true', 'false']) {
-      process.env.ADMIN_STEP_UP_ENABLED = value;
+    for (const value of [true, false]) {
+      setStepUpEnabled(value);
+
       const user = await admin();
       const caller = await createBearerCallerForUser(user.id);
 
@@ -78,7 +86,8 @@ describe('stepUp.getStatus', () => {
   });
 
   it('answers a legacy session without a session id so the dialog can ask it to sign in again', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    setStepUpEnabled(true);
+
     const user = await admin();
     const caller = await createSessionCallerForUser(user.id, { webSessionId: '' });
 
@@ -90,7 +99,8 @@ describe('stepUp.getStatus', () => {
   });
 
   it('refuses a session whose pepper was revoked on the primary', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setStepUpEnabled(false);
+
     const user = await admin();
     const caller = await createSessionCallerForUser(user.id, { webSessionPepper: 'stale-pepper' });
 

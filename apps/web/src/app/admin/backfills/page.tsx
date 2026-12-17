@@ -1,11 +1,7 @@
-import { SafetyIdentifiersBackfill } from '../components/SafetyIdentifiersBackfill';
-import { NormalizedEmailBackfill } from '../components/NormalizedEmailBackfill';
-import { EmailDomainBackfill } from '../components/EmailDomainBackfill';
-import { BlockBlacklistedDomainsBackfill } from '../components/BlockBlacklistedDomainsBackfill';
-import { BlockedAtBackfill } from '../components/BlockedAtBackfill';
-import { BlockedUserPepperBackfill } from '../components/BlockedUserPepperBackfill';
-import AdminPage from '../components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
+import { Card } from '@/components/ui/card';
+import AdminPage from '../components/AdminPage';
+import { BackfillRow } from './BackfillRow';
 
 const breadcrumbs = (
   <>
@@ -18,35 +14,31 @@ const breadcrumbs = (
 export default function BackfillsPage() {
   return (
     <AdminPage breadcrumbs={breadcrumbs}>
-      <div className="flex w-full flex-col gap-y-4">
+      <div className="w-full min-w-0 space-y-3">
         <p className="text-muted-foreground text-sm">
-          A scheduled job runs one batch of every backfill below automatically. Use the buttons to
-          run a batch immediately.
+          Backfills run automatically on a schedule. Run a batch now to process up to 50,000 users.
         </p>
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Normalized Email Backfill</h2>
-        </div>
-        <NormalizedEmailBackfill />
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Email Domain Backfill</h2>
-        </div>
-        <EmailDomainBackfill />
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Block Blacklisted Domains</h2>
-        </div>
-        <BlockBlacklistedDomainsBackfill />
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Blocked At Backfill</h2>
-        </div>
-        <BlockedAtBackfill />
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Blocked User Pepper Backfill</h2>
-        </div>
-        <BlockedUserPepperBackfill />
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Safety Identifier Backfill</h2>
-        </div>
-        <SafetyIdentifiersBackfill />
+        <Card className="@container divide-y">
+          <BackfillRow job="normalized-email" title="Normalized email">
+            Lowercase addresses, strip + aliases and remove dots from Gmail usernames.
+          </BackfillRow>
+          <BackfillRow job="email-domain" title="Email domain">
+            Extract the registrable domain (eTLD+1), e.g. example.co.uk from mail.example.co.uk.
+          </BackfillRow>
+          <BackfillRow job="block-blacklisted-domains" title="Blacklisted domains">
+            Block users with a blacklisted email domain who aren’t already blocked.
+          </BackfillRow>
+          <BackfillRow job="blocked-at" title="Block timestamp">
+            Estimate missing blocked_at from updated_at. Skip deleted users and leave the blocker
+            unknown.
+          </BackfillRow>
+          <BackfillRow job="blocked-user-pepper" title="Blocked user pepper">
+            Set missing peppers for blocked users to revoke their existing API and device tokens.
+          </BackfillRow>
+          <BackfillRow job="safety-identifiers" title="Safety identifiers">
+            Fill missing OpenRouter and Vercel safety identifiers without changing existing ones.
+          </BackfillRow>
+        </Card>
       </div>
     </AdminPage>
   );

@@ -10,6 +10,7 @@ import {
 import { OPENAI_REDIRECT_PATH } from '@kilocode/web-shared/lib/auth/openai/config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
+import { withAfterSignInAttributionProof } from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { NextRequest, NextResponse } from 'next/server';
 
 /**
@@ -71,35 +72,37 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
       url.searchParams.delete(key);
   }
   const rewritten = new NextRequest(url, request);
-  return withLegacyBrowserAttempt(
-    rewritten,
-    ['callback', 'openai'],
-    async (attempt, secure = false) => {
-      if (!attempt) return browserSessionResponse({ status: 503 });
-      const response = await nextAuthHttpHandler(rewritten, NEXT_AUTH_CALLBACK_CONTEXT, options =>
-        legacyOAuthAttemptOptions(options, attempt, secure)
-      );
-      const location = response.headers.get('location');
-      if (attempt.openAiLink?.kind !== 'connect' || location === null) return response;
-      const failure = new URL(location, request.url);
-      if (
-        failure.pathname !== NEXT_AUTH_ERROR_PATH &&
-        failure.pathname !== NEXT_AUTH_SIGNIN_PATH &&
-        failure.pathname !== SSO_SIGNIN_PATH
-      )
-        return response;
-      const headers = new Headers(response.headers);
-      headers.set(
-        'location',
-        `${attempt.returnPath}?openai_error=${DEFAULT_CALLBACK_FAILURE_CODE}`
-      );
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      });
-    },
-    'link'
+  return withAfterSignInAttributionProof(request, () =>
+    withLegacyBrowserAttempt(
+      rewritten,
+      ['callback', 'openai'],
+      async (attempt, secure = false) => {
+        if (!attempt) return browserSessionResponse({ status: 503 });
+        const response = await nextAuthHttpHandler(rewritten, NEXT_AUTH_CALLBACK_CONTEXT, options =>
+          legacyOAuthAttemptOptions(options, attempt, secure)
+        );
+        const location = response.headers.get('location');
+        if (attempt.openAiLink?.kind !== 'connect' || location === null) return response;
+        const failure = new URL(location, request.url);
+        if (
+          failure.pathname !== NEXT_AUTH_ERROR_PATH &&
+          failure.pathname !== NEXT_AUTH_SIGNIN_PATH &&
+          failure.pathname !== SSO_SIGNIN_PATH
+        )
+          return response;
+        const headers = new Headers(response.headers);
+        headers.set(
+          'location',
+          `${attempt.returnPath}?openai_error=${DEFAULT_CALLBACK_FAILURE_CODE}`
+        );
+        return new Response(response.body, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        });
+      },
+      'link'
+    )
   );
 }
 
@@ -195,13 +198,15 @@ async function handler(request: NextRequest, _context: unknown) {
 
   const rewrittenUrl = request.nextUrl.clone();
   rewrittenUrl.pathname = NEXT_AUTH_CALLBACK_PATH;
-  // A sign-in completed here sets the browser device cookie, as on the
-  // NextAuth route.
-  const response = await withWebSignInDevice(request, () =>
-    nextAuthHttpHandler(new NextRequest(rewrittenUrl, request), NEXT_AUTH_CALLBACK_CONTEXT)
-  );
-  const failure = await redirectCallbackFailureToByok(response, request);
-  return failure ?? response;
+  return withAfterSignInAttributionProof(request, async () => {
+    // A sign-in completed here sets the browser device cookie, as on the
+    // NextAuth route.
+    const response = await withWebSignInDevice(request, () =>
+      nextAuthHttpHandler(new NextRequest(rewrittenUrl, request), NEXT_AUTH_CALLBACK_CONTEXT)
+    );
+    const failure = await redirectCallbackFailureToByok(response, request);
+    return failure ?? response;
+  });
 }
 
 export { handler as GET };

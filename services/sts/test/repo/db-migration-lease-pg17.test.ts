@@ -1717,6 +1717,6 @@ describe.skipIf(!PG17_SUPER_URL)(
       await withClient(PG17_SUPER_URL!, async superAdmin => {
         await superAdmin.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
       });
-    });
+    }, 120_000);
   }
 );

@@ -20,7 +20,10 @@ function signer(): Promise<TestSigner> {
 }
 
 /** A deployment setting that pins the production STS, as production configures it. */
-export const STS_ENV = { STS_ENVIRONMENT: 'production' } as const;
+export const STS_ENV = {
+  STS_ENVIRONMENT: 'production',
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+} as const;
 
 /** The test key set for the STS issuer, or undefined when `input` is another URL. */
 export async function stsJwks(input: RequestInfo | URL): Promise<Response | undefined> {

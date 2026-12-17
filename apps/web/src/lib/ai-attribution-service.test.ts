@@ -62,7 +62,7 @@ afterEach(() => {
 
 it('keeps the legacy attribution authorization header bytes', async () => {
   const env = 'fixture-env-key';
-  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: env, AI_ATTRIBUTION_ADMIN_SENDER_AUTH: undefined });
+  setRuntime({ AI_ATTRIBUTION_ADMIN_SECRET: env });
   fetchSpy.mockResolvedValue(new Response(null, { status: 503 }));
 
   await expect(getFileAttributionEvents(fixture)).rejects.toThrow(
@@ -78,33 +78,7 @@ it('keeps the legacy attribution authorization header bytes', async () => {
   expect(mockStsToken).not.toHaveBeenCalled();
 });
 
-it.each([undefined, 'legacy'] as const)(
-  'pins the confirmed production sender to STS when the switch is %s',
-  async mode => {
-    setRuntime({
-      ...PRODUCTION,
-      AI_ATTRIBUTION_ADMIN_SENDER_AUTH: mode,
-      AI_ATTRIBUTION_ADMIN_SECRET: SECRET,
-    });
-    const secretRead = installSecretReadSpy();
-    mockStsToken.mockResolvedValue(TOKEN);
-
-    await getFileAttributionEvents(fixture).catch(() => undefined);
-
-    expect(mockStsToken).toHaveBeenCalledWith('production', {
-      audience: 'ai-attribution',
-      scope: 'ai-attribution:admin.read',
-    });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
-    expect(headers.get('authorization')).toBe(`Bearer ${TOKEN}`);
-    expect(headers.has('x-admin-secret')).toBe(false);
-    expect(secretRead).not.toHaveBeenCalled();
-  }
-);
-
 it('sends nothing when the selected credential cannot be read', async () => {
-  setRuntime({ AI_ATTRIBUTION_ADMIN_SENDER_AUTH: undefined });
   installServerSecretRead(
     Object.assign(
       async () => {
@@ -119,7 +93,6 @@ it('sends nothing when the selected credential cannot be read', async () => {
 });
 
 it('does not send or disclose a malformed selected authorization value', async () => {
-  setRuntime({ AI_ATTRIBUTION_ADMIN_SENDER_AUTH: undefined });
   installServerSecretRead(
     Object.assign(async () => 'attribution-first\r\nattribution-second', { fromSts: () => true })
   );
@@ -160,7 +133,6 @@ describe('sts', () => {
     async ({ path, method, scope, run }) => {
       setRuntime({
         ...PRODUCTION,
-        AI_ATTRIBUTION_ADMIN_SENDER_AUTH: 'sts',
         AI_ATTRIBUTION_ADMIN_SECRET: SECRET,
       });
       const secretRead = installSecretReadSpy();
@@ -193,7 +165,6 @@ describe('sts', () => {
   it('a refused mint fails closed with no fetch and no legacy fallback', async () => {
     setRuntime({
       ...PRODUCTION,
-      AI_ATTRIBUTION_ADMIN_SENDER_AUTH: 'sts',
       AI_ATTRIBUTION_ADMIN_SECRET: SECRET,
     });
     const secretRead = installSecretReadSpy();
@@ -208,27 +179,10 @@ describe('sts', () => {
     expect(consoleError).toHaveBeenCalledWith(
       'ai attribution admin: no STS token; request refused',
       {
-        variable: 'AI_ATTRIBUTION_ADMIN_SENDER_AUTH',
+        variable: 'AI_ATTRIBUTION_SERVICE_URL',
         errorName: 'Error',
         reason: 'mint_failed',
       }
     );
-  });
-
-  it('refuses sts outside the production deployment before minting', async () => {
-    setRuntime({
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-      AI_ATTRIBUTION_ADMIN_SENDER_AUTH: 'sts',
-    });
-    const secretRead = installSecretReadSpy();
-
-    await expect(deleteAIAttribution({ ...fixture, attribution_id: 7 })).rejects.toMatchObject({
-      name: 'ServiceSenderCredentialError',
-      failure: { kind: 'refused', reason: 'sts_production_only' },
-    });
-    expect(mockStsToken).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-    expect(secretRead).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearGitHubEgressRouteCacheForTest,
+  type GitHubEgressRouteDb,
+} from '@kilocode/worker-utils/github-egress-route';
 
 const createWorkerGitHubEgressFetchMock = vi.hoisted(() => vi.fn());
 vi.mock('@kilocode/github-egress-client/worker', () => ({
@@ -11,60 +15,149 @@ const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
 const STS = { mintTokens: vi.fn() } as unknown as CloudflareEnv['STS'];
 
+const key = 'synthetic-security-sync-test-broker-key';
+const callerProof = {
+  brokerProof: { key, caller: 'cloudflare-security-sync', environment: 'production' },
+};
+
+function dbWithSetting(enabled: boolean, onSelect = vi.fn()): GitHubEgressRouteDb {
+  return {
+    select: () => {
+      onSelect();
+      return {
+        from: () => ({
+          where: () => ({ limit: async () => [{ enabled }] }),
+        }),
+      };
+    },
+  } as unknown as GitHubEgressRouteDb;
+}
+
 beforeEach(() => {
+  clearGitHubEgressRouteCacheForTest();
   createWorkerGitHubEgressFetchMock.mockReset();
 });
 
 describe('gitHubEgressFetchForOrganization', () => {
-  it('keeps a missing organization direct', () => {
-    expect(
-      gitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION, STS }, null)
-    ).toBeNull();
+  it('keeps a missing organization direct without reading the database', async () => {
+    const onSelect = vi.fn();
+    await expect(
+      gitHubEgressFetchForOrganization(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        dbWithSetting(true, onSelect),
+        null
+      )
+    ).resolves.toBeNull();
+    expect(onSelect).not.toHaveBeenCalled();
     expect(createWorkerGitHubEgressFetchMock).not.toHaveBeenCalled();
   });
 
-  it('keeps an unlisted organization direct', () => {
-    expect(
+  it('keeps a disabled organization direct', async () => {
+    await expect(
       gitHubEgressFetchForOrganization(
         {
-          GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
+          STS_BROKER_CALLER_HMAC_KEY: key,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
         },
+        dbWithSetting(false),
         OTHER_ORGANIZATION
       )
-    ).toBeNull();
+    ).resolves.toBeNull();
     expect(createWorkerGitHubEgressFetchMock).not.toHaveBeenCalled();
   });
 
-  it('builds the egress client for an enrolled organization with the security-sync caller', () => {
+  it('uses the legacy allowlist while the organization setting is off', async () => {
     const githubFetch = vi.fn();
     createWorkerGitHubEgressFetchMock.mockReturnValue(githubFetch);
 
-    expect(
+    await expect(
       gitHubEgressFetchForOrganization(
         {
-          GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
+          GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
         },
+        dbWithSetting(false),
         ORGANIZATION
       )
-    ).toBe(githubFetch);
+    ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ GITHUB_EGRESS_ORIGIN: 'https://egress.example.com', STS }),
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+      }),
       'cloudflare-security-sync',
-      ORGANIZATION
+      ORGANIZATION,
+      callerProof
     );
   });
 
-  it('fails closed for an enrolled organization with no usable configuration', () => {
+  it('builds the egress client for an enabled organization with the security-sync caller', async () => {
+    const githubFetch = vi.fn();
+    createWorkerGitHubEgressFetchMock.mockReturnValue(githubFetch);
+
+    await expect(
+      gitHubEgressFetchForOrganization(
+        {
+          GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+          STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
+        },
+        dbWithSetting(true),
+        ORGANIZATION
+      )
+    ).resolves.toBe(githubFetch);
+    expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+      }),
+      'cloudflare-security-sync',
+      ORGANIZATION,
+      callerProof
+    );
+  });
+
+  it('passes the configured proof to the egress client', async () => {
+    await gitHubEgressFetchForOrganization(
+      {
+        ENVIRONMENT: 'production',
+        GITHUB_EGRESS_ORG_IDS: ORGANIZATION,
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+        STS_BROKER_CALLER_HMAC_KEY: key,
+      },
+      dbWithSetting(true),
+      ORGANIZATION
+    );
+
+    expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        STS,
+      }),
+      'cloudflare-security-sync',
+      ORGANIZATION,
+      callerProof
+    );
+  });
+
+  it('fails closed for an enabled organization with no usable configuration', async () => {
     createWorkerGitHubEgressFetchMock.mockImplementation(() => {
       throw new TypeError('egressOrigin must be an https origin');
     });
 
-    expect(() =>
-      gitHubEgressFetchForOrganization({ GITHUB_EGRESS_ORG_IDS: ORGANIZATION, STS }, ORGANIZATION)
-    ).toThrow(TypeError);
+    await expect(
+      gitHubEgressFetchForOrganization(
+        { STS, STS_BROKER_CALLER_HMAC_KEY: key },
+        dbWithSetting(true),
+        ORGANIZATION
+      )
+    ).rejects.toThrow(TypeError);
   });
 });

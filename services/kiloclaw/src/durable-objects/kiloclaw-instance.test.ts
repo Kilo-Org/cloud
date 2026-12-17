@@ -722,8 +722,51 @@ describe('two-phase destroy', () => {
 
     await instance.destroy();
 
+    // No STS binding (local dev, unit tests): the call carries no token.
     expect((env.KILO_CHAT as { destroySandboxData: Mock }).destroySandboxData).toHaveBeenCalledWith(
-      'sandbox-1'
+      'sandbox-1',
+      undefined
+    );
+  });
+
+  it('forwards the minted kilo-chat:sandbox.destroy STS token when STS is bound', async () => {
+    const mintTokens = vi.fn(
+      async (request: { tokens: { audience: string; scope: string }[] }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: `fixture-${scope}`,
+          jti: `fixture-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      })
+    );
+    const destroySandboxData = vi
+      .fn()
+      .mockResolvedValue({ ok: true, conversationsDeleted: 0, failedConversations: [] });
+    const env = {
+      ...createFakeEnv(),
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: { mintTokens },
+      KILO_CHAT: { destroySandboxData },
+    };
+    const { instance, storage } = createInstance(createFakeStorage(), env);
+    await seedRunning(storage);
+
+    (flyClient.destroyMachine as Mock).mockResolvedValue(undefined);
+    (flyClient.deleteVolume as Mock).mockResolvedValue(undefined);
+
+    await instance.destroy();
+
+    expect(mintTokens).toHaveBeenCalledOnce();
+    expect(mintTokens.mock.calls[0][0].tokens).toEqual([
+      expect.objectContaining({ audience: 'kilo-chat', scope: 'kilo-chat:sandbox.destroy' }),
+    ]);
+    expect(destroySandboxData).toHaveBeenCalledWith(
+      'sandbox-1',
+      'fixture-kilo-chat:sandbox.destroy'
     );
   });
 

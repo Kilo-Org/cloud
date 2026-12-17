@@ -43,6 +43,7 @@ import {
 } from '../../src/constants';
 import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
+import { mintDoCapability } from '../../src/dos/capability-auth';
 import {
   DeployTokenDO,
   coalescedRowPruneAt,
@@ -77,6 +78,25 @@ const RUNS_WORKFLOW = 'acme/runs/.github/workflows/deploy.yml@refs/heads/main';
 /** A deploy workflow whose policy maps its Workers to script tags, so a mint can name one. */
 const SCRIPTED_WORKFLOW = 'acme/scripted/.github/workflows/deploy.yml@refs/heads/main';
 const PAIRED_WORKFLOW = 'acme/paired/.github/workflows/deploy.yml@refs/heads/main';
+const PRODUCTION_FIXTURE_ENV = {
+  ...env,
+  STS_ENVIRONMENT: 'production',
+  STS_DO_CAPABILITY_KEY: 'test-deploy-token-capability-key-0123456789',
+} as const;
+
+async function mintWithProductionPolicy(
+  state: DurableObjectState,
+  request: DeployTokenMintRequest
+) {
+  const capability = await mintDoCapability(
+    PRODUCTION_FIXTURE_ENV,
+    'DeployTokenDO',
+    'mint',
+    'production'
+  );
+  return new DeployTokenDO(state, PRODUCTION_FIXTURE_ENV).mint(request, capability);
+}
+
 const ACCOUNT_ID = '0123456789abcdef0123456789abcdef';
 const D1_GROUP = 'a'.repeat(32);
 const SCRIPTS_GROUP = '9'.repeat(32);
@@ -1417,7 +1437,7 @@ describe('mint', () => {
       const result = await runInDurableObject(
         getDeployTokenStub(env, config),
         async (_instance, state) =>
-          new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+          mintWithProductionPolicy(state, {
             environment: 'production',
             policyIdentityDigest: await fixtureIdentityDigest(
               policyIndex,
@@ -1456,7 +1476,7 @@ describe('mint', () => {
     try {
       const mint = (workload: string, script?: string) =>
         runInDurableObject(getDeployTokenStub(env, config), async (_instance, state) =>
-          new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+          mintWithProductionPolicy(state, {
             environment: 'production',
             policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
             caller: {

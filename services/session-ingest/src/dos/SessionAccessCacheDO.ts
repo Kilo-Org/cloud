@@ -120,6 +120,10 @@ export class SessionAccessCacheDO extends DurableObject<Env> {
     this.db.delete(sessions).where(eq(sessions.organization_id, organizationId)).run();
   }
 
+  async invalidateAll(): Promise<void> {
+    this.db.delete(sessions).run();
+  }
+
   /**
    * The tombstone's expiry, or null when the session is not deleted or its tombstone lapsed.
    * A tombstone written before tombstones carried an expiry (the boolean `true`) is upgraded in

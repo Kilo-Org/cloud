@@ -75,11 +75,12 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
         // or the Vercel OIDC exchange.
         const { o11yAlertingToken } = await import('./o11y-alerting-sts');
         // o11y's local origin verifies the issuer this deployment names (`sts-local`'s loopback
-        // one on a local run); a deployment that names none mints from its environment's.
-        read = await o11yAlertingToken(
-          stsIssuerOfDeployment(process.env, STS_URL) ?? STS_ISSUERS[sender.environment],
-          method
-        );
+        // one on a local run); a deployment that names none mints from its environment's. A set
+        // `STS_URL` that names no issuer for this deployment is stale: fail closed.
+        const deploymentIssuer = stsIssuerOfDeployment(process.env, STS_URL);
+        if (STS_URL !== '' && deploymentIssuer === null)
+          throw new Error('STS_URL does not match this deployment STS issuer');
+        read = await o11yAlertingToken(deploymentIssuer ?? STS_ISSUERS[sender.environment], method);
       } catch (error) {
         read = {
           kind: 'failed',

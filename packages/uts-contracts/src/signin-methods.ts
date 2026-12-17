@@ -114,6 +114,9 @@ export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
  */
 export const UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
 export const UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED = 'mailbox_unverified';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_BOUND_MAILBOX_RECOVERY = 'bound_mailbox_recovery_v1';
+export const UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP = 'oauth_step_up_v1';
+export const UTS_MAILBOX_RECOVERY_HEADER = 'x-uts-mailbox-recovery';
 export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 
@@ -124,10 +127,18 @@ export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 export const UTS_WEB_EMAIL_MAX_LENGTH = 254;
 const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
 const ExactSubject = z.string().min(1).max(1024);
+const AccountId = z.string().min(1).max(256);
+const StepUpProviders = z.array(z.string().min(1).max(64)).min(1).max(16);
+export const UtsMailboxRecoveryHeaderSchema = z.base64url().min(1).max(4096);
+export const UtsMailboxRecoveryClaimsSchema = z.strictObject({
+  accountId: AccountId,
+  email: WebEmail,
+});
 export const UtsSignInResolveRequestSchema = z.union([
   z.strictObject({
     provider: UtsOAuthProviderSchema,
     subject: ExactSubject,
+    /** Only a provider-verified address (UTS emailProven); Web may disclose the colliding account's sign-in providers to it. */
     emailHint: z.email().max(320).optional(),
   }),
   z.strictObject({ provider: z.literal('email'), subject: WebEmail }),
@@ -155,18 +166,27 @@ export type UtsSignInResolveRequest = z.output<typeof UtsSignInResolveRequestSch
 
 export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
-  z.object({ outcome: z.literal('email_in_use') }),
+  z.object({ outcome: z.literal('email_in_use'), providers: StepUpProviders.optional() }),
   z.object({ outcome: z.literal('refused') }),
+  z.object({
+    outcome: z.literal('mailbox_step_up'),
+    accountId: AccountId,
+    providers: StepUpProviders,
+  }),
   /**
    * The proven method belongs to an account whose primary mailbox that method does not prove (a
    * private or different provider address). Confirming the address once through the email sign-in
    * finishes the move, so this is a step and not a refusal.
    */
-  z.object({ outcome: z.literal('mailbox_unverified') }),
+  z.object({ outcome: z.literal('mailbox_unverified'), accountId: AccountId.optional() }),
   /** The proven method belongs to an account whose organization requires SSO sign-in. */
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),
-  z.object({ outcome: z.literal('ready'), accountId: z.string().min(1) }),
+  z.object({
+    outcome: z.literal('ready'),
+    accountId: z.string().min(1),
+    mailboxRecovery: z.literal(true).optional(),
+  }),
   z.object({
     outcome: z.literal('credential'),
     accountId: z.string().min(1),

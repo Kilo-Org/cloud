@@ -53,7 +53,7 @@ export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 
 export const nonTrialEnterpriseRedisKey = (organizationId: string) =>
-  redisKey(`organization:non-trial-enterprise:${organizationId}`);
+  redisKey(`organization:non-trial-enterprise:v2:${organizationId}`);
 
 /** Anonymized AI-adoption aggregates for an organization over one rounded date range. */
 export const organizationAIAdoptionRedisKey = (input: {
@@ -88,6 +88,8 @@ export const watchPrCiInboxRedisKey = (input: {
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+export const ANONYMOUS_SAFETY_CURSOR = redisKey('anonymous-safety-identifiers:before-ip-id:v1');
 
 /**
  * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is

@@ -22,11 +22,17 @@ import {
   SERVICE_FEE_RATE_BASIS_POINTS,
   SERVICE_FEE_VERSION,
 } from '@kilocode/web-shared/lib/service-fees/constants';
+import {
+  isServiceFeeInvoiceLine,
+  isServiceFeeMetadata,
+} from '@kilocode/web-shared/lib/service-fees/metadata';
 import type {
   ServiceFeeCommercialMetadata,
   ServiceFeeFlow,
   ServiceFeeLineMetadata,
 } from '@kilocode/web-shared/lib/service-fees/types';
+
+export { isServiceFeeInvoiceLine, isServiceFeeMetadata };
 
 const INVOICE_LINE_PAGE_SIZE = 100;
 
@@ -76,19 +82,6 @@ export function buildServiceFeeCommercialMetadata(input: {
       : {}),
     ...(input.organizationId ? { serviceFeeOrganizationId: input.organizationId } : {}),
   };
-}
-
-export function isServiceFeeMetadata(
-  metadata: Stripe.Metadata | Stripe.MetadataParam | null | undefined
-): boolean {
-  return (
-    metadata?.type === SERVICE_FEE_METADATA_TYPE &&
-    metadata.serviceFeeVersion === SERVICE_FEE_VERSION
-  );
-}
-
-export function isServiceFeeInvoiceLine(line: Stripe.InvoiceLineItem): boolean {
-  return isServiceFeeMetadata(line.metadata);
 }
 
 export function getInvoiceLineInvoiceItemId(line: Stripe.InvoiceLineItem): string | null {

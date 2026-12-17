@@ -1,10 +1,14 @@
 import {
   STS_WEB_COMPUTE_BALANCE_ALERT,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
-import { readContainerUsageMeterSecret, type ContainerUsageMeterSecretsEnv } from './secrets';
+import {
+  containerUsageMeterBrokerProof,
+  readContainerUsageMeterSecret,
+  type ContainerUsageMeterSecretsEnv,
+} from './secrets';
 
 export async function notifyOrganizationBalanceAlert(
   env: Pick<Cloudflare.Env, 'KILOCODE_BACKEND_BASE_URL'> &
@@ -17,17 +21,18 @@ export async function notifyOrganizationBalanceAlert(
       '/api/internal/organizations/compute-balance-alert',
       env.KILOCODE_BACKEND_BASE_URL
     );
-    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-    // `web:compute-balance-alert.send` STS token. The target URL reaches the credential so an STS
-    // token is minted only for a web production origin.
+    // Production and the local stack send a `web:compute-balance-alert.send` STS token; any other
+    // development deployment sends the internal secret. The target URL reaches the credential so
+    // an STS token is minted only for a web production origin.
     const credential = await webInternalCredential(
-      productionWebInternalAuth(env, env.WORKER_ENV === 'production'),
+      webInternalSender(env, env.WORKER_ENV === 'production'),
       STS_WEB_COMPUTE_BALANCE_ALERT,
       {
         header: 'X-Internal-Secret',
         secret: () => readContainerUsageMeterSecret(env),
       },
-      url.href
+      url.href,
+      { brokerProof: () => containerUsageMeterBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') {
       throw new Error('Internal service authentication is unavailable');

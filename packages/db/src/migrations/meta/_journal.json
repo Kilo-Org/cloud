@@ -3354,6 +3354,160 @@
       "when": 1797276800863,
       "tag": "0478_device_session_realtime_closes",
       "breakpoints": true
+    },
+    {
+      "idx": 479,
+      "version": "7",
+      "when": 1797354274511,
+      "tag": "0479_anonymous_safety_identifiers",
+      "breakpoints": true
+    },
+    {
+      "idx": 480,
+      "version": "7",
+      "when": 1797370699108,
+      "tag": "0480_session_closed_turns",
+      "breakpoints": true
+    },
+    {
+      "idx": 481,
+      "version": "7",
+      "when": 1797413970005,
+      "tag": "0481_sweet_post",
+      "breakpoints": true
+    },
+    {
+      "idx": 482,
+      "version": "7",
+      "when": 1797444245886,
+      "tag": "0482_organization_service_accounts",
+      "breakpoints": true
+    },
+    {
+      "idx": 483,
+      "version": "7",
+      "when": 1797465914566,
+      "tag": "0483_organization_paid_seat_coverage",
+      "breakpoints": true
+    },
+    {
+      "idx": 484,
+      "version": "7",
+      "when": 1797479626255,
+      "tag": "0484_github_branch_prs_webhook_and_pending_review_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 485,
+      "version": "7",
+      "when": 1797482138251,
+      "tag": "0485_stripe_webhook_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 486,
+      "version": "7",
+      "when": 1797483974862,
+      "tag": "0486_device_session_realtime_closes_partial_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 487,
+      "version": "7",
+      "when": 1797484000000,
+      "tag": "0487_active_partial_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 488,
+      "version": "7",
+      "when": 1797487595373,
+      "tag": "0488_credit_transactions_refund_principal_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 489,
+      "version": "7",
+      "when": 1797488595373,
+      "tag": "0489_organization_seats_purchases_latest_status_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 490,
+      "version": "7",
+      "when": 1797490960792,
+      "tag": "0490_coding_plan_subscriptions_user_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 491,
+      "version": "7",
+      "when": 1797491020792,
+      "tag": "0491_bouncer_usage_event_outbox_retention_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 492,
+      "version": "7",
+      "when": 1797491020793,
+      "tag": "0492_organizations_active_oss_sponsorship_name_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 493,
+      "version": "7",
+      "when": 1797491020794,
+      "tag": "0493_device_auth_requests_pending_ip_expires_at_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 494,
+      "version": "7",
+      "when": 1797498310350,
+      "tag": "0494_device_session_realtime_closes_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 495,
+      "version": "7",
+      "when": 1797500000000,
+      "tag": "0495_web_session_revoked_sessions_kilo_user_id_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 496,
+      "version": "7",
+      "when": 1797500001000,
+      "tag": "0496_kilocode_users_user_numeric_id_covering_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 497,
+      "version": "7",
+      "when": 1797500002000,
+      "tag": "0497_bouncer_usage_event_outbox_pending_due_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 498,
+      "version": "7",
+      "when": 1797500003000,
+      "tag": "0498_kilocode_users_missing_safety_identifiers_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 499,
+      "version": "7",
+      "when": 1797509253013,
+      "tag": "0499_github_signing_kms",
+      "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1797510000000,
+      "tag": "0500_cloud_agent_pr_watch_activity_delivery_index",
+      "breakpoints": true
     }
   ]
 }

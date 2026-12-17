@@ -14,6 +14,8 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
+
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
@@ -23,10 +25,13 @@ import { POST } from './route';
 const route = '/admin/api/users/add-credit';
 const webSessionId = crypto.randomUUID();
 const pepper = 'add-credit-session-pepper';
-const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
+
+beforeEach(() => {
+  setAdminStepUpEnabledForTest(true);
+});
 
 afterEach(() => {
-  process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+  setAdminStepUpEnabledForTest(undefined);
   mockHeaders.mockReset();
 });
 
@@ -106,8 +111,8 @@ async function creditRows(userId: string) {
 
 describe('POST /admin/api/users/add-credit operation proof', () => {
   it('refuses a proof minted for another recipient without spending it or writing', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await creditOperator();
+
     const confirmed = await insertTestUser();
     const other = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, confirmed.id);
@@ -129,8 +134,8 @@ describe('POST /admin/api/users/add-credit operation proof', () => {
   });
 
   it('refuses a mutation from a sibling origin before reading or spending the proof', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await creditOperator('https://evil.kilo.test');
+
     const recipient = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, recipient.id);
 
@@ -142,8 +147,8 @@ describe('POST /admin/api/users/add-credit operation proof', () => {
   });
 
   it('credits the recipient the proof names and spends it', async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const { operator, credentialId } = await creditOperator();
+
     const recipient = await insertTestUser();
     const proof = await proofFor(operator.id, credentialId, recipient.id);
 

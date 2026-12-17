@@ -32,7 +32,6 @@ const mockDirectMembership = jest.fn();
 const mockGetServerSession = jest.fn();
 const mockResolver = jest.fn();
 const mockSsoPolicy = jest.fn();
-let resourceMigrationEnabled = true;
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
 jest.mock('next-auth', () => ({
@@ -40,7 +39,6 @@ jest.mock('next-auth', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
-  isResourceTokenIssuanceEnabled: () => resourceMigrationEnabled,
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: (...args: unknown[]) => mockFindUser(...args),
@@ -182,7 +180,6 @@ function context(authority: CloudAgentAuthority | undefined = scope): TRPCContex
 beforeEach(() => {
   jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: secret });
   jest.clearAllMocks();
-  resourceMigrationEnabled = true;
   mockHeaders.mockResolvedValue(bearer());
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
@@ -403,8 +400,7 @@ describe('raw tRPC scope enforcement', () => {
 });
 
 describe('scope-preserving control token exchange', () => {
-  it('mints only cloud-agent control with identical scope and parent expiration, even with migration disabled', async () => {
-    resourceMigrationEnabled = false;
+  it('mints only cloud-agent control with identical scope and parent expiration', async () => {
     const result = await createControlTokenForRequest(user, 'cloud-agent-next', {
       headers: bearer(),
       expiresIn: 100_000,

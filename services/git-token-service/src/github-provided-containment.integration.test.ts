@@ -107,6 +107,7 @@ describe.skipIf(!databaseUrl)(
         stripe_customer_id: 'synthetic',
       });
       const configuration = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_CLIENT_ID: 'synthetic-client',
@@ -401,7 +402,7 @@ describe.skipIf(!databaseUrl)(
       expect(upstreamRequests).toHaveLength(0);
     });
 
-    it('retains legacy installation uploads with the currently authorized user identity', async () => {
+    it('denies legacy installation uploads without escalating to the currently authorized user identity', async () => {
       const capability = await issue(false);
       await database.db
         .update(user_github_app_tokens)
@@ -418,11 +419,7 @@ describe.skipIf(!databaseUrl)(
         requestMethod: 'POST',
         requestUrl: 'https://uploads.github.com/user-attachments/assets?repository_id=42',
       });
-      expect(redemption).toMatchObject({
-        success: true,
-        source: 'user',
-        authorization: `Bearer ${scopedToken}`,
-      });
+      expect(redemption).toEqual({ success: false, reason: 'invalid_upstream_request' });
       expect(
         (
           await proxyRequest(
@@ -431,9 +428,8 @@ describe.skipIf(!databaseUrl)(
             'POST'
           )
         ).ok
-      ).toBe(true);
-      expect(upstreamRequests).toHaveLength(1);
-      expect(upstreamRequests[0].headers.get('authorization')).toBe(`Bearer ${scopedToken}`);
+      ).toBe(false);
+      expect(upstreamRequests).toHaveLength(0);
     });
 
     it('does not remove a replacement through a stale disconnect', async () => {

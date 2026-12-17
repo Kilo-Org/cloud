@@ -8,8 +8,9 @@ import {
   type PrivilegedActor,
   type PrivilegedTarget,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { runStepUpGuard, stepUpDecisionCovers } from '@kilocode/web-shared/lib/admin/step-up-guard';
+
 import { differentOperationError } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   requireStaffAuthority,
@@ -115,6 +116,7 @@ export async function requirePrivilegedActor(
       actionClass: params.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),
+
       route: ctx.trpcPath ?? null,
       method: ctx.trpcType ?? null,
       surface: 'trpc',

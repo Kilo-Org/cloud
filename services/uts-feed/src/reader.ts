@@ -20,7 +20,7 @@ import { readConfig, type Env } from './env';
 import { verifyFeedToken } from './https-auth';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import { FEED_RETRY_AFTER_SECONDS, inlineHeldListBytes, serveHead, serveList } from './revocation';
-import { timedRpcCall } from './rpc';
+import { callWithFeedRpcProof, timedRpcCall } from './rpc';
 
 /**
  * A widget-grant status read gives up after this long: twice a feed object's answer window
@@ -42,7 +42,7 @@ export async function readerJwks(
   ctx: ExecutionContext,
   withIncompleteSigners = false
 ): Promise<FeedReaderJwks> {
-  const read = await serveKeySet(env.UTS_MINT, readConfig(env).environment, ctx);
+  const read = await serveKeySet(env.UTS_MINT, readConfig(env), ctx);
   if (read.status !== 'ok') {
     return { status: 'unavailable', retryAfterSeconds: KEY_SET_READ_GUARD_MS / 1000 };
   }
@@ -277,8 +277,14 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     const binding = this.env.UTS_WIDGET_GRANTS;
     if (binding === undefined) return UNAVAILABLE;
     const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
+    const config = readConfig(this.env);
     const timed = await timedRpcCall(
-      () => binding.status(parsed.data, withHeld ? { held: true } : undefined),
+      () =>
+        callWithFeedRpcProof(
+          config,
+          { entrypoint: 'WidgetGrantReads', method: 'status' },
+          (...auth) => binding.status(parsed.data, withHeld ? { held: true } : undefined, ...auth)
+        ),
       MintWidgetGrantRevocationsSchema,
       WIDGET_READ_GUARD_MS,
       'uts_feed.widget_revocations'

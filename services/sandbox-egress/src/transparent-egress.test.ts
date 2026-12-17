@@ -2,8 +2,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
-import { get } from 'node:http';
+import { get, request as httpRequest } from 'node:http';
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https';
+import { connect as connectTcp, type Socket } from 'node:net';
 import { connect as connectTls } from 'node:tls';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
@@ -106,9 +107,256 @@ describe('transparent HTTP ingress', () => {
       f.leases.close();
     }
   });
+
+  it('rejects TRACE with 400 and keeps serving later requests', async () => {
+    const f = fixture({ allowlist: ['example.com'] });
+    const forward = vi.fn(async (_request: Request, _address: string) => new Response('ok'));
+    const proxy = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      forward,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const throughMethod = (method: string) =>
+      new Promise<{ status?: number; connection?: string; body: string }>(
+        (resolvePromise, rejectPromise) => {
+          const request = httpRequest(
+            {
+              hostname: '127.0.0.1',
+              port: address.port,
+              path: '/artifact',
+              method,
+              headers: { host: 'example.com' },
+            },
+            async response => {
+              try {
+                const chunks: Buffer[] = [];
+                for await (const chunk of response) chunks.push(chunk);
+                resolvePromise({
+                  status: response.statusCode,
+                  connection: response.headers.connection,
+                  body: Buffer.concat(chunks).toString(),
+                });
+              } catch (error) {
+                rejectPromise(error);
+              }
+            }
+          );
+          request.once('error', rejectPromise);
+          request.end();
+        }
+      );
+    try {
+      const rejected = await throughMethod('TRACE');
+      expect(rejected.status).toBe(400);
+      expect(rejected.connection).toBe('close');
+      expect(forward).not.toHaveBeenCalled();
+      expect(f.control.audit).not.toHaveBeenCalled();
+      const allowed = await throughMethod('GET');
+      expect(allowed.status).toBe(200);
+      expect(allowed.body).toBe('ok');
+      expect(forward).toHaveBeenCalledTimes(1);
+    } finally {
+      proxy.close();
+      f.leases.close();
+    }
+  });
+});
+
+describe('transparent HTTP pre-header per-source socket cap', () => {
+  it('caps idle sockets per source before headers, leaves capacity for other sources, and reclaims slots on close', async () => {
+    const f = fixture({ allowlist: ['example.com'] });
+    const forward = vi.fn(async (_request: Request, _address: string) => new Response('ok'));
+    const proxy = createTransparentHttpServer({
+      leases: f.leases,
+      resolve: async () => ['1.1.1.1'],
+      forward,
+      maxConnections: 16,
+      maxConnectionsPerSource: 2,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const connectRaw = (localAddress?: string) =>
+      new Promise<Socket>((resolve, reject) => {
+        const socket = connectTcp({
+          port: address.port,
+          host: '127.0.0.1',
+          ...(localAddress ? { localAddress } : {}),
+        });
+        sockets.push(socket);
+        socket.once('connect', () => resolve(socket));
+        socket.once('error', reject);
+      });
+    const closed = (socket: Socket) =>
+      socket.destroyed ? Promise.resolve() : once(socket, 'close');
+    const expectClosedSoon = async (socket: Socket) => {
+      await Promise.race([
+        closed(socket),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('socket was not closed by the per-source cap')), 1000)
+        ),
+      ]);
+      expect(socket.destroyed).toBe(true);
+    };
+    const expectStillOpen = async (socket: Socket) => {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(socket.destroyed).toBe(false);
+    };
+    try {
+      // Two idle (pre-header) sockets from one source fill its bucket.
+      const first = await connectRaw('127.0.0.1');
+      const second = await connectRaw('127.0.0.1');
+      await expectStillOpen(first);
+      await expectStillOpen(second);
+      // A third pre-header socket from the same source is destroyed on connection.
+      const excess = await connectRaw('127.0.0.1');
+      await expectClosedSoon(excess);
+      // Another source still has capacity on the shared listener.
+      const other = await connectRaw('127.0.0.2');
+      await expectStillOpen(other);
+      other.destroy();
+      await closed(other);
+      // Closing the idle sockets promptly restores capacity for real requests.
+      first.destroy();
+      second.destroy();
+      await Promise.all([closed(first), closed(second)]);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      const body = await new Promise<string>((resolve, reject) => {
+        const request = get(
+          {
+            hostname: '127.0.0.1',
+            port: address.port,
+            path: '/artifact',
+            headers: { host: 'example.com' },
+          },
+          async response => {
+            try {
+              const chunks: Buffer[] = [];
+              for await (const chunk of response) chunks.push(chunk);
+              resolve(Buffer.concat(chunks).toString());
+            } catch (error) {
+              reject(error);
+            }
+          }
+        );
+        request.once('error', reject);
+      });
+      expect(body).toBe('ok');
+      expect(forward).toHaveBeenCalledTimes(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      f.leases.close();
+    }
+  });
+
+  it('destroys excess pre-header sockets from an ungranted source', async () => {
+    const leases = createGrantRegistry({
+      audit: vi.fn(async () => {}),
+      forwardScm: vi.fn(async () => new Response('no')),
+      resolveSecret: vi.fn(async () => null),
+    });
+    const proxy = createTransparentHttpServer({
+      leases,
+      resolve: async () => ['1.1.1.1'],
+      maxConnectionsPerSource: 1,
+    });
+    proxy.server.listen(0, '127.0.0.1');
+    await once(proxy.server, 'listening');
+    const address = proxy.server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+    const sockets: Socket[] = [];
+    const connectRaw = () =>
+      new Promise<Socket>((resolve, reject) => {
+        const socket = connectTcp({ port: address.port, host: '127.0.0.1' });
+        sockets.push(socket);
+        socket.once('connect', () => resolve(socket));
+        socket.once('error', reject);
+      });
+    try {
+      const first = await connectRaw();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(first.destroyed).toBe(false);
+      const excess = await connectRaw();
+      await Promise.race([
+        excess.destroyed ? Promise.resolve() : once(excess, 'close'),
+        new Promise<never>((_resolve, reject) =>
+          setTimeout(() => reject(new Error('excess socket was not closed')), 1000)
+        ),
+      ]);
+      expect(excess.destroyed).toBe(true);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      leases.close();
+    }
+  });
 });
 
 describe('transparent TLS ingress', () => {
+  it('serves a catalog request while 32 sandboxes hold eight TLS connections each', async () => {
+    const f = fixture();
+    const upstream = await upstreamServer();
+    const grants = Array.from({ length: 32 }, (_, i) => ({
+      ...grant,
+      address: `192.0.2.${i + 1}`,
+      allocationId: crypto.randomUUID(),
+      allowlist: ['api.example.com'],
+    }));
+    f.leases.replace([...grants, { ...grant, allowlist: ['api.example.com'] }], 30_000);
+    // Loopback has one source address. Assign each group of sockets a sandbox address.
+    let source = grant.address;
+    const proxy = createTransparentTlsServer({
+      leases: {
+        ...f.leases,
+        acquire: (_, host, close, signal) => f.leases.acquire(source, host, close, signal),
+      },
+      resolve: async () => ['1.1.1.1'],
+      certificate: host => certificates.certificate(host),
+      send: upstream.send,
+    });
+    const sockets: Socket[] = [];
+    try {
+      proxy.server.listen(0, '127.0.0.1');
+      await once(proxy.server, 'listening');
+      const address = proxy.server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing proxy address');
+      const open = async () => {
+        const socket = connectTls({
+          host: '127.0.0.1',
+          port: address.port,
+          servername: 'api.example.com',
+          ca: certificates.authority,
+        });
+        sockets.push(socket);
+        await once(socket, 'secureConnect');
+        return socket;
+      };
+      for (const sandbox of grants) {
+        source = sandbox.address;
+        await Promise.all(Array.from({ length: 8 }, open));
+      }
+      source = grant.address;
+      const request = await open();
+      request.write('GET /models HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n\r\n');
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      expect(Buffer.concat(chunks).toString()).toContain('upstream-ok');
+      expect(upstream.received).toHaveLength(1);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      upstream.close();
+      f.leases.close();
+    }
+  });
+
   it('brokers a normal Git HTTPS stream for the source grant', async () => {
     const f = fixture();
     const certificate = vi.fn((host: string) => certificates.certificate(host));

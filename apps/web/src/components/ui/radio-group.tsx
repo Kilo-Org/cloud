@@ -7,22 +7,25 @@ import { cn } from '@/lib/utils';
 type RadioGroupProps = React.ComponentProps<'div'> & {
   value?: string;
   onValueChange?: (value: string) => void;
+  disabled?: boolean;
 };
 
 const RadioGroupContext = React.createContext<{
   value?: string;
   onValueChange?: (value: string) => void;
+  disabled?: boolean;
 }>({});
 
 export function RadioGroup({
   value,
   onValueChange,
+  disabled,
   className,
   children,
   ...props
 }: RadioGroupProps) {
   return (
-    <RadioGroupContext.Provider value={{ value, onValueChange }}>
+    <RadioGroupContext.Provider value={{ value, onValueChange, disabled }}>
       <div className={cn('grid gap-2', className)} {...props}>
         {children}
       </div>
@@ -38,8 +41,13 @@ type RadioGroupItemProps = {
 };
 
 export function RadioGroupItem({ value, id, className, disabled }: RadioGroupItemProps) {
-  const { value: selectedValue, onValueChange } = React.useContext(RadioGroupContext);
+  const {
+    value: selectedValue,
+    onValueChange,
+    disabled: groupDisabled,
+  } = React.useContext(RadioGroupContext);
   const isSelected = selectedValue === value;
+  const isDisabled = disabled || groupDisabled;
 
   return (
     <button
@@ -47,8 +55,8 @@ export function RadioGroupItem({ value, id, className, disabled }: RadioGroupIte
       role="radio"
       aria-checked={isSelected}
       id={id}
-      disabled={disabled}
-      onClick={() => !disabled && onValueChange?.(value)}
+      disabled={isDisabled}
+      onClick={() => !isDisabled && onValueChange?.(value)}
       className={cn(
         'border-primary text-primary ring-offset-background focus-visible:ring-ring relative flex aspect-square h-4 w-4 items-center justify-center rounded-full border focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
         className

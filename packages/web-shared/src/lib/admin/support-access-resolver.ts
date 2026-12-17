@@ -165,8 +165,8 @@ export async function latestSupportGrantStatus(params: {
 
 /**
  * Evaluates whether an active support grant authorizes one exact surface.
- * Callers only invoke this while `SUPPORT_ACCESS_ENABLED` is on.
  */
+
 export async function evaluateSupportAccess(params: {
   actorKiloUserId: string;
   organizationId: string;

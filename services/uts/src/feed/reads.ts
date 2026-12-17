@@ -11,17 +11,13 @@ import {
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
-import { callerOf } from '../callers';
 import { UTS_FEED_DO_CLASS, doRpcAuthParam, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
-import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
+import { readConfig, type Env, type UtsConfig } from '../env';
+import { admitFeedRpcCaller } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-/**
- * Each call to a feed object, retries included, ends by this deadline: before the feed Worker
- * gives the object up after 1 second (design 5.6), so a failed call reaches it as an answer.
- */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -31,7 +27,7 @@ type Refused = { status: 'refused' };
  * error. The result is validated against its contract and copied out of the RPC result, which is
  * then disposed. A call that fails until its deadline is `unavailable`.
  */
-async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
+export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
   env: Env,
   config: UtsConfig,
   ctx: ExecutionContext,
@@ -40,18 +36,20 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
   schema: Schema,
   name: string,
   method: 'head' | 'list',
-  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
+  feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
-  const caller = callerOf(props);
-  if (caller !== FEED_DEPLOYMENTS[config.environment]) {
-    console.warn(JSON.stringify({ event: 'uts.feed_reads.refused', caller }));
-    return { status: 'refused' };
-  }
+  const admission = await admitFeedRpcCaller(
+    env,
+    config,
+    props,
+    { entrypoint: 'FeedReads', method },
+    feedAuth
+  );
+  if (admission.status !== 'admitted') return admission;
   const index = UtsFeedIndexSchema.safeParse(feed);
   if (!index.success) return { status: 'misconfigured' };
   try {
-    // Mint before the 800 ms object-call deadline starts: a cold bundle read (up to the
-    // 500 ms auth cap) must not starve the feed read it authenticates.
     const auth = doRpcAuthParam(
       await mintDoRpcAuth(env, config, ctx, {
         class: UTS_FEED_DO_CLASS,
@@ -84,7 +82,7 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
  * apply to a named entrypoint, so it runs where the feed Worker runs.
  */
 export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding {
-  async head(feed: unknown, options?: FeedHeadOptions): Promise<FeedReadsHead> {
+  async head(feed: unknown, options?: FeedHeadOptions, auth?: unknown): Promise<FeedReadsHead> {
     // Only a caller that asks for the list (`{ list: true }`) passes it to the object, so a
     // caller that never asks — every earlier feed Worker release — gets a head-only answer in
     // the exact shape its strict schema accepts, from this Worker and from the object alike.
@@ -98,11 +96,13 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
       'head',
-      (stub, auth) => (withList ? stub.head({ list: true }, auth) : stub.head(undefined, auth))
+      (stub, doAuth) =>
+        withList ? stub.head({ list: true }, doAuth) : stub.head(undefined, doAuth),
+      auth
     );
   }
 
-  async list(feed: unknown, listHash: unknown): Promise<FeedReadsList> {
+  async list(feed: unknown, listHash: unknown, auth?: unknown): Promise<FeedReadsList> {
     return await feedCall(
       this.env,
       readConfig(this.env),
@@ -112,7 +112,8 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       FeedReadsListSchema,
       'uts.feed_reads.list',
       'list',
-      (stub, auth) => stub.list(listHash, auth)
+      (stub, doAuth) => stub.list(listHash, doAuth),
+      auth
     );
   }
 }

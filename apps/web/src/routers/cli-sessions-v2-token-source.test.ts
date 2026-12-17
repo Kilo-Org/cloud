@@ -1,7 +1,7 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { createCallerForUser } from '@/routers/test-utils';
-import { expectNonExchangeableSystemToken } from '@/tests/helpers/system-token.helper';
+import { expectNonExchangeableCloudAgentToken } from '@/tests/helpers/system-token.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { cli_sessions_v2, type User } from '@kilocode/db/schema';
@@ -135,7 +135,7 @@ describe('cli-sessions-v2 cloud-agent token source', () => {
 
       await Promise.all(
         mockedCreateCloudAgentNextClient.mock.calls.map(([token]) =>
-          expectNonExchangeableSystemToken(token, user, 'cloud-agent')
+          expectNonExchangeableCloudAgentToken(token, user)
         )
       );
     } finally {

@@ -1,6 +1,5 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
-import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -42,11 +41,11 @@ import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
-  resolveVercelSelectionReadiness,
 } from '../../sandbox-selection.js';
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
   activeOrganizationJoinCondition,
@@ -184,7 +183,7 @@ async function assertHostedRootSessionDeletable(
 ): Promise<void> {
   if (!kiloSessionId) return;
   try {
-    await env.SESSION_INGEST.assertHostedWorkspaceSessionDeletable({
+    await sessionIngest(env).assertHostedWorkspaceSessionDeletable({
       kiloUserId: userId,
       sessionId: kiloSessionId,
       cloudAgentSessionId,
@@ -234,7 +233,7 @@ async function deletePersonalSession(
   let generation: string | null;
   try {
     ({ generation } =
-      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
+      await sessionIngest(env).prepareManagedPersonalSessionDelete(expectedRuntime));
   } catch (error) {
     const code = deletionErrorCode(error);
     if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
@@ -252,7 +251,7 @@ async function deletePersonalSession(
   if (!deleted) {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   }
-  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+  await sessionIngest(env).confirmManagedPersonalSessionTeardown({
     ...expectedRuntime,
     generation,
   });
@@ -657,7 +656,9 @@ export function createSessionManagementHandlers() {
             variant: sessionMetadata.agent?.variant,
             autoCommit: sessionMetadata.finalization?.autoCommit,
             upstreamBranch: sessionMetadata.repository?.upstreamBranch,
-            branchName: sessionMetadata.workspace?.branchName,
+            branchName:
+              sessionMetadata.workspace?.observedBranchName ??
+              sessionMetadata.workspace?.branchName,
             runtimeAgents: metadataProfile.runtimeAgents?.map(agent => ({
               slug: agent.slug,
               name: agent.name,
@@ -863,18 +864,12 @@ export function createSessionManagementHandlers() {
                     ? {}
                     : { orgId: metadata.identity.orgId }),
                 };
-                // Reuse needs an allocation the owner can use now, including a
-                // Vercel runtime that carries the review publishing tools.
-                const readiness =
-                  getSandboxAllocationProvider(storedAllocation) === 'vercel'
-                    ? await resolveVercelSelectionReadiness(env, owner, 'review', ctx.executionCtx)
-                    : {};
+                // Reuse needs an allocation the owner can use now.
                 const capabilities = await getSandboxSelectionCapabilities(env, owner, {
                   ...(metadata.repository === undefined
                     ? {}
                     : { repositoryType: metadata.repository.type }),
                   capability: 'review',
-                  ...readiness,
                   ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
                 });
                 sandboxAllocationAuthorized = isSandboxAllocationAvailable(

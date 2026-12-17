@@ -1,3 +1,4 @@
+import type { BrokerProofEnv } from '@kilocode/secrets-client';
 import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 export const BILLING_HOURLY_CRON = '0 * * * *';
@@ -192,7 +193,7 @@ export type ServiceFetcher = {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 };
 
-export type BillingWorkerEnv = {
+export type BillingWorkerEnv = BrokerProofEnv & {
   HYPERDRIVE: { connectionString: string };
   LIFECYCLE_QUEUE: Queue<LifecycleProducerQueueMessage>;
   KILOCLAW: ServiceFetcher;
@@ -204,7 +205,5 @@ export type BillingWorkerEnv = {
   STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: string;
   STS?: StsBinding;
   WORKER_ENV?: string;
-  WEB_INTERNAL_AUTH?: string;
   KILOCLAW_PLATFORM_AUTH?: string;
-  STS_ISSUER?: string;
 };

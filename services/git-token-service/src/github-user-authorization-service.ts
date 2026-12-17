@@ -1,5 +1,10 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import { user_github_app_tokens, user_github_forge_grants } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  user_github_app_tokens,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
@@ -14,6 +19,7 @@ import {
   GitHubAppCredentialLifecycle,
   CredentialSelectionError,
   type AuthorizationRow,
+  type GitHubUserAuthorizationEnv,
 } from './github-app-credential-lifecycle.js';
 import {
   parseOpenSshEd25519PrivateKey,
@@ -22,6 +28,13 @@ import {
   type GitCommitValidationFailureReason,
   type ParsedOpenSshEd25519PrivateKey,
 } from '@kilocode/encryption/ssh-signing';
+import { availableAccountCondition } from './account-availability.js';
+import {
+  COMMIT_SIGNING_KMS_BUDGET_MS,
+  KmsCommitSigningError,
+  createGitHubCommitSignerFromEnv,
+  type KmsCommitSigner,
+} from './github-commit-signing-kms.js';
 
 export type GitAuthorConfig = {
   name: string;
@@ -45,6 +58,7 @@ export type GitHubCommitSigningFailureReason =
   | 'key_unavailable'
   | 'key_mismatch'
   | 'sign_failed'
+  | 'signing_unavailable'
   | GitCommitValidationFailureReason;
 
 export type GitHubCommitSigningResult =
@@ -95,7 +109,49 @@ const GITHUB_USER_AUTHORIZATION_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_GITHUB_API_BASE_URL = 'https://api.github.com';
 const RepositoryAccessSchema = z.object({ permissions: z.object({ push: z.boolean() }) });
 
+type WorkerDb = ReturnType<typeof getWorkerDb>;
+
+function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
+  return exists(
+    db
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(and(eq(kilocode_users.id, userId), availableAccountCondition()))
+  );
+}
+
+export type GitHubUserAuthorizationDependencies = {
+  /** Test seam: a simulated KMS commit signer or a lazy factory for it. */
+  kmsCommitSigner?: KmsCommitSigner | ((signal: AbortSignal) => Promise<KmsCommitSigner>);
+  /** Test seam: override the shared KMS deadline budget (defaults to 10 seconds). */
+  kmsSignBudgetMs?: number;
+};
+
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
+  private cachedKmsCommitSigner: KmsCommitSigner | undefined;
+
+  constructor(
+    env: GitHubUserAuthorizationEnv,
+    ctx?: SecretsExecutionContext,
+    private readonly dependencies?: GitHubUserAuthorizationDependencies
+  ) {
+    super(env, ctx);
+  }
+
+  private async resolveKmsCommitSigner(signal: AbortSignal): Promise<KmsCommitSigner> {
+    const provided = this.dependencies?.kmsCommitSigner;
+    if (provided !== undefined) {
+      return typeof provided === 'function' ? provided(signal) : provided;
+    }
+    this.cachedKmsCommitSigner ??= await createGitHubCommitSignerFromEnv(
+      this.env,
+      this.ctx,
+      undefined,
+      signal
+    );
+    return this.cachedKmsCommitSigner;
+  }
+
   async selectUserAuthorization(params: {
     userId: string;
     githubRepo: string;
@@ -113,7 +169,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       .where(
         and(
           eq(user_github_app_tokens.kilo_user_id, params.userId),
-          eq(user_github_app_tokens.github_app_type, 'standard')
+          eq(user_github_app_tokens.github_app_type, 'standard'),
+          availableKiloAccount(db, params.userId)
         )
       )
       .limit(1);
@@ -142,7 +199,12 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         const [reloaded] = await db
           .select()
           .from(user_github_app_tokens)
-          .where(eq(user_github_app_tokens.id, authorization.id))
+          .where(
+            and(
+              eq(user_github_app_tokens.id, authorization.id),
+              availableKiloAccount(db, params.userId)
+            )
+          )
           .limit(1);
         if (!reloaded || reloaded.revoked_at) {
           return { selected: false, reason: 'no_user_authorization' };
@@ -217,6 +279,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       if (
         params.allowCommitSigning === true &&
         authorization.signing_public_key !== null &&
+        (authorization.signing_key_encrypted !== null ||
+          authorization.signing_key_kms_key_arn !== null) &&
         authorization.signing_key_version > 0 &&
         authorization.connection_generation !== null &&
         (await this.personalCommitSigningEnabledFor(params.userId, db))
@@ -289,7 +353,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
       .where(
         and(
           eq(user_github_app_tokens.kilo_user_id, params.kiloUserId),
-          eq(user_github_app_tokens.github_app_type, 'standard')
+          eq(user_github_app_tokens.github_app_type, 'standard'),
+          availableKiloAccount(database, params.kiloUserId)
         )
       )
       .limit(1);
@@ -300,13 +365,15 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     ) {
       return deny('not_connected');
     }
+    const hasLegacyKey = authorization.signing_key_encrypted !== null;
+    const hasKmsKey = authorization.signing_key_kms_key_arn !== null;
     if (
       authorization.id !== params.authorizationId ||
       authorization.connection_generation !== params.connectionGeneration ||
       authorization.signing_key_version !== params.signingKeyVersion ||
       authorization.github_user_id !== params.githubUserId ||
-      authorization.signing_key_encrypted === null ||
-      authorization.signing_public_key === null
+      authorization.signing_public_key === null ||
+      hasLegacyKey === hasKmsKey
     ) {
       return deny('stale_grant');
     }
@@ -318,19 +385,59 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     });
     if (!validation.ok) return deny(validation.reason);
 
-    let parsed: ParsedOpenSshEd25519PrivateKey;
-    try {
-      const privateKeyPem = await this.decryptCredential(authorization, 'signing_key');
-      parsed = await parseOpenSshEd25519PrivateKey(privateKeyPem);
-    } catch {
-      return deny('key_unavailable');
-    }
-    if (parsed.publicKey !== authorization.signing_public_key) return deny('key_mismatch');
+    if (hasLegacyKey) {
+      let parsed: ParsedOpenSshEd25519PrivateKey;
+      try {
+        const privateKeyPem = await this.decryptCredential(authorization, 'signing_key');
+        parsed = await parseOpenSshEd25519PrivateKey(privateKeyPem);
+      } catch {
+        return deny('key_unavailable');
+      }
+      if (parsed.publicKey !== authorization.signing_public_key) return deny('key_mismatch');
 
+      try {
+        return { ok: true, signature: await signGitCommitSshSig(parsed, params.commitBytes) };
+      } catch {
+        return deny('sign_failed');
+      }
+    }
+
+    if (authorization.signing_key_kms_key_arn === null) return deny('stale_grant');
+    const kmsBudgetMs = Math.max(
+      1,
+      Math.floor(this.dependencies?.kmsSignBudgetMs ?? COMMIT_SIGNING_KMS_BUDGET_MS)
+    );
+    const deadline = AbortSignal.timeout(kmsBudgetMs);
     try {
-      return { ok: true, signature: await signGitCommitSshSig(parsed, params.commitBytes) };
-    } catch {
-      return deny('sign_failed');
+      const kmsSigner = await this.resolveKmsCommitSigner(deadline);
+      const signature = await kmsSigner.signCommit(
+        {
+          keyArn: authorization.signing_key_kms_key_arn,
+          publicKey: authorization.signing_public_key,
+          commitBytes: params.commitBytes,
+        },
+        { signal: deadline }
+      );
+      return { ok: true, signature };
+    } catch (error) {
+      if (error instanceof KmsCommitSigningError) {
+        console.warn(
+          JSON.stringify({
+            logTag: 'github_user_commit_sign_kms_error',
+            reason: error.reason,
+            errorCode: error.errorCode,
+          })
+        );
+        return deny(error.reason);
+      }
+      console.warn(
+        JSON.stringify({
+          logTag: 'github_user_commit_sign_kms_error',
+          reason: 'signing_unavailable',
+          errorCode: 'UnexpectedSigningError',
+        })
+      );
+      return deny('signing_unavailable');
     }
   }
 
@@ -360,6 +467,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     const connection = and(
       eq(user_github_app_tokens.kilo_user_id, kiloUserId),
       eq(user_github_app_tokens.github_app_type, 'standard'),
+      availableKiloAccount(db, kiloUserId),
       grantId === undefined
         ? undefined
         : exists(
@@ -459,7 +567,7 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
         .where(
           and(
             eq(user_github_app_tokens.id, authorization.id),
-            grantId === undefined ? undefined : connection
+            grantId === undefined ? availableKiloAccount(db, kiloUserId) : connection
           )
         )
         .limit(1);

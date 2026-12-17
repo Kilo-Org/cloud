@@ -24,6 +24,15 @@ const database = vi.hoisted(() => ({
   depth: 0,
   leaseDenied: false,
   releaseDenied: false,
+  accountBlocked: false,
+  accountConditions: [] as unknown[],
+  hasBlockedColumn: (value: unknown, seen = new Set<object>()): boolean => {
+    if (!value || typeof value !== 'object' || seen.has(value as object)) return false;
+    seen.add(value as object);
+    const record = value as Record<string, unknown>;
+    if (record.name === 'blocked_at' || record.name === 'blocked_reason') return true;
+    return Object.values(record).some(entry => database.hasBlockedColumn(entry, seen));
+  },
   // When set, successive `select().limit()` calls shift from this queue,
   // letting a test model a row that another request rotated between the
   // outer read and the post-lock re-read.
@@ -44,8 +53,18 @@ vi.mock('@kilocode/db/client', () => ({
       },
       select: () => ({
         from: (table: unknown) => ({
-          where: () => ({
-            limit: async () => {
+          where: (condition?: unknown) => {
+            if (table === kilocode_users && condition !== undefined) {
+              database.accountConditions.push(condition);
+            }
+            const selectRows = () => {
+              if (
+                database.accountBlocked &&
+                table !== kilocode_users &&
+                database.accountConditions.some(entry => database.hasBlockedColumn(entry))
+              ) {
+                return [];
+              }
               if (table === kilocode_users)
                 return [{ blockedReason: null, deletionRequestedAt: null }];
               if (table === user_github_forge_grants) return database.grantRows;
@@ -56,8 +75,12 @@ vi.mock('@kilocode/db/client', () => ({
                 return [database.rowAfterDelete].filter(Boolean);
               }
               return [database.rows[0]].filter(Boolean);
-            },
-          }),
+            };
+            return {
+              limit: async () => selectRows(),
+              for: async () => selectRows(),
+            };
+          },
         }),
       }),
       update: () => ({
@@ -96,6 +119,7 @@ vi.mock('@kilocode/db/client', () => ({
             returning: async () =>
               database.leaseDenied ? [] : [{ attemptId: values.attempt_id as string }],
           }),
+          onConflictDoNothing: async () => undefined,
         }),
       }),
     };
@@ -167,8 +191,17 @@ function makeRow(
   };
 }
 
+function conditionColumnNames(value: unknown, seen = new Set<object>()): string[] {
+  if (!value || typeof value !== 'object' || seen.has(value as object)) return [];
+  seen.add(value as object);
+  const record = value as Record<string, unknown>;
+  const own = typeof record.name === 'string' ? [record.name] : [];
+  return [...own, ...Object.values(record).flatMap(entry => conditionColumnNames(entry, seen))];
+}
+
 function makeService(extra: Record<string, unknown> = {}) {
   return new GitHubUserAuthorizationService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID: 'active',
     USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY: Buffer.from(activePublicKey).toString('base64'),
@@ -195,11 +228,25 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.accountBlocked = false;
+    database.accountConditions = [];
     vi.restoreAllMocks();
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(Response.json({ permissions: { push: true } }))
     );
+  });
+
+  it('does not select authorization for a suspended account', async () => {
+    database.accountBlocked = true;
+    const result = await makeService().selectUserAuthorization({
+      userId: 'user_1',
+      githubRepo: 'acme/repo',
+    });
+    expect(result).toEqual({ selected: false, reason: 'no_user_authorization' });
+    const names = database.accountConditions.flatMap(condition => conditionColumnNames(condition));
+    expect(names).toContain('blocked_at');
+    expect(names).toContain('blocked_reason');
   });
 
   it('selects an active-key credential scoped to the authorization and field', async () => {
@@ -340,7 +387,6 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     await makeService({
-      GITHUB_EGRESS_ORG_IDS: '11111111-1111-4111-8111-11111111111a',
       GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
     }).selectUserAuthorization({ userId: 'user_1', githubRepo: 'acme/repo' });
 
@@ -437,7 +483,10 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
   it('classifies missing private-key configuration separately', async () => {
     await expect(
-      makeService({ STS: testSts({}) }).selectUserAuthorization({
+      makeService({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: testSts({}),
+      }).selectUserAuthorization({
         userId: 'user_1',
         githubRepo: 'acme/repo',
       })
@@ -452,6 +501,7 @@ describe('GitHubUserAuthorizationService envelope selection', () => {
 
     await expect(
       makeService({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({
           USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY: Buffer.from(ecKey).toString('base64'),
         }),
@@ -477,6 +527,8 @@ describe('GitHubUserAuthorizationService disconnect', () => {
     database.depth = 0;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.accountBlocked = false;
+    database.accountConditions = [];
     vi.restoreAllMocks();
   });
 
@@ -961,6 +1013,8 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     database.selectSequence = undefined;
     database.leaseDenied = false;
     database.releaseDenied = false;
+    database.accountBlocked = false;
+    database.accountConditions = [];
     vi.restoreAllMocks();
   });
 
@@ -991,6 +1045,27 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     // No OAuth refresh happened (the winner already did it) and nothing was revoked.
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
+  });
+
+  it('does not release a token to a suspended account (STS)', async () => {
+    database.accountBlocked = true;
+    vi.stubGlobal('fetch', vi.fn());
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+    expect(result).toEqual({ connected: false, reason: 'not_connected' });
+    const names = database.accountConditions.flatMap(condition => conditionColumnNames(condition));
+    expect(names).toContain('blocked_at');
+    expect(names).toContain('blocked_reason');
+  });
+
+  it('does not release a token to a suspended account (UTS grant-bound)', async () => {
+    database.accountBlocked = true;
+    vi.stubGlobal('fetch', vi.fn());
+    const result = await makeService().getUserAccessToken(
+      'user_1',
+      { op: 'fetch' },
+      { grantId: 'grant_1' }
+    );
+    expect(result).toBe('grant_not_bound');
   });
 
   it('returns not_connected when no authorization row exists', async () => {
@@ -1467,6 +1542,8 @@ describe('provided credential lifecycle', () => {
     database.deleted = false;
     database.deleteWinsRace = true;
     database.selectSequence = undefined;
+    database.accountBlocked = false;
+    database.accountConditions = [];
     vi.restoreAllMocks();
     vi.stubGlobal(
       'fetch',

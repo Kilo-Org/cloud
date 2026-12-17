@@ -39,7 +39,6 @@ import { logger } from '../../logger.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { retireAcceptedHandlesSync } from './accepted-handles.js';
-import { sharedCanonicalHandleSurvivesRelease } from './scope-handle-rotation.js';
 import { clearRuntimeProxyMembers, isWorkspaceProxyScope } from './scope-handle-adoption.js';
 import { MCPServerConfigSchema } from '../../persistence/schemas.js';
 import {
@@ -97,8 +96,8 @@ import {
   type RouteRecord,
 } from './routes.js';
 import { pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
-import { mergeWorkspaceEnsure } from './workspace-placement.js';
-import { parsePersistedPrepareSpec, workspaceGitUrls } from './prepare-spec.js';
+import { workspacePlacementInput } from './workspace-placement.js';
+import { parsePersistedPrepareSpec } from './prepare-spec.js';
 import type { Platform } from './platform.js';
 import type { createLaunchState } from './launch.js';
 import { touchActivity, type Allocation } from './allocation-events.js';
@@ -129,7 +128,32 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
+  | 'wrapper_auto_git_unsupported'
   | 'frame_materialization_failed';
+
+/**
+ * Whether a stored route can be on a branch the agent switched to. Without the
+ * automatic-git capability a wrapper receives the observed branch as an
+ * explicit branch and cannot tell it from one the user requested, so its
+ * auto-commit must stay off.
+ */
+function hasObservedBranch(value: {
+  branch?: string;
+  branchMode?: 'working' | 'default' | 'observed';
+  requestedBranch?: string;
+}): boolean {
+  return (
+    value.branchMode === 'observed' ||
+    (value.requestedBranch !== undefined &&
+      value.branch !== undefined &&
+      value.requestedBranch !== value.branch)
+  );
+}
+
+function routeHasObservedBranch(spec: ControlPlaneRouteSpec): boolean {
+  if (hasObservedBranch(spec)) return true;
+  return spec.roots?.some(root => hasObservedBranch(root)) ?? false;
+}
 
 export class PrepareFrameMaterializationError extends Error {
   constructor(
@@ -196,12 +220,6 @@ type RouteCredentials = {
   ): Promise<RouteGrantIssue>;
   /** One bound for a grant issuance and for the Session DO calls around it. */
   issueTimeoutMs(): number;
-  /** Applies the live grants plus `grant` to the provider policy; false when it was refused. */
-  applyCandidate(grant: SessionCredentialGrant): Promise<boolean>;
-  /** Rebuilds the provider policy from the live grants; false when it was refused. */
-  refreshPolicy(): Promise<boolean>;
-  /** Rebuilds the provider policy, and stops the sandbox when it is refused. */
-  applyPolicyOrStop(): Promise<void>;
   publish(route: RouteRecord): void;
   /** Mints the attempt's runtime-proxy handle and sends `session.prepare`; runs off the queue. */
   sendPrepare(sessionId: string, attemptId: string): Promise<void>;
@@ -435,10 +453,6 @@ function routeContext(
         'Credential grant issuance timed out',
         diagnostic?.markTimeout
       ),
-    applyPolicy: candidate =>
-      candidate === undefined
-        ? owners.credentials.refreshPolicy()
-        : owners.credentials.applyCandidate(candidate),
     publishGrant: route => owners.credentials.publish(route),
     announceRestart: (route, lostAttemptId) => {
       // The stop epoch as of publishing the attempt: the read starts before any later Stop.
@@ -470,7 +484,7 @@ export async function runPrepare(
   source: ControlPlaneCredentialSource,
   sandboxSelection?: ControlPlaneSandboxSelection,
   environment?: SessionEnvironmentReference,
-  intent?: { stopEpoch?: number; intentAt?: number; profileId?: string }
+  intent?: { stopEpoch?: number; intentAt?: number }
 ): Promise<ControlPlaneRouteView> {
   // Stale preparation (work created before the Stop) must not revive the sandbox.
   const stop = await owners.stop.read();
@@ -513,7 +527,7 @@ export async function runPrepare(
   if (state.kind === 'connected' || state.kind === 'disconnected')
     owners.snapshots.fence('preparation', spec.sessionId);
   // A sandbox_v1 attachment never re-decides the workspace's admitted
-  // placement. The chat's selection is merged only to detect a conflict.
+  // placement: the record decides it, and the chat's selection is ignored.
   const workspace = readWorkspaceSpec(db);
   const workspaceOwned = isSandboxV1Workspace(workspace);
   if (workspace !== null && workspaceOwned) {
@@ -523,36 +537,15 @@ export async function runPrepare(
         : parsePersistedPrepareSpec(workspace.prepareSpecJson);
     if (state.kind !== 'connected' || workspace.desiredState !== 'ready' || prepared === null)
       return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
-    const endpoint = (url: string) => url.replace(/\.git$/, '');
-    const preparedRepositories = workspaceGitUrls(prepared).map(endpoint);
-    const sourceRepository = source.repository;
-    const sourceUrl =
-      sourceRepository?.type === 'github'
-        ? `https://github.com/${sourceRepository.repo}`
-        : sourceRepository?.url;
+    // A chat may attach only to its own workspace. The record decides the
+    // directory, checkout and environment. The chat's repository credential
+    // still follows the chat's source, which the v1 chat route builds from
+    // this same record.
     const mismatchedFields = Object.entries({
       workspaceId: source.workspaceId !== workspace.workspaceId,
       scopeId: source.scopeId !== workspace.workspaceId,
       userId: source.userId !== workspace.spec.owner.userId,
       orgId: (source.orgId ?? null) !== workspace.spec.owner.orgId,
-      directory: spec.directory !== workspace.spec.directory,
-      profileId: (intent?.profileId ?? null) !== workspace.spec.profileId,
-      environmentId: (environment?.environmentId ?? null) !== workspace.spec.environmentId,
-      environment:
-        JSON.stringify(environment ?? null) !== JSON.stringify(workspace.spec.environment),
-      repositories:
-        JSON.stringify(workspaceGitUrls(spec).map(endpoint)) !==
-        JSON.stringify(preparedRepositories),
-      roots:
-        JSON.stringify(
-          spec.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-        ) !==
-        JSON.stringify(
-          prepared.roots?.map(root => [root.directory, root.repoFullName, root.branch]) ?? []
-        ),
-      branch: prepared.branch !== undefined && spec.branch !== prepared.branch,
-      sourceRepository:
-        sourceUrl !== undefined && !preparedRepositories.includes(endpoint(sourceUrl)),
     }).flatMap(([field, mismatches]) => (mismatches ? [field] : []));
     if (mismatchedFields.length > 0) {
       logControlDiagnostic(
@@ -571,6 +564,7 @@ export async function runPrepare(
     // opens the chat runtime on that checkout.
     spec = {
       ...spec,
+      directory: workspace.spec.directory,
       git: prepared.git,
       roots: prepared.roots,
       branch: prepared.branch,
@@ -585,7 +579,7 @@ export async function runPrepare(
     environment = workspace.spec.environment ?? undefined;
   }
   const selection: EnsureAllocationInput | undefined = workspaceOwned
-    ? mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId, sandboxSelection)
+    ? workspacePlacementInput(workspace, platform.sandboxId)
     : sandboxSelection;
   if (
     PROVIDER_DESCRIPTORS[selection?.provider ?? owners.provider.kind()]
@@ -880,6 +874,15 @@ export async function runDeliver(
     const prompt = { ...(withNote ?? message) };
     if (prompt.wakeup !== undefined && owners.wrapper.attachment(socket)?.cloudWakeups !== true)
       delete prompt.wakeup;
+    // A wrapper without the automatic-git capability receives an observed
+    // branch as an explicit branch and could permit an auto-commit after an
+    // agent switch, so keep auto-commit off there.
+    if (prompt.finalization !== undefined && owners.wrapper.attachment(socket)?.autoGit !== true) {
+      prompt.finalization = {
+        ...prompt.finalization,
+        ...(routeHasObservedBranch(route.spec) ? { autoCommit: false } : {}),
+      };
+    }
     const sent = owners.wrapper.send(socket, {
       type: 'session.prompt',
       sessionId: payload.sessionId,
@@ -971,8 +974,6 @@ async function applyRouteEffects(
           owners.credentials.issueTimeoutMs(),
           'Credential binding timed out'
         );
-        if (!(await owners.credentials.applyCandidate(issued.grant)))
-          throw new Error('Credential policy unavailable');
         owners.credentials.publish({ ...route, ...issued });
       } catch (error) {
         const failure = grantIssueFailure(error, 'runtime_proxy_bind_failed');
@@ -1030,8 +1031,6 @@ async function applyRouteEffects(
         stopReason,
         event.type === 'stop-requested' ? event.billingFailure : undefined
       );
-      // The sandbox is already stopping; refresh best-effort.
-      await owners.credentials.refreshPolicy();
     }
     return;
   }
@@ -1225,6 +1224,30 @@ function materializePrepareFrame(
   // support receives it. The same boundary covers session.prepare, session.attach
   // and every repreparation after reconnect or credential renewal.
   if (attachment?.reviewPublication !== true) delete wireSpec.reviewPublicationTarget;
+  if (attachment?.reviewExpectedHead !== true) delete wireSpec.expectedHeadSha;
+  // Automatic-git fields are new in strict prepare/attach frames. Without the
+  // capability, keep the wrapper's `working` mode (it predates the feature)
+  // and drop the default/observed modes plus the admission branch used only by
+  // the auto-commit guard. A root keeps its `branch`: every legacy prepare and
+  // attach frame requires one, so dropping it would reject the whole frame.
+  if (attachment?.autoGit !== true) {
+    if (wireSpec.branchMode === 'observed') delete wireSpec.branch;
+    if (wireSpec.branchMode === 'default' || wireSpec.branchMode === 'observed')
+      delete wireSpec.branchMode;
+    delete wireSpec.requestedBranch;
+    if (wireSpec.roots !== undefined) {
+      wireSpec.roots = wireSpec.roots.map(root => {
+        const { branchMode, requestedBranch: _requestedBranch, ...rest } = root;
+        if (branchMode === 'working') return { ...rest, branchMode };
+        // A legacy root requires a `branch`. A default-mode root without one
+        // has no legacy representation, so fail fast instead of sending a
+        // frame the wrapper rejects while the route waits for its deadline.
+        if (rest.branch === undefined)
+          throw new PrepareFrameMaterializationError('wrapper_auto_git_unsupported');
+        return rest;
+      });
+    }
+  }
   // A restored workspace tail runs no commands, so the frame carries none. A
   // non-tail start sends the environment build boundary and start list.
   if (snapshotFrame.workspaceSnapshot !== undefined) {
@@ -1474,30 +1497,16 @@ export async function retireRoute(
   const released = await readRoute(db, sessionId);
   if (released === null) {
     // The session holds no route here (never registered, or already
-    // released), so it owns no alias, no path rules and no wrapper path on
-    // this sandbox. A policy rebuild would re-apply the live rules that other
-    // sessions' routes share, and a transient provider failure there would
-    // stop the sandbox over a release this session does not own.
+    // released), so it owns no alias and no wrapper path on this sandbox.
     await platform.reschedule();
     return false;
   }
-  // A shared canonical handle survives on the other members, so removing
-  // this route's path rules is not worth a policy rebuild: a transient
-  // provider failure there would stop the sandbox and kill the survivor. The
-  // facade already denies the released root. Last-member release, a real
-  // alias retirement and wrapper replacement still rebuild fail-closed.
   rememberInteractiveOrigin([released], () => owners.teardown.markInteractive());
-  const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
   await deleteRoute(db, storage.kv, sessionId);
   if (released.state === 'preparing') {
     await notifyWorkspacePreparationSettled(
       routeContext(platform, storage, db, owners, await owners.allocation.read())
     );
-  }
-  if (!sharedHandleSurvives) {
-    // Rebuild the policy inside the queue; if it cannot apply, stop the
-    // sandbox as a platform failure so the alias is not left injected.
-    await owners.credentials.applyPolicyOrStop();
   }
   const state = await owners.allocation.read();
   await platform.reschedule(state);

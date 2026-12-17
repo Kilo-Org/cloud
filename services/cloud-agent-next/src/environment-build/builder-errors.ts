@@ -22,14 +22,6 @@ export class BuilderStateInvalidError extends Error {
   }
 }
 
-/** A create request did not become observable within the settle bound. */
-export class BuilderCreateUncertainError extends Error {
-  constructor() {
-    super('Vercel builder create did not settle');
-    this.name = 'BuilderCreateUncertainError';
-  }
-}
-
 /** A current build constraint changed after allocation. */
 export type BuilderRefusal =
   | 'actor_unauthorized'

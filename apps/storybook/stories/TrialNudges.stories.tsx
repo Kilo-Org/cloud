@@ -34,10 +34,12 @@ export const InteractiveTrialExpirationExample: Story = {
               <div className="space-y-4">
                 {/* Banner appears for all states */}
                 <FreeTrialWarningBanner
-                  organization={{ ...mockOrganization, plan: 'enterprise' }}
+                  plan="enterprise"
+                  trialStatus={state}
+                  trialEndsAt={new Date(Date.now() + daysRemaining * 86_400_000).toISOString()}
                   daysRemaining={daysRemaining}
-                  userRole={isOwner ? 'owner' : 'member'}
-                  onUpgradeClick={() => setShowUpgradeDialog(true)}
+                  onUpgradeClick={isOwner ? () => setShowUpgradeDialog(true) : undefined}
+                  contactBilling="Contact your organization's billing owner to subscribe."
                 />
 
                 {/* Dialog appears in lock states - rendered in container below slider */}
@@ -51,7 +53,8 @@ export const InteractiveTrialExpirationExample: Story = {
                         ? () => console.log('Close clicked')
                         : undefined
                     }
-                    onUpgradeClick={() => setShowUpgradeDialog(true)}
+                    onUpgradeClick={isOwner ? () => setShowUpgradeDialog(true) : undefined}
+                    contactBilling="Contact your organization's billing owner to subscribe."
                     container={containerRef.current}
                     modal={false}
                   />

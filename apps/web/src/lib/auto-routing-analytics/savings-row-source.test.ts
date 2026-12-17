@@ -1,0 +1,309 @@
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { sql } from 'drizzle-orm';
+
+import { TAXONOMY_ROUTE_KEYS } from '@kilocode/auto-routing-contracts';
+import { SUBTASK_TYPE_CODES } from '@kilocode/usage-contracts';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import {
+  dimensionConditions,
+  resolveNumericIds,
+  scopeConditions,
+  scopeIdsToResolve,
+  type UsageReadMode,
+  type UsageRows,
+} from '@/lib/usage-analytics/query';
+import type { SavingsBaseline } from '@/lib/usage-analytics/savings-baseline';
+import {
+  insertRoutingUsageHourly,
+  recordUsageHours,
+  type RoutingUsageHourlyFixture,
+} from '@/tests/helpers/usage-hourly.helper';
+import { UsageAnalyticsFiltersSchema } from '@/routers/usage-analytics-schemas';
+import { estimateDailySavings } from './savings-estimate';
+import {
+  readSavingsCoverage,
+  readSavingsStart,
+  savingsAnswersSql,
+  savingsRowSource,
+  toSavingsAnswerRows,
+} from './savings-row-source';
+
+type TestUser = Awaited<ReturnType<typeof insertTestUser>>;
+
+const WINDOW = { start: '2026-12-05T00:00:00.000Z', end: '2026-12-07T00:00:00.000Z' };
+const DAY_5_10 = '2026-12-05T10:00:00.000Z';
+const DAY_5_11 = '2026-12-05T11:00:00.000Z';
+const DAY_6_10 = '2026-12-06T10:00:00.000Z';
+const DAY_6_11 = '2026-12-06T11:00:00.000Z';
+const LIVE_END = '2026-12-07T01:00:00.000Z';
+const FEATURE = SUBTASK_TYPE_CODES.feature_development;
+const EFFICIENT = 'kilo-auto/efficient';
+
+let user: TestUser;
+let other: TestUser;
+
+/** Records routing hours in `[from, to)` against the current general build. */
+async function recordRoutingHours(
+  from: string,
+  to: string,
+  { version = 2, matches = true }: { version?: number; matches?: boolean } = {}
+) {
+  await db.execute(sql`
+    INSERT INTO auto_routing_usage_hourly_hours
+      (hour, rows, general_usage_built_at, general_usage_matches, build_version)
+    SELECT hour, 0, built_at, ${matches}, ${version}::integer
+    FROM usage_hourly_hours
+    WHERE hour >= ${from}::timestamptz AND hour < ${to}::timestamptz
+    ON CONFLICT (hour) DO UPDATE SET
+      general_usage_built_at = excluded.general_usage_built_at,
+      general_usage_matches = excluded.general_usage_matches,
+      build_version = excluded.build_version
+  `);
+}
+
+function answers(overrides: Partial<RoutingUsageHourlyFixture>) {
+  return insertRoutingUsageHourly({
+    hour: DAY_5_10,
+    userNumericId: user.user_numeric_id as number,
+    autoModel: EFFICIENT,
+    subtaskType: FEATURE,
+    ...overrides,
+  });
+}
+
+type ReadOptions = { as?: TestUser; start?: string | null; rows?: UsageRows };
+
+/** The answer rows of a read, scoped and filtered as `queryUsage` scopes it. */
+async function readAnswerRows(
+  filters: Record<string, unknown> = {},
+  { as = user, start = WINDOW.start, rows }: ReadOptions = {}
+) {
+  const parsed = UsageAnalyticsFiltersSchema.parse({
+    startDate: WINDOW.start,
+    endDate: WINDOW.end,
+    granularity: 'day',
+    ...filters,
+  });
+  const ids = await resolveNumericIds(db, scopeIdsToResolve(parsed, as.id));
+  const scope = scopeConditions(parsed, as.id, ids);
+  if (!scope) throw new Error('empty scope');
+  const conditions = (mode: UsageReadMode) => [...scope, ...dimensionConditions(parsed, mode)];
+  const source = savingsRowSource(start)(
+    rows ?? { rollup: [{ table: 'usage_hourly', ...WINDOW }], live: null },
+    conditions
+  );
+  const result = await db.execute<Record<string, unknown>>(savingsAnswersSql(source));
+  return toSavingsAnswerRows(result.rows);
+}
+
+async function readAnswers(filters: Record<string, unknown> = {}, options: ReadOptions = {}) {
+  return (await readAnswerRows(filters, options)).map(row => [
+    row.day,
+    row.subtask,
+    row.autoModel,
+    row.answerCount,
+    row.answerCostMicrodollars,
+  ]);
+}
+
+beforeEach(async () => {
+  await cleanupDbForTest();
+  clearUsageCoverageCacheForTest();
+  await recordUsageHours('2026-12-01T00:00:00.000Z', '2026-12-08T00:00:00.000Z');
+  // Every hour of the window is built; only the hours below carry the measures.
+  await recordRoutingHours(WINDOW.start, WINDOW.end, { version: 1 });
+  await recordRoutingHours(DAY_5_10, DAY_5_11);
+  await recordRoutingHours(DAY_6_10, '2026-12-06T13:00:00.000Z');
+  await recordRoutingHours(DAY_6_11, '2026-12-06T12:00:00.000Z', { matches: false });
+  user = await insertTestUser();
+  other = await insertTestUser();
+});
+
+afterEach(() => clearUsageCoverageCacheForTest());
+
+describe('savingsRowSource', () => {
+  test('reads only compatible hours built with the measures, from the savings start', async () => {
+    await answers({ autoAnswerCount: 2, autoAnswerCost: 50, requestCount: 3, cost: 70 });
+    await answers({ autoModel: 'kilo-auto/balanced', autoAnswerCount: 1, autoAnswerCost: 10 });
+    await answers({ subtaskType: null, autoAnswerCount: 1, autoAnswerCost: 7 });
+    await answers({ subtaskType: 99, autoAnswerCount: 1, autoAnswerCost: 8 });
+    // Usage without confirmed answers, such as fallbacks, has no row, even alone in its group.
+    await answers({
+      subtaskType: SUBTASK_TYPE_CODES.bug_fixing,
+      autoAnswerCount: 0,
+      autoAnswerCost: 0,
+      cost: 40,
+    });
+    await answers({ hour: '2026-12-06T12:00:00.000Z', autoAnswerCount: 1, autoAnswerCost: 30 });
+    // A version-1 hour, an incompatible hour and a live hour are not read, although the live
+    // hour has a compatible version-2 build.
+    await answers({ hour: DAY_5_11, autoAnswerCount: 5, autoAnswerCost: 500 });
+    await answers({ hour: DAY_6_11, autoAnswerCount: 6, autoAnswerCost: 600 });
+    await recordRoutingHours(WINDOW.end, LIVE_END);
+    await answers({ hour: WINDOW.end, autoAnswerCount: 7, autoAnswerCost: 700 });
+
+    const live: UsageRows['live'] = {
+      kind: 'unbuilt',
+      window: { start: WINDOW.end, end: LIVE_END },
+      scope: { organizationIds: null, userId: user.id },
+    };
+    const rows = { rollup: [{ table: 'usage_hourly' as const, ...WINDOW }], live };
+    const read = await readAnswers({}, { rows });
+    expect(read.filter(row => row[1] === 'debugging/bug_fixing')).toEqual([]);
+    expect(read).toEqual([
+      ['2026-12-05', 'implementation/feature_development', 'kilo-auto/balanced', 1, 10],
+      ['2026-12-05', 'implementation/feature_development', EFFICIENT, 2, 50],
+      ['2026-12-05', null, EFFICIENT, 1, 8],
+      ['2026-12-05', null, EFFICIENT, 1, 7],
+      ['2026-12-06', 'implementation/feature_development', EFFICIENT, 1, 30],
+    ]);
+
+    // Hours before the savings start are not read.
+    expect(await readAnswers({}, { start: '2026-12-06T00:00:00.000Z' })).toEqual([
+      ['2026-12-06', 'implementation/feature_development', EFFICIENT, 1, 30],
+    ]);
+    expect(await readAnswers({}, { start: WINDOW.end })).toEqual([]);
+    expect(await readAnswers({}, { start: null })).toEqual([]);
+  });
+
+  test('applies the read scope and dimension filters', async () => {
+    const orgA = await createTestOrganization('Savings A', user.id, 0);
+    const orgB = await createTestOrganization('Savings B', other.id, 0);
+    const orgAId = orgA.organization_numeric_id;
+    const otherId = other.user_numeric_id as number;
+    await answers({ autoAnswerCount: 1, autoAnswerCost: 1 });
+    const codes = SUBTASK_TYPE_CODES;
+    await answers({
+      organizationNumericId: orgAId,
+      subtaskType: codes.code_generation,
+      autoAnswerCount: 1,
+      autoAnswerCost: 2,
+    });
+    await answers({
+      userNumericId: otherId,
+      organizationNumericId: orgAId,
+      subtaskType: codes.test_creation,
+      autoModel: 'kilo-auto/frontier',
+      autoAnswerCount: 1,
+      autoAnswerCost: 4,
+    });
+    await answers({
+      userNumericId: otherId,
+      organizationNumericId: orgB.organization_numeric_id,
+      subtaskType: codes.bug_fixing,
+      autoAnswerCount: 1,
+      autoAnswerCost: 8,
+    });
+    const costs = async (filters: Record<string, unknown>, as = user) =>
+      (await readAnswers(filters, { as })).map(row => row[4]);
+
+    expect(await costs({})).toEqual([1]);
+    expect(await costs({ personalScope: 'include-orgs' })).toEqual([1, 2]);
+    const orgWide = { organizationId: orgA.id, viewAs: 'org-wide' };
+    expect(await costs(orgWide)).toEqual([2, 4]);
+    expect(await costs({ organizationId: orgA.id })).toEqual([2]);
+    expect(await costs({ ...orgWide, autoModels: [EFFICIENT] })).toEqual([2]);
+    expect(await costs({ organizationIds: [orgA.id, orgB.id] })).toEqual([2, 4, 8]);
+    expect(await costs({ personalScope: 'include-orgs' }, other)).toEqual([4, 8]);
+  });
+
+  test('applies the read scope on every rollup segment', async () => {
+    const otherId = other.user_numeric_id as number;
+    await answers({ autoAnswerCount: 1, autoAnswerCost: 1 });
+    await answers({ hour: DAY_6_10, autoAnswerCount: 1, autoAnswerCost: 2 });
+    await answers({ userNumericId: otherId, autoAnswerCount: 1, autoAnswerCost: 4 });
+    await answers({
+      hour: DAY_6_10,
+      userNumericId: otherId,
+      autoAnswerCount: 1,
+      autoAnswerCost: 8,
+    });
+    const split = '2026-12-06T00:00:00.000Z';
+    const rollup = [
+      { table: 'usage_hourly' as const, start: WINDOW.start, end: split },
+      { table: 'usage_hourly' as const, start: split, end: WINDOW.end },
+    ];
+    const rows = await readAnswers({}, { rows: { rollup, live: null } });
+    expect(rows.map(row => row[4])).toEqual([1, 2]);
+  });
+
+  test('refuses daily runs', () => {
+    expect(() =>
+      savingsRowSource(WINDOW.start)(
+        { rollup: [{ table: 'usage_daily', ...WINDOW }], live: null },
+        () => []
+      )
+    ).toThrow('Savings measures are read from usage_hourly only');
+  });
+});
+
+describe('readSavingsCoverage', () => {
+  // Day 6 has two covered hours and still yields one entry, as the estimate requires.
+  test('counts the hours with readable measures per day, one entry per day', async () => {
+    await expect(readSavingsStart()).resolves.toBe(WINDOW.start);
+    await expect(readSavingsCoverage(db, WINDOW, WINDOW.start)).resolves.toEqual([
+      { day: '2026-12-05', coveredHours: 1, expectedHours: 24 },
+      { day: '2026-12-06', coveredHours: 2, expectedHours: 24 },
+    ]);
+    const settled = { start: WINDOW.start, end: '2026-12-06T12:00:00.000Z' };
+    await expect(readSavingsCoverage(db, settled, '2026-12-06T00:00:00.000Z')).resolves.toEqual([
+      { day: '2026-12-05', coveredHours: 0, expectedHours: 24 },
+      { day: '2026-12-06', coveredHours: 1, expectedHours: 12 },
+    ]);
+    await expect(readSavingsCoverage(db, WINDOW, null)).resolves.toEqual([
+      { day: '2026-12-05', coveredHours: 0, expectedHours: 24 },
+      { day: '2026-12-06', coveredHours: 0, expectedHours: 24 },
+    ]);
+  });
+
+  test('feeds the estimate: Balanced with Efficient, uncovered and empty hours', async () => {
+    await recordRoutingHours('2026-12-06T00:00:00.000Z', WINDOW.end, { version: 1 });
+    await recordRoutingHours('2026-12-06T09:00:00.000Z', DAY_6_10);
+    await answers({ autoAnswerCount: 2, autoAnswerCost: 100_000 });
+    await answers({ autoModel: 'kilo-auto/balanced', autoAnswerCount: 1, autoAnswerCost: 20_000 });
+    await answers({ subtaskType: null, autoAnswerCount: 1, autoAnswerCost: 30_000 });
+    await answers({ hour: DAY_6_10, autoAnswerCount: 4, autoAnswerCost: 400_000 });
+
+    const subtasks = Object.fromEntries(
+      TAXONOMY_ROUTE_KEYS.map(route => [
+        route,
+        route === 'implementation/feature_development'
+          ? { model: 'm', variant: null, accuracy: 0.8, avgCostUsd: 0.05 }
+          : null,
+      ])
+    ) as SavingsBaseline['subtasks'];
+    const efficient = { model: 'm', router: 'efficient' as const, benchmarkVersion: 'v1' };
+    const estimate = estimateDailySavings({
+      answers: await readAnswerRows(),
+      coverage: await readSavingsCoverage(db, WINDOW, WINDOW.start),
+      baselines: { efficient: { ...efficient, minAccuracy: 0.7, subtasks }, frontier: null },
+      dataAvailableSince: WINDOW.start,
+    });
+
+    expect(estimate.days.map(day => [day.day, day.coveredHours, day.partial])).toEqual([
+      ['2026-12-05', 1, true],
+      ['2026-12-06', 1, true],
+    ]);
+    // Day 6's only covered hour (09:00) is empty, so it reads 0; 10:00 is version 1.
+    expect(estimate.cells).toEqual([
+      expect.objectContaining({
+        day: '2026-12-05',
+        router: 'efficient',
+        answerCount: 3,
+        billedCostMicrodollars: 120_000,
+        savingsMicrodollars: 30_000,
+      }),
+      expect.objectContaining({
+        day: '2026-12-06',
+        answerCount: 0,
+        billedCostMicrodollars: 0,
+        savingsMicrodollars: 0,
+        cumulativeSavingsMicrodollars: 30_000,
+      }),
+    ]);
+    expect(estimate.notEstimatedCostMicrodollars).toBe(30_000);
+  });
+});

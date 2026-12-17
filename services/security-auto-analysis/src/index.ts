@@ -20,7 +20,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { consumeOwnerBatch } from './consumer.js';
 import { dispatchDueOwners } from './dispatcher.js';
-import { readSecurityAutoAnalysisSecret } from './secrets';
+import { type Env, readSecurityAutoAnalysisSecret } from './secrets';
 import {
   consumeAnalysisCallbackBatch,
   SecurityAnalysisCallbackPayloadSchema,
@@ -37,7 +37,6 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
-import { legacyCallbackRefusal } from './callback-credential.js';
 
 import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
@@ -82,14 +81,15 @@ const CALLBACK_HEADER = 'x-callback-token';
 
 async function admitCallback(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   kind: keyof typeof CALLBACK_LABELS,
   resourceId: string,
   attemptProof: string
 ): Promise<Response | null> {
-  const refusal = legacyCallbackRefusal(env);
-  if (refusal !== null) return refusal;
+  if (env.ENVIRONMENT === 'production') {
+    return Response.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const secret = await readSecurityAutoAnalysisSecret(env, 'CALLBACK_TOKEN_SECRET', ctx);
   const valid =
     !!secret &&
@@ -109,7 +109,7 @@ async function admitCallback(
 /** Web controls require STS; callbacks keep their independent check. */
 function webInternalRefusal(
   request: Request,
-  env: CloudflareEnv,
+  env: Env,
   ctx: ExecutionContext | undefined,
   route: InternalRouteContract
 ): Promise<Response | null> {
@@ -118,11 +118,7 @@ function webInternalRefusal(
   });
 }
 
-async function handleFetch(
-  request: Request,
-  env: CloudflareEnv,
-  ctx?: ExecutionContext
-): Promise<Response> {
+async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
 
   if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
@@ -287,12 +283,6 @@ async function handleFetch(
     /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && remediationCallbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security remediation Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const attemptId = remediationCallbackMatch[1];
     if (!attemptId) {
       return Response.json({ error: 'Missing remediation attempt id' }, { status: 400 });
@@ -343,12 +333,6 @@ async function handleFetch(
     /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && callbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security analysis Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const findingId = callbackMatch[1];
     if (!findingId) {
       return Response.json({ error: 'Missing finding id' }, { status: 400 });
@@ -392,13 +376,13 @@ async function handleFetch(
 }
 
 export default {
-  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     return handleFetch(request, env, ctx);
   },
 
   async scheduled(
     controller: ScheduledController,
-    env: CloudflareEnv,
+    env: Env,
     ctx?: ExecutionContext
   ): Promise<void> {
     const dispatchId = randomUUID();
@@ -433,11 +417,7 @@ export default {
     }
   },
 
-  async queue(
-    batch: MessageBatch<unknown>,
-    env: CloudflareEnv,
-    ctx?: ExecutionContext
-  ): Promise<void> {
+  async queue(batch: MessageBatch<unknown>, env: Env, ctx?: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('security-remediation-attempt-queue')) {
       await consumeRemediationAttemptBatch(batch, env, ctx);
       return;

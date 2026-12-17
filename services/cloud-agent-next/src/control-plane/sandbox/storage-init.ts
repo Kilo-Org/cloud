@@ -7,7 +7,6 @@ import {
   type ProviderAdapter,
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
-import { vercelProviderLocatorSchema } from '../../sandbox-control/vercel-provider.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../types.js';
 import migrations from './drizzle/migrations';
 import { initialAllocationState, reduceAllocation, type AllocationState } from './allocation.js';
@@ -155,7 +154,6 @@ async function readLegacyCutover(storage: DurableObjectStorage): Promise<LegacyC
     const kind = agentSandboxProviderSchema.safeParse(kindRaw);
     if (kind.success) provider = kind.data;
   }
-  const locator = vercelProviderLocatorSchema.safeParse(locatorRaw);
   let providerRef: string | null = null;
   let allocationName: string | null = null;
   if (isRecord(allocationRaw)) {
@@ -171,7 +169,6 @@ async function readLegacyCutover(storage: DurableObjectStorage): Promise<LegacyC
     providerRef,
     allocationName,
     configuration,
-    vercelLocator: locator.success ? locator.data : null,
     billing: (() => {
       if (billingRaw === undefined) return null;
       try {

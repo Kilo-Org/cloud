@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm';
-import { kilocode_users as users } from '@kilocode/db/schema';
+import { and, eq, isNull } from 'drizzle-orm';
+import { organization_service_accounts, kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
   UTS_AUTHORITY_VERSION_HEADER,
@@ -79,6 +79,26 @@ async function listOrganizations(
             : ({ outcome: 'not_found' } as const),
           pendingWorkosInvite: false,
         };
+      }
+      if (user.is_bot && appUserId.startsWith('bot-sa-')) {
+        const [sa] = await tx
+          .select({ status: organization_service_accounts.status })
+          .from(organization_service_accounts)
+          .where(
+            and(
+              eq(organization_service_accounts.kilo_user_id, appUserId),
+              isNull(organization_service_accounts.deleted_at)
+            )
+          )
+          .limit(1);
+        if (!sa || sa.status !== 'active') {
+          return {
+            body: explicitAdmission
+              ? ({ outcome: 'not_found', signInAdmission: 'denied' } as const)
+              : ({ outcome: 'not_found' } as const),
+            pendingWorkosInvite: false,
+          };
+        }
       }
       const authorityVersion = includeAuthorityVersion
         ? await readAuthoritySourceVersion(tx, 'user', appUserId)

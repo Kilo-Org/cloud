@@ -43,7 +43,7 @@ import { getSignerStub } from '../../src/dos/stubs';
 import { lastFour } from '../../src/pat/format';
 import { isWellFormedSecret } from '../pat-format-support';
 import { recordingPublisher, storeFailure } from './oauth-support';
-import { claims } from './support';
+import { claims, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 /**
@@ -67,7 +67,8 @@ async function accessToken(overrides: Partial<SignableClaims> = {}, signer = 3):
       iat: now,
       exp: now + 600,
       ...overrides,
-    })
+    }),
+    fixtureRpcAuth('signer', 'sign', signer)
   );
   if (result.status !== 'signed') throw new Error(`signing failed: ${result.status}`);
   return result.token;
@@ -103,6 +104,9 @@ function fakeAccount(implementation: Partial<AccountStore>) {
     listBotKeys: recorded('listBotKeys', implementation.listBotKeys),
     revokeBotKey: recorded('revokeBotKey', implementation.revokeBotKey),
     keepBotKey: recorded('keepBotKey', implementation.keepBotKey),
+    listOidcPolicies: recorded('listOidcPolicies', implementation.listOidcPolicies),
+    createOidcPolicy: recorded('createOidcPolicy', implementation.createOidcPolicy),
+    revokeOidcPolicy: recorded('revokeOidcPolicy', implementation.revokeOidcPolicy),
   };
   const access: AccountAccess = work => work(store);
   return { access, calls };

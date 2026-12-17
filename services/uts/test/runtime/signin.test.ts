@@ -49,6 +49,7 @@ import {
   testScopes,
 } from './oauth-support';
 import {
+  unexpectedDeviceClient,
   ORIGIN,
   deviceDeps,
   fakeSignIn,
@@ -2406,7 +2407,8 @@ describe('device grant at the token endpoint', () => {
             now: Date.now,
           },
         },
-        store.deps.signIn
+        store.deps.signIn,
+        unexpectedDeviceClient
       ),
     };
   };
@@ -2466,7 +2468,8 @@ describe('device grant at the token endpoint', () => {
           now: Date.now,
         },
       },
-      store.deps.signIn
+      store.deps.signIn,
+      unexpectedDeviceClient
     );
     const response = await handleOAuthRequest(
       await tokenRequest(),

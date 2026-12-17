@@ -4268,6 +4268,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
               fatal: false,
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
             },
           },
         ],
@@ -4282,10 +4283,88 @@ describe('SandboxControlV2 routes and forwarding', () => {
       ).toEqual([
         {
           event: 'code_review_bitbucket_publication_recovery_warning',
+          sessionId: SESSION,
           reason: 'recovery_failed',
+          summaryWrite: 'attempted_exit_nonzero',
         },
       ]);
       expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
+      // The value is log-only: the forwarded warning keeps its text and provider.
+      expect(
+        peer.events
+          .flatMap(entry => entry.notification.events)
+          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
+      ).toEqual([false]);
+
+      // A value outside the fixed enum is dropped, so command text cannot reach the log.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'unverified',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'bb comments create 42',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(2)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+      ).toHaveLength(2);
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+          .at(-1)
+      ).toEqual({
+        event: 'code_review_bitbucket_publication_recovery_warning',
+        sessionId: SESSION,
+        reason: 'unverified',
+      });
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('bb comments create');
+      expect(
+        peer.events
+          .flatMap(entry => entry.notification.events)
+          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
+      ).toEqual([false, false]);
+
+      // A GitLab warning keeps the fields it had before the stop signal existed.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'recovery_failed',
+              reviewPublicationRecoveryProvider: 'gitlab',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_gitlab_publication_recovery_warning')
+      ).toEqual([
+        { event: 'code_review_gitlab_publication_recovery_warning', reason: 'recovery_failed' },
+      ]);
     } finally {
       withFields.mockRestore();
       warn.mockRestore();

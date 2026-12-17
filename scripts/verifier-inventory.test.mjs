@@ -297,10 +297,29 @@ const EXCEPTIONS = {
       'subtle.timingSafeEqual(a, b)',
     ],
   },
+  'packages/uts-contracts/src/feed-rpc-auth.ts': {
+    reason:
+      'Definition of the uts-feed to uts pairwise caller HMAC proof: UTS verifies a proof uts-feed mints under dedicated pairwise Worker keys without introducing an STS bootstrap cycle; it admits no inbound Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1 },
+    pins: [
+      'export async function verifyFeedRpcProof(',
+      'constantTimeEqual(',
+      'subtle.timingSafeEqual(a, b)',
+    ],
+  },
   'packages/encryption/src/timing-safe-equal.ts': {
     reason: 'Definition of timingSafeEqual',
     signals: { primitive: 1 },
     pins: ['export function timingSafeEqual('],
+  },
+  'packages/encryption/src/ssh-signing.ts': {
+    reason:
+      'Git commit SSH signature self-verification against the stored signing public key (key_mismatch guard); it checks an OpenSSH signature, not a Kilo API credential',
+    signals: { primitive: 2 },
+    pins: [
+      'export async function verifyGitCommitSshSigRawSignature(',
+      'export async function signGitCommitSshSigWithRawSigner(',
+    ],
   },
   'packages/verify/src/jws.ts': {
     reason: 'The shared verification library of design section 7',
@@ -492,16 +511,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
   },
-  'services/audit-relay/src/credential-issuance-ingress.ts': {
-    reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
-    signals: { 'verify-library': 1 },
-    pins: [
-      "'@kilocode/verify'",
-      'const { audience, scope } = STS_CREDENTIAL_ISSUANCE_PUBLISH;',
-      "{ issuer: 'sts', scope }",
-      "result.caller.kind !== 'service' || result.caller.workload !== 'web'",
-    ],
-  },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
       'The review routes take a scoped STS service token for the code-review audience through the shared receiver (`.admitSts`); `/health` and unmatched paths are public and carry no credential, so no shared secret is compared',
@@ -619,6 +628,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['keySet(spec.endpoints.jwks)', 'issuer: [...spec.endpoints.issuers]'],
   },
+  'services/uts/src/oidc-exchange/verify-jwt.ts': {
+    reason:
+      'Third party: UTS workload OIDC token exchange verifies an external IdP OIDC JWT under that issuer JWKS before minting a Kilo bot token',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
+  },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:
       'UTS, the issuer: checks a session-bound MAC for its own CLI organization SSO continuation, not a Kilo API credential accepted by a phase 4 verifier',
@@ -653,6 +668,14 @@ const EXCEPTIONS = {
     pins: [
       "{ name: 'ECDSA', hash }, key, signature, subject.signed",
       "{ name: 'ECDSA', hash: 'SHA-256' }, key, raw, nonce",
+    ],
+  },
+  'services/uts/src/attest/gate.ts': {
+    reason:
+      'UTS mobile E2E attestation (design section 5.5): verifies an Ed25519 signature pinned to ATTEST_E2E_ED25519_PUBLIC_KEY over the single-use kilo-mobile code challenge for allowlisted synthetic E2E accounts only; not a Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify(\n      'Ed25519',\n      key,\n      signature,\n      new TextEncoder().encode(challenge)\n    )",
     ],
   },
   'services/uts/src/signin/device/continuation.ts': {

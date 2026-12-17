@@ -1,14 +1,21 @@
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { generateKeyPairSync, sign as nodeSign } from 'node:crypto';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   SshSigningError,
+  buildGitCommitSshSigPreimage,
   generateOpenSshEd25519KeyPair,
   parseOpenSshEd25519PrivateKey,
+  parseOpenSshEd25519PublicKey,
   signGitCommitSshSig,
+  signGitCommitSshSigWithRawSigner,
+  sshEd25519PublicKeyFromSpkiDer,
   validateGitCommitForSigning,
+  verifyGitCommitSshSigRawSignature,
 } from './ssh-signing';
 const OPENSSH_PRIVATE_KEY_ARMOR_BEGIN = ['-----BEGIN OPENSSH', 'PRIVATE', 'KEY-----'].join(' ');
 const OPENSSH_PRIVATE_KEY_ARMOR_END = ['-----END OPENSSH', 'PRIVATE', 'KEY-----'].join(' ');
@@ -48,29 +55,27 @@ function generateSshKey(directory: string, args: string[]): string {
 }
 
 /** Real `ssh-keygen -Y verify` over the exact raw message bytes. */
-function verifyWithSshKeygen(signature: string, message: Uint8Array): void {
+function verifyWithSshKeygenFor(
+  signature: string,
+  message: Uint8Array,
+  publicKey: string,
+  email: string
+): void {
   withTempDirectory(directory => {
     const signaturePath = join(directory, 'commit.sig');
     const allowedPath = join(directory, 'allowed_signers');
     writeFileSync(signaturePath, signature);
-    writeFileSync(allowedPath, `${TEST_COMMIT_EMAIL} ${TEST_SIGNING_PUBLIC_KEY}\n`);
+    writeFileSync(allowedPath, `${email} ${publicKey}\n`);
     execFileSync(
       'ssh-keygen',
-      [
-        '-Y',
-        'verify',
-        '-f',
-        allowedPath,
-        '-I',
-        TEST_COMMIT_EMAIL,
-        '-n',
-        'git',
-        '-s',
-        signaturePath,
-      ],
+      ['-Y', 'verify', '-f', allowedPath, '-I', email, '-n', 'git', '-s', signaturePath],
       { input: Buffer.from(message), stdio: ['pipe', 'pipe', 'pipe'] }
     );
   });
+}
+
+function verifyWithSshKeygen(signature: string, message: Uint8Array): void {
+  verifyWithSshKeygenFor(signature, message, TEST_SIGNING_PUBLIC_KEY, TEST_COMMIT_EMAIL);
 }
 
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
@@ -251,6 +256,125 @@ describe('signGitCommitSshSig', () => {
     const first = await signGitCommitSshSig(parsed, TEST_COMMIT_BYTES);
     const second = await signGitCommitSshSig(parsed, TEST_COMMIT_BYTES);
     expect(second).toBe(first);
+  });
+});
+
+describe('raw Ed25519 signer interface (simulated KMS)', () => {
+  it('builds the 95-byte SSHSIG preimage and converts a KMS SPKI public key', async () => {
+    const preimage = await buildGitCommitSshSigPreimage(TEST_COMMIT_BYTES);
+    expect(preimage).toHaveLength(95);
+    expect(Buffer.from(preimage.subarray(0, 6)).toString()).toBe('SSHSIG');
+    const changed = await buildGitCommitSshSigPreimage(
+      new TextEncoder().encode(`${Buffer.from(TEST_COMMIT_BYTES).toString()}x`)
+    );
+    expect(Buffer.from(changed).equals(Buffer.from(preimage))).toBe(false);
+
+    const pair = generateKeyPairSync('ed25519');
+    const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
+    const sshPublicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
+    const parsed = parseOpenSshEd25519PublicKey(sshPublicKey);
+    expect(parsed.pub32).toHaveLength(32);
+    expect(() => parseOpenSshEd25519PublicKey(`${sshPublicKey} comment`)).toThrowError(
+      'ssh signing failed: invalid_public_key'
+    );
+  });
+
+  it('signs with a pure Ed25519 raw signer and real git verify-commit accepts it (simulated KMS)', async () => {
+    const pair = generateKeyPairSync('ed25519');
+    const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
+    const sshPublicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
+    const privateKeyPkcs8 = pair.privateKey
+      .export({ type: 'pkcs8', format: 'der' })
+      .toString('base64');
+    const preimage = await buildGitCommitSshSigPreimage(TEST_COMMIT_BYTES);
+    const signature = await signGitCommitSshSigWithRawSigner(
+      sshPublicKey,
+      TEST_COMMIT_BYTES,
+      async message => new Uint8Array(nodeSign(null, message, pair.privateKey))
+    );
+    expect(
+      await verifyGitCommitSshSigRawSignature(sshPublicKey, preimage, new Uint8Array(64))
+    ).toBe(false);
+    verifyWithSshKeygenFor(signature, TEST_COMMIT_BYTES, sshPublicKey, TEST_COMMIT_EMAIL);
+
+    withTempDirectory(directory => {
+      const scriptPath = join(directory, 'git-sign.mts');
+      const wrapperPath = join(directory, 'git-sign.sh');
+      const modulePath = fileURLToPath(new URL('./ssh-signing.ts', import.meta.url));
+      writeFileSync(
+        scriptPath,
+        `import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const at = args.indexOf('-Y');
+if (at === -1 || args[at + 1] !== 'sign') {
+  execFileSync('ssh-keygen', args, { stdio: 'inherit' });
+  process.exit(0);
+}
+const { signGitCommitSshSigWithRawSigner } = await import(${JSON.stringify(modulePath)});
+const privateKey = crypto.createPrivateKey({ key: Buffer.from(process.env.PROBE_KEY, 'base64'), format: 'der', type: 'pkcs8' });
+let payload;
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '-Y' || args[i] === '-f' || args[i] === '-n') { i += 1; continue; }
+  if (args[i].startsWith('-')) continue;
+  payload = args[i];
+}
+const bytes = readFileSync(payload);
+const signature = await signGitCommitSshSigWithRawSigner(process.env.PROBE_PUBLIC, bytes, async message => new Uint8Array(crypto.sign(null, message, privateKey)));
+writeFileSync(payload + '.sig', signature);
+`
+      );
+      writeFileSync(
+        wrapperPath,
+        `#!/bin/sh\nNODE_NO_WARNINGS=1 exec node --experimental-transform-types ${JSON.stringify(scriptPath)} "$@"\n`
+      );
+      chmodSync(wrapperPath, 0o755);
+      const allowed = join(directory, 'allowed_signers');
+      writeFileSync(allowed, `${TEST_COMMIT_EMAIL} ${sshPublicKey}\n`);
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: '1',
+        HOME: directory,
+        PROBE_KEY: privateKeyPkcs8,
+        PROBE_PUBLIC: sshPublicKey,
+      };
+      const git = (gitArgs: string[]) =>
+        spawnSync('git', gitArgs, { cwd: directory, env, encoding: 'utf8' });
+      for (const args of [
+        ['init', '-q'],
+        ['config', 'user.name', 'Example Person'],
+        ['config', 'user.email', TEST_COMMIT_EMAIL],
+        ['config', 'commit.gpgsign', 'true'],
+        ['config', 'gpg.format', 'ssh'],
+        ['config', 'user.signingkey', `key::${sshPublicKey}`],
+        ['config', 'gpg.ssh.program', wrapperPath],
+        ['config', 'gpg.ssh.allowedSignersFile', allowed],
+      ]) {
+        expect(git(args).status).toBe(0);
+      }
+      writeFileSync(join(directory, 'probe.txt'), 'probe\n');
+      expect(git(['add', 'probe.txt']).status).toBe(0);
+      const commit = git(['commit', '-q', '-m', 'simulated KMS signed commit']);
+      expect(commit.status, commit.stderr).toBe(0);
+      const verified = git(['verify-commit', 'HEAD']);
+      expect(verified.status).toBe(0);
+      expect(verified.stderr).toContain('Good "git" signature');
+    });
+  });
+
+  it('rejects a signature produced by another key without returning armor', async () => {
+    const signer = generateKeyPairSync('ed25519');
+    const other = generateKeyPairSync('ed25519');
+    const spki = other.publicKey.export({ type: 'spki', format: 'der' });
+    const sshPublicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
+    await expect(
+      signGitCommitSshSigWithRawSigner(
+        sshPublicKey,
+        TEST_COMMIT_BYTES,
+        async message => new Uint8Array(nodeSign(null, message, signer.privateKey))
+      )
+    ).rejects.toHaveProperty('reason', 'key_mismatch');
   });
 });
 

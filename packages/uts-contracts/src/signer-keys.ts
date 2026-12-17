@@ -131,9 +131,8 @@ export type SignerKeysAnswer = z.infer<typeof SignerKeysAnswerSchema>;
 
 /**
  * The result of one `signerKeys()` call: the whole answer, which carries each signer's keys or
- * failure; `refused` when the binding's `props.caller` is not the feed Worker of the mint Worker's
- * own environment; or `misconfigured` when the key-set shard that answers it refused to load
- * under its name or jurisdiction, a deploy error that no retry fixes.
+ * failure; `refused` when the caller fails admission; or `misconfigured` when the key-set shard
+ * refuses to load under its name or jurisdiction, a deploy error that no retry fixes.
  */
 export const SignerKeysReadSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('answered'), answer: SignerKeysAnswerSchema }),
@@ -158,4 +157,6 @@ export type SignerKeysRequest = z.infer<typeof SignerKeysRequestSchema>;
  * stays open until it runs, so the caller disposes the result once it holds the validated copy.
  * https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
  */
-export type SignerKeysBinding = { signerKeys(request?: SignerKeysRequest): Promise<unknown> };
+export type SignerKeysBinding = {
+  signerKeys(request?: SignerKeysRequest, auth?: string): Promise<unknown>;
+};

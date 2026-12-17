@@ -22,7 +22,7 @@ did nothing is worse than no kill switch.
 ## 1. Signing-key emergency revocation
 
 Tokens are expiry-bound: verifiers do no per-token revocation lookup. Removing the `kid` is the
-only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
+only recall. STS service tokens (issuer `sts.kilo-sts.dev`) and UTS access tokens
 (issuer `uts.kiloapps.io`) have separate key rings and separate switches.
 
 ### 1a. STS service-token `kid`
@@ -30,7 +30,7 @@ only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
 1. Read the exposed `kid` from the token header, or list the served keys:
 
    ```sh
-   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   curl -fsS https://sts.kilo-sts.dev/.well-known/jwks.json | jq -r '.keys[].kid'
    ```
 
 2. Add the `kid` to the production `TOKEN_SIGNING_KIDS_REVOKED` comma list in
@@ -40,7 +40,7 @@ only recall. STS service tokens (issuer `sts.kiloapps.io`) and UTS access tokens
 3. Verify the key is gone and a new one is signing:
 
    ```sh
-   curl -fsS https://sts.kiloapps.io/.well-known/jwks.json | jq -r '.keys[].kid'
+   curl -fsS https://sts.kilo-sts.dev/.well-known/jwks.json | jq -r '.keys[].kid'
    # The revoked kid is absent, and a fresh token's header names another kid.
    ```
 
@@ -339,16 +339,18 @@ Blast radius:
   installation tokens against `Kilo-Org/cloud`, `Kilo-Org/bouncer`, `Kilo-Org/kilocode`.
 - `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY` (`kilo-release-committer` App): minting `contents: write`
   tokens against `Kilo-Org/kilocode` only (with `main` and `v*` tag ruleset bypass for `publish.yml` `release-push`).
+- `KILO_ENV_SYNC_APP_PRIVATE_KEY` (`kilo-env-sync` App): minting `actions_variables: write` tokens
+  for centralized non-secret GitHub Actions repository variable sync (zero code/PR/secret/workflow access).
 
-1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`, or
-   `kilo-release-committer`) → `Private keys` → `Generate a private key`. Download the PEM once.
+1. Open the affected GitHub App's settings (`Kilo Maintainer`, `kilo-kwf-publisher`,
+   `kilo-release-committer`, or `kilo-env-sync`) → `Key pairs` → `New key`. Download the PEM once.
 2. Write it to Infisical EU under `/ci/minting/<APP_PRIVATE_KEY_SECRET>`
-   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`, or
-   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`; keep
+   (`KILOCODE_MAINTAINER_APP_PRIVATE_KEY`, `KWF_PUBLISHER_APP_PRIVATE_KEY`,
+   `KILOCODE_RELEASE_COMMITTER_APP_PRIVATE_KEY`, or `KILO_ENV_SYNC_APP_PRIVATE_KEY`; keep
    `/shared/KILOCODE_MAINTAINER_APP_KEY` only while a legacy caller still reads it).
 3. Wait for the STS bundle (≤10 minutes) and for `GithubAppTokenDO` / `github-app-relay` to pick
    up the rotated key on its next mint.
-4. Verify: `POST https://sts.kiloapps.io/v1/ci/github-app-token` with a granted caller returns an
+4. Verify: `POST https://sts.kilo-sts.dev/v1/ci/github-app-token` with a granted caller returns an
    installation token, and `ai.kilo.sts.github_app_token.minted` appears in `kilo-audit`.
 5. Delete the old private key in that GitHub App's settings. Delete any legacy `/shared` copy if it
    is no longer granted by any policy.

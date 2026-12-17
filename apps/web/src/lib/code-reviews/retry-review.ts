@@ -106,6 +106,38 @@ export const AUTOMATIC_RETRY_TERMINAL_REASONS: ReadonlySet<string> = new Set(
 /** Attempts a review may carry: its first run plus two unattended retries. */
 export const AUTOMATIC_RETRY_ATTEMPT_LIMIT = 3;
 
+/** Spend fields of one failed session's measured usage. */
+export type FailedSessionUsageTotals = {
+  totalTokensIn: number;
+  totalTokensOut: number;
+  totalCostMusd: number;
+};
+
+export const MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY = 100_000;
+export const MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY = 200_000;
+
+export function failedSessionTokenCount(usage: FailedSessionUsageTotals): number {
+  return usage.totalTokensIn + usage.totalTokensOut;
+}
+
+/**
+ * Whether one unattended retry after a failed session stays inside the spend
+ * bound. The status callback and the recovery sweep both ask here, so a sweep
+ * restart cannot spend past the refusal the callback would apply.
+ */
+export function canRetryFailedSessionUsage(usage: FailedSessionUsageTotals): boolean {
+  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
+    return false;
+  }
+  // A session that billed nothing spent nothing the retry cap has to protect,
+  // so the token bound alone must not skip its single retry. This covers runs
+  // on a free model or a run the provider rate limited before it could bill.
+  if (usage.totalCostMusd === 0) {
+    return true;
+  }
+  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
+}
+
 /**
  * Whether the failure itself can be retried, before the attempt count is read.
  *
@@ -144,6 +176,14 @@ export type RetryCodeReviewOutcome =
   | { outcome: 'still_failed'; errorMessage: string | null }
   /** The reviewer configuration cannot run this review, so nothing was reset. */
   | { outcome: 'refused'; reason: CodeReviewRetryRefusalReason };
+
+/** Atomic guard for an unattended restart claim. */
+export type CodeReviewRetryClaim = {
+  /** Latest attempt the caller checked; when set, a newer attempt refuses the reset. */
+  expectedLatestAttemptId?: string;
+  /** Attempt count must be below this before the restart creates another. */
+  attemptLimit: number;
+};
 
 export type CodeReviewRetryRefusalReason =
   /** The Code Reviewer configuration needs attention before it can run. */
@@ -231,9 +271,10 @@ export async function retryFailedCodeReview(params: {
   owner: Owner;
   retryReason: string;
   agentConfig?: ReviewerConfigRow;
+  claim?: CodeReviewRetryClaim;
 }): Promise<RetryCodeReviewOutcome> {
   let review = params.review;
-  const { owner, retryReason, agentConfig } = params;
+  const { owner, retryReason, agentConfig, claim } = params;
 
   const refusal = await getRetryRefusal(review, owner, agentConfig);
   if (refusal !== null) {
@@ -251,7 +292,9 @@ export async function retryFailedCodeReview(params: {
 
   const currentAttempt = await ensureCurrentCodeReviewAttemptFromReview(review);
 
-  const reset = await resetCodeReviewForRetry(review.id);
+  const reset = claim
+    ? await resetCodeReviewForRetry(review.id, claim)
+    : await resetCodeReviewForRetry(review.id);
   if (reset.outcome === 'active_publisher_conflict') {
     return { outcome: 'active_review' };
   }

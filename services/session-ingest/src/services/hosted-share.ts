@@ -12,7 +12,7 @@ import {
   SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
-import { readStsToken, senderAuth, type StsBinding } from '@kilocode/worker-utils/sts-sender';
+import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 import {
   fetchNativeSnapshot,
   nativeSnapshotSessionSchema,
@@ -22,7 +22,7 @@ import {
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { SignJWT } from 'jose';
-import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
+import { stsBrokerProof, readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
 
 /**
  * The hosted half of a public Cloud Agent share: metadata from Session Sync's summary index and the
@@ -47,13 +47,6 @@ const TRANSCRIPT_SNAPSHOT_DEADLINE_MS = 45_000;
 export type HostedShareEnv = SessionIngestSecretsEnv & {
   SESSION_SYNC?: Fetcher;
   WORKER_ENV?: string;
-  /**
-   * The transcript credential switch (`SenderAuthSchema`, default `legacy`): `legacy` signs the
-   * HS256 `SessionTranscript` token with `NEXTAUTH_SECRET`; `sts` mints a
-   * `session-sync:transcript.read` service token and carries the same claims in the claims
-   * header. An unknown value sends neither credential.
-   */
-  TRANSCRIPT_AUTH?: string;
 };
 
 export type HostedShareIdentity = {
@@ -85,9 +78,7 @@ async function transcriptToken(
   identity: HostedShareIdentity,
   ctx?: SecretsExecutionContext
 ): Promise<TranscriptCredential | null> {
-  const mode = senderAuth(env.TRANSCRIPT_AUTH);
-  if (mode === null) return null;
-  if (mode === 'sts') {
+  if (env.WORKER_ENV === 'production') {
     if (!mintsTokens(env.STS)) return null;
     const read = await readStsToken(
       env.STS,
@@ -95,7 +86,8 @@ async function transcriptToken(
         audience: STS_SESSION_SYNC_TRANSCRIPT_READ.audience,
         scope: STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
       },
-      ctx
+      ctx,
+      { brokerProof: stsBrokerProof(env) }
     );
     // A retryable STS outage and a denied mint both leave no credential: the caller answers its
     // existing `unavailable` share result and never falls back to the shared secret.
@@ -352,7 +344,8 @@ export async function readHostedShareTitle(
         audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
         scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
       },
-      ctx
+      ctx,
+      { brokerProof: stsBrokerProof(env) }
     );
     if (read.kind !== 'token') return null;
     const client = createSessionSyncInternalClient({

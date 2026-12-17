@@ -1,5 +1,8 @@
 import { captureException } from '@sentry/nextjs';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import {
   getDirectByokProviderListings,
   listDirectByokCatalogModels,
@@ -21,7 +24,8 @@ function findSnapshotModel(
   const normalizedId = normalizeModelId(catalogModelId);
   for (const provider of providers) {
     for (const model of provider.models) {
-      if (model.slug === catalogModelId) return model;
+      if (getSnapshotModelVariantId(model) === catalogModelId) return model;
+      if (catalogModelId.startsWith('~')) continue;
       normalizedMatch ??= normalizeModelId(model.slug) === normalizedId ? model : undefined;
     }
   }
@@ -41,8 +45,7 @@ function latestAliasModels(
   for (const aliasId of Object.keys(storedModels)) {
     const targetId = getOpenRouterAliasTarget(storedModels, aliasId);
     if (!targetId) continue;
-    const normalizedTargetId = normalizeModelId(targetId);
-    const target = models.find(model => normalizeModelId(model.slug) === normalizedTargetId);
+    const target = models.find(model => getSnapshotModelVariantId(model) === targetId);
     const alias = target && findSnapshotModel(providers, aliasId);
     if (!target || !alias || models.some(model => model.slug === alias.slug)) continue;
     aliasModels.push({

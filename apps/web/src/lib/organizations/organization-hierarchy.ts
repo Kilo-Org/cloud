@@ -6,10 +6,6 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 
-export const childOrganizationSettings = {
-  suppress_trial_messaging: true,
-};
-
 export async function lockCurrentOrganizationHierarchy(
   tx: DrizzleTransaction,
   organizationId: string,
@@ -202,7 +198,6 @@ export async function createChildOrganization(
         settings: {
           enable_usage_limits: false,
           code_indexing_enabled: true,
-          ...childOrganizationSettings,
         },
         ...(typeof parent === 'string' ? undefined : parent.directoryBinding),
       })

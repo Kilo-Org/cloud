@@ -56,6 +56,7 @@ beforeAll(async () => {
 
 const WEB_PROJECT_ID = 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR';
 const WEB_CUSTOM_ID = 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b';
+const TEST_DO_CAPABILITY_KEY = 'test-mint-policy-capability-key-0123456789';
 
 async function kilocodeToken(
   project: string,
@@ -97,7 +98,7 @@ async function postShipped(
       headers: { authorization: `Bearer ${token}` },
       body: JSON.stringify(request),
     }),
-    { ...env, STS_ENVIRONMENT: environment },
+    { ...env, STS_ENVIRONMENT: environment, STS_DO_CAPABILITY_KEY: TEST_DO_CAPABILITY_KEY },
     ctx as unknown as ExecutionContext,
     defaultMintAuthority
   );
@@ -180,7 +181,7 @@ describe('UTS grants of the shipped web policy', () => {
         headers: { authorization: `Bearer ${preview}` },
         body: '{}',
       }),
-      { ...env, STS_ENVIRONMENT: 'production' },
+      { ...env, STS_ENVIRONMENT: 'production', STS_DO_CAPABILITY_KEY: TEST_DO_CAPABILITY_KEY },
       ctx as unknown as ExecutionContext,
       defaultMintAuthority
     );

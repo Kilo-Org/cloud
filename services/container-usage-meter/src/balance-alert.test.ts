@@ -14,10 +14,8 @@ type Fixture = {
   store: MockInstance<() => Promise<string>>;
 };
 
-/** Uses the production secret source and defaults to the legacy sender. */
-function fixture(
-  vars: { WORKER_ENV?: string; WEB_INTERNAL_AUTH?: string; baseUrl?: string } = {}
-): Fixture {
+/** Uses the production environment by default. */
+function fixture(vars: { WORKER_ENV?: string; baseUrl?: string } = {}): Fixture {
   const { baseUrl, ...overrides } = vars;
   const store = vi.fn(async () => LEGACY);
   const mintTokens = vi.fn<MintTokens>(async request => ({
@@ -33,6 +31,7 @@ function fixture(
   }));
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       KILOCODE_BACKEND_BASE_URL: baseUrl ?? 'https://api.kilo.ai',
       INTERNAL_API_SECRET_PROD: { get: store },
       WORKER_ENV: 'production',
@@ -72,8 +71,8 @@ function stubFetch() {
 }
 
 describe('balance alert in production', () => {
-  it('mints the balance-alert token whatever WEB_INTERNAL_AUTH says', async () => {
-    const f = fixture({ WEB_INTERNAL_AUTH: 'legacy' });
+  it('mints and reuses the balance-alert token without reading the store', async () => {
+    const f = fixture();
     const fetchMock = stubFetch();
 
     await notify(f);
@@ -121,21 +120,6 @@ describe('balance alert in production', () => {
     expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
       { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
     ]);
-  });
-
-  it('sends an STS token instead of the secret and reads no store', async () => {
-    const f = fixture({ WEB_INTERNAL_AUTH: 'sts' });
-    const fetchMock = stubFetch();
-
-    await notify(f);
-
-    expect(fetchMock).toHaveBeenCalledOnce();
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
-    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts-token');
-    expect(new Headers(init?.headers).has('X-Internal-Secret')).toBe(false);
-    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
-    expect(f.store).not.toHaveBeenCalled();
   });
 });
 

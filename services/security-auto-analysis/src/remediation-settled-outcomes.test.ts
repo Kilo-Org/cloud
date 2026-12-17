@@ -1230,14 +1230,15 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
 
     const result = await processRemediationAttempt({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         STS: { mintTokens: mintPrepareToken },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         ENVIRONMENT: 'development',
-        SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
         SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
+        SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
         CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
       } as unknown as CloudflareEnv,
       attemptId: ATTEMPT_ID,

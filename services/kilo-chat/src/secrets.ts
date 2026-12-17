@@ -1,5 +1,7 @@
 import {
+  brokerProofFromEnv,
   workerSecretsFor,
+  type BrokerProofEnv,
   type BundleBinding,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
@@ -21,12 +23,22 @@ export type KiloChatSecretName = keyof typeof BINDINGS;
 
 type LocalSecretBinding = string | { get(): Promise<string> };
 
-export type KiloChatSecretsEnv = Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
-  /** The pre-STS shared secret of the legacy internal profile; no STS bundle grants it. */
-  INTERNAL_API_SECRET?: LocalSecretBinding;
-  KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
-  STS?: BundleBinding;
-};
+export type KiloChatSecretsEnv = BrokerProofEnv &
+  Partial<Record<KiloChatSecretName, LocalSecretBinding>> & {
+    /** The pre-STS shared secret of the legacy internal profile; no STS bundle grants it. */
+    INTERNAL_API_SECRET?: LocalSecretBinding;
+    KILO_CHAT_LOCAL_SECRET_BINDINGS?: string;
+    STS?: BundleBinding;
+    WORKER_ENV?: string;
+  };
+
+function kiloChatSecrets(env: KiloChatSecretsEnv) {
+  const brokerProof =
+    env.WORKER_ENV === 'development'
+      ? brokerProofFromEnv(env, 'kilo-chat-local', 'development')
+      : brokerProofFromEnv(env, 'kilo-chat', 'production');
+  return workerSecretsFor(env.STS, { brokerProof });
+}
 
 /**
  * The raw local profile uses its existing bindings. Every other profile reads STS and never
@@ -44,8 +56,7 @@ export async function readKiloChatSecret(
     return typeof value === 'string' ? value : value.get();
   }
 
-  const binding = env.STS;
-  return workerSecretsFor(binding).get(name, ctx);
+  return kiloChatSecrets(env).get(name, ctx);
 }
 
 /**
@@ -68,8 +79,7 @@ export async function readKiloChatSecrets<T extends KiloChatSecretName>(
     return values;
   }
 
-  const binding = env.STS;
-  const { values } = await workerSecretsFor(binding).getMany(names, ctx);
+  const { values } = await kiloChatSecrets(env).getMany(names, ctx);
   const found: Partial<Record<T, string>> = {};
   for (const name of names) {
     const value = values[name];

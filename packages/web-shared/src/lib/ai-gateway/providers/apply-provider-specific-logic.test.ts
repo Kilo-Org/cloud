@@ -46,7 +46,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
       ? 'vendor/model-2'
       : model === '~vendor/free-latest'
         ? 'vendor/model:free'
-        : model === '~meta/muse-ember-latest'
+        : model === '~meta/ember-latest'
           ? 'meta/muse-ember-1.1:free'
           : model
   ),
@@ -245,23 +245,90 @@ describe('applyProviderSpecificLogic JSON ref field sanitization', () => {
   });
 });
 
+async function applyRequest(provider: Provider, model: string, request: GatewayRequest) {
+  await applyProviderSpecificLogic({
+    provider,
+    requestedModel: model,
+    requestToMutate: request,
+    extraHeaders: {},
+    userByok: null,
+    originalHeaders: EmptyFraudDetectionHeaders,
+    userId: 'user-1',
+    organizationId: null,
+    sessionId: null,
+    taskId: null,
+    isNonTrialEnterprise: false,
+    dataRegion: null,
+  });
+}
+
+describe('applyProviderSpecificLogic OpenAI function tools', () => {
+  it.each([VERCEL_AI_GATEWAY, OPENROUTER])(
+    'defaults omitted Responses strict flags on $type, including namespaced functions',
+    async provider => {
+      const model = 'openai/gpt-6.3-astra';
+      const fn = { type: 'function' as const, name: 'search', parameters: { type: 'object' } };
+      const namespace = {
+        type: 'namespace' as const,
+        name: 'files',
+        description: 'File tools',
+        tools: [{ ...fn }, { ...fn, name: 'read', strict: true }],
+      };
+      const request = {
+        kind: 'responses',
+        body: { model, input: 'hello', tools: [{ ...fn }, namespace], parallel_tool_calls: true },
+      } as GatewayRequest;
+
+      await applyRequest(provider, model, request);
+
+      expect(request.body).toMatchObject({
+        parallel_tool_calls: true,
+        tools: [
+          { ...fn, strict: false },
+          {
+            tools: [
+              { ...fn, strict: false },
+              { ...fn, name: 'read', strict: true },
+            ],
+          },
+        ],
+      });
+    }
+  );
+
+  it('defaults omitted strict flags on nested Chat Completions functions', async () => {
+    const model = 'private-a1b2c3d4e5/gpt-5.5';
+    const request = makeRequest(model);
+    request.body.tools = [
+      { type: 'function', function: { name: 'search' } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ];
+
+    await applyRequest({ ...makeProvider(null), type: 'direct-byok' }, model, request);
+
+    expect(request.body.tools).toEqual([
+      { type: 'function', function: { name: 'search', strict: false } },
+      { type: 'function', function: { name: 'read', strict: true } },
+      { type: 'function', function: { name: 'list', strict: null } },
+    ]);
+  });
+
+  it.each(['openai/gpt-oss-120b', 'gpt-oss-20b', 'vendor/model'])(
+    'leaves omitted strict flags absent for %s',
+    async model => {
+      const request = makeRequest(model);
+      request.body.tools = [{ type: 'function', function: { name: 'search' } }];
+      await applyRequest(OPENROUTER, model, request);
+      expect(request.body.tools).toEqual([{ type: 'function', function: { name: 'search' } }]);
+    }
+  );
+});
+
 describe('applyProviderSpecificLogic latest aliases', () => {
   async function upstreamModel(provider: Provider, model: string) {
     const request = makeRequest(model);
-    await applyProviderSpecificLogic({
-      provider,
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok: null,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyRequest(provider, model, request);
     return request.body.model;
   }
 
@@ -343,7 +410,7 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
 });
 
 describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
-  async function applyToTool(model: string, modelFamilyId?: string) {
+  async function applyToTool(model: string) {
     const request = makeMessagesRequest(model);
     request.body.tools = [
       {
@@ -357,32 +424,10 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
       },
     ];
 
-    await applyProviderSpecificLogic({
-      provider: { ...makeProvider(null), ...(modelFamilyId !== undefined && { modelFamilyId }) },
-      requestedModel: model,
-      requestToMutate: request,
-      extraHeaders: {},
-      userByok: null,
-      originalHeaders: EmptyFraudDetectionHeaders,
-      userId: 'user-1',
-      organizationId: null,
-      sessionId: null,
-      taskId: null,
-      isNonTrialEnterprise: false,
-      dataRegion: null,
-    });
+    await applyRequest(makeProvider(null), model, request);
 
     return request.body.tools[0];
   }
-
-  it('classifies a private provider model by the model family id its provider names', async () => {
-    const claude = await applyToTool('private-a1b2c3d4e5/prod-sonnet', 'claude-sonnet-5-5@default');
-    const other = await applyToTool('private-a1b2c3d4e5/claude-lookalike', 'vendor/model');
-
-    expect(claude).toMatchObject({ input_schema: { required: ['notebook_id'] } });
-    expect(claude).not.toHaveProperty('input_schema.oneOf');
-    expect(other).toHaveProperty('input_schema.oneOf');
-  });
 
   it('removes top-level combinators for Claude models', async () => {
     const tool = await applyToTool('anthropic/claude-opus-5.5');
@@ -1561,18 +1606,9 @@ describe('applyProviderSpecificLogic paid server features', () => {
     warn.mockRestore();
   });
 
-  it('applies the free-model server-feature rules to a latest alias by its target', async () => {
-    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
-
+  it('keeps paid server features for an ordinary alias targeting a free model', async () => {
     const body = await applyTo('~vendor/free-latest');
-
-    expect(body.plugins).toEqual([{ id: 'file-parser', pdf: { engine: 'cloudflare-ai' } }]);
-    expect(body.tools).toEqual([fields.tools[1]]);
-    expect(warn).toHaveBeenCalledWith(
-      '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      expect.objectContaining({ model: 'vendor/model:free' })
-    );
-    warn.mockRestore();
+    expect(body).toMatchObject({ ...fields, model: 'vendor/model:free' });
   });
 
   it('keeps them for paid model requests without BYOK', async () => {
@@ -1908,24 +1944,29 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
 
 describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   const model = 'meta/muse-ember-1.1:free';
-  const openRouterRoutes = [
+  const routes = [
     { name: 'a Kilo OpenRouter key', provider: OPENROUTER, userByok: null },
     {
       name: 'a user OpenRouter key',
       provider: createUserOpenRouterProvider('user-key'),
       userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'user-key' }] satisfies BYOKResult[],
     },
+    { name: 'Vercel', provider: VERCEL_AI_GATEWAY, userByok: null },
+    {
+      name: 'a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+      userByok: null,
+    },
   ];
 
   async function apply<Request extends GatewayRequest>(
     request: Request,
     provider: Provider = OPENROUTER,
-    userByok: BYOKResult[] | null = null,
-    requestedModel = request.body.model ?? model
+    userByok: BYOKResult[] | null = null
   ): Promise<Request['body']> {
     await applyProviderSpecificLogic({
       provider,
-      requestedModel,
+      requestedModel: request.body.model ?? model,
       requestToMutate: request,
       extraHeaders: {},
       userByok,
@@ -1953,7 +1994,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'hello' }] });
   }
 
-  it.each(openRouterRoutes)(
+  it.each(routes)(
     'drops disabled Chat Completions reasoning on $name',
     async ({ provider, userByok }) => {
       expectNoChatReasoningDisable(await apply(makeDisabledChatRequest(), provider, userByok));
@@ -1984,7 +2025,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   });
 
   it('matches the model a latest alias is pinned to', async () => {
-    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/muse-ember-latest')));
+    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/ember-latest')));
   });
 
   it('keeps valid efforts, visibility settings, history, and other fields', async () => {
@@ -2028,7 +2069,7 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect((await apply(request)).reasoning).toEqual({ exclude: true });
   });
 
-  it.each(openRouterRoutes)(
+  it.each(routes)(
     'drops a disabled Responses effort and keeps the summary on $name',
     async ({ provider, userByok }) => {
       const input = [
@@ -2065,24 +2106,21 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     expect(body).toMatchObject({ reasoning: { effort: 'minimal', summary: 'auto' } });
   });
 
-  it.each(openRouterRoutes)(
-    'drops disabled Messages thinking on $name',
-    async ({ provider, userByok }) => {
-      const request = makeMessagesRequest(model);
-      request.body.thinking = { type: 'disabled' };
-      request.body.temperature = 0.2;
+  it.each(routes)('drops disabled Messages thinking on $name', async ({ provider, userByok }) => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'disabled' };
+    request.body.temperature = 0.2;
 
-      const body = await apply(request, provider, userByok);
+    const body = await apply(request, provider, userByok);
 
-      expect(body).not.toHaveProperty('thinking');
-      expect(body).toMatchObject({
-        model,
-        max_tokens: 2_048,
-        messages: [{ role: 'user', content: 'hello' }],
-        temperature: 0.2,
-      });
-    }
-  );
+    expect(body).not.toHaveProperty('thinking');
+    expect(body).toMatchObject({
+      model,
+      max_tokens: 2_048,
+      messages: [{ role: 'user', content: 'hello' }],
+      temperature: 0.2,
+    });
+  });
 
   it('keeps enabled Messages thinking and its effort', async () => {
     const request = makeMessagesRequest(model);
@@ -2097,22 +2135,37 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
     });
   });
 
-  it.each([
-    { name: 'another model on OpenRouter', provider: OPENROUTER, model: 'openai/gpt-5.6-sol' },
-    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY, model },
-    {
-      name: 'Muse on a direct provider',
-      provider: { ...makeProvider(null), type: 'custom' as const },
-      model,
-    },
-  ])('leaves disabled reasoning unchanged for $name', async ({ provider, model }) => {
-    const body = await apply(makeDisabledChatRequest(model), provider);
+  it('removes disabled reasoning before and after a direct provider rewrites the request', async () => {
+    const extraReasoning = { enabled: false, exclude: true };
+    const provider: Provider = {
+      ...makeProvider(null),
+      type: 'custom',
+      async transformRequest({ request }) {
+        if (request.kind !== 'chat_completions') throw new Error('expected Chat Completions');
+        expectNoChatReasoningDisable(request.body);
+        request.body.model = 'deployment-1';
+        request.body.reasoning = extraReasoning;
+      },
+    };
 
-    expect(body).toMatchObject({
-      reasoning_effort: 'none',
-      reasoning: { effort: 'none', enabled: false },
-    });
+    const body = await apply(makeDisabledChatRequest(), provider);
+
+    expect(body.model).toBe('deployment-1');
+    expect(body.reasoning).toEqual({ exclude: true });
+    expect(extraReasoning).toEqual({ enabled: false, exclude: true });
   });
+
+  it.each(routes)(
+    'leaves disabled reasoning unchanged for another model on $name',
+    async ({ provider, userByok }) => {
+      const body = await apply(makeDisabledChatRequest('openai/gpt-5.6-sol'), provider, userByok);
+
+      expect(body).toMatchObject({
+        reasoning_effort: 'none',
+        reasoning: { effort: 'none', enabled: false },
+      });
+    }
+  );
 });
 
 describe('applyProviderSpecificLogic Muse tool_choice', () => {
@@ -2261,10 +2314,10 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
   });
 
   it('drops a none choice for the model a latest alias is pinned to', async () => {
-    const request = makeMuseRequest('~meta/muse-ember-latest');
+    const request = makeMuseRequest('~meta/ember-latest');
     request.body.tool_choice = 'none';
 
-    const body = await apply(request, OPENROUTER, '~meta/muse-ember-latest');
+    const body = await apply(request);
 
     expect(body.tool_choice).toBeUndefined();
     expect(body.tools).toBeUndefined();
@@ -2348,18 +2401,6 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     request.body.tool_choice = 'none';
 
     const body = await apply(request, provider);
-
-    expect(body).not.toHaveProperty('tool_choice');
-    expect(body).not.toHaveProperty('tools');
-    expect(body.messages).toEqual(toolHistory);
-  });
-
-  it('drops a none choice when the provider names the Muse family for another model id', async () => {
-    const request = makeMuseRequest('vendor/private-model');
-    request.body.tool_choice = 'none';
-    const provider = { ...makeProvider(null), type: 'custom' as const, modelFamilyId: model };
-
-    const body = await apply(request, provider, 'vendor/private-model');
 
     expect(body).not.toHaveProperty('tool_choice');
     expect(body).not.toHaveProperty('tools');

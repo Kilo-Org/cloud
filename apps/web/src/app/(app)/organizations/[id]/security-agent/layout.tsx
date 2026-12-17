@@ -17,8 +17,8 @@ export default async function OrgSecurityAgentLayout({ params, children }: Layou
     <OrganizationByPageLayout
       params={params}
       fullBleed
-      render={({ organization }) => (
-        <SecurityAgentProvider organizationId={organization.id}>
+      render={({ organization, role }) => (
+        <SecurityAgentProvider organizationId={organization.id} organizationRole={role}>
           <SecurityAgentLayout>{children}</SecurityAgentLayout>
         </SecurityAgentProvider>
       )}

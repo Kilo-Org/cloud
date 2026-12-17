@@ -190,6 +190,89 @@ describe('adopting an environment snapshot against a real repository', () => {
     );
   });
 
+  it('restores an unpushed branch the agent switched to', async () => {
+    const first = manager('alloc-image');
+    await first.prepared.prepare(spec());
+
+    // The agent switches to a branch it creates and commits on, with no push.
+    git(directory, 'checkout', '-q', '-b', 'feature/unpushed');
+    execFileSync('sh', [
+      '-c',
+      `printf '%s' "$1" > "$2"`,
+      'sh',
+      'kept work',
+      path.join(directory, 'unpushed.txt'),
+    ]);
+    git(directory, 'add', 'unpushed.txt');
+    git(directory, 'commit', '-q', '-m', 'unpushed commit');
+    const unpushed = git(directory, 'rev-parse', 'HEAD');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(
+      spec({ branch: 'feature/unpushed', branchMode: 'observed', requestedBranch: 'main' })
+    );
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feature/unpushed');
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(unpushed);
+  });
+
+  it('keeps local commits on an observed branch that also exists remotely', async () => {
+    const first = manager('alloc-image');
+    await first.prepared.prepare(spec());
+
+    git(author, 'checkout', '-q', '-b', 'feature/ahead');
+    const pushed = commitFile('ahead.txt', 'pushed', 'pushed commit');
+    git(author, 'push', '-q', 'origin', 'feature/ahead');
+
+    // The agent's checkout is ahead of the pushed tip: it committed after the
+    // push (or pushed only an earlier commit).
+    git(directory, 'fetch', '-q', 'origin');
+    git(directory, 'checkout', '-q', '-b', 'feature/ahead', 'origin/feature/ahead');
+    execFileSync('sh', [
+      '-c',
+      `printf '%s' "$1" > "$2"`,
+      'sh',
+      'local only',
+      path.join(directory, 'ahead-local.txt'),
+    ]);
+    git(directory, 'add', 'ahead-local.txt');
+    git(directory, 'commit', '-q', '-m', 'local commit');
+    const local = git(directory, 'rev-parse', 'HEAD');
+    expect(local).not.toBe(pushed);
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(spec({ branch: 'feature/ahead', branchMode: 'observed' }));
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('feature/ahead');
+    expect(git(directory, 'rev-parse', 'HEAD')).toBe(local);
+  });
+
+  it('restores an unpushed generated branch after a switch back with commit and push off', async () => {
+    const first = manager('alloc-image');
+    await first.prepared.prepare(spec());
+
+    // The generated branch exists only in the snapshot. The agent switches
+    // away and back; the session restores it in `working` mode, not as an
+    // explicit branch that must exist on the remote.
+    git(directory, 'checkout', '-q', '-b', 'feature/away');
+    git(directory, 'checkout', '-q', 'session/scope-1');
+    expect(
+      execFileSync('git', ['ls-remote', '--heads', origin, 'session/scope-1'], {
+        cwd: author,
+        env: GIT_ENV,
+        encoding: 'utf8',
+      }).trim()
+    ).toBe('');
+
+    const restored = manager('alloc-restored');
+    await restored.prepared.prepare(spec({ branch: 'session/scope-1', branchMode: 'working' }));
+
+    expect(ready(restored.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(git(directory, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('session/scope-1');
+  });
+
   it('checks out an explicit branch at its current origin commit', async () => {
     const first = manager('alloc-image');
     await first.prepared.prepare(spec());

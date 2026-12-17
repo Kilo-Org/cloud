@@ -120,6 +120,14 @@ When adding user or account PII to shared PostgreSQL, update `softDeleteUser` in
 `apps/web/src/lib/user/index.ts` to delete or anonymize it and add corresponding
 coverage in `apps/web/src/lib/user/index.test.ts`.
 
+## Write amplification
+
+Store shared defaults once and persist exceptions. A one-field JSONB edit can
+rewrite the entire TOAST value. Estimate rows, bytes and WAL for bulk writes.
+Account for autovacuum freeze passes on large append-heavy partitions. Pace
+cleanup across runs: small transactions back to back can still overwhelm
+cross-region replicas.
+
 ## Partitioned tables
 
 Autovacuum analyzes partitions but never a partitioned parent, so joins and

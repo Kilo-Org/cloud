@@ -1,4 +1,3 @@
-import { signKiloToken } from '@kilocode/worker-utils';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
@@ -13,10 +12,6 @@ type TokenUser = {
 };
 
 const ONE_HOUR_SECONDS = 60 * 60;
-
-function isSharedResourceTokensEnabled(value: string | boolean | undefined): boolean {
-  return value === true || value === 'true';
-}
 
 export async function generateInternalServiceToken(
   userId: string,
@@ -37,42 +32,26 @@ export async function generateControlToken(
   user: TokenUser,
   secret: string,
   environment: RuntimeEnvironment,
-  sharedResourceTokensEnabled: string | boolean | undefined,
   organizationId?: string
 ): Promise<string> {
-  if (isSharedResourceTokensEnabled(sharedResourceTokensEnabled)) {
-    const { token } = await signModernKiloToken({
-      userId: user.id,
-      pepper: user.api_token_pepper,
-      secret,
-      expiresInSeconds: ONE_HOUR_SECONDS,
-      env: environment,
-      audience: CLOUD_AGENT_NEXT_AUDIENCE,
-      tokenPurpose: 'internal-service',
-      credentialExchange: false,
-      extra: {
-        internalApiUse: true,
-        createdOnPlatform: 'security-agent',
-        organizationId,
-        runtimeAdmission: {
-          source: 'automation',
-          authorizationUserId: user.id,
-          authorizationPepper: user.api_token_pepper,
-        },
-      },
-    });
-    return token;
-  }
-
-  const { token } = await signKiloToken({
+  const { token } = await signModernKiloToken({
     userId: user.id,
     pepper: user.api_token_pepper,
     secret,
     expiresInSeconds: ONE_HOUR_SECONDS,
     env: environment,
+    audience: CLOUD_AGENT_NEXT_AUDIENCE,
+    tokenPurpose: 'internal-service',
+    credentialExchange: false,
     extra: {
       internalApiUse: true,
       createdOnPlatform: 'security-agent',
+      organizationId,
+      runtimeAdmission: {
+        source: 'automation',
+        authorizationUserId: user.id,
+        authorizationPepper: user.api_token_pepper,
+      },
     },
   });
   return token;
@@ -82,13 +61,8 @@ export async function generateTriageToken(
   user: TokenUser,
   secret: string,
   environment: RuntimeEnvironment,
-  sharedResourceTokensEnabled: string | boolean | undefined,
   organizationId?: string
 ): Promise<string> {
-  if (!isSharedResourceTokensEnabled(sharedResourceTokensEnabled)) {
-    return generateControlToken(user, secret, environment, false);
-  }
-
   const { token } = await signModernKiloToken({
     userId: user.id,
     pepper: user.api_token_pepper,

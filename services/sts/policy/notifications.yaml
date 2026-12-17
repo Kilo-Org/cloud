@@ -16,3 +16,5 @@ secrets:
 scopes:
   - web:glanceable-snapshot.read
   - uts:grants.live.read
+  - uts-feed:revocation.read
+  - uts-feed:widget-revocations.read

@@ -2,7 +2,7 @@ import { after } from 'next/server';
 import { PutObjectCommand, S3ServiceException } from '@aws-sdk/client-s3';
 import {
   KiloRoutingDecisionRecordSchema,
-  type ByokFailoverAttempt,
+  type RouteFailoverAttempt,
   type ProviderRoutingDecision,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import type {
@@ -404,8 +404,8 @@ test('omits the Enkrypt entry when no guardrail applied', async () => {
   expect(archivedRecord()).not.toHaveProperty('enkrypt');
 });
 
-test('adds the BYOK failover attempts', async () => {
-  const attempts: ByokFailoverAttempt[] = [
+test('adds the route failover attempts', async () => {
+  const attempts: RouteFailoverAttempt[] = [
     {
       provider_type: 'vercel',
       byok_provider_ids: ['openai'],
@@ -424,7 +424,7 @@ test('adds the BYOK failover attempts', async () => {
   ];
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
-  capture?.captureByokFailoverAttempts(Promise.resolve(attempts));
+  capture?.captureRouteFailoverAttempts(Promise.resolve(attempts));
 
   await runScheduledUpload();
 
@@ -437,11 +437,11 @@ test('adds the BYOK failover attempts', async () => {
   });
 });
 
-test('awaits the BYOK failover attempts at upload time', async () => {
-  const attempts = Promise.withResolvers<ByokFailoverAttempt[]>();
+test('awaits the route failover attempts at upload time', async () => {
+  const attempts = Promise.withResolvers<RouteFailoverAttempt[]>();
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
-  capture?.captureByokFailoverAttempts(attempts.promise);
+  capture?.captureRouteFailoverAttempts(attempts.promise);
   expect(fakeR2.send).not.toHaveBeenCalled();
 
   const upload = runScheduledUpload();
@@ -464,10 +464,10 @@ test('awaits the BYOK failover attempts at upload time', async () => {
   ]);
 });
 
-test('archives without the BYOK failover attempts when they fail to resolve', async () => {
+test('archives without the route failover attempts when they fail to resolve', async () => {
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
-  capture?.captureByokFailoverAttempts(Promise.reject(new Error('upstream error text')));
+  capture?.captureRouteFailoverAttempts(Promise.reject(new Error('upstream error text')));
 
   await runScheduledUpload();
 
@@ -478,7 +478,7 @@ test('archives without the BYOK failover attempts when they fail to resolve', as
     ...decision,
   });
   expect(errorExceptInTest).toHaveBeenCalledWith(
-    '[kilo-routing-decision] BYOK failover attempts failed; archived without it',
+    '[kilo-routing-decision] route failover attempts failed; archived without it',
     { usageId: USAGE_ID, errorType: 'Error' }
   );
   expect(JSON.stringify(jest.mocked(errorExceptInTest).mock.calls)).not.toMatch(
@@ -489,10 +489,10 @@ test('archives without the BYOK failover attempts when they fail to resolve', as
 test.each([
   { name: 'none were captured', attempts: undefined },
   { name: 'an empty list was captured', attempts: Promise.resolve([]) },
-])('omits the BYOK failover attempts when $name', async ({ attempts }) => {
+])('omits the route failover attempts when $name', async ({ attempts }) => {
   const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
-  if (attempts) capture?.captureByokFailoverAttempts(attempts);
+  if (attempts) capture?.captureRouteFailoverAttempts(attempts);
 
   await runScheduledUpload();
 

@@ -16,30 +16,24 @@ import { and, eq } from 'drizzle-orm';
 import { MASKED_SECRET_VALUE, loadEnvironmentForSession } from '@kilocode/cloud-agent-profile';
 import { canonicalGitLabCloneUrl } from '@kilocode/worker-utils/git-url';
 import {
-  getSandboxAllocationProvider,
   getSandboxAllocationRequest,
   SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
 
-// The Worker offers every allocation; Vercel only for GitHub repositories.
-function offerAll(input: GetSandboxSelectionOptionsInput): SandboxSelectionCapabilities {
+// The Worker offers every allocation.
+function offerAll(): SandboxSelectionCapabilities {
   return {
     enabled: true,
     options: SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => ({
       allocation: getSandboxAllocationRequest(allocation),
-      ...(input.repositoryType &&
-      input.repositoryType !== 'github' &&
-      getSandboxAllocationProvider(allocation) === 'vercel'
-        ? { repositoryUnavailableReason: 'Vercel sandboxes support GitHub repositories only' }
-        : {}),
     })),
   };
 }
 
-const mockGetSandboxSelectionOptions = jest.fn(async (input: GetSandboxSelectionOptionsInput) =>
-  offerAll(input)
+const mockGetSandboxSelectionOptions = jest.fn(async (_input: GetSandboxSelectionOptionsInput) =>
+  offerAll()
 );
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
@@ -78,7 +72,7 @@ describe('cloudEnvironmentsRouter', () => {
   });
 
   afterEach(async () => {
-    mockGetSandboxSelectionOptions.mockImplementation(async input => offerAll(input));
+    mockGetSandboxSelectionOptions.mockImplementation(async () => offerAll());
     await cleanupDbForTest();
   });
 
@@ -463,20 +457,9 @@ describe('cloudEnvironmentsRouter', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
-  test('rejects a newly chosen sandbox the owner is not offered for the repository', async () => {
+  test('rejects a newly chosen sandbox the owner is not offered', async () => {
     const owner = await insertTestUser();
     const caller = await createCallerForUser(owner.id);
-
-    await expect(
-      caller.cloudEnvironments.create({
-        name: 'gitlab vercel',
-        repository: { platform: 'gitlab', projectPath: 'group/project' },
-        sandboxAllocation: 'vercel-small',
-      })
-    ).rejects.toMatchObject({
-      code: 'BAD_REQUEST',
-      message: 'Vercel sandboxes support GitHub repositories only',
-    });
 
     const { id } = await caller.cloudEnvironments.create({
       name: 'github',
@@ -970,7 +953,7 @@ describe('cloudEnvironmentsRouter', () => {
       });
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
       'create accepts the %s allocation and an isolated one',
       async allocation => {
         const owner = await insertTestUser();
@@ -1016,7 +999,7 @@ describe('cloudEnvironmentsRouter', () => {
       ).toEqual([GITHUB_REPO, 'acme/api']);
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
       'update accepts the %s allocation on a V2 environment and on a V1 one',
       async allocation => {
         const owner = await insertTestUser();
@@ -1094,7 +1077,7 @@ describe('cloudEnvironmentsRouter', () => {
       ).resolves.toMatchObject({ success: true, configurationRevision: 2 });
     });
 
-    test.each(['vercel-small', 'vercel-large'] as const)(
+    test.each(['aws-ec2-4g', 'aws-ec2-8g'] as const)(
       'conversion keeps the saved %s allocation',
       async sandboxAllocation => {
         const owner = await insertTestUser();

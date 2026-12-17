@@ -4,22 +4,17 @@ import { usePathname } from 'next/navigation';
 import { Button } from '@/components/Button';
 import type { ButtonVariant } from '@/components/Button';
 import { AlertCircle, AlertTriangle, Clock } from 'lucide-react';
-import {
-  getOrgTrialStatusFromDays,
-  type OrganizationTrialDisplayStatus,
-} from '@kilocode/web-shared/lib/organizations/trial-utils';
-import type {
-  OrganizationRole,
-  OrganizationWithMembersResponse,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
+import type { OrganizationPlan } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { capitalize, cn } from '@/lib/utils';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
 
 type FreeTrialWarningBannerProps = {
-  organization: OrganizationWithMembersResponse;
+  plan: OrganizationPlan;
+  trialStatus: OrganizationTrialDisplayStatus;
+  trialEndsAt: string;
   daysRemaining: number;
-  userRole: OrganizationRole;
-  onUpgradeClick: () => void;
+  onUpgradeClick?: () => void;
+  contactBilling: string;
 };
 
 function getStylesForState(state: OrganizationTrialDisplayStatus, planName: string) {
@@ -98,41 +93,36 @@ function getButtonVariantForState(state: OrganizationTrialDisplayStatus): Button
   }
 }
 
-function getTrialMessage(daysRemaining: number, isOwner: boolean): string {
-  const ownerPrefix = isOwner ? 'Your' : "Your organization's";
-  const contactOwner = isOwner ? '' : ' Contact an owner to create a subscription.';
-
-  if (daysRemaining === 0) {
-    return `${ownerPrefix} trial ends today.${contactOwner}`;
-  }
+function getTrialMessage(daysRemaining: number, trialEndsAt: string): string {
+  if (daysRemaining === 0) return 'Your trial ends today.';
 
   if (daysRemaining < 0) {
     const daysAgo = Math.abs(daysRemaining);
     const daysText = daysAgo === 1 ? 'day' : 'days';
-    return `${ownerPrefix} trial ended ${daysAgo} ${daysText} ago.${contactOwner}`;
+    return `Your trial ended ${daysAgo} ${daysText} ago.`;
   }
 
-  const expiryDate = new Date(Date.now() + daysRemaining * 24 * 60 * 60 * 1000).toLocaleDateString(
-    'en-US',
-    { month: 'long', day: 'numeric', year: 'numeric' }
-  );
-  return `${ownerPrefix} trial expires on ${expiryDate}.${contactOwner}`;
+  const expiryDate = new Date(trialEndsAt).toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  return `Your trial expires on ${expiryDate}.`;
 }
 
 export function FreeTrialWarningBanner({
-  organization,
+  plan,
+  trialStatus,
+  trialEndsAt,
   daysRemaining,
-  userRole,
   onUpgradeClick,
+  contactBilling,
 }: FreeTrialWarningBannerProps) {
-  const state = getOrgTrialStatusFromDays(daysRemaining);
-  const planName = capitalize(organization.plan);
-  const styles = getStylesForState(state, planName);
-  const canManage = canManageOrganization(userRole);
-  const buttonVariant = getButtonVariantForState(state);
-  const message = getTrialMessage(daysRemaining, canManage);
+  const styles = getStylesForState(trialStatus, capitalize(plan));
+  const buttonVariant = getButtonVariantForState(trialStatus);
+  const message = getTrialMessage(daysRemaining, trialEndsAt);
   const pathname = usePathname();
-  const shouldShowUpgradeButton = canManage && !pathname.endsWith('/subscriptions');
+  const shouldShowUpgradeButton = onUpgradeClick && !pathname.endsWith('/subscriptions');
 
   return (
     <div
@@ -145,7 +135,7 @@ export function FreeTrialWarningBanner({
     >
       {/* Icon */}
       <div className={cn('flex shrink-0 items-center', styles.icon)}>
-        {getIconForState(state, 'h-6 w-6')}
+        {getIconForState(trialStatus, 'h-6 w-6')}
       </div>
 
       {/* Content */}
@@ -161,7 +151,9 @@ export function FreeTrialWarningBanner({
             </span>
           )}
         </div>
-        <p className="text-sm">{message}</p>
+        <p className="text-sm">
+          {message} {!onUpgradeClick && contactBilling}
+        </p>
       </div>
 
       {/* Upgrade button for owners */}

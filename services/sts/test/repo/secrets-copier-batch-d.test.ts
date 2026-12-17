@@ -31,7 +31,10 @@ type WorkerUnderTest<N extends string> = {
     | { source: 'legacy'; read: (env: Record<string, string>, name: N) => Promise<string> }
     | {
         source: 'sts';
-        read: (env: { STS: { getBundle(): Promise<BundleResult> } }, name: N) => Promise<string>;
+        read: (
+          env: { STS: { getBundle(): Promise<BundleResult> }; STS_BROKER_CALLER_HMAC_KEY: string },
+          name: N
+        ) => Promise<string>;
       };
 };
 
@@ -82,7 +85,13 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
       binding = name;
       const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
       await expect(
-        worker.reader.read({ STS: { getBundle: async () => bundle } }, name)
+        worker.reader.read(
+          {
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            STS: { getBundle: async () => bundle },
+          },
+          name
+        )
       ).resolves.toBe(`sentinel:${name}`);
     } else {
       const sentinelFor = (candidate: string) => `sentinel:${candidate}`;
@@ -157,6 +166,8 @@ describe('the secrets copier table for batch D', () => {
         'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY',
         'USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS',
+        'GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS',
+        'GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN',
       ],
       reader: {
         source: 'legacy',
@@ -175,7 +186,7 @@ describe('the secrets copier table for batch D', () => {
     expect(rows.map(row => `${row.workload}|${row.oldBinding}`)).toEqual([
       ...new Set(rows.map(row => `${row.workload}|${row.oldBinding}`)),
     ]);
-    expect(rows).toHaveLength(2 + 4 + 9);
+    expect(rows).toHaveLength(2 + 4 + 11);
     const policies = shippedPolicies();
     for (const row of rows) {
       expect(policies.get(row.workload)?.secrets, row.workload).toContain(row.policyEntry);

@@ -3,7 +3,13 @@ import type * as PersonalSessionTree from './services/personal-session-tree';
 import type * as HostedWorkspaceSession from './services/hosted-workspace-session';
 import type * as HostedDeleteLedger from './services/hosted-delete-ledger';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
+} from '@kilocode/sts-contracts';
+import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -145,39 +151,55 @@ describe('publishCloudAgentSessionStatus', () => {
     occurredAt: '2026-11-09T12:00:00.000Z',
     transitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
   } as const;
-  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const ctx = {
+    waitUntil: vi.fn(),
+    props: { caller: 'cloud-agent-next' },
+  } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
 
-  it.each([undefined, 'open', 'binding-only'])(
-    'forwards the validated status projection with the runtime-owner fence under %j',
-    async mode => {
-      const runtimeCtx =
-        mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
-      const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
-      const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
-      const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
-      const liveSummary = {
-        step: { verb: 'editing', target: 'index.ts' },
-        plan: null,
-        changes: null,
-        failure: null,
-      } as const;
-      await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
-      expect(applyMetadataChanges).toHaveBeenCalledWith(
-        runtimeEnv,
-        input.kiloUserId,
-        input.sessionId,
-        new Map([
-          ['status', 'busy'],
-          ['statusOccurredAt', input.occurredAt],
-          ['statusTransitionId', input.transitionId],
-        ]),
-        runtimeCtx,
-        input.cloudAgentSessionId,
-        { rename, liveSummary }
-      );
-    }
-  );
+  it('forwards the validated status projection with the runtime-owner fence', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
+    const liveSummary = {
+      step: { verb: 'editing', target: 'index.ts' },
+      plan: null,
+      changes: null,
+      failure: null,
+    } as const;
+    await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
+    expect(applyMetadataChanges).toHaveBeenCalledWith(
+      env,
+      input.kiloUserId,
+      input.sessionId,
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', input.occurredAt],
+        ['statusTransitionId', input.transitionId],
+      ]),
+      ctx,
+      input.cloudAgentSessionId,
+      { rename, liveSummary }
+    );
+  });
+
+  it('forwards an observed branch as a metadata change beside the status', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionStatus({ ...input, gitBranch: 'feature/switched' });
+    expect(applyMetadataChanges).toHaveBeenCalledWith(
+      env,
+      input.kiloUserId,
+      input.sessionId,
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', input.occurredAt],
+        ['statusTransitionId', input.transitionId],
+        ['gitBranch', 'feature/switched'],
+      ]),
+      ctx,
+      input.cloudAgentSessionId,
+      { rename: undefined, liveSummary: undefined }
+    );
+  });
 
   it.each([
     { status: 'invented' },
@@ -205,7 +227,10 @@ describe('publishCloudAgentSessionStatus', () => {
 describe('publishCloudAgentSessionLiveState', () => {
   const kiloUserId = 'user-1';
   const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
-  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const ctx = {
+    waitUntil: vi.fn(),
+    props: { caller: 'cloud-agent-next' },
+  } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
   const notifySessionEvent = vi.fn(async (_event: unknown) => ({ delivered: 2 }));
   const access = vi.mocked(queryAccessibleCloudAgentSession);
@@ -405,10 +430,7 @@ describe('SessionIngestRPC caller authorization', () => {
   it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(
     'refuses %j on every RPC method before processing input',
     async props => {
-      const rpc = new SessionIngestRPC(
-        { props } as ExecutionContext,
-        { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
-      );
+      const rpc = new SessionIngestRPC({ props } as ExecutionContext, {} as never);
       expect(methods).toHaveLength(32);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
@@ -417,6 +439,175 @@ describe('SessionIngestRPC caller authorization', () => {
       }
     }
   );
+
+  it('refuses tokenless calls on every RPC method in enforce mode', async () => {
+    const rpc = new SessionIngestRPC(
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
+      { SESSION_INGEST_RPC_AUTH_MODE: 'enforce' } as never
+    );
+    for (const method of methods) {
+      await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
+        'Session Ingest RPC caller refused'
+      );
+    }
+  });
+});
+
+describe('SessionIngestRPC STS authorization', () => {
+  const issuer = STS_ISSUERS.production;
+  const { audience, scope } = STS_SESSION_INGEST_RPC_CLOUD_AGENT;
+  const params = {
+    kiloUserId: 'usr_owner',
+    kiloSessionId: 'ses_12345678901234567890123456',
+  };
+  const mapping = { cloudAgentSessionId: 'agent_owned_root' };
+  const refused = 'Session Ingest RPC caller refused';
+  const unavailable = 'Session Ingest RPC authentication unavailable';
+  let privateKey: CryptoKey;
+  let kid: string;
+  let jwks: { keys: Record<string, unknown>[] };
+
+  beforeAll(async () => {
+    const pair = await generateKeyPair('EdDSA', { extractable: true });
+    privateKey = pair.privateKey;
+    const exported = await exportJWK(pair.publicKey);
+    kid = await calculateJwkThumbprint(exported);
+    jwks = { keys: [{ ...exported, kid, alg: 'EdDSA', use: 'sig' }] };
+  });
+
+  beforeEach(() => {
+    vi.mocked(getWorkerDb).mockClear();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === `${issuer}/.well-known/jwks.json`) return Response.json(jwks);
+      if (url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`) {
+        return new Response(null, { status: 503 });
+      }
+      throw new Error('Unexpected JWKS request');
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function token(overrides: Record<string, unknown> = {}, signingKey = privateKey) {
+    const now = Math.floor(Date.now() / 1000);
+    return new SignJWT({
+      iss: issuer,
+      aud: audience,
+      sub: 'service:cloud-agent-next',
+      client_id: 'cloud-agent-next',
+      req: 'cloud-agent-next',
+      scope,
+      env: 'production',
+      iat: now,
+      exp: now + 300,
+      jti: crypto.randomUUID(),
+      ...overrides,
+    })
+      .setProtectedHeader({ typ: 'at+jwt', kid, alg: 'EdDSA' })
+      .sign(signingKey);
+  }
+
+  function rpcFor(
+    mode: string,
+    environment = 'production',
+    stsIssuer?: string,
+    caller = 'cloud-agent-next'
+  ) {
+    vi.mocked(getWorkerDb).mockReturnValue(makeDbFakes([mapping]).db as never);
+    return new SessionIngestRPC(
+      { props: { caller }, waitUntil: () => undefined } as unknown as ExecutionContext,
+      {
+        SESSION_INGEST_RPC_AUTH_MODE: mode,
+        STS_ENVIRONMENT: environment,
+        STS_ISSUER: stsIssuer,
+        HYPERDRIVE: { connectionString: 'postgres://test' },
+      } as never
+    );
+  }
+
+  it.each(['expand', 'enforce'])(
+    'returns the owned tenant mapping with a valid token in %s mode',
+    async mode => {
+      await expect(
+        rpcFor(mode).resolveTenantCloudAgentRootSession(null, params, await token())
+      ).resolves.toEqual(mapping);
+    }
+  );
+
+  it('returns the owned mapping without a token in expand mode', async () => {
+    await expect(
+      rpcFor('expand').resolveTenantCloudAgentRootSession(null, params)
+    ).resolves.toEqual(mapping);
+  });
+
+  it('checks workspace visibility without requiring a second token in enforce mode', async () => {
+    const rpc = rpcFor('enforce');
+    const { db } = makeWorkspaceDbFakes([[], []]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    await expect(
+      rpc.getCloudAgentWorkspaceStatus(
+        {
+          kiloUserId: params.kiloUserId,
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+        },
+        await token()
+      )
+    ).resolves.toBeNull();
+  });
+
+  describe.each(['expand', 'enforce'])('refusal in %s mode', mode => {
+    it.each([
+      ['wrong scope', { scope: 'different:scope' }],
+      ['wrong workload', { sub: 'service:web', client_id: 'web', req: 'web' }],
+    ] as const)('refuses a signed token with %s before DB access', async (_label, claims) => {
+      await expect(
+        rpcFor(mode).resolveTenantCloudAgentRootSession(null, params, await token(claims))
+      ).rejects.toThrow(refused);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('refuses a token signed with an unrelated key before DB access', async () => {
+      const { privateKey: unrelatedKey } = await generateKeyPair('EdDSA');
+      await expect(
+        rpcFor(mode).resolveTenantCloudAgentRootSession(null, params, await token({}, unrelatedKey))
+      ).rejects.toThrow(refused);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+
+    it('refuses a valid token when binding caller props are not cloud-agent-next', async () => {
+      const rpc = rpcFor(mode, 'production', undefined, 'web');
+      await expect(
+        rpc.resolveTenantCloudAgentRootSession(null, params, await token())
+      ).rejects.toThrow(refused);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each(['', 'sts-only'])(
+    'reports invalid mode %j as unavailable before DB access',
+    async mode => {
+      const rpc = rpcFor(mode);
+      await expect(rpc.resolveTenantCloudAgentRootSession(null, params)).rejects.toThrow(
+        unavailable
+      );
+      await expect(
+        rpc.resolveTenantCloudAgentRootSession(null, params, await token())
+      ).rejects.toThrow(unavailable);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+    }
+  );
+
+  it('reports a JWKS outage as unavailable without falling back to the binding caller', async () => {
+    const rpc = rpcFor('expand', 'development', LOCAL_STS_ISSUER);
+    const auth = await token({ iss: LOCAL_STS_ISSUER, env: 'development' });
+    await expect(rpc.resolveTenantCloudAgentRootSession(null, params, auth)).rejects.toThrow(
+      unavailable
+    );
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
 });
 
 describe('worktree deletion RPC diagnostics', () => {
@@ -434,7 +625,7 @@ describe('worktree deletion RPC diagnostics', () => {
     const transaction = vi.fn().mockRejectedValueOnce(failure);
     vi.mocked(getWorkerDb).mockReturnValueOnce({ transaction } as never);
     const rpc = new SessionIngestRPC(
-      {} as ExecutionContext,
+      { props: { caller: 'cloud-agent-next' } } as ExecutionContext,
       {
         HYPERDRIVE: { connectionString: 'postgres://unused' },
       } as never
@@ -716,6 +907,7 @@ function makeRpc(db: ReturnType<typeof makeDbFakes>['db']) {
   const ctx = {
     waitUntil: () => undefined,
     passThroughOnException: () => undefined,
+    props: { caller: 'cloud-agent-next' },
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -2083,6 +2275,7 @@ describe('createSessionForCloudAgent clone path', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3226,6 +3419,7 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3330,6 +3524,7 @@ describe('deleteHostedWorkspaceSession pending hosted tombstone', () => {
     const ctx = {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,
+      props: { caller: 'cloud-agent-next' },
     } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
     const env = {
       HYPERDRIVE: { connectionString: 'postgres://test' },
@@ -3371,6 +3566,7 @@ describe('session delete transaction failures', () => {
   const ctx = {
     waitUntil: () => undefined,
     passThroughOnException: () => undefined,
+    props: { caller: 'cloud-agent-next' },
   } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },

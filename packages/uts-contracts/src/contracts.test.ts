@@ -478,7 +478,7 @@ describe('SignerKeysAnswerSchema', () => {
     ).toBe(false);
   });
 
-  it('names the signer-keys entrypoint, holds keys 24 hours, and reads an answer, a refusal or a misconfigured shard', () => {
+  it('names the signer-keys entrypoint, holds keys 24 hours, and reads its wire results', () => {
     expect(UTS_SIGNER_KEYS_ENTRYPOINT).toBe('SignerKeys');
     expect(UTS_SIGNER_KEYS_HOLD_MS).toBe(24 * 60 * 60 * 1000);
     const answer = { signers: signers(), feeds: feeds() };

@@ -55,6 +55,8 @@ export interface SessionInput {
   bitbucketExpectedHeadSha?: string;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
+  /** Exact GitHub pull request head commit recorded for the review. */
+  githubExpectedHeadSha?: string;
   /** GitHub integration the session must authorize through (delegated reviews). */
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
@@ -183,8 +185,6 @@ export interface Env {
   /** `production` pins the caller credential and the secret source; unset outside production. */
   ENVIRONMENT?: string;
   CLOUD_AGENT_NEXT_URL: string;
-  CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
-  CLOUD_AGENT_NEXT?: Fetcher;
 
   // Runtime secrets, read only through `src/secrets.ts`: production always reads STS, and
   // `SECRETS_SOURCE` names the source outside production. They are optional so a direct
@@ -196,9 +196,8 @@ export interface Env {
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).
    */
+  STS_BROKER_CALLER_HMAC_KEY?: string;
   STS?: BundleBinding & MintBinding;
-  /** `legacy` (default) or `sts`: the credential of this Worker's own status writes. */
-  CODE_REVIEW_STATUS_CALLBACK_AUTH?: string;
   /** The STS environment whose tokens the review routes accept. */
   STS_ENVIRONMENT?: string;
 

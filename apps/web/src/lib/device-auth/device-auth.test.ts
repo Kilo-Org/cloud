@@ -287,13 +287,6 @@ describe('Device Auth', () => {
     describe('hash-only storage', () => {
       const requestIds: string[] = [];
 
-      beforeEach(() => {
-        jest.replaceProperty(process, 'env', {
-          ...process.env,
-          DEVICE_AUTH_POLL_SECRET_STORAGE: 'hash_only',
-        });
-      });
-
       afterEach(async () => {
         jest.restoreAllMocks();
         for (const id of requestIds.splice(0)) {
@@ -412,9 +405,8 @@ describe('Device Auth', () => {
         expect((await getDeviceAuthRequest(request.userCode))?.status).toBe('expired');
       });
 
-      test('cancels a hash-only request even after the writer switches back', async () => {
+      test('cancels a hash-only request', async () => {
         const request = await initiate();
-        delete process.env.DEVICE_AUTH_POLL_SECRET_STORAGE;
         await expect(cancelDeviceAuthRequest(request.code)).resolves.toEqual({
           requestId: request.requestId,
           changed: true,

@@ -102,6 +102,7 @@ const TERMINAL_REASON_LABELS: Record<string, string> = {
   selected_model_unavailable: 'Action Required',
   billing: 'Billing',
   account_blocked: 'Account Blocked',
+  compute_account_limit_reached: 'Compute Account Limit Reached',
   model_not_found: 'Model Not Found',
   model_catalog_unavailable: 'Model Catalog Unavailable',
   model_variant_unsupported: 'Model Variant Unsupported',

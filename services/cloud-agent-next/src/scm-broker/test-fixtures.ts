@@ -1,67 +1,8 @@
-import { generateKeyPairSync } from 'node:crypto';
-import jwt from 'jsonwebtoken';
-import { vi } from 'vitest';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
-import type { ByocVercelCredential } from '../byoc/vercel-credential-resolver.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
-import type { VercelSandboxIdentityContract } from './vercel-identity.js';
-import { configuredVercelForwardUrl } from './targets.js';
 
 export const time = 1_800_000_000_000;
 export const logicalId = 'sbx-logical';
-export const physicalName = 'allocation-physical';
-export const issuer = 'https://oidc.vercel.com/synthetic-team';
-const configuredAudience = configuredVercelForwardUrl(
-  { WORKER_URL: 'https://worker.test' },
-  logicalId
-);
-if (!configuredAudience) throw new Error('Invalid synthetic forwarding URL');
-export const audience = configuredAudience;
-export const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
-export const jwk = {
-  ...signing.publicKey.export({ format: 'jwk' }),
-  kid: 'current',
-  alg: 'RS256',
-  use: 'sig',
-};
-export const contract: VercelSandboxIdentityContract = {
-  issuerForTeam: team => (team.teamSlug === 'synthetic-team' ? issuer : null),
-  sandboxIdForRef: ref => ref.sessionId,
-};
-export const expected = {
-  issuer,
-  audience,
-  teamId: 'team-test',
-  projectId: 'project-test',
-  sandboxId: 'provider-immutable-id',
-  sandboxName: physicalName,
-};
-export function token(claims: Record<string, unknown> = {}, kid = 'current') {
-  const payload = {
-    iss: issuer,
-    aud: audience,
-    exp: time / 1000 + 600,
-    team_id: expected.teamId,
-    project_id: expected.projectId,
-    sandbox_id: expected.sandboxId,
-    ...claims,
-  };
-  return jwt.sign(
-    Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined)),
-    signing.privateKey,
-    { algorithm: 'RS256', keyid: kid }
-  );
-}
-export function credential(): ByocVercelCredential {
-  return {
-    organizationId: 'org-test',
-    credentialId: 'credential-test',
-    setupStatus: 'ready',
-    teamId: expected.teamId,
-    projectId: expected.projectId,
-    teamSlug: 'synthetic-team',
-  } as ByocVercelCredential;
-}
 export function grant(
   purpose: 'github' | 'gitlab' | 'bitbucket' = 'github'
 ): SessionCredentialGrant {
@@ -76,7 +17,7 @@ export function grant(
     version: 1,
     scopeId: 'scope-test',
     sandboxId: logicalId,
-    provider: 'vercel',
+    provider: 'aws-ec2',
     userId: 'user-test',
     orgId: 'org-test',
     directory: '/workspace/test',
@@ -142,7 +83,4 @@ export function grant(
       },
     },
   };
-}
-export function keysFetch() {
-  return vi.fn<typeof fetch>(async () => Response.json({ keys: [jwk] }));
 }

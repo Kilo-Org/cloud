@@ -121,6 +121,33 @@ describe('SessionAccessCacheDO integration', () => {
     });
   });
 
+  it('invalidates cached access to both parent and child organization sessions', async () => {
+    const stub = getStub('usr_cache_invalidate_all');
+    const parentSessionId = 'ses_12345678901234567890123456';
+    const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
+    await stub.putValidated({
+      sessionId: parentSessionId,
+      organizationId: '11111111-1111-4111-8111-111111111111',
+      cloudAgentSessionScopeId: null,
+    });
+    await stub.putValidated({
+      sessionId: childSessionId,
+      organizationId: '22222222-2222-4222-8222-222222222222',
+      cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
+    });
+    await expect(stub.getAccess(parentSessionId)).resolves.toMatchObject({
+      sessionId: parentSessionId,
+    });
+    await expect(stub.getAccess(childSessionId)).resolves.toMatchObject({
+      sessionId: childSessionId,
+    });
+
+    await stub.invalidateAll();
+
+    await expect(stub.getAccess(parentSessionId)).resolves.toBeNull();
+    await expect(stub.getAccess(childSessionId)).resolves.toBeNull();
+  });
+
   it('bounds a deleted session tombstone and refuses to re-cache until it lapses', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     const stub = getStub('usr_tombstone_ttl');

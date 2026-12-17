@@ -1,3 +1,4 @@
+import { hasExplicitDenyAll } from '@kilocode/app-shared/organizations/model-access';
 import type { Organization } from '@kilocode/db/schema';
 import {
   NormalizedOpenRouterResponse,
@@ -338,7 +339,7 @@ function summarizeOrganization(params: {
   if (enforced && catalogModelIds) {
     const seenDisabled = new Set(settings.model_deny_list?.map(normalizeModelId));
     pendingAutoEnableCount =
-      allowed && !settings.disable_new_models
+      allowed && !settings.disable_new_models && !hasExplicitDenyAll(settings)
         ? modelDenyList.filter(id => !seenDisabled.has(id)).length
         : 0;
   }

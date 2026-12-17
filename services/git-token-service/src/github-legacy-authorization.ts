@@ -2,7 +2,7 @@ import type {
   GitHubSessionCapabilityClaims,
   GitHubSessionIdentity,
 } from './github-session-capability.js';
-import type { GitHubUserAuthorizationService } from './github-user-authorization-service.js';
+
 import type {
   GetCloudAgentAuthForRepoParams,
   GetCloudAgentAuthForRepoResult,
@@ -82,7 +82,7 @@ type LegacyAuthorizationDeps = {
   resolveUserAuth: (
     params: GetCloudAgentAuthForRepoParams & { strictRepositoryLookup?: true }
   ) => Promise<PinnedGitHubUserAuthorization | null>;
-  selectUserAuthorization: GitHubUserAuthorizationService['selectUserAuthorization'];
+
   scopeUserToken: (
     params: ScopeLegacyUserTokenParams
   ) => Promise<
@@ -161,23 +161,13 @@ export async function redeemLegacyGitHubCapability(
   }
 
   let token = auth.githubToken;
-  let source = auth.source;
-  let credentialSource: 'github_app' | 'provided_token' | undefined =
+  const source = auth.source;
+  const credentialSource: 'github_app' | 'provided_token' | undefined =
     'credentialSource' in auth ? auth.credentialSource : undefined;
   // GitHub user attachments reject installation tokens, even with repository write access.
+  // Never escalate an installation-source capability to a personal user OAuth token.
   if (upstream.credential === 'user' && source !== 'user') {
-    try {
-      const selection = await deps.selectUserAuthorization({
-        ...authParams,
-        strictRepositoryLookup: true,
-      });
-      if (!selection.selected) return { success: false, reason: 'source_unavailable' };
-      token = selection.token;
-      source = 'user';
-      credentialSource = selection.credentialSource;
-    } catch {
-      return { success: false, reason: 'source_unavailable' };
-    }
+    return { success: false, reason: 'invalid_upstream_request' };
   }
 
   // Provided tokens (ghp_/gho_/github_pat_) cannot be exchanged for a repository-scoped token.

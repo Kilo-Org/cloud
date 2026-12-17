@@ -65,6 +65,12 @@ export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
     clientId: 'Iv23liEsn5Oiy5Tcg4uJ',
     installationId: 193273155,
   },
+  'kilo-env-sync': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-env-sync',
+    clientId: 'Iv23liK0dGlXXpZVIpAB',
+    installationId: 193648583,
+  },
 } as const;
 
 export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;
@@ -111,6 +117,7 @@ export const GithubRepositoryNameSchema = z
  */
 export const GITHUB_APP_PERMISSION_NAMES = [
   'actions',
+  'actions_variables',
   'administration',
   'artifact_metadata',
   'attestations',

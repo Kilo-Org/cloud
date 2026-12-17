@@ -25,10 +25,10 @@ describe('organization model access forms', () => {
     });
   });
 
-  it('distinguishes an empty allow list from an uninitialized one', () => {
-    expect(modelSelectionFromSettings({ model_allow_list: [] }, catalog).modelAllowList).toEqual(
-      []
-    );
+  it('distinguishes an explicit deny-all from an omitted list', () => {
+    expect(modelSelectionFromSettings({ model_allow_list: [] }, catalog)).toEqual({
+      modelAllowList: [],
+    });
     expect(modelSelectionFromSettings({}, catalog)).toEqual({ modelAllowList: ['a/x', 'b/y'] });
     expect(
       modelSelectionFromSettings({ model_deny_list: ['a/x:free', 'gone/id'] }, catalog)

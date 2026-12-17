@@ -10,7 +10,7 @@ import {
   SignerStateSchema,
   type StoredSignerState,
 } from '../../src/keys/lifecycle';
-import { claims, keySet, resetSigner, restartSigner } from './support';
+import { claims, keySet, resetSigner, restartSigner, fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -31,7 +31,7 @@ async function storedAlarm(): Promise<number | null> {
 
 /** The published keys over RPC, as a key-set shard reads them. */
 async function published() {
-  const result = await signer().publicKeys();
+  const result = await signer().publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
   if (result.status !== 'ok') throw new Error(`answered ${result.status}`);
   return result;
 }
@@ -125,7 +125,9 @@ describe('signer keys', () => {
   });
 
   it('creates its keys under its own signer name, unscoped in development', async () => {
-    const result = await env.UTS_SIGNER_DO.getByName('development:signer:02').publicKeys();
+    const result = await env.UTS_SIGNER_DO.getByName('development:signer:02').publicKeys(
+      fixtureRpcAuth('signer', 'publicKeys', 2)
+    );
     expect(result).toMatchObject({ status: 'ok', signer: 2 });
   });
 
@@ -160,7 +162,9 @@ describe('signer keys', () => {
     const before = await published();
     const id = env.UTS_SIGNER_DO.idFromString(signer().id.toString());
     await restartSigner(SIGNER);
-    expect(await env.UTS_SIGNER_DO.get(id).publicKeys()).toEqual(before);
+    expect(
+      await env.UTS_SIGNER_DO.get(id).publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER))
+    ).toEqual(before);
   });
 
   it('schedules its alarm for the next rotation', async () => {
@@ -204,7 +208,11 @@ describe('RPC surface', () => {
       key: crypto.getRandomValues(new Uint8Array(32)),
       expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
     };
-    const result = await signer().signCommittedBatch([claim], continuation);
+    const result = await signer().signCommittedBatch(
+      [claim],
+      continuation,
+      fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+    );
     try {
       expect(result).toMatchObject({ status: 'signed', tokens: [expect.any(String)] });
     } finally {
@@ -215,7 +223,7 @@ describe('RPC surface', () => {
 
 describe('signing', () => {
   it('signs an at+jwt with EdDSA under the current kid that verifies against the key set', async () => {
-    const result = await signer().sign(claims());
+    const result = await signer().sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
     expect(decodeProtectedHeader(result.token)).toEqual({
       alg: 'EdDSA',
@@ -241,13 +249,19 @@ describe('signing', () => {
       [claims({ iat: now + 59, exp: now + 3659 }), 'expires_too_late'],
     ] as const;
     for (const [input, reason] of cases) {
-      expect(await signer().sign(input)).toEqual({ status: 'refused', reason });
+      expect(await signer().sign(input, fixtureRpcAuth('signer', 'sign', SIGNER))).toEqual({
+        status: 'refused',
+        reason,
+      });
     }
   });
 
-  it('keeps the legacy signMany RPC callable on the new signer, with tokens in order', async () => {
+  it('signs a batch with tokens in order', async () => {
     const scopes = ['gateway:models.read', 'gateway:chat.write', 'gateway:usage.read'];
-    const result = await signer().signMany(scopes.map(scope => claims({ scope })));
+    const result = await signer().signMany(
+      scopes.map(scope => claims({ scope })),
+      fixtureRpcAuth('signer', 'signMany', SIGNER)
+    );
     if (result.status !== 'signed') throw new Error(`not signed: ${result.status}`);
     const { current } = await storedState();
     expect(result.kid).toBe(current.kid);
@@ -260,19 +274,32 @@ describe('signing', () => {
 
   it('refuses the whole batch when one claim set is refused, and a batch outside 1 to 8', async () => {
     expect(
-      await signer().signMany([claims(), claims({ iss: 'https://uts.kiloapps.io' }), claims()])
+      await signer().signMany(
+        [claims(), claims({ iss: 'https://uts.kiloapps.io' }), claims()],
+        fixtureRpcAuth('signer', 'signMany', SIGNER)
+      )
     ).toEqual({ status: 'refused', reason: 'issuer_mismatch' });
-    expect(await signer().signMany([claims(), { ...claims(), extra: 'claim' }])).toEqual({
+    expect(
+      await signer().signMany(
+        [claims(), { ...claims(), extra: 'claim' }],
+        fixtureRpcAuth('signer', 'signMany', SIGNER)
+      )
+    ).toEqual({
       status: 'refused',
       reason: 'invalid_claims',
     });
     for (const batch of [[], Array.from({ length: 9 }, () => claims()), claims()]) {
-      expect(await signer().signMany(batch)).toEqual({
+      expect(await signer().signMany(batch, fixtureRpcAuth('signer', 'signMany', SIGNER))).toEqual({
         status: 'refused',
         reason: 'invalid_batch',
       });
     }
-    expect(await signer().signMany(Array.from({ length: 8 }, () => claims()))).toMatchObject({
+    expect(
+      await signer().signMany(
+        Array.from({ length: 8 }, () => claims()),
+        fixtureRpcAuth('signer', 'signMany', SIGNER)
+      )
+    ).toMatchObject({
       status: 'signed',
     });
   });
@@ -293,7 +320,7 @@ describe('rotation', () => {
     const thirdKid = rotated.next.kid;
     expect(await publishedKids()).toEqual([secondKid, thirdKid, firstKid]);
 
-    const signed = await signer().sign(claims());
+    const signed = await signer().sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
     if (signed.status !== 'signed') throw new Error(`not signed: ${signed.status}`);
     expect(signed.kid).toBe(secondKid);
     await verify(signed.token);
@@ -308,7 +335,10 @@ describe('rotation', () => {
   it('applies a change whose alarm never ran at the next call, and stores the following alarm', async () => {
     const start = await storedState();
     const overdue = start.current.activatedAt + 30 * DAY + 1;
-    const answered = await inObjectAt(overdue, async instance => await instance.publicKeys());
+    const answered = await inObjectAt(
+      overdue,
+      async instance => await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER))
+    );
     expect(answered).toMatchObject({ status: 'ok' });
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
@@ -318,7 +348,10 @@ describe('rotation', () => {
   it('signs under the next key when the rotation is overdue at signing time', async () => {
     const start = await storedState();
     const overdue = start.current.activatedAt + 30 * DAY + 1;
-    const signed = await inObjectAt(overdue, async instance => await instance.sign(claims()));
+    const signed = await inObjectAt(
+      overdue,
+      async instance => await instance.sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER))
+    );
     expect(signed).toMatchObject({ status: 'signed', kid: start.next.kid });
   });
 
@@ -328,7 +361,10 @@ describe('rotation', () => {
       objectState.storage.deleteAlarm()
     );
     expect(await storedAlarm()).toBeNull();
-    await inObjectAt(Date.now() + 60_000, async instance => await instance.publicKeys());
+    await inObjectAt(
+      Date.now() + 60_000,
+      async instance => await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER))
+    );
     expect(await storedAlarm()).toBe(state.next.activatesAt);
   });
 });
@@ -337,9 +373,13 @@ function pauseSigning() {
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const sign = crypto.subtle.sign.bind(crypto.subtle);
-  const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementationOnce(async (...args) => {
-    entered.resolve();
-    await resume.promise;
+  let paused = false;
+  const spy = vi.spyOn(crypto.subtle, 'sign').mockImplementation(async (...args) => {
+    if (!paused && args[1].algorithm.name === 'Ed25519') {
+      paused = true;
+      entered.resolve();
+      await resume.promise;
+    }
     return await sign(...args);
   });
   return { entered: entered.promise, release: resume.resolve, spy };
@@ -360,24 +400,33 @@ it.each([
       try {
         const signing =
           operation === 'single'
-            ? instance.sign(claims())
+            ? instance.sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER))
             : operation === 'batch'
-              ? instance.signMany([claims()])
-              : instance.signCommittedBatch([claims()], {
-                  key: crypto.getRandomValues(new Uint8Array(32)),
-                  expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
-                });
+              ? instance.signMany([claims()], fixtureRpcAuth('signer', 'signMany', SIGNER))
+              : instance.signCommittedBatch(
+                  [claims()],
+                  {
+                    key: crypto.getRandomValues(new Uint8Array(32)),
+                    expiresAt: Date.now() + SIGNING_CONTINUATION_MS,
+                  },
+                  fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+                );
         try {
           await entered;
           if (transition === 'remove') {
-            expect(await instance.removeKid(start.current.kid)).toMatchObject({
+            expect(
+              await instance.removeKid(
+                start.current.kid,
+                fixtureRpcAuth('signer', 'removeKid', SIGNER)
+              )
+            ).toMatchObject({
               status: 'removed',
             });
           } else {
             clock.mockReturnValue(start.next.activatesAt);
             await instance.alarm();
           }
-          const keys = await instance.publicKeys();
+          const keys = await instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
           if (keys.status !== 'ok') throw new Error(`key read answered ${keys.status}`);
           expect(keys.keys[0].kid).toBe(start.next.kid);
           const kids = keys.keys.map(key => key.kid);
@@ -410,11 +459,19 @@ it('returns the winning batch when the first signer RPC overlaps the retry acros
     };
     const { entered, release, spy } = pauseSigning();
     try {
-      const first = instance.signCommittedBatch(batch, continuation);
+      const first = instance.signCommittedBatch(
+        batch,
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      );
       await entered;
       vi.mocked(Date.now).mockReturnValue(at);
       await instance.alarm();
-      const winner = await instance.signCommittedBatch(batch, continuation);
+      const winner = await instance.signCommittedBatch(
+        batch,
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      );
       release();
       expect(winner).toMatchObject({ status: 'signed', kid: start.next.kid });
       expect(await first).toEqual(winner);
@@ -434,7 +491,11 @@ it('recovers exactly the same sealed issuance after rotation and restart, but no
     expiresAt: at + SIGNING_CONTINUATION_MS - 1,
   };
   const original = await inObjectAt(at - 1, instance =>
-    instance.signCommittedBatch(batch, continuation)
+    instance.signCommittedBatch(
+      batch,
+      continuation,
+      fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+    )
   );
   if (original.status !== 'signed') throw new Error(`not signed: ${original.status}`);
   expect(original.kid).toBe(start.current.kid);
@@ -450,24 +511,50 @@ it('recovers exactly the same sealed issuance after rotation and restart, but no
   await restartSigner(SIGNER);
 
   await inObjectAt(at + 1, async instance => {
-    expect(await instance.signCommittedBatch(batch, continuation)).toEqual(original);
     expect(
-      await instance.signCommittedBatch([{ ...batch[0], sub: 'changed' }], continuation)
+      await instance.signCommittedBatch(
+        batch,
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      )
+    ).toEqual(original);
+    expect(
+      await instance.signCommittedBatch(
+        [{ ...batch[0], sub: 'changed' }],
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      )
     ).toEqual({
       status: 'refused',
       reason: 'invalid_continuation',
     });
     expect(
-      await instance.signCommittedBatch(batch, { ...continuation, key: new Uint8Array(32) })
+      await instance.signCommittedBatch(
+        batch,
+        { ...continuation, key: new Uint8Array(32) },
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      )
     ).toEqual({ status: 'refused', reason: 'invalid_continuation' });
-    expect(await instance.removeKid(original.kid)).toMatchObject({ status: 'removed' });
-    expect(await instance.signCommittedBatch(batch, continuation)).toEqual({
+    expect(
+      await instance.removeKid(original.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    ).toMatchObject({ status: 'removed' });
+    expect(
+      await instance.signCommittedBatch(
+        batch,
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      )
+    ).toEqual({
       status: 'unavailable',
     });
   });
   expect(
     await inObjectAt(continuation.expiresAt, instance =>
-      instance.signCommittedBatch(batch, continuation)
+      instance.signCommittedBatch(
+        batch,
+        continuation,
+        fixtureRpcAuth('signer', 'signCommittedBatch', SIGNER)
+      )
     )
   ).toEqual({ status: 'unavailable' });
   await alarmAt(continuation.expiresAt);
@@ -490,11 +577,17 @@ describe('emergency removal', () => {
         return await transaction(work);
       });
       try {
-        const removal = instance.removeKid(start.current.kid);
+        const removal = instance.removeKid(
+          start.current.kid,
+          fixtureRpcAuth('signer', 'removeKid', SIGNER)
+        );
         await entered.promise;
-        const signing = instance.sign(claims());
-        const keys = instance.publicKeys();
-        const repeat = instance.removeKid(start.current.kid);
+        const signing = instance.sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
+        const keys = instance.publicKeys(fixtureRpcAuth('signer', 'publicKeys', SIGNER));
+        const repeat = instance.removeKid(
+          start.current.kid,
+          fixtureRpcAuth('signer', 'removeKid', SIGNER)
+        );
         resume.resolve();
         const [removed, signed, published, repeated] = await Promise.all([
           removal,
@@ -520,7 +613,10 @@ describe('emergency removal', () => {
 
   it('removes the current kid, signs under the published next key, and publishes a new next key', async () => {
     const start = await storedState();
-    const result = await signer().removeKid(start.current.kid);
+    const result = await signer().removeKid(
+      start.current.kid,
+      fixtureRpcAuth('signer', 'removeKid', SIGNER)
+    );
     if (result.status !== 'removed') throw new Error(`answered ${result.status}`);
     expect(result.removal.kid).toBe(start.current.kid);
     expect(result.removal.signer).toBe(SIGNER);
@@ -537,16 +633,16 @@ describe('emergency removal', () => {
     expect(after.current.kid).toBe(start.next.kid);
     expect(after.next.activatesAt).toBe(after.current.activatedAt + 30 * DAY);
     expect(await publishedKids()).toEqual([start.next.kid, after.next.kid]);
-    const signed = await signer().sign(claims());
+    const signed = await signer().sign(claims(), fixtureRpcAuth('signer', 'sign', SIGNER));
     if (signed.status !== 'signed') throw new Error(`not signed: ${signed.status}`);
     expect(signed.kid).toBe(start.next.kid);
   });
 
   it('after a storage exposure, signs under a key created after it: next first, then current', async () => {
     const exposed = await storedState();
-    await signer().removeKid(exposed.next.kid);
+    await signer().removeKid(exposed.next.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER));
     const fresh = (await storedState()).next.kid;
-    await signer().removeKid(exposed.current.kid);
+    await signer().removeKid(exposed.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER));
     const kids = await publishedKids();
     expect(kids[0]).toBe(fresh);
     expect(kids).not.toContain(exposed.current.kid);
@@ -554,25 +650,37 @@ describe('emergency removal', () => {
   });
 
   it('answers unknown_kid for a kid it does not hold', async () => {
-    expect(await signer().removeKid('uts-token-05-unknown')).toEqual({ status: 'unknown_kid' });
+    expect(
+      await signer().removeKid(
+        'uts-token-05-unknown',
+        fixtureRpcAuth('signer', 'removeKid', SIGNER)
+      )
+    ).toEqual({ status: 'unknown_kid' });
   });
 
   it('keeps the removal across a restart', async () => {
     const start = await storedState();
-    await signer().removeKid(start.current.kid);
+    await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER));
     await restartSigner(SIGNER);
     expect(await publishedKids()).not.toContain(start.current.kid);
   });
 
   it('answers a repeated removal with the stored entry and changes nothing, also after a restart', async () => {
     const start = await storedState();
-    const first = await signer().removeKid(start.current.kid);
+    const first = await signer().removeKid(
+      start.current.kid,
+      fixtureRpcAuth('signer', 'removeKid', SIGNER)
+    );
     if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
     const removedState = await storedState();
     expect(removedState.removed).toEqual([first.removal]);
-    expect(await signer().removeKid(start.current.kid)).toEqual(first);
+    expect(
+      await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    ).toEqual(first);
     await restartSigner(SIGNER);
-    expect(await signer().removeKid(start.current.kid)).toEqual(first);
+    expect(
+      await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    ).toEqual(first);
     expect(await storedState()).toEqual(removedState);
   });
 
@@ -594,7 +702,10 @@ describe('emergency removal', () => {
           })
         );
         try {
-          await instance.removeKid(start.current.kid);
+          await instance.removeKid(
+            start.current.kid,
+            fixtureRpcAuth('signer', 'removeKid', SIGNER)
+          );
         } finally {
           inject.mockRestore();
         }
@@ -603,18 +714,26 @@ describe('emergency removal', () => {
     // A failed transaction must not publish a new key or leave one in storage.
     expect(await storedState()).toEqual(start);
     expect(await publishedKids()).toContain(start.current.kid);
-    const retry = await signer().removeKid(start.current.kid);
+    const retry = await signer().removeKid(
+      start.current.kid,
+      fixtureRpcAuth('signer', 'removeKid', SIGNER)
+    );
     if (retry.status !== 'removed') throw new Error(`answered ${retry.status}`);
     const after = await storedState();
     expect(after.current.kid).toBe(start.next.kid);
     expect(after.removed).toEqual([retry.removal]);
     expect(await storedAlarm()).toBe(retry.removal.removedAt + KID_REMOVAL_RECEIPT_MS);
-    expect(await signer().removeKid(start.current.kid)).toEqual(retry);
+    expect(
+      await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    ).toEqual(retry);
   });
 
   it('drops the stored entry by alarm after the key-set hold, long after its revokeUntil', async () => {
     const start = await storedState();
-    const first = await signer().removeKid(start.current.kid);
+    const first = await signer().removeKid(
+      start.current.kid,
+      fixtureRpcAuth('signer', 'removeKid', SIGNER)
+    );
     if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
     const retainedUntil = first.removal.removedAt + KID_REMOVAL_RECEIPT_MS;
     expect(await storedAlarm()).toBe(retainedUntil);
@@ -622,17 +741,24 @@ describe('emergency removal', () => {
     const following = await alarmAt(retainedUntil);
     expect((await storedState()).removed).toEqual([]);
     expect(following).toBe((await storedState()).next.activatesAt);
-    expect(await signer().removeKid(start.current.kid)).toEqual({ status: 'unknown_kid' });
+    expect(
+      await signer().removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    ).toEqual({ status: 'unknown_kid' });
   });
 
   it('answers a removal retried 71 minutes later with the original receipt', async () => {
     const start = await storedState();
-    const first = await signer().removeKid(start.current.kid);
+    const first = await signer().removeKid(
+      start.current.kid,
+      fixtureRpcAuth('signer', 'removeKid', SIGNER)
+    );
     if (first.status !== 'removed') throw new Error(`answered ${first.status}`);
     const later = first.removal.removedAt + 71 * 60 * 1000;
     // Past the feed entry's own window, so the receipt is the only thing that can answer.
     expect(later).toBeGreaterThan(first.removal.revokeUntil);
-    const retried = await inObjectAt(later, instance => instance.removeKid(start.current.kid));
+    const retried = await inObjectAt(later, instance =>
+      instance.removeKid(start.current.kid, fixtureRpcAuth('signer', 'removeKid', SIGNER))
+    );
     expect(retried).toEqual({ status: 'removed', removal: first.removal });
     expect((await storedState()).removed).toEqual([first.removal]);
   });

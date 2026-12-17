@@ -66,7 +66,7 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
-import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
+import { readLiveRoster } from '../services/live-roster';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
@@ -855,14 +855,13 @@ async function deleteOwnedLeafSession(
   }
 }
 
-accountErasureApi.get(accountErasureReceiver.metadataPath, c => {
-  if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
-  return accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound();
-});
+accountErasureApi.get(
+  accountErasureReceiver.metadataPath,
+  c => accountErasureReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
 accountErasureApi.post(
   '/internal/account-erasure/delete-leaf',
   async (c, next) => {
-    if (c.env.SESSION_INGEST_ACCOUNT_ERASURE_ACCEPT !== 'sts-only') return c.notFound();
     const refusal = await accountErasureReceiver.admitSts(c.req.raw, c.env, accountErasureRoute, {
       waitUntil: promise => getOptionalExecutionContext(c)?.waitUntil(promise),
     });
@@ -2689,7 +2688,6 @@ api.get('/sessions/active', async c => {
  * is selected, so a scoped selection cannot silently widen to the account.
  */
 api.get('/sessions/active/scoped', async c => {
-  if (!liveRosterEnabled(c.env)) return c.notFound();
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',

@@ -61,28 +61,22 @@ function wireRequest(fetch: jest.SpiedFunction<typeof globalThis.fetch>) {
 }
 
 describe('AWS setup sender', () => {
-  it.each([undefined, 'legacy', 'typo'])(
-    'mints the one scoped token from confirmed production under switches %j',
-    async switchValue => {
-      const { mint, legacyRead, fetch, awsSetupRequest } = harness({
-        CLOUD_AGENT_NEXT_TRPC_SENDER_AUTH: switchValue,
-        CLOUD_AGENT_NEXT_INTERNAL_SENDER_AUTH: switchValue,
-      });
-      fetch.mockResolvedValue(Response.json(enrolled));
-      await expect(awsSetupRequest(input, responseSchema)).resolves.toEqual(enrolled);
-      const request = wireRequest(fetch);
-      expect(`${new URL(request.url).origin}${new URL(request.url).pathname}`).toBe(
-        `${base}/internal/byoc/aws/setup`
-      );
-      expect(request.method).toBe('POST');
-      expect(request.redirect).toBe('manual');
-      expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:byoc.aws-setup');
-      expect(request.headers.get('x-internal-api-key')).toBeNull();
-      await expect(request.json()).resolves.toEqual(input);
-      expect(mint.mock.calls).toEqual([['production', scope]]);
-      expect(legacyRead).not.toHaveBeenCalled();
-    }
-  );
+  it('sends the scoped AWS setup credential in confirmed production', async () => {
+    const { mint, legacyRead, fetch, awsSetupRequest } = harness();
+    fetch.mockResolvedValue(Response.json(enrolled));
+    await expect(awsSetupRequest(input, responseSchema)).resolves.toEqual(enrolled);
+    const request = wireRequest(fetch);
+    expect(`${new URL(request.url).origin}${new URL(request.url).pathname}`).toBe(
+      `${base}/internal/byoc/aws/setup`
+    );
+    expect(request.method).toBe('POST');
+    expect(request.redirect).toBe('manual');
+    expect(request.headers.get(actionHeader)).toBe('Bearer cloud-agent-next:byoc.aws-setup');
+    expect(request.headers.get('x-internal-api-key')).toBeNull();
+    await expect(request.json()).resolves.toEqual(input);
+    expect(mint.mock.calls).toEqual([['production', scope]]);
+    expect(legacyRead).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],

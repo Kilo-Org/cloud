@@ -56,15 +56,6 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     expect(manifest.secrets_store_secrets).toBeUndefined();
   });
 
-  it('accepts only binding callers and creates typed binding callback targets in production', () => {
-    const manifest = Manifest.parse(config);
-
-    expect(manifest.vars.SECURITY_CALLBACK_CREDENTIAL_ACCEPT).toBe('binding-only');
-    expect(manifest.vars.SECURITY_CALLBACK_TARGET_AUTH).toBe('binding');
-    expect(manifest.env?.dev.vars).not.toHaveProperty('SECURITY_CALLBACK_CREDENTIAL_ACCEPT');
-    expect(manifest.env?.dev.vars).not.toHaveProperty('SECURITY_CALLBACK_TARGET_AUTH');
-  });
-
   it('keeps local development on its own store names and off STS', () => {
     const dev = Manifest.parse(config).env?.dev;
     expect(dev).toBeDefined();

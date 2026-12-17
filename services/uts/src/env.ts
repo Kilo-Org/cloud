@@ -1,5 +1,4 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
-import { STS_ISSUERS, stsAdditionalIssuers } from '@kilocode/sts-contracts';
 import {
   isKiloExtensionRedirect,
   readSandboxV1Allowlist,
@@ -48,19 +47,11 @@ const OriginSchema = z.string().refine(value => {
 const EnvVarsSchema = z
   .object({
     UTS_ENVIRONMENT: UtsEnvironmentSchema,
-    /** A second STS issuer origin accepted beside `STS_ISSUERS` during the dedicated-zone cutover. */
-    STS_ISSUER_SECONDARY: z.string().optional(),
     UTS_EXTENSION_REDIRECT_URIS: z
       .string()
       .transform(value => value.split(','))
       .pipe(z.array(z.string().refine(isKiloExtensionRedirect)).min(1).max(2))
       .optional(),
-    /**
-     * Serves the native email sign-in (code send and code settlement). Off unless `on`. A start
-     * sends mail with no Turnstile, so it is admitted only with a verified device attestation over
-     * a single-use `email` challenge and a durable 30-starts-an-hour cap per client network.
-     */
-    UTS_NATIVE_EMAIL_SIGNIN: z.enum(['on', 'off']).optional(),
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
@@ -107,12 +98,6 @@ const EnvVarsSchema = z
       .pipe(z.array(z.string().min(1).max(255)).max(100))
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
-    /**
-     * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts): `dual-accept` (the default
-     * when absent) still serves tokenless legacy callers; `enforce` refuses them once Axiom
-     * confirms `legacy = 0`.
-     */
-    UTS_DO_RPC_AUTH_MODE: z.enum(['dual-accept', 'enforce']).optional(),
     /**
      * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
@@ -189,19 +174,10 @@ export type RelyingParty = {
 
 export type UtsConfig = {
   environment: UtsEnvironment;
-  /** Further accepted STS issuers from `STS_ISSUER_SECONDARY`; absent accepts the primary alone. */
-  stsAdditionalIssuers?: readonly string[];
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
-  /**
-   * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts); `readConfig` always sets it,
-   * and an absent value on a hand-built config reads as `dual-accept`.
-   */
-  doRpcAuthMode?: 'dual-accept' | 'enforce';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
-  /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
-  nativeEmailSignin?: true;
   /** Serves the MCP organization pending-interactions scopes; absent keeps them unserved. */
   mcpOrgPendingInteractions?: true;
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -240,7 +216,6 @@ export type UtsConfig = {
 
 export type Env = {
   UTS_ENVIRONMENT: string;
-  STS_ISSUER_SECONDARY?: string;
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
@@ -265,16 +240,10 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
-  /** The DO RPC caller-auth rollout phase; absent means `dual-accept`. */
-  UTS_DO_RPC_AUTH_MODE?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
-  /** `on` admits third-party device-code grants; absent keeps them refused. */
-  UTS_THIRD_PARTY_DEVICE_GRANTS?: string;
-  /** `on` offers an organization choice on third-party consent; absent keeps the picker off. */
-  UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `observe` (default) logs personal domain-SSO mismatches only; `enforce` refuses them. */
@@ -283,7 +252,7 @@ export type Env = {
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   /**
    * This Worker's per-workload `SecretsBroker` caller HMAC key (caller `uts`), held as its own
-   * Worker secret. Absent until provisioned; broker calls then carry no caller proof.
+   * Worker secret. Required when calling the broker.
    */
   STS_BROKER_CALLER_HMAC_KEY?: string;
   /**
@@ -293,6 +262,14 @@ export type Env = {
    */
   UTS_DO_RPC_HMAC_KEY?: string;
   UTS_DO_RPC_HMAC_KEY_PREVIOUS?: string;
+  /** Dedicated direct Worker secrets for calls from uts-feed, never read from the STS bundle. */
+  UTS_FEED_RPC_HMAC_KEY?: string;
+  UTS_FEED_RPC_HMAC_KEY_PREVIOUS?: string;
+  /** Rollout switch for pairwise feed RPC proofs: `expand` (default) or `enforce`. */
+  UTS_FEED_RPC_AUTH_MODE?: string;
+  UTS_TICKET_RPC_AUTH_MODE?: string;
+  STS_ISSUER?: string;
+  STS_URL?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
   UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?: string;
   /** `on` enforces the synced SSO domain policy at the account import boundary. */
@@ -361,15 +338,6 @@ export type Env = {
   AttestEnv &
   SecretsEnv;
 
-/**
- * The feed Worker's deployed name in each environment. It is the only caller the `SignerKeys`
- * entrypoint answers, and the `props.caller` its binding carries.
- */
-export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
-  production: 'uts-feed',
-  development: 'uts-feed-local',
-};
-
 const configByEnv = new WeakMap<object, UtsConfig>();
 
 /** Validates the plain configuration once per environment binding object. */
@@ -377,23 +345,13 @@ export function readConfig(env: Env): UtsConfig {
   const held = configByEnv.get(env);
   if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  const stsAdditional = stsAdditionalIssuers(
-    vars.UTS_ENVIRONMENT,
-    STS_ISSUERS[vars.UTS_ENVIRONMENT],
-    vars.STS_ISSUER_SECONDARY
-  );
-  if (stsAdditional === null) {
-    throw new Error('STS_ISSUER_SECONDARY must be a clean origin beside the STS issuer');
-  }
   const config: UtsConfig = {
-    ...(stsAdditional.length === 0 ? {} : { stsAdditionalIssuers: stsAdditional }),
     ...(vars.PAT_LOOKUP_CONNECTIONS === undefined
       ? {}
       : { patLookupConnections: vars.PAT_LOOKUP_CONNECTIONS }),
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
-    doRpcAuthMode: vars.UTS_DO_RPC_AUTH_MODE ?? 'dual-accept',
     relyingParty: {
       rpId: vars.WEBAUTHN_RP_ID,
       origins: vars.WEBAUTHN_ORIGINS,
@@ -402,7 +360,6 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_EXTENSION_REDIRECT_URIS === undefined
       ? {}
       : { extensionRedirectUris: vars.UTS_EXTENSION_REDIRECT_URIS }),
-    ...(vars.UTS_NATIVE_EMAIL_SIGNIN === 'on' ? { nativeEmailSignin: true as const } : {}),
     ...(vars.UTS_MCP_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mcpOrgPendingInteractions: true as const }
       : {}),

@@ -1,4 +1,3 @@
-import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { afterEach, describe, expect, test } from '@jest/globals';
 import {
@@ -17,7 +16,6 @@ import { POST as personalResourcePost } from '@/app/api/auth/resource-token/rout
 import { POST as organizationResourcePost } from '@/app/api/organizations/[id]/user-tokens/route';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
-const shared = { enabled: true };
 const mockBearerFamily = jest.fn((_token: string) => 'legacy');
 const mockVerifyUts = jest.fn();
 const mockResolveSsoPolicy = jest.fn();
@@ -39,7 +37,6 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'https://example.test',
-  isResourceTokenIssuanceEnabled: jest.fn(() => shared.enabled),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
@@ -227,7 +224,6 @@ afterEach(async () => {
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, cleanups));
     cleanups.length = 0;
   }
-  shared.enabled = true;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -299,10 +295,9 @@ function modernToken(
 }
 
 describe('resource delegation authority', () => {
-  test.each([true, false])(
-    'accepts direct billing_manager membership when shared issuance is %s',
-    async enabled => {
-      shared.enabled = enabled;
+  test.each(['bearer', 'session'] as const)(
+    'accepts direct billing_manager membership without issuing a role claim from a %s',
+    async source => {
       const current = await user();
       const organization = await organizationFor(current.id);
       await db.insert(organization_memberships).values({
@@ -310,8 +305,8 @@ describe('resource delegation authority', () => {
         kilo_user_id: current.id,
         role: 'billing_manager',
       });
-      const headers = enabled ? bearer(modernToken(current)) : new Headers();
-      if (!enabled) {
+      const headers = source === 'bearer' ? bearer(modernToken(current)) : new Headers();
+      if (source === 'session') {
         jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
           user: current,
           authFailedResponse: null,
@@ -324,23 +319,13 @@ describe('resource delegation authority', () => {
       });
       const claims = jwt.decode(result.token) as jwt.JwtPayload;
       expect(claims).not.toHaveProperty('organizationRole');
-      if (enabled) {
-        expect(claims.organizationId).toBe(organization.id);
-      } else {
-        expect(claims).not.toHaveProperty('organizationId');
-      }
+      expect(claims.organizationId).toBe(organization.id);
     }
   );
 
-  test.each([
-    [true, 'removed'],
-    [false, 'removed'],
-    [true, 'deleted'],
-    [false, 'deleted'],
-  ] as const)(
-    'denies direct organization access when shared issuance is %s and state is %s',
-    async (enabled, state) => {
-      shared.enabled = enabled;
+  test.each(['removed', 'deleted'] as const)(
+    'denies direct organization access when organization state is %s',
+    async state => {
       const current = await user();
       const organization = await organizationFor(current.id);
       await db.insert(organization_memberships).values({
@@ -359,13 +344,7 @@ describe('resource delegation authority', () => {
           .where(eq(organizations.id, organization.id));
       }
 
-      const headers = enabled ? bearer(modernToken(current)) : new Headers();
-      if (!enabled) {
-        jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
-          user: current,
-          authFailedResponse: null,
-        });
-      }
+      const headers = bearer(modernToken(current));
 
       await expect(
         createControlTokenForRequest(current, 'cloud-agent-next', {
@@ -377,7 +356,6 @@ describe('resource delegation authority', () => {
   );
 
   test('does not widen Cloud Agent control-token organization authorization to an inherited membership', async () => {
-    shared.enabled = true;
     const current = await user();
     const organization = await organizationFor(current.id);
     const parent = await organizationFor(current.id);
@@ -411,7 +389,6 @@ describe('resource delegation authority', () => {
 
     expect(authority).toMatchObject({
       credentialKind: 'human-api',
-      isModern: true,
       runtimeAdmission: { source: 'user', authorizationUserId: current.id },
     });
   });
@@ -462,7 +439,6 @@ describe('resource delegation authority', () => {
 
     expect(authority).toMatchObject({
       credentialKind: 'device-access',
-      isModern: false,
       deviceSessionId: session.id,
     });
   });
@@ -489,7 +465,6 @@ describe('resource delegation authority', () => {
 
     expect(authority).toMatchObject({
       credentialKind: 'device-access',
-      isModern: false,
       deviceSessionId: session.id,
     });
   });
@@ -512,24 +487,9 @@ describe('resource delegation authority', () => {
 
       const authority = await getResourceDelegationAuthority(current, { headers: bearer(token) });
 
-      expect(authority).toMatchObject({ credentialKind: 'human-api', isModern: false });
+      expect(authority).toMatchObject({ credentialKind: 'human-api' });
     }
   );
-
-  test('mints a 30-day legacy control token by default when modern issuance is disabled', async () => {
-    shared.enabled = false;
-    const current = await user();
-    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
-      user: current,
-      authFailedResponse: null,
-    });
-    const result = await createControlTokenForRequest(current, 'cloud-agent-next', {
-      headers: new Headers(),
-    });
-    const claims = jwt.verify(result.token, secret) as jwt.JwtPayload;
-    expect(claims.aud).toBeUndefined();
-    expect(claims.exp! - claims.iat!).toBe(30 * 24 * 60 * 60);
-  });
 
   test('rejects a device credential with an unapproved lifetime', async () => {
     const current = await user();
@@ -650,33 +610,7 @@ describe('resource delegation authority', () => {
     expect(claims.exp! - claims.iat!).toBeLessThanOrEqual(3600);
   });
 
-  test('keeps a legitimate legacy session request on the legacy contract when disabled', async () => {
-    shared.enabled = false;
-    const current = await user();
-    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValue({
-      user: current,
-      authFailedResponse: null,
-    });
-    const result = await createControlTokenForRequest(current, 'cloud-agent-next', {
-      headers: new Headers(),
-      legacyExpiresIn: 60,
-    });
-    const claims = jwt.verify(result.token, secret) as jwt.JwtPayload;
-    expect(claims.aud).toBeUndefined();
-    expect(claims.exp! - claims.iat!).toBe(60);
-  });
-
-  test('returns migration unavailable for a verified modern user principal when disabled', async () => {
-    shared.enabled = false;
-    const current = await user();
-    await expect(
-      createControlTokenForRequest(current, 'cloud-agent-next', {
-        headers: bearer(modernToken(current)),
-      })
-    ).rejects.toMatchObject({ status: 503, delegationCode: 'MIGRATION_UNAVAILABLE' });
-  });
-
-  test('continues bounded control issuance for an active modern device after shared rollout rollback', async () => {
+  test('bounds control issuance to active modern device credentials', async () => {
     const current = await user();
     const [session] = await db
       .insert(device_sessions)
@@ -690,18 +624,8 @@ describe('resource delegation authority', () => {
       })
     );
 
-    const active = await createControlTokenForRequest(current, 'cloud-agent-next', { headers });
-    expect(jwt.verify(active.token, secret)).toMatchObject({
-      aud: 'cloud-agent-next',
-      tokenPurpose: 'device-access',
-      credentialExchange: false,
-      deviceSessionId: session.id,
-      runtimeAdmission: { source: 'user', authorizationUserId: current.id },
-    });
-
-    shared.enabled = false;
-    const rollback = await createControlTokenForRequest(current, 'cloud-agent-next', { headers });
-    const claims = jwt.verify(rollback.token, secret) as jwt.JwtPayload;
+    const result = await createControlTokenForRequest(current, 'cloud-agent-next', { headers });
+    const claims = jwt.verify(result.token, secret) as jwt.JwtPayload;
     expect(claims).toMatchObject({
       aud: 'cloud-agent-next',
       tokenPurpose: 'device-access',
@@ -732,30 +656,6 @@ describe('resource delegation authority', () => {
       createControlTokenForRequest(current, 'cloud-agent-next', { headers })
     ).rejects.toThrow('Unauthorized resource delegation request');
   });
-});
-
-test('issues request control tokens only while the cloud-agent-next family is enabled', async () => {
-  const current = await user();
-  jest
-    .mocked(getUserFromSessionForCredentialIssuance)
-    .mockResolvedValue({ user: current, authFailedResponse: null });
-
-  const enabled = await createControlTokenForRequest(current, 'cloud-agent-next', {
-    headers: new Headers(),
-  });
-  expect(isResourceTokenIssuanceEnabled).toHaveBeenLastCalledWith('cloud-agent-next');
-  expect(jwt.decode(enabled.token)).toMatchObject({
-    aud: 'cloud-agent-next',
-    tokenPurpose: 'human-api',
-  });
-
-  shared.enabled = false;
-  const disabled = await createControlTokenForRequest(current, 'cloud-agent-next', {
-    headers: new Headers(),
-  });
-  const claims = jwt.decode(disabled.token) as jwt.JwtPayload;
-  expect(claims.aud).toBeUndefined();
-  expect(claims.tokenPurpose).toBeUndefined();
 });
 
 describe('UTS Cloud Agent control tokens', () => {

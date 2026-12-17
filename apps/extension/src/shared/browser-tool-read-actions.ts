@@ -7,8 +7,8 @@ import {
   captureBrowserAriaSnapshot,
   caughtMessage,
   describeUnsupportedFilename,
+  readPageBoolean,
   readPageString,
-  readPageText,
   readPageTimeOrigin,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
@@ -262,6 +262,17 @@ const formatSeconds = (milliseconds: number): string => (milliseconds / 1000).to
  */
 const normalizePageText = (value: string): string =>
   value.replaceAll(/\s+/gu, ' ').trim().toLowerCase();
+
+/**
+ * The in-page predicate for a normalized needle. Evaluating it in the page
+ * returns only a boolean over CDP instead of the whole page text on every poll.
+ */
+const pageTextPredicateExpression = (normalizedNeedle: string): string =>
+  `(() => {
+    const text = (document.body && document.body.innerText) || (document.body && document.body.textContent) || "";
+    const normalized = text.replace(/\\s+/gu, " ").trim().toLowerCase();
+    return normalized.includes(${JSON.stringify(normalizedNeedle)});
+  })()`;
 
 const filenameNote = (filename: string | undefined): string =>
   filename === undefined ? '' : `\n\n${describeUnsupportedFilename(filename)}`;
@@ -1158,13 +1169,11 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
   const timeoutMs = getWaitTimeout(deps);
 
   if (text !== undefined) {
+    const normalizedText = normalizePageText(text);
+    const expression = pageTextPredicateExpression(normalizedText);
     const elapsed = await waitForCondition(
       deps,
-      async () => {
-        const pageText = await readPageText(deps.session);
-
-        return normalizePageText(pageText).includes(normalizePageText(text));
-      },
+      async () => (await readPageBoolean(deps.session, expression)) ?? normalizedText.length === 0,
       timeoutMs
     );
 
@@ -1178,13 +1187,12 @@ const browserWaitForHandler: BrowserReadActionHandler = async (arguments_, deps)
   }
 
   if (textGone !== undefined) {
+    const normalizedTextGone = normalizePageText(textGone);
+    const expression = pageTextPredicateExpression(normalizedTextGone);
     const elapsed = await waitForCondition(
       deps,
-      async () => {
-        const pageText = await readPageText(deps.session);
-
-        return !normalizePageText(pageText).includes(normalizePageText(textGone));
-      },
+      async () =>
+        !((await readPageBoolean(deps.session, expression)) ?? normalizedTextGone.length === 0),
       timeoutMs
     );
 

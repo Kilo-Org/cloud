@@ -301,6 +301,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -454,6 +455,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -496,6 +498,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -534,6 +537,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -573,6 +577,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -599,6 +604,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -642,6 +648,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     });
     const refresher = new GitLabOAuthCredentialRefresher(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
         GITLAB_CLIENT_ID: 'client-id',
         STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),
@@ -681,6 +688,7 @@ describe('GitLabOAuthCredentialRefresher', () => {
     await expect(
       new GitLabOAuthCredentialRefresher(
         {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           HYPERDRIVE: { connectionString: 'postgres://test' } as Hyperdrive,
           GITLAB_CLIENT_ID: 'client-id',
           STS: testSts({ GITLAB_CLIENT_SECRET: 'client-secret' }),

@@ -3,10 +3,7 @@ import { useTRPC } from '@/lib/trpc/utils';
 import { adminFetch } from '@/lib/admin/admin-fetch';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import type { Organization } from '@kilocode/db/schema';
-import {
-  classifyOrganizationEntitlement,
-  type OrganizationTrialDisplayStatus,
-} from '@kilocode/web-shared/lib/organizations/trial-utils';
+import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
 import { z } from 'zod';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import type { SubscriptionWithPeriod } from '@/components/organizations/subscription/types';
@@ -388,6 +385,20 @@ export function useUpdateKiloEncrypt() {
   );
 }
 
+export function useUpdateGitHubEgressEnabled() {
+  const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.admin.updateGitHubEgressEnabled.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
+      },
+    })
+  );
+}
+
 export function useUpdateAllowNonSsoSignInMethods() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
@@ -553,23 +564,6 @@ export function useOrganizationSubscription(organizationId: string) {
             ...data,
             subscription: data.subscription as SubscriptionWithPeriod | null,
           },
-      }
-    )
-  );
-}
-
-export function useOrganizationLatestSeatPurchaseStatus(organizationId: string) {
-  const trpc = useTRPC();
-  return useQuery(
-    trpc.organizations.subscription.getLatestSeatPurchaseStatus.queryOptions(
-      { organizationId },
-      {
-        enabled: !!organizationId,
-        trpc: {
-          context: {
-            skipBatch: true,
-          },
-        },
       }
     )
   );
@@ -807,28 +801,17 @@ export function useOrganizationAIAdoptionTimeseries(
   return { ...data, error, isLoading };
 }
 
+export function useOrganizationTrial(organizationId: string) {
+  const trpc = useTRPC();
+  return useQuery(trpc.organizations.trialStatus.queryOptions({ organizationId }));
+}
+
 export function useOrganizationTrialStatus(
   organizationId: string
 ): OrganizationTrialDisplayStatus | 'loading' | 'error' {
-  const sub = useOrganizationLatestSeatPurchaseStatus(organizationId);
-  const org = useOrganizationWithMembers(organizationId);
-
-  if (sub.error || org.error) {
-    console.error('error loading', sub.error, org.error);
-    return 'error';
-  }
-
-  if (!sub.data || !org.data) {
-    return 'loading';
-  }
-
-  const classification = classifyOrganizationEntitlement({
-    organization: org.data,
-    latestSeatPurchaseStatus: sub.data.latestSeatPurchaseStatus,
-    now: new Date(),
-  });
-
-  return classification.displayStatus;
+  const trial = useOrganizationTrial(organizationId);
+  if (trial.isError) return 'error';
+  return trial.data?.status ?? 'loading';
 }
 
 // Schema for organization defaults response

@@ -22,6 +22,9 @@ import { SENTRY_ERROR_OPTIONS } from './shared/sentry.js';
 import type { Env } from './types.js';
 
 afterEach(() => {
+  // The SDK keeps one client per isolate. Each test needs its own transport, so
+  // drop the cached client instead of reusing the client of an earlier test.
+  delete (globalThis as { __SENTRY_CLOUDFLARE_CLIENT__?: unknown }).__SENTRY_CLOUDFLARE_CLIENT__;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -436,7 +439,17 @@ describe('Cloud Agent Worker SDK capture', () => {
     ).rejects.toThrow('private-prompt-and-token');
     await Promise.all(pending);
     expect(events).toHaveLength(1);
-    expect(options.sendDefaultPii).toBe(false);
+    expect(options.dataCollection).toEqual({
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: { allow: [] },
+      genAI: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+      queues: false,
+    });
     expect(events[0]).not.toHaveProperty('user');
     expect(events[0]?.tags).not.toHaveProperty('orgId');
     expect(events[0]?.release).toBe('worker-version');
@@ -532,22 +545,17 @@ describe('Cloud Agent Worker SDK capture', () => {
 
   // Reproducing the sampled trace through `withSentry` under the Node test runner
   // sent no transaction even before the sampler, so this pins the options: the
-  // sampler outranks an incoming decision, and a built transaction is dropped.
+  // sampler outranks an incoming decision.
   it('samples no trace even when an incoming trace header asks for sampling', () => {
     const options = cloudAgentSentryOptions(telemetryEnv);
     expect(
       options.tracesSampler?.({
         name: 'send message',
+        attributes: {},
         parentSampled: true,
         inheritOrSampleWith: () => 1,
       } as Parameters<NonNullable<Sentry.CloudflareOptions['tracesSampler']>>[0])
     ).toBe(0);
-    expect(
-      options.beforeSendTransaction?.(
-        { type: 'transaction' },
-        {} as Parameters<NonNullable<Sentry.CloudflareOptions['beforeSendTransaction']>>[1]
-      )
-    ).toBeNull();
   });
 
   it.each([

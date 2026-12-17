@@ -56,9 +56,8 @@ const SecretCrudChallengeOptionsSchema = z.strictObject({
 });
 
 /**
- * The in-account front door: a Worker binds this entrypoint with
- * `props: { caller: '<its own worker name>' }`, and STS authorizes on that value
- * against its policy files. Deploy-level trust, per design 6.4.
+ * The in-account front door: STS verifies a per-workload proof for `props.caller`
+ * before authorizing that caller against its policy files.
  */
 export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
   /**
@@ -87,9 +86,6 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       console.warn('sts: bundle call refused: the binding carries no valid props.caller');
       return { status: 'denied', reason: 'identity_rejected' };
     }
-    // The per-workload caller proof (broker-auth.ts) runs before the policy check and any
-    // bundle hop, so a refused proof costs no hop. It is a trailing RPC argument: an older
-    // STS ignores it, and the strict bundle request schema never carries it.
     const callerVerdict = await verifyBrokerCaller(
       this.env,
       config,

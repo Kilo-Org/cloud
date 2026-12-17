@@ -390,10 +390,6 @@ function getActionLogFields(body: z.infer<typeof BodySchema>): {
 
 export async function POST(request: NextRequest) {
   const correlation = readBillingCorrelationHeaders(request.headers) ?? undefined;
-  // Dual-accept (expand phase): a scoped STS token from `kiloclaw-billing`
-  // (`web:kiloclaw.billing-side-effects.write`, wrong workload 403, bad token 401, verifier
-  // unavailable 503) or the legacy shared secret. `authorizeInternalRouteRequest` logs
-  // `observeInternalAuth` on both arms.
   const admitted = await authorizeInternalRouteRequest(
     request,
     'kiloclaw_billing_side_effects',

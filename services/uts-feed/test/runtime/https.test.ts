@@ -120,6 +120,10 @@ beforeEach(async () => {
   listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(LIST)));
   issuedAt = Math.floor(Date.now() / 1000) - 3;
   head = makeHead(issuedAt, listHash);
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(2);
+    return array;
+  });
   resetFeedFailures();
   resetFeedVerifier();
   resetIsolate();
@@ -216,17 +220,7 @@ describe('the caller check', () => {
     expect(reads.calls).toEqual([]);
   });
 
-  it('admits a token naming the secondary issuer when STS_ISSUER_SECONDARY is set', async () => {
-    await serveStsKeySet();
-    const reads = feedReads();
-    const secondary = 'http://127.0.0.1:9410';
-    const env = envOf({ STS_ISSUER_SECONDARY: secondary }, reads.binding);
-    const response = await get('/revocation/head', env, await bearer({ issuer: secondary }));
-    expect(response.status).toBe(200);
-    expect(reads.calls).toEqual(['head 0']);
-  });
-
-  it('refuses a token naming the secondary issuer when STS_ISSUER_SECONDARY is unset', async () => {
+  it('refuses a token naming a foreign issuer', async () => {
     await serveStsKeySet();
     const reads = feedReads();
     const env = envOf({}, reads.binding);
@@ -260,7 +254,6 @@ describe('the caller check', () => {
     expect(readConfig(envOf({}, feedReads().binding)).https).toEqual({
       status: 'on',
       stsIssuer: TEST_STS_ISSUER,
-      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(
@@ -273,7 +266,6 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: STS_ISSUERS.production,
-      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
   });
@@ -286,7 +278,6 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: STS_ISSUERS.development,
-      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(
@@ -294,7 +285,6 @@ describe('the caller check', () => {
     ).toEqual({
       status: 'on',
       stsIssuer: TEST_STS_ISSUER,
-      stsAdditionalIssuers: [],
       workloads: ['web', 'ai-gateway'],
     });
     expect(

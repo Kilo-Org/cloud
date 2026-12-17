@@ -9,8 +9,8 @@
  * without API churn.
  *
  * URL: POST /api/internal/kiloclaw/scheduled-action-side-effects
- * Auth: STS bearer (`web:kiloclaw.scheduled-actions.write`, workload `kiloclaw`) or the
- * legacy X-Internal-Secret header (dual-accept, expand phase).
+ * Auth: STS bearer (`web:kiloclaw.scheduled-actions.write`, workload `kiloclaw`) in production.
+ * Outside production, use the internal API secret.
  */
 
 import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
@@ -123,9 +123,6 @@ function versionChangeSection(body: Body): string {
 }
 
 export async function POST(req: NextRequest) {
-  // Dual-accept (expand phase): a scoped STS token from `kiloclaw`
-  // (`web:kiloclaw.scheduled-actions.write`, wrong workload 403, bad token 401, verifier
-  // unavailable 503) or the legacy shared secret.
   const admitted = await authorizeInternalRouteRequest(
     req,
     'kiloclaw_scheduled_action_side_effects',

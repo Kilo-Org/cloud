@@ -86,6 +86,31 @@ describe('Cloud Agent report consumer', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 
+  it('accepts and saves a report carrying the dedicated compute account limit code', async () => {
+    const saveReport = vi.fn(async () => ({ outcome: 'applied' as const }));
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    const quotaReport = {
+      ...report,
+      run: {
+        ...report.run,
+        failureStage: 'pre_dispatch' as const,
+        failureCode: 'compute_account_limit_reached' as const,
+        failureResponsibility: 'user' as const,
+        failureReason: 'compute_account_limit_reached' as const,
+      },
+    };
+    const message = makeMessage(quotaReport);
+
+    await consumeCloudAgentReportBatch(
+      { messages: [message] } as unknown as MessageBatch<unknown>,
+      env
+    );
+
+    expect(saveReport).toHaveBeenCalledExactlyOnceWith(quotaReport);
+    expect(message.ack).toHaveBeenCalledOnce();
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+
   it('acks and drops a report with an unsupported responsibility value', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const saveReport = vi.fn();

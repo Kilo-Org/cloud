@@ -49,7 +49,7 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   forward is refused before any token read unless the proxy URL's origin is
   exactly `SECURE_PROXY_EXPECTED_ORIGIN` (the same value as the proxy's
   `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs use STS
-  under `WEB_INTERNAL_SENDER_AUTH=sts`; STS refuses `kilocode-app` a token for
+  in confirmed production; STS refuses `kilocode-app` a token for
   its own `web` audience. These handoffs are deferred work, off the request
   path.
 - Requests only arrive here under `/api/v1`, or `/api/v1beta` for Gemini. The LLM proxy's

@@ -9,11 +9,14 @@ import {
 } from '@kilocode/worker-utils/kilo-token-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
+import { STS_UTS_FEED_WIDGET_READ } from '@kilocode/sts-contracts';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   RESOURCE_METADATA_PATH,
   createUtsUserGate,
   readWidgetGrantRevocations,
+  stsFeedAuthFromEnv,
+  type StsFeedEnv,
   type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
@@ -79,11 +82,18 @@ function logUtsRefused(route: GuardRoute, reason: string): void {
  * `Env`, so a program that compiles this module against its own `Env` (session-ingest's tests)
  * needs no copy of them.
  */
-export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & { UTS_FEED?: UtsFeedBinding };
+export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> &
+  StsFeedEnv & {
+    UTS_FEED?: UtsFeedBinding;
+  };
 
 /** The deployment's user-bearer configuration, from its own bindings only, never the request. */
 export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'notifications'),
+  };
 }
 
 /**
@@ -92,7 +102,12 @@ export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
  * names the grants a prepared authority hold masks, which delivery suppresses without retiring.
  */
 export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
-  return readWidgetGrantRevocations(env.UTS_FEED, sids, { held: true });
+  return readWidgetGrantRevocations(
+    env.UTS_FEED,
+    sids,
+    { held: true },
+    stsFeedAuthFromEnv(env, env.WORKER_ENV, 'notifications', STS_UTS_FEED_WIDGET_READ)
+  );
 }
 
 /**

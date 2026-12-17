@@ -45,7 +45,7 @@ jobs:
     # also applied here so the workflow cannot run outside the canonical repo
     # even if a caller skips its own guard.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     # The Vercel OIDC policy names this environment; its branch policy keeps it to main.
     environment: ${{ format('{0}-vercel-{1}', inputs.target_environment, inputs.vercel_project) }}

@@ -7,12 +7,12 @@ import {
 } from '@kilocode/worker-utils/usage-writer-client';
 import {
   STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
-  productionWebInternalAuth,
+  webInternalSender,
   resolveWebInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingBenchmarkSecret, type StsBrokerEnv } from './secrets';
 
 export const GRADER_USAGE_MODEL = 'auto-routing/grader';
 
@@ -86,7 +86,8 @@ export async function buildGraderUsage(
 
 export async function writeGraderUsage(
   env: Pick<Env, 'KILO_WEB_API_BASE_URL'> &
-    Omit<WebInternalAuthEnv, 'STS'> & {
+    Omit<WebInternalAuthEnv, 'STS'> &
+    StsBrokerEnv & {
       STS?: Parameters<typeof readAutoRoutingBenchmarkSecret>[0]['STS'];
       STS_ENVIRONMENT?: string;
     },
@@ -94,13 +95,14 @@ export async function writeGraderUsage(
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
-  // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-  // `web:usage.benchmark-grader.record` STS token.
+  // Production and the local stack send a `web:usage.benchmark-grader.record` STS token; any
+  // other development deployment sends the internal secret.
   const credential = await resolveWebInternalCredential(
-    productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+    webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
     STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
     () => readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx),
-    url
+    url,
+    { brokerProof: () => stsBrokerProof(env) }
   );
   if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
   return recordLlmUsage(

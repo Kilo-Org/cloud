@@ -1,0 +1,311 @@
+import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
+import { createRequire } from 'node:module';
+import React, { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { ReviewAgentPageClient as ReviewAgentPageClientComponent } from './ReviewAgentPageClient';
+
+(globalThis as typeof globalThis & { React: typeof React }).React = React;
+
+const mockPush = jest.fn<(href: string) => void>();
+
+jest.mock('next/navigation', () => ({
+  useRouter: () => ({ push: mockPush }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+jest.mock('next/link', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
+jest.mock('posthog-js/react', () => ({ useFeatureFlagEnabled: () => false }));
+jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
+jest.mock('@tanstack/react-query', () => ({
+  useQuery: () => ({ data: undefined, isLoading: false, error: null }),
+}));
+jest.mock('@/lib/trpc/utils', () => {
+  const queryOptions = { queryOptions: () => ({ queryKey: ['mock'] }) };
+  return {
+    useTRPC: () => ({
+      organizations: {
+        reviewAgent: {
+          getCouncilEntitlement: queryOptions,
+          getGitHubStatus: queryOptions,
+          getGitLabStatus: queryOptions,
+          getBitbucketReadiness: queryOptions,
+          getReviewConfig: queryOptions,
+        },
+      },
+    }),
+  };
+});
+jest.mock('@/components/SetPageTitle', () => ({
+  SetPageTitle: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
+}));
+jest.mock('@/components/ui/button', () => ({
+  Button: ({ children }: { children: React.ReactNode }) => createElement('span', null, children),
+}));
+jest.mock('@/components/ui/alert', () => ({
+  Alert: ({ children }: { children: React.ReactNode }) => createElement('div', null, children),
+  AlertTitle: ({ children }: { children: React.ReactNode }) =>
+    createElement('strong', null, children),
+  AlertDescription: ({ children }: { children: React.ReactNode }) =>
+    createElement('div', null, children),
+}));
+jest.mock('@/components/auth/GitHubLogo', () => ({ GitHubLogo: () => null }));
+jest.mock('@/components/auth/GitLabLogo', () => ({ GitLabLogo: () => null }));
+jest.mock('@/components/auth/BitbucketLogo', () => ({ BitbucketLogo: () => null }));
+jest.mock('@/components/code-reviews/ReviewConfigForm', () => ({
+  ReviewConfigForm: ({ platform, canManage }: { platform: string; canManage?: boolean }) =>
+    createElement('div', {
+      'data-testid': 'review-config',
+      'data-platform': platform,
+      'data-can-manage': String(canManage),
+    }),
+}));
+jest.mock('@/components/code-reviews/BitbucketReviewConfigForm', () => ({
+  BitbucketReviewConfigForm: () => createElement('div', { 'data-testid': 'bitbucket-config' }),
+}));
+jest.mock('@/components/code-reviews/CodeReviewActionRequiredAlert', () => ({
+  CodeReviewActionRequiredAlert: () => null,
+}));
+jest.mock('@/components/code-reviews/CodeReviewJobsCard', () => ({
+  CodeReviewJobsCard: () => createElement('div', { 'data-testid': 'jobs-panel' }),
+}));
+jest.mock('@/components/code-reviews/ReviewMemoryPanel', () => ({
+  ReviewMemoryPanel: () => createElement('div', { 'data-testid': 'memory-panel' }),
+}));
+jest.mock('@/components/code-reviews/analytics/CodeReviewAnalyticsPanel', () => ({
+  CodeReviewAnalyticsPanel: ({ platform }: { platform: string }) =>
+    createElement('div', { 'data-testid': 'analytics-panel', 'data-platform': platform }),
+}));
+jest.mock('@/components/organizations/OrganizationByPageLayout', () => ({
+  OrganizationByPageLayout: () => null,
+}));
+jest.mock('@/lib/integrations/validate-return-path', () => ({
+  validateReturnPath: (path: string) => path,
+}));
+jest.mock('@kilocode/app-shared/organizations', () => ({
+  canManageOrganizationBilling: (role?: string) =>
+    role === 'owner' || role === 'admin' || role === 'billing_manager',
+}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  isLocalCodeReviewDevelopmentEnabled: () => false,
+}));
+
+type LinkedomModule = {
+  parseHTML: (html: string) => {
+    window: Record<string, unknown> & {
+      Event: typeof Event;
+      MouseEvent: typeof MouseEvent;
+      HTMLElement: typeof HTMLElement;
+      Element: typeof Element;
+      Node: typeof Node;
+    };
+    document: Document;
+  };
+};
+
+function installDom() {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { window, document } = (requireFromNext('linkedom') as LinkedomModule).parseHTML(
+    '<!doctype html><html><body><div id="root"></div></body></html>'
+  );
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  const values = {
+    React,
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    MouseEvent: window.MouseEvent,
+    getComputedStyle: () => ({ animationName: 'none', display: 'block' }),
+    requestAnimationFrame: (callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    },
+    cancelAnimationFrame: () => undefined,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const previous = new Map(Object.keys(values).map(name => [name, globals[name]]));
+  Object.assign(globals, values);
+  const container = document.getElementById('root');
+  if (!container) throw new Error('ReviewAgentPageClient test root missing');
+  return {
+    container: container as HTMLElement,
+    cleanup: () => previous.forEach((value, name) => (globals[name] = value)),
+  };
+}
+
+let ReviewAgentPageClient: typeof ReviewAgentPageClientComponent;
+
+beforeAll(async () => {
+  // Radix captures `useLayoutEffect` vs `useEffect` when its modules first load.
+  // Install a DOM first so tab panels update synchronously under React's `act`.
+  const dom = installDom();
+  try {
+    ({ ReviewAgentPageClient } = await import('./ReviewAgentPageClient'));
+  } finally {
+    dom.cleanup();
+  }
+});
+
+describe('ReviewAgentPageClient URL tab state', () => {
+  let root: Root | undefined;
+  let cleanup: (() => void) | undefined;
+  let container: HTMLElement;
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+    mockPush.mockReset();
+  });
+
+  function renderClient(
+    props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>> = {}
+  ) {
+    const dom = installDom();
+    container = dom.container;
+    cleanup = dom.cleanup;
+    root = createRoot(container);
+    act(() => {
+      root?.render(
+        createElement(ReviewAgentPageClient, {
+          organizationId: 'org-1',
+          organizationName: 'Acme',
+          canManageGitLab: true,
+          ...props,
+        })
+      );
+    });
+  }
+
+  function tab(text: string): HTMLElement {
+    const result = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]')).find(
+      element => element.textContent?.trim() === text
+    );
+    if (!result) throw new Error(`Tab not found: ${text}`);
+    return result;
+  }
+
+  async function selectTab(text: string) {
+    await act(async () => {
+      const event = new Event('mousedown', { bubbles: true });
+      Object.assign(event, { button: 0, ctrlKey: false });
+      tab(text).dispatchEvent(event);
+    });
+  }
+
+  async function pageClientProps(search: Record<string, string | undefined>, role = 'owner') {
+    const { default: ReviewAgentPage } = await import('./page');
+    const element = await ReviewAgentPage({
+      params: Promise.resolve({ id: 'org-1' }),
+      searchParams: Promise.resolve(search),
+    });
+    const { render } = element.props as {
+      render: (context: { organization: { id: string; name: string }; role: string }) => {
+        props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>;
+      };
+    };
+    return render({
+      organization: { id: 'org-1', name: 'Acme' },
+      role,
+    }).props;
+  }
+
+  it('renders the Analytics tab when deep-linked with ?tab=analytics', async () => {
+    const props = await pageClientProps({ tab: 'analytics' });
+    expect(props.initialTab).toBe('analytics');
+
+    renderClient(props);
+    expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+    expect(tab('Analytics').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('validates the tab query parameter against the selected platform', async () => {
+    expect((await pageClientProps({ platform: 'gitlab', tab: 'analytics' })).initialTab).toBe(
+      'analytics'
+    );
+    expect((await pageClientProps({ platform: 'gitlab', tab: 'memory' })).initialTab).toBe(
+      'config'
+    );
+    expect((await pageClientProps({ platform: 'gitlab', tab: 'bogus' })).initialTab).toBe('config');
+    expect((await pageClientProps({})).initialTab).toBe('config');
+    expect((await pageClientProps({ platform: 'github', tab: 'jobs' })).initialTab).toBe('jobs');
+  });
+
+  it('renders GitLab Analytics when deep-linked with ?platform=gitlab&tab=analytics', async () => {
+    renderClient({ initialPlatform: 'gitlab', initialTab: 'analytics' });
+    const panel = container.querySelector('[data-testid="analytics-panel"]');
+    expect(panel?.getAttribute('data-platform')).toBe('gitlab');
+    expect(container.querySelector('[data-testid="review-config"]')).toBeNull();
+  });
+
+  it('preserves Bitbucket view parsing and switching', async () => {
+    const props = await pageClientProps({ platform: 'bitbucket', view: 'jobs' });
+    expect(props.initialPlatform).toBe('bitbucket');
+    expect(props.initialBitbucketView).toBe('jobs');
+  });
+
+  it('updates the URL when switching GitHub tabs and omits tab for config', async () => {
+    renderClient({ initialPlatform: 'github', initialTab: 'config' });
+
+    await selectTab('Analytics');
+    expect(mockPush).toHaveBeenLastCalledWith('/organizations/org-1/code-reviews?tab=analytics');
+    expect(container.querySelector('[data-testid="analytics-panel"]')).not.toBeNull();
+
+    await selectTab('Config');
+    expect(mockPush).toHaveBeenLastCalledWith('/organizations/org-1/code-reviews');
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+  });
+
+  it.each(['github', 'gitlab'] as const)(
+    'forwards the billing permission to ReviewConfigForm on the %s config tab',
+    async platform => {
+      const ownerProps = await pageClientProps({ platform }, 'owner');
+      expect(ownerProps.canManageGitLab).toBe(true);
+      renderClient(ownerProps);
+      const ownerForm = container.querySelector('[data-testid="review-config"]');
+      expect(ownerForm?.getAttribute('data-platform')).toBe(platform);
+      expect(ownerForm?.getAttribute('data-can-manage')).toBe('true');
+
+      if (root) act(() => root?.unmount());
+      root = undefined;
+      cleanup?.();
+      cleanup = undefined;
+
+      const memberProps = await pageClientProps({ platform }, 'member');
+      expect(memberProps.canManageGitLab).toBe(false);
+      renderClient(memberProps);
+      const memberForm = container.querySelector('[data-testid="review-config"]');
+      expect(memberForm?.getAttribute('data-platform')).toBe(platform);
+      expect(memberForm?.getAttribute('data-can-manage')).toBe('false');
+    }
+  );
+
+  it('preserves platform and returnTo when switching GitLab tabs', async () => {
+    renderClient({
+      initialPlatform: 'gitlab',
+      initialTab: 'config',
+      returnTo: '/settings?x=1',
+    });
+
+    await selectTab('Analytics');
+    expect(mockPush).toHaveBeenLastCalledWith(
+      '/organizations/org-1/code-reviews?platform=gitlab&tab=analytics&returnTo=%2Fsettings%3Fx%3D1'
+    );
+
+    await selectTab('Config');
+    expect(mockPush).toHaveBeenLastCalledWith(
+      '/organizations/org-1/code-reviews?platform=gitlab&returnTo=%2Fsettings%3Fx%3D1'
+    );
+  });
+});

@@ -27,30 +27,16 @@ type ReviewMdConversionDialogProps = {
   repositories: ConvertibleRepository[];
 };
 
-function buildConversionHref(input: {
-  organizationId?: string;
-  platform: 'github' | 'gitlab';
-  repoFullName: string;
-}): string {
-  const params = new URLSearchParams({
-    platform: input.platform,
-    repo: input.repoFullName,
-  });
-  if (input.organizationId) {
-    params.set('organizationId', input.organizationId);
-  }
-  return `/cloud-agent-fork/review-md?${params.toString()}`;
-}
-
 /**
  * Repository picker for the Custom Instructions -> REVIEW.md conversion (PoC).
  *
- * Each repository is started by its own link click rather than by one "go"
- * button that opens N tabs: `window.open` only survives popup blocking inside a
- * live user gesture, and awaiting N session creations spends that gesture, so a
- * loop would open the first tab and silently lose the rest. One link per
- * repository also means a sandbox is only spent on repositories the user
- * actually pursues.
+ * Each repository is started by its own same-origin form submission rather than
+ * by one "go" button that opens N tabs: `window.open` only survives popup
+ * blocking inside a live user gesture, and awaiting N session creations spends
+ * that gesture, so a loop would open the first tab and silently lose the rest.
+ * One form per repository also means a sandbox is only spent on repositories
+ * the user actually pursues, and the browser sends `Origin` and
+ * `Sec-Fetch-Site: same-origin` so the server can require a same-origin POST.
  */
 export function ReviewMdConversionDialog({
   open,
@@ -133,31 +119,37 @@ export function ReviewMdConversionDialog({
                     </div>
 
                     {isSelected && (
-                      <a
-                        href={buildConversionHref({
-                          organizationId,
-                          platform,
-                          repoFullName: repo.full_name,
-                        })}
+                      <form
+                        method="post"
+                        action="/cloud-agent-fork/review-md"
                         target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() =>
+                        onSubmit={() =>
                           setStartedIds(previous => new Set(previous).add(repositoryId))
                         }
-                        className="text-primary inline-flex shrink-0 items-center gap-1.5 text-sm underline-offset-2 hover:underline"
+                        className="shrink-0"
                       >
-                        {isStarted ? (
-                          <>
-                            <Check className="size-3.5" aria-hidden="true" />
-                            Started — open again
-                          </>
-                        ) : (
-                          <>
-                            <ExternalLink className="size-3.5" aria-hidden="true" />
-                            Start conversion
-                          </>
+                        <input type="hidden" name="platform" value={platform} />
+                        <input type="hidden" name="repo" value={repo.full_name} />
+                        {organizationId && (
+                          <input type="hidden" name="organizationId" value={organizationId} />
                         )}
-                      </a>
+                        <button
+                          type="submit"
+                          className="text-primary inline-flex shrink-0 items-center gap-1.5 text-sm underline-offset-2 hover:underline"
+                        >
+                          {isStarted ? (
+                            <>
+                              <Check className="size-3.5" aria-hidden="true" />
+                              Started — open again
+                            </>
+                          ) : (
+                            <>
+                              <ExternalLink className="size-3.5" aria-hidden="true" />
+                              Start conversion
+                            </>
+                          )}
+                        </button>
+                      </form>
                     )}
                   </div>
                 );

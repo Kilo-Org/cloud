@@ -23,7 +23,7 @@ import {
   SCOPE,
   STS_ISSUER,
   STS_REGISTRY,
-  STS_SECONDARY_ISSUER,
+  STS_FOREIGN_ISSUER,
   UTS_FEED_KID,
   UTS_ISSUER,
   UTS_TOKEN_KID,
@@ -69,27 +69,15 @@ async function verifyWith(issuer: Issuer): Promise<VerifyResult> {
 
 const verify = () => verifyWith(h.sts);
 
-describe('secondary STS issuer key set', () => {
-  it('verifies a secondary-iss token from the primary key set with one fetch', async () => {
-    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
-    const result = await dual.verifier.verify(
-      bearer(await sign(dual.sts, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
+describe('foreign STS issuer key set', () => {
+  it('refuses a foreign-iss token without fetching another key set', async () => {
+    const result = await h.verifier.verify(
+      bearer(await sign(h.sts, stsClaims({ iss: STS_FOREIGN_ISSUER }))),
       { issuer: 'sts', scope: SCOPE },
-      dual.ctx
+      h.ctx
     );
-    expect(result).toMatchObject({ ok: true });
-    expect(dual.stsJwks.calls).toBe(1);
-  });
-
-  it('refuses a secondary-iss token whose kid is only in another set', async () => {
-    const dual = await harness({ stsAdditionalIssuers: [STS_SECONDARY_ISSUER] });
-    const stranger = await createIssuer(STS_SECONDARY_ISSUER);
-    const result = await dual.verifier.verify(
-      bearer(await sign(stranger, stsClaims({ iss: STS_SECONDARY_ISSUER }))),
-      { issuer: 'sts', scope: SCOPE },
-      dual.ctx
-    );
-    expect(result).toMatchObject({ ok: false, status: 401, reason: 'unknown_kid' });
+    expect(result).toMatchObject({ ok: false, status: 401, reason: 'issuer' });
+    expect(h.stsJwks.calls).toBe(0);
   });
 });
 

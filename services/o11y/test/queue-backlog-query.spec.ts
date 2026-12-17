@@ -14,6 +14,7 @@ type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
 
 function makeEnv(token: string | null = API_TOKEN) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_CF_ACCOUNT_ID: ACCOUNT_ID,
     STS: stsBundle({ O11Y_CF_CONTAINERS_API_TOKEN: token ?? '' }),
   };

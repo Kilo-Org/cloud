@@ -35,27 +35,25 @@ const originalEnv = process.env;
 
 async function clients(
   options: {
-    mode?: string;
-    renameMode?: string;
     url?: string;
     env?: string;
     target?: string;
+    local?: boolean;
   } = {}
 ) {
   process.env = {
     ...originalEnv,
-    VERCEL_ENV: options.env ?? 'production',
-    VERCEL_TARGET_ENV: options.target ?? 'production',
-    ...(options.renameMode === undefined
-      ? {}
-      : { SESSION_INGEST_RENAME_SENDER_AUTH: options.renameMode }),
+    VERCEL: undefined,
+    VERCEL_ENV: options.local ? undefined : (options.env ?? 'production'),
+    VERCEL_TARGET_ENV: options.local ? undefined : (options.target ?? 'production'),
+    STS_URL: options.local ? STS_ISSUERS.development : undefined,
   };
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: options.url ?? ORIGIN,
-    SESSION_INGEST_WEB_ROUTES_SENDER_AUTH: options.mode,
+    STS_URL: process.env.STS_URL,
   }));
-  // The sender resolves its switch on import, so each scenario must load it after setting config.
+  // The sender resolves its deployment policy on import, so each scenario must load it after setting config.
   const { listActiveSessions } = await import('./active-sessions-list');
   const { notifyCliSessionRenamed, queueWorkspaceUpdates } =
     await import('./cloud-agent/session-events');
@@ -106,7 +104,7 @@ it.each(['legacy', 'sts'])(
   'sends workspace updates with the exact credentials in %s mode',
   async mode => {
     const { queueWorkspaceUpdates } = await clients(
-      mode === 'legacy' ? { mode, env: 'preview', target: 'staging' } : { mode }
+      mode === 'legacy' ? { env: 'preview', target: 'staging' } : {}
     );
     fetchMock.mockResolvedValueOnce(Response.json({ delivered: 1 }));
     const worktreeIds = ['worktree_11111111-1111-4111-8111-111111111111'];
@@ -140,82 +138,76 @@ it.each(['legacy', 'sts'])(
   }
 );
 
-it.each([undefined, 'legacy'] as const)(
-  'keeps the legacy user proof outside production when sender mode is %s',
-  async mode => {
-    const client = await clients({ mode, url: ORIGIN, env: 'preview', target: 'staging' });
-    fetchMock
-      .mockResolvedValueOnce(Response.json({ sessions: [] }))
-      .mockResolvedValueOnce(Response.json({ delivered: true }));
-    await expect(client.list()).resolves.toEqual({ sessions: [] });
-    await expect(client.rename()).resolves.toEqual({ delivered: true });
-    expect(mockSignUser.mock.calls).toEqual([
-      [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-    ]);
-    expect(mockSignPurposeLabelled.mock.calls).toEqual([
-      [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [list, rename] = fetchMock.mock.calls;
-    expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
-    expect(list?.[1]?.body).toBeUndefined();
-    expect(list?.[1]?.method).toBeUndefined();
-    expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
-    expect(rename?.[1]?.method).toBe('POST');
-    expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed', organization_id: null }));
-    expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
-    expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(
-      `Bearer ${fixtureUserAssertion}`
-    );
-    expect(new Headers(rename?.[1]?.headers).get('authorization')).toBe(
-      `Bearer ${fixturePurposeAssertion}`
-    );
-    for (const call of [list, rename]) {
-      const headers = new Headers(call?.[1]?.headers);
-      expect(headers.has('x-internal-secret')).toBe(false);
-      expect(headers.get('x-kilo-service-authorization')).toBeNull();
-    }
-    // The roster read is an eligible connect-retry call and therefore refuses
-    // redirects; the rename notify path is not eligible and keeps its previous
-    // redirect behavior.
-    expect(list?.[1]?.redirect).toBe('error');
-    expect(rename?.[1]?.redirect).toBeUndefined();
-    expect(mockCreateTokens).not.toHaveBeenCalled();
+it('keeps the legacy user proof outside production', async () => {
+  const client = await clients({ url: ORIGIN, env: 'preview', target: 'staging' });
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ sessions: [] }))
+    .mockResolvedValueOnce(Response.json({ delivered: true }));
+  await expect(client.list()).resolves.toEqual({ sessions: [] });
+  await expect(client.rename()).resolves.toEqual({ delivered: true });
+  expect(mockSignUser.mock.calls).toEqual([
+    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+  ]);
+  expect(mockSignPurposeLabelled.mock.calls).toEqual([
+    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  const [list, rename] = fetchMock.mock.calls;
+  expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
+  expect(list?.[1]?.body).toBeUndefined();
+  expect(list?.[1]?.method).toBeUndefined();
+  expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  expect(rename?.[1]?.method).toBe('POST');
+  expect(rename?.[1]?.body).toBe(JSON.stringify({ title: 'Renamed', organization_id: null }));
+  expect(new Headers(rename?.[1]?.headers).get('content-type')).toBe('application/json');
+  expect(new Headers(list?.[1]?.headers).get('authorization')).toBe(
+    `Bearer ${fixtureUserAssertion}`
+  );
+  expect(new Headers(rename?.[1]?.headers).get('authorization')).toBe(
+    `Bearer ${fixturePurposeAssertion}`
+  );
+  for (const call of [list, rename]) {
+    const headers = new Headers(call?.[1]?.headers);
+    expect(headers.has('x-internal-secret')).toBe(false);
+    expect(headers.get('x-kilo-service-authorization')).toBeNull();
   }
-);
+  // The roster read is an eligible connect-retry call and therefore refuses
+  // redirects; the rename notify path is not eligible and keeps its previous
+  // redirect behavior.
+  expect(list?.[1]?.redirect).toBe('error');
+  expect(rename?.[1]?.redirect).toBeUndefined();
+  expect(mockCreateTokens).not.toHaveBeenCalled();
+});
 
-it.each([undefined, 'legacy', 'sts'] as const)(
-  'pins the confirmed production sender to STS when the mode is %s',
-  async mode => {
-    const client = await clients({ mode, url: ORIGIN });
-    fetchMock
-      .mockResolvedValueOnce(Response.json({ sessions: [] }))
-      .mockResolvedValueOnce(Response.json({ delivered: true }));
-    await expect(client.list()).resolves.toEqual({ sessions: [] });
-    await expect(client.rename()).resolves.toEqual({ delivered: true });
-    expect(mockSignUser.mock.calls).toEqual([
-      [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-    ]);
-    expect(mockSignPurposeLabelled.mock.calls).toEqual([
-      [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
-    ]);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    const [list, rename] = fetchMock.mock.calls;
-    expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
-    expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
-    for (const call of [list, rename]) {
-      const headers = new Headers(call?.[1]?.headers);
-      expect(headers.has('x-internal-secret')).toBe(false);
-      expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
-      expect(call?.[1]?.redirect).toBe('error');
-    }
-    expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
-    expect(mockGetToken.mock.calls.map(([request]) => request)).toEqual([
-      { audience: 'session-ingest', scope: 'session-ingest:active-sessions.read' },
-      { audience: 'session-ingest', scope: 'session-ingest:session-rename.notify' },
-    ]);
+it('sends route-specific STS credentials in confirmed production', async () => {
+  const client = await clients({ url: ORIGIN });
+  fetchMock
+    .mockResolvedValueOnce(Response.json({ sessions: [] }))
+    .mockResolvedValueOnce(Response.json({ delivered: true }));
+  await expect(client.list()).resolves.toEqual({ sessions: [] });
+  await expect(client.rename()).resolves.toEqual({ delivered: true });
+  expect(mockSignUser.mock.calls).toEqual([
+    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+  ]);
+  expect(mockSignPurposeLabelled.mock.calls).toEqual([
+    [USER_ID, { audience: 'session-ingest', expiresIn: 3600 }],
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  const [list, rename] = fetchMock.mock.calls;
+  expect(list?.[0]).toBe(`${ORIGIN}/api/sessions/active`);
+  expect(rename?.[0]).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  for (const call of [list, rename]) {
+    const headers = new Headers(call?.[1]?.headers);
+    expect(headers.has('x-internal-secret')).toBe(false);
+    expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
+    expect(call?.[1]?.redirect).toBe('error');
   }
-);
+  expect(mockCreateTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+  expect(mockGetToken.mock.calls.map(([request]) => request)).toEqual([
+    { audience: 'session-ingest', scope: 'session-ingest:active-sessions.read' },
+    { audience: 'session-ingest', scope: 'session-ingest:session-rename.notify' },
+  ]);
+});
 
 it.each([
   { url: 'https://ingest.kilosessions.ai.fixture.invalid' },
@@ -223,10 +215,8 @@ it.each([
   { url: 'https://ingest.kilosessions.ai/prefix' },
   { url: 'https://fixture@ingest.kilosessions.ai' },
   { url: 'http://ingest.kilosessions.ai' },
-  { env: 'preview', target: 'staging' },
-  { mode: 'dual', env: 'preview', target: 'staging' },
 ])('refuses %j before minting or sending either credential', async options => {
-  const client = await clients({ mode: 'sts', ...options });
+  const client = await clients(options);
   await expect(client.list()).rejects.toThrow();
   await expect(client.rename()).rejects.toThrow();
   expect(mockGetToken).not.toHaveBeenCalled();
@@ -234,8 +224,11 @@ it.each([
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('sends the scoped browser bearer beside the required STS rename proof', async () => {
-  const client = await clients({ mode: 'legacy', renameMode: 'sts' });
+it.each([
+  { url: ORIGIN, local: false },
+  { url: 'http://localhost:8821', local: true },
+])('sends the scoped browser bearer and STS rename proof to $url', async options => {
+  const client = await clients(options);
   fetchMock.mockResolvedValueOnce(Response.json({ delivered: true }));
 
   await expect(client.renameScoped()).resolves.toEqual({ delivered: true });
@@ -246,7 +239,7 @@ it('sends the scoped browser bearer beside the required STS rename proof', async
   ]);
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0] ?? [];
-  expect(url).toBe(`${ORIGIN}/api/session/${SESSION_ID}/rename-notify`);
+  expect(url).toBe(`${options.url}/api/session/${SESSION_ID}/rename-notify`);
   const headers = new Headers(init?.headers);
   expect(headers.get('authorization')).toBe('Bearer fixture-uts-browser-token');
   expect(headers.get('x-kilo-service-authorization')).toBe(`Bearer ${fixtureServiceToken}`);
@@ -255,28 +248,25 @@ it('sends the scoped browser bearer beside the required STS rename proof', async
 
 it('refuses the scoped browser bearer when the rename sender is not sts', async () => {
   const client = await clients({
-    mode: 'legacy',
-    renameMode: 'legacy',
     env: 'preview',
     target: 'staging',
   });
 
-  await expect(client.renameScoped()).rejects.toThrow('must be sts');
+  await expect(client.renameScoped()).rejects.toThrow('requires STS');
   expect(mockGetToken).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it('refuses a switched sender without a destination instead of answering the legacy empty list', async () => {
-  const switched = await clients({ mode: 'sts', url: '' });
-  await expect(switched.list()).rejects.toThrow('SESSION_INGEST_WEB_ROUTES_SENDER_AUTH');
+it('refuses a production sender without a destination instead of answering the legacy empty list', async () => {
+  const switched = await clients({ url: '' });
+  await expect(switched.list()).rejects.toThrow('SESSION_INGEST_WORKER_URL');
   expect(mockGetToken).not.toHaveBeenCalled();
   expect(mockSignUser).not.toHaveBeenCalled();
   expect(fetchMock).not.toHaveBeenCalled();
 
   // The legacy credential keeps its historical answer for an unconfigured source.
   const legacy = await clients({
-    mode: 'legacy',
     url: '',
     env: 'preview',
     target: 'staging',
@@ -286,7 +276,7 @@ it('refuses a switched sender without a destination instead of answering the leg
 });
 
 it('bounds a cold STS mint by the read budget and reports it as an upstream failure', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients();
   mockGetToken.mockImplementationOnce(() => new Promise<string>(() => {}));
   jest.useFakeTimers();
   try {
@@ -303,7 +293,7 @@ it('bounds a cold STS mint by the read budget and reports it as an upstream fail
 });
 
 it('bounds a cold STS mint by the notify deadline', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients();
   mockGetToken.mockImplementationOnce(() => new Promise<string>(() => {}));
   jest.useFakeTimers();
   try {
@@ -320,7 +310,7 @@ it('bounds a cold STS mint by the notify deadline', async () => {
 });
 
 it('does not dispatch when the credential answers with no read budget left', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients();
   // The clock passes the read budget while the mint resolves, so the credential
   // succeeds and the read still has nothing left to send with.
   mockGetToken.mockImplementationOnce(async () => {
@@ -341,7 +331,7 @@ it('does not dispatch when the credential answers with no read budget left', asy
 });
 
 it('gives up the credential wait when the caller aborts, leaving the mint in flight', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients();
   const controller = new AbortController();
   const mint = new Promise<string>(() => {});
   mockGetToken.mockImplementationOnce(() => mint);
@@ -366,7 +356,7 @@ it('gives up the credential wait when the caller aborts, leaving the mint in fli
 });
 
 it('does not send a user-only request after a mint or service transport failure', async () => {
-  const client = await clients({ mode: 'sts' });
+  const client = await clients();
   mockGetToken.mockRejectedValueOnce(new Error('mint failed'));
   // The mint is this read's failure: it degrades into the existing retryable
   // upstream answer rather than escaping as a bare credential error.

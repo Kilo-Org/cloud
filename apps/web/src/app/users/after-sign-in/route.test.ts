@@ -1,7 +1,12 @@
 import { NextRequest } from 'next/server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'http://localhost:3000',
+}));
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  readNextAuthSecret: jest.fn(async () => 'after-sign-in-proof-test-secret'),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -53,7 +58,23 @@ import {
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import {
+  AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE,
+  signAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof';
 import { GET } from './route';
+
+const AFTER_SIGN_IN_PROOF_SECRET = 'after-sign-in-proof-test-secret';
+
+function proofCookie(url: string, userId = 'user-after-sign-in'): string {
+  const token = signAfterSignInAttributionProof({
+    userId,
+    target: url,
+    secret: AFTER_SIGN_IN_PROOF_SECRET,
+  });
+  if (token === null) throw new Error('could not sign test proof');
+  return `${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=${token}`;
+}
 
 const mockGetAffiliateAttribution = jest.mocked(getAffiliateAttribution);
 const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
@@ -81,11 +102,9 @@ describe('GET /users/after-sign-in', () => {
   });
 
   it('records and queues Kilo Pass referral touches from Kilo Pass referral-page callback paths', async () => {
-    const response = await GET(
-      new NextRequest(
-        'http://localhost:3000/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass%2Frefer&_saasquatch=pass-cookie&rsCode=PASSCODE'
-      )
-    );
+    const url =
+      'https://app.kilo.ai/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass%2Frefer&_saasquatch=pass-cookie&rsCode=PASSCODE';
+    const response = await GET(new NextRequest(url, { headers: { cookie: proofCookie(url) } }));
 
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe(
@@ -114,11 +133,9 @@ describe('GET /users/after-sign-in', () => {
   });
 
   it('records Kilo Pass affiliate touches from Kilo Pass callback paths', async () => {
-    const response = await GET(
-      new NextRequest(
-        'http://localhost:3000/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass&im_ref=impact-click'
-      )
-    );
+    const url =
+      'https://app.kilo.ai/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass&im_ref=impact-click';
+    const response = await GET(new NextRequest(url, { headers: { cookie: proofCookie(url) } }));
 
     expect(response.status).toBe(307);
     expect(mockRecordImpactAffiliateTouch).toHaveBeenCalledWith(
@@ -159,9 +176,8 @@ describe('GET /users/after-sign-in', () => {
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     mockGetAffiliateAttribution.mockRejectedValueOnce(new Error('affiliate lookup unavailable'));
 
-    const response = await GET(
-      new NextRequest('http://localhost:3000/users/after-sign-in?im_ref=impact-click-123')
-    );
+    const url = 'https://app.kilo.ai/users/after-sign-in?im_ref=impact-click-123';
+    const response = await GET(new NextRequest(url, { headers: { cookie: proofCookie(url) } }));
 
     expect(response.status).toBe(307);
     expect(response.headers.get('location')).toBe(
@@ -185,6 +201,74 @@ describe('GET /users/after-sign-in', () => {
     expect(response.headers.get('location')).toBe(
       'http://localhost:3000/users/continue?to=%2Fprofile'
     );
+  });
+
+  it('does not persist URL im_ref attribution for a cookie-authenticated GET without a sign-in proof', async () => {
+    const response = await GET(
+      new NextRequest('https://app.kilo.ai/users/after-sign-in?im_ref=attacker-click')
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(`${APP_URL}/users/continue?to=%2Fprofile`);
+    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordImpactAffiliateTouch).not.toHaveBeenCalled();
+  });
+
+  it('does not record referral touches or enroll Impact Advocate without a sign-in proof', async () => {
+    const response = await GET(
+      new NextRequest(
+        'https://app.kilo.ai/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass%2Frefer&_saasquatch=pass-cookie&rsCode=PASSCODE'
+      )
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockRecordImpactReferralTouch).not.toHaveBeenCalled();
+    expect(mockQueueImpactAdvocateParticipantRegistration).not.toHaveBeenCalled();
+  });
+
+  it('rejects proofs bound to another user, tampered query parameters, or expired timestamps', async () => {
+    const baseUrl =
+      'https://app.kilo.ai/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass&im_ref=impact-click';
+
+    const wrongUser = await GET(
+      new NextRequest(baseUrl, { headers: { cookie: proofCookie(baseUrl, 'other-user') } })
+    );
+    expect(wrongUser.status).toBe(307);
+
+    const tamperedUrl = baseUrl.replace('im_ref=impact-click', 'im_ref=attacker');
+    const tampered = await GET(
+      new NextRequest(tamperedUrl, { headers: { cookie: proofCookie(baseUrl) } })
+    );
+    expect(tampered.status).toBe(307);
+
+    const expiredToken = signAfterSignInAttributionProof({
+      userId: 'user-after-sign-in',
+      target: baseUrl,
+      secret: AFTER_SIGN_IN_PROOF_SECRET,
+      now: Date.now() - 20 * 60 * 1000,
+    });
+    const expired = await GET(
+      new NextRequest(baseUrl, {
+        headers: { cookie: `${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=${expiredToken}` },
+      })
+    );
+    expect(expired.status).toBe(307);
+
+    expect(mockGetAffiliateAttribution).not.toHaveBeenCalled();
+    expect(mockRecordAffiliateAttributionAndQueueParentEvent).not.toHaveBeenCalled();
+    expect(mockRecordImpactAffiliateTouch).not.toHaveBeenCalled();
+  });
+
+  it('clears the sign-in proof cookie after a verified authenticated GET', async () => {
+    const url =
+      'https://app.kilo.ai/users/after-sign-in?callbackPath=%2Fsubscriptions%2Fkilo-pass&im_ref=impact-click';
+    const response = await GET(new NextRequest(url, { headers: { cookie: proofCookie(url) } }));
+
+    expect(response.headers.getSetCookie()).toContain(
+      `${AFTER_SIGN_IN_ATTRIBUTION_PROOF_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`
+    );
+    expect(mockRecordImpactAffiliateTouch).toHaveBeenCalled();
   });
 
   it('keeps the web-only Claw callback outside the mobile interstitial', async () => {

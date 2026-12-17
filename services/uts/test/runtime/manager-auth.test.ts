@@ -7,6 +7,7 @@ import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { MANAGER_IDENTITIES, MANAGER_JWKS_PATH, managerConfig } from '../../src/manager/config';
 import { resetManagerKeySet, signManagerLoginJwt } from '../../src/manager/key-set';
+import { fixtureRpcAuth } from './support';
 import { config, env } from './test-env';
 
 const JwksSchema = z.strictObject({
@@ -187,9 +188,9 @@ describe('manager login key', () => {
     expect(JwksSchema.parse(await (await fetchKeySet()).json())).toEqual({ keys: [] });
     await runInDurableObject(getManagerAuthStub(env, config), async instance => {
       const [first, keys, second] = await Promise.all([
-        instance.signLoginJwt(),
-        instance.jwks(),
-        instance.signLoginJwt(),
+        instance.signLoginJwt(fixtureRpcAuth('manager', 'signLoginJwt')),
+        instance.jwks(fixtureRpcAuth('manager', 'jwks')),
+        instance.signLoginJwt(fixtureRpcAuth('manager', 'signLoginJwt')),
       ]);
       if (first.status !== 'signed' || second.status !== 'signed' || keys.status !== 'ok') {
         throw new Error('concurrent manager login did not publish its key');

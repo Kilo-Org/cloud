@@ -29,7 +29,13 @@ The issuer, key set URL and local ports of each environment live in
   caller listed in `TICKET_REDEEMERS` (in production, the Cloud Agent Worker, for the cloud-agent
   audiences; no producer mints those tickets until its switch is on). The caller names the
   audience, the purpose and the resource (or none) it opens, and only a ticket minted for all
-  three redeems; a mismatch leaves the ticket usable (migration 0020).
+  three redeems; a mismatch leaves the ticket usable (migration 0020). `TicketRedeemer.redeem`
+  also verifies an optional trailing `uts:tickets.redeem` STS service token gated by
+  `UTS_TICKET_RPC_AUTH_MODE` (`expand` default while absent; empty or unrecognized values fail
+  closed as `unavailable`). Under `expand`, any presented token is verified without fallback while
+  omitted tokens log `internal_rpc_legacy_tokenless`; keep `expand` until `cloud-agent-next` and
+  `session-sync` pass STS tokens via `redeemUtsTicket` and logs show zero tokenless redemptions,
+  then switch to `enforce`.
 - The mobile app (`kilo-mobile`) needs device attestation (design 5.5), which UTS does not verify
   yet, so the authorization endpoint serves it in development only.
 - Placement runs the fetch handler next to the identity store's primary in Frankfurt:
@@ -145,7 +151,23 @@ disposed.
 
 It answers only a service binding to this entrypoint whose `props.caller` is the feed Worker's
 deployed name for its own environment, and refuses every other binding, with another caller or
-without props, before any shard call. A service binding delivers `props` to a named entrypoint, as
+without props, before any shard call. Across `SignerKeys`, `FeedReads`, and `WidgetGrantReads`,
+caller admission (`src/feed-rpc-auth.ts`) also verifies a dedicated pairwise HMAC proof minted by
+the feed Worker under direct Worker secrets `UTS_FEED_RPC_HMAC_KEY` /
+`UTS_FEED_RPC_HMAC_KEY_PREVIOUS` (separate from `UTS_DO_RPC_HMAC_KEY` and STS bundles) bound to
+`(entrypoint, method, environment, caller, 30s bucket)`. A malformed key fails closed as
+`unavailable` (`SignerKeys` answers an all-`unavailable` `SignerKeysAnswer` for pre-expand wire
+compatibility). `UTS_FEED_RPC_AUTH_MODE` defaults to `expand` when absent (an explicitly empty or unrecognized
+value fails closed as `unavailable`). Under `expand`: once `UTS_FEED_RPC_HMAC_KEY` is provisioned
+on `uts`, any presented proof is verified without fallback while omitted proofs log
+`uts.feed_rpc.legacy_unauthenticated`; if `uts` has no key provisioned yet (or rolls back to a
+pre-key version), presented proofs log `uts.feed_rpc.proof_ignored_unconfigured` and admit so
+rollbacks do not interrupt feed reads. Setting `UTS_FEED_RPC_AUTH_MODE=enforce` refuses omitted
+proofs and fails closed (`unavailable`) if no key is provisioned. Rollout order: deploy both
+Workers, provision `UTS_FEED_RPC_HMAC_KEY` on `uts` and confirm the secret is active on the served
+version, drain isolates, provision on `uts-feed`, confirm zero `legacy_unauthenticated` and zero
+`proof_ignored_unconfigured` logs alongside positive verified traffic on the active `uts` version,
+then switch to `enforce`. A service binding delivers `props` to a named entrypoint, as
 for the STS broker; a deployed mint Worker did not see them on its default entrypoint, either as a
 plain handler object or as a `WorkerEntrypoint` class. The default entrypoint's fetch handler
 serves no signer keys: a request to the old `/internal/signer-keys` path gets `404 not_found` like
@@ -630,13 +652,13 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   under an existing consent: it shows the confirm page, whose same-origin POST approves (RFC 8252
   section 8.6). The sign-in hand-off applies the same rule to the first-party clients, the CLI's
   loopback redirect included.
-- **Device sign-in** is off unless `UTS_THIRD_PARTY_DEVICE_GRANTS=on` and the device endpoint is
-  enabled. A public client must explicitly declare `urn:ietf:params:oauth:grant-type:device_code`
+- **Device sign-in** is available when the device endpoint is configured. A public client must
+  explicitly declare `urn:ietf:params:oauth:grant-type:device_code`
   in `grant_types`. The approval page shows the app name, metadata URL and requested access, and
   warns the user to proceed only if they started the sign-in themselves on another device.
   Approval requires tier B and creates a revocable consent family; the client redeems the code once.
-- With `UTS_THIRD_PARTY_CONSENT_ORG_PICKER=on`, authorization-code consent pages offer an organization
-  choice when the user has memberships and the request permits a choice. The most recent active
+- Authorization-code consent pages offer an organization choice when the user has memberships and
+  the request permits a choice. The most recent active
   consent for this app preselects its organization if the user still belongs to it. Requests that
   require proof for a specific organization stay bound to that organization.
 - **Apps page** (`GET`/`POST /signin/apps`): it lists the account's consents, and a same-origin
@@ -1150,8 +1172,17 @@ A page that needs JavaScript for a step says which one in its `<noscript>` notic
 The `kilo-web` authorization is always served. Web remains responsible for account
 creation and method enrollment during account copy. A provider subject not yet present in UTS can
 sign in as its existing Web account only if the exact subject is already linked there. If a new
-subject's email already belongs to an account, the issuer offers an existing sign-in method or a
+subject's email already belongs to an account, the issuer offers that account's sign-in providers
+when none of its methods confirmed the address, and otherwise an existing sign-in method or a
 separate email sign-in link. A new identity and email proceed to ordinary Web signup.
+
+If your provider cannot confirm the email on your Kilo account, enter that address when prompted.
+Open the emailed link or enter the code in the browser where you started. If the link or code
+expires, start again with your original provider.
+
+If you sign in by email first and no method of your account confirmed that address, the issuer
+shows your account's sign-in providers. Continue with one of them in the same browser within 10
+minutes to finish signing in without a second email.
 
 The loopback browser proof is `scripts/lazy-signin-e2e.ts`. Run it in an isolated checkout with
 egress disabled outside loopback, a local migrated Web database (`UTS_E2E_WEB_DB_URL`), and a
@@ -1844,19 +1875,18 @@ the statement's baseline providers; add an approved UTS provider only after conf
 registration, method and authority continuity. A request whose `IDENTITY_STORE_IMPORT` binding is
 missing answers `503 temporarily_unavailable` before the bulk check, not `bulk_import_not_ready`.
 
-**Web account mirror.** `webAccountCopyEnabled()` selects the mirror on its own: it is true
-because UTS always serves `kilo-web` (production and local development). The on-demand sign-in copy
-(`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`) both branch on
-it, so `mode: "web_mirror"` snapshots go out whether or not the legacy sender is on. The snapshot's
+**Web account mirror.** `webAccountCopyEnabled()` selects the mirror in production even when Web
+rolls back to NextAuth. Outside production, mirroring requires UTS browser sessions. The on-demand
+sign-in copy (`POST /api/internal/uts/sign-in/resolve`) and the drain (`account-import-drain.ts`)
+both branch on it, so `mode: "web_mirror"` snapshots go out whenever account copy is enabled.
+The snapshot's
 `source_version` is `web_uts_authority.uts_web_authority_versions.source_version` when that row
 exists, a deletion snapshot included, and only falls back to the Web `updated_at` in epoch
 milliseconds when it does not. The drain loads each claimed snapshot and, before sending, checks
 the work budget and that the snapshot is not older than the claim. After the response it compares a
 mirror success's `source_version` with the sent snapshot; a mismatch marks the claim pending with
 `unexpected_reply` and records an invariant failure, without preventing or
-rolling back the UTS request. The legacy sender counts as on only with
-`UTS_WEB_AUTHORITY_SCRUB=on` and `UTS_WEB_AUTHORITY_OUTBOX=on`; with both it and the mirror on,
-imports are still mirror snapshots, and only the `all` drain's readiness bypass goes away. The
+rolling back the UTS request. The
 on-demand copy never checks readiness. With `UTS_ACCOUNT_IMPORT_BULK_RECEIVER` unset the import
 route writes those snapshots through `importSubjects` (`src/subjects/routes.ts`), which carries no
 `UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS` list and reads no readiness row; provider continuity
@@ -1883,9 +1913,13 @@ feed object answers, terminal deletion and the audit rows.
 
 ## Tests
 
-- `pnpm test:workers`: unit and runtime tests in the Workers pool (`vitest.config.ts`,
-  `wrangler.test.jsonc`): key lifecycle with time travel, signing and verification with `jose`, key
-  persistence across restarts, rotation by alarm, an overdue rotation and a lost alarm, emergency
+- `pnpm test:unit`: pure-Node unit tests (`test/unit`, except the Workers-runtime cases in
+  `test/vitest-suites.ts`, plus `test/runtime/personal-grant-sso.test.ts`) under
+  `vitest.node.config.ts` (`--project unit`).
+- `pnpm test:workers`: runtime tests and the Workers-runtime unit tests in the Workers pool
+  (`vitest.config.ts`, `wrangler.test.jsonc`): key lifecycle with time travel, signing and
+  verification with `jose`, key persistence across restarts, rotation by alarm, an overdue
+  rotation and a lost alarm, emergency
   removal by direct call, the RPC surface, the SignerKeys entrypoint over real service bindings
   (its caller check) and the key-set shards (their names, their 5-second copy with one read in
   flight, at most one signer read per shard per 5 seconds under many concurrent isolates, and the
@@ -1903,7 +1937,7 @@ feed object answers, terminal deletion and the audit rows.
 - `pnpm test:script`: the sign-in pages' browser script (`test/script`), run against the rendered
   pages in a fresh `node:vm` context with stand-ins for the DOM, `fetch` and WebAuthn, and the
   checks of the provider sign-in proof on synthetic answers.
-- `pnpm test` runs all three; none needs Postgres. `pnpm test:postgres` runs the identity store
+- `pnpm test` runs all four; none needs Postgres. `pnpm test:postgres` runs the identity store
   tests (`test/db`, see "Local database and tests"), the OAuth grant functions, the DPoP `jti`
   check and the account functions (gates, PATs, bot keys, member removal) included.
 

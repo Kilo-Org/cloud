@@ -20,9 +20,9 @@ const SHARED_AT = Date.parse('2026-08-19T10:00:00.000Z');
 
 function envWith(binding: Fetcher | undefined): HostedShareEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: testSts({ NEXTAUTH_SECRET: SECRET }),
     ...(binding === undefined ? {} : { SESSION_SYNC: binding }),
-    WORKER_ENV: 'production',
   };
 }
 
@@ -31,10 +31,10 @@ function stsEnvWith(
   mintTokens: (request: MintRequest) => Promise<MintResult>
 ): HostedShareEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: { ...testSts({ NEXTAUTH_SECRET: SECRET }), mintTokens } as HostedShareEnv['STS'],
     SESSION_SYNC: binding,
     WORKER_ENV: 'production',
-    TRANSCRIPT_AUTH: 'sts',
   };
 }
 
@@ -53,15 +53,33 @@ function issuingMint(token = 'sts-token') {
 }
 
 function state(revision: number, position: number) {
-  return { version: 1, sessionID: SESSION_ID, deleted: false, position, revision };
+  return {
+    version: 1,
+    sessionID: SESSION_ID,
+    deleted: false,
+    position,
+    revision,
+  };
 }
 
 function entity(kind: string, id: string, revision: number, value: unknown) {
-  return { kind, id, revision, value };
+  return {
+    kind,
+    id,
+    revision,
+    value,
+  };
 }
 
 function page(entities: unknown[], revision: number, position: number) {
-  return { version: 1, sessionID: SESSION_ID, revision, position, entities, next: null };
+  return {
+    version: 1,
+    sessionID: SESSION_ID,
+    revision,
+    position,
+    entities,
+    next: null,
+  };
 }
 
 function sessionEntityWith(revision: number, title: string) {
@@ -149,7 +167,12 @@ function sessionSyncBinding(options: {
       return Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 });
     },
   } as unknown as Fetcher;
-  return { binding, paths, signals, headers };
+  return {
+    binding,
+    paths,
+    signals,
+    headers,
+  };
 }
 
 const identity = { sessionId: SESSION_ID, userId: USER_ID, organizationId: null };
@@ -335,8 +358,8 @@ describe('hosted share transcript', () => {
   });
 });
 
-describe('hosted share transcript credential switch', () => {
-  it('sends the STS bearer and claims header while TRANSCRIPT_AUTH is sts', async () => {
+describe('hosted share production transcript credentials', () => {
+  it('sends the STS bearer and claims header in production', async () => {
     const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
 
     await expect(

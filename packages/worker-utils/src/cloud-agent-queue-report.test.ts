@@ -165,6 +165,27 @@ describe('CloudAgentQueueReportSchema', () => {
     }
   );
 
+  it('accepts the compute account limit before dispatch with user responsibility', () => {
+    const report = CloudAgentQueueReportSchema.parse(
+      reportWithRun({
+        status: 'failed',
+        terminalAt,
+        failureStage: 'pre_dispatch',
+        failureCode: 'compute_account_limit_reached',
+        failureResponsibility: 'user',
+        failureReason: 'compute_account_limit_reached',
+      })
+    );
+
+    expect(report.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'compute_account_limit_reached',
+      failureResponsibility: 'user',
+      failureReason: 'compute_account_limit_reached',
+    });
+  });
+
   it('accepts payment_required before dispatch without acceptance or activity timestamps', () => {
     const report = CloudAgentQueueReportSchema.parse(
       reportWithRun({

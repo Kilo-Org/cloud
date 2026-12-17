@@ -3,7 +3,6 @@ import type { WebhookTriggerTarget } from '@kilocode/worker-utils/webhook-trigge
 import 'server-only';
 import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import {
-  WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   WEBHOOK_AGENT_URL,
   isConfirmedProductionRuntime,
 } from '@kilocode/web-shared/lib/config.server';
@@ -198,16 +197,7 @@ export function webhookTriggersUnavailable(): TRPCError {
 /** The Worker's production origin, a custom domain (`services/webhook-agent-ingest/wrangler.jsonc`). */
 const WEBHOOK_AGENT_PRODUCTION_ORIGIN = 'https://hooks.kilosessions.ai';
 
-/**
- * `WEBHOOK_AGENT_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of every call to the
- * worker's `/api/*` routes: Vercel production always sends only a
- * `webhook-agent-ingest:internal.call` STS token (`resolveServiceSenderAuth` pins it), to the
- * Worker's production origin only. The switch governs the other deployments: `legacy` sends the
- * internal API secret in `x-internal-api-key`, as before (also when unset), and explicit `sts`
- * sends the token.
- */
 const webhookAgentSender = resolveServiceSenderAuth({
-  auth: WEBHOOK_AGENT_INGEST_SENDER_AUTH,
   url: WEBHOOK_AGENT_URL,
   productionOrigin: WEBHOOK_AGENT_PRODUCTION_ORIGIN,
   runtime: process.env,
@@ -245,7 +235,7 @@ function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
   return withinBudget(
     serviceSenderHeaders({
       sender: webhookAgentSender,
-      variable: 'WEBHOOK_AGENT_INGEST_SENDER_AUTH',
+      variable: 'WEBHOOK_AGENT_URL',
       label: 'webhook agent client',
       request: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
       legacyHeaders: async () => ({ 'x-internal-api-key': await readInternalApiSecret() }),

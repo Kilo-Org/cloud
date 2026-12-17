@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -7,10 +8,7 @@ import {
   endInitialBrowserSession,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import {
-  endUtsBrowserSessionsFor,
-  endUtsBrowserSessionsOf,
-} from '@/lib/auth/uts-sign-out-everywhere';
+import { utsInternalConnection } from '@/lib/auth/uts-internal-connection';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
@@ -32,10 +30,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   endInitialBrowserSession: jest.fn(),
   readBrowserAuthority: jest.fn(),
 }));
-jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
-  ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
-  endUtsBrowserSessionsFor: jest.fn(),
-  endUtsBrowserSessionsOf: jest.fn(),
+jest.mock('@/lib/auth/uts-internal-connection', () => ({
+  utsInternalConnection: jest.fn(),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   auditAuthRoute: (_request: unknown, _attempt: unknown, run: () => Promise<Response>) => run(),
@@ -44,6 +40,28 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 
 const user = defineTestUser({ id: 'synthetic-viewer' });
 const APP = 'http://localhost:3000';
+const issuer = (environment: string) => `https://${environment}.uts.fixture.invalid`;
+type EndRequest = {
+  environment: string;
+  body: { operation_id: string; subject: string; actor: string; reason: string };
+};
+const endRequests: EndRequest[] = [];
+let failNextIssuerResponse = false;
+
+function endedSessionOperationId(userId: string, endedSession: string) {
+  const bytes = createHash('sha256')
+    .update(`kilo-web:sign-out-everywhere\0${userId}\0${endedSession}`)
+    .digest()
+    .subarray(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x80;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function failNextIssuerRequest() {
+  failNextIssuerResponse = true;
+}
 function revoke(cookie: string, headers: Record<string, string> = {}, body?: unknown) {
   return POST(
     new Request(`${APP}/api/auth/revoke-web-session`, {
@@ -59,26 +77,42 @@ function revoke(cookie: string, headers: Record<string, string> = {}, body?: unk
   );
 }
 
-const savedCopy = process.env.UTS_WEB_ACCOUNT_COPY;
+const savedBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
 beforeEach(() => {
   jest.resetAllMocks();
+  endRequests.length = 0;
+  failNextIssuerResponse = false;
   // The copy-enabled deployment every UTS confirmation path requires.
-  process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   // No UTS app origin by default: the legacy flow is the one under test.
   jest.mocked(browserSessionSetup).mockReturnValue(null);
-  jest
-    .mocked(endUtsBrowserSessionsFor)
-    .mockImplementation(async (environment, userId, endedSession) =>
-      endUtsBrowserSessionsOf(environment ?? 'development', userId, endedSession)
+  jest.mocked(utsInternalConnection).mockImplementation(environment => ({
+    issuer: issuer(environment),
+    mint: async () => 'synthetic-token',
+  }));
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const url = new URL(
+      input instanceof Request ? input.url : input instanceof URL ? input.href : String(input)
     );
-  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
+    if (url.pathname !== '/internal/subjects/end-browser-sessions') {
+      throw new Error(`Unexpected issuer request: ${url.pathname}`);
+    }
+    const body = JSON.parse(String(init?.body ?? '{}')) as EndRequest['body'];
+    endRequests.push({ environment: url.hostname.split('.')[0] ?? '', body });
+    if (failNextIssuerResponse) {
+      failNextIssuerResponse = false;
+      return new Response(null, { status: 503 });
+    }
+    return Response.json({ outcome: 'applied', operation_id: body.operation_id });
+  });
   jest.mocked(revokeWebSessions).mockResolvedValue({ user, rotationId: 'synthetic-rotation' });
 });
 
 afterEach(() => {
-  if (savedCopy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = savedCopy;
+  jest.restoreAllMocks();
+  if (savedBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+  else process.env.UTS_BROWSER_SESSIONS = savedBrowserSessions;
 });
 
 const entryRefusals: Array<[string, Record<string, string>]> = [
@@ -132,11 +166,7 @@ test('without a UTS app origin the legacy flow still requires same-origin', asyn
 
     jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
     expect((await revoke('next-auth.session-token=fixture')).status).toBe(200);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-      'development',
-      user.id,
-      expect.any(String)
-    );
+    expect(endRequests).toEqual([]);
     expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   } finally {
     if (saved.vercel === undefined) delete process.env.VERCEL;
@@ -171,7 +201,7 @@ test('untagged email/NextAuth revocation and the existing unavailable result are
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({ user, authFailedResponse: null });
   const legacy = 'next-auth.session-token=fixture';
   expect((await revoke(legacy)).status).toBe(200);
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
+  expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
   expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   jest.mocked(getUserFromAuth).mockResolvedValueOnce({
     user: null,
@@ -215,7 +245,7 @@ test('a revocation bound to the current account revokes it', async () => {
   );
   expect(revoked.status).toBe(200);
   expect(await revoked.json()).toEqual({ success: true, revoked: true });
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
+  expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
   expect(revokeWebSessions).toHaveBeenCalledWith(user.id);
   // The confirmed answer clears this request's NextAuth cookie, so the caller needs no second,
   // unbound NextAuth sign-out request to discard its proof.
@@ -244,9 +274,9 @@ test('distinct browser sessions end UTS under distinct operation keys', async ()
 
   // The operation id is keyed by this session, so a later sign-out never reuses a batch UTS
   // already ended for an earlier one.
-  expect(jest.mocked(endUtsBrowserSessionsOf).mock.calls.map(call => call[2])).toEqual([
-    'synthetic-session-a',
-    'synthetic-session-b',
+  expect(endRequests.map(request => request.body.operation_id)).toEqual([
+    endedSessionOperationId(user.id, 'synthetic-session-a'),
+    endedSessionOperationId(user.id, 'synthetic-session-b'),
   ]);
 });
 
@@ -302,7 +332,7 @@ test('a malformed non-empty body is refused before any session is read', async (
 
 test('a revocation whose UTS end is still pending answers retryable without rotating pepper', async () => {
   jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
-  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  failNextIssuerRequest();
 
   const pending = await revoke('next-auth.session-token=fixture', {}, { expectedUserId: user.id });
   expect(pending.status).toBe(503);
@@ -310,54 +340,48 @@ test('a revocation whose UTS end is still pending answers retryable without rota
     error: 'uts_revocation_unavailable',
     retryable: true,
   });
-  expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith('development', user.id, expect.any(String));
+  expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
   expect(revokeWebSessions).not.toHaveBeenCalled();
 });
 
-test('a legacy-authority-only deployment still requires the UTS end', async () => {
+test('a browser rollback still requires the UTS end', async () => {
   const saved = {
-    copy: process.env.UTS_WEB_ACCOUNT_COPY,
     sessions: process.env.UTS_BROWSER_SESSIONS,
-    scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-    outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+    vercel: process.env.VERCEL,
+    environment: process.env.VERCEL_ENV,
+    target: process.env.VERCEL_TARGET_ENV,
   };
-  delete process.env.UTS_WEB_ACCOUNT_COPY;
   delete process.env.UTS_BROWSER_SESSIONS;
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.VERCEL = '1';
+  process.env.VERCEL_ENV = 'production';
+  process.env.VERCEL_TARGET_ENV = 'production';
   try {
     jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null } as never);
-    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+    failNextIssuerRequest();
 
-    // The copy is off, but the authority deployment still holds the account's UTS sessions, so
-    // its pepper rotation may not pass for a confirmed revocation.
     const pending = await revoke(
       'next-auth.session-token=fixture',
       {},
       { expectedUserId: user.id }
     );
     expect(pending.status).toBe(503);
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-      'development',
-      user.id,
-      expect.any(String)
-    );
+    expect(endRequests).toMatchObject([{ environment: 'production', body: { subject: user.id } }]);
     expect(revokeWebSessions).not.toHaveBeenCalled();
   } finally {
-    if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-    else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
     if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
     else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
-    if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
-    if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+    if (saved.vercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = saved.vercel;
+    if (saved.environment === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = saved.environment;
+    if (saved.target === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = saved.target;
   }
 });
 
 test('a retry after a pending UTS end refuses an account the cookie now belongs to', async () => {
   jest.mocked(getUserFromAuth).mockResolvedValue({ user, authFailedResponse: null });
-  jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+  failNextIssuerRequest();
   const pending = await revoke('next-auth.session-token=fixture', {}, { expectedUserId: user.id });
   expect(pending.status).toBe(503);
   expect(revokeWebSessions).not.toHaveBeenCalled();
@@ -374,7 +398,6 @@ test('a retry after a pending UTS end refuses an account the cookie now belongs 
 describe('initial browser binding', () => {
   const BINDING = '__Host-kilo-web-binding-fixture=fixture';
   const savedSessions = process.env.UTS_BROWSER_SESSIONS;
-
   // The initial-binding branch exists only where this deployment does not serve UTS sign-in.
   beforeEach(() => {
     delete process.env.UTS_BROWSER_SESSIONS;
@@ -408,7 +431,7 @@ describe('initial browser binding', () => {
     expect(changed.status).toBe(409);
     expect(await changed.json()).toEqual({ error: 'session_changed' });
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
-    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+    expect(endRequests).toEqual([]);
     expect(revokeWebSessions).not.toHaveBeenCalled();
   });
 
@@ -419,11 +442,15 @@ describe('initial browser binding', () => {
     const revoked = await revoke(BINDING, {}, { expectedUserId: user.id });
     expect(revoked.status).toBe(200);
     expect(await revoked.json()).toEqual({ success: true, revoked: true });
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-      'development',
-      user.id,
-      'pepper:synthetic-pepper'
-    );
+    expect(endRequests).toMatchObject([
+      {
+        environment: 'development',
+        body: {
+          subject: user.id,
+          operation_id: endedSessionOperationId(user.id, 'pepper:synthetic-pepper'),
+        },
+      },
+    ]);
     expect(endInitialBrowserSession).toHaveBeenCalledWith(
       BINDING,
       false,
@@ -436,7 +463,7 @@ describe('initial browser binding', () => {
 
   test('a binding whose UTS end is still pending answers retryable without ending it', async () => {
     initialBinding();
-    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+    failNextIssuerRequest();
 
     const pending = await revoke(BINDING, {}, { expectedUserId: user.id });
     expect(pending.status).toBe(503);
@@ -444,34 +471,24 @@ describe('initial browser binding', () => {
       error: 'uts_revocation_unavailable',
       retryable: true,
     });
-    expect(endUtsBrowserSessionsOf).toHaveBeenCalledWith(
-      'development',
-      user.id,
-      expect.any(String)
-    );
+    expect(endRequests).toMatchObject([{ environment: 'development', body: { subject: user.id } }]);
     expect(endInitialBrowserSession).not.toHaveBeenCalled();
   });
 
-  test('a registered rollback deployment with both flags off still requires the UTS end', async () => {
+  test('a registered rollback still requires the UTS end', async () => {
     const saved = {
-      copy: process.env.UTS_WEB_ACCOUNT_COPY,
-      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
+      sessions: process.env.UTS_BROWSER_SESSIONS,
       vercel: process.env.VERCEL,
       environment: process.env.VERCEL_ENV,
       target: process.env.VERCEL_TARGET_ENV,
     };
-    // A rollback: no account copy, no legacy authority. The deployment is still registered, so
-    // the account's UTS sessions can be live there even though this app serves no UTS copy.
-    delete process.env.UTS_WEB_ACCOUNT_COPY;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    delete process.env.UTS_BROWSER_SESSIONS;
     process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
     try {
       initialBinding();
-      jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+      failNextIssuerRequest();
 
       const pending = await revoke(BINDING, {}, { expectedUserId: user.id });
       expect(pending.status).toBe(503);
@@ -487,18 +504,16 @@ describe('initial browser binding', () => {
       const confirmed = await revoke(BINDING, {}, { expectedUserId: user.id });
       expect(confirmed.status).toBe(200);
       expect(await confirmed.json()).toEqual({ success: true, revoked: true });
-      expect(endUtsBrowserSessionsOf).toHaveBeenLastCalledWith(
-        'development',
-        user.id,
-        'pepper:synthetic-pepper'
-      );
+      expect(endRequests.at(-1)).toMatchObject({
+        environment: 'production',
+        body: {
+          subject: user.id,
+          operation_id: endedSessionOperationId(user.id, 'pepper:synthetic-pepper'),
+        },
+      });
     } finally {
-      if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-      else process.env.UTS_WEB_ACCOUNT_COPY = saved.copy;
-      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
-      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
+      if (saved.sessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = saved.sessions;
       if (saved.vercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = saved.vercel;
       if (saved.environment === undefined) delete process.env.VERCEL_ENV;

@@ -5,6 +5,7 @@ import {
   type ClientOptions,
   type RequestOptions,
   type SandboxV1Scope,
+  type WebSocketLike,
 } from './types.js';
 
 const kinds: Readonly<Record<number, string>> = {
@@ -274,6 +275,34 @@ export function createTransport(options: ClientOptions) {
   const http = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
   const credential = options.token;
   const organizationId = options.organizationId;
+  const openSocket =
+    options.webSocket ??
+    ((url: string, headers: Record<string, string>): WebSocketLike => {
+      // Node 22+, Bun and Deno accept headers in the second argument; a browser does not.
+      const Socket = globalThis.WebSocket as unknown as new (
+        url: string,
+        init: { headers: Record<string, string> }
+      ) => WebSocketLike;
+      return new Socket(url, { headers });
+    });
+
+  async function credentialHeaders(
+    op: Operation,
+    route: Endpoint,
+    scopePreference: SandboxV1Scope | undefined
+  ): Promise<Record<string, string>> {
+    const preferred = scopePreference ?? options.scope;
+    const scope =
+      preferred !== undefined && route.scopes.includes(preferred) ? preferred : route.scopes[0];
+    const token =
+      typeof credential === 'string' ? credential : await op.run(() => credential(scope));
+    if (!token.trim())
+      throw new SandboxError('A sandbox credential is required.', 'Unauthorized', 'missing_token');
+    return {
+      authorization: `Bearer ${token}`,
+      ...(organizationId ? { 'x-kilocode-organizationid': organizationId } : {}),
+    };
+  }
 
   async function send<T>(
     op: Operation,
@@ -282,16 +311,10 @@ export function createTransport(options: ClientOptions) {
     read: (response: Response) => T | Promise<T>
   ): Promise<T> {
     const url = endpointUrl(origin, route, args.params, args.query);
-    const headers = new Headers({ accept: args.accept ?? 'application/json' });
-    const preferred = args.scope ?? options.scope;
-    const scope =
-      preferred !== undefined && route.scopes.includes(preferred) ? preferred : route.scopes[0];
-    const token =
-      typeof credential === 'string' ? credential : await op.run(() => credential(scope));
-    if (!token.trim())
-      throw new SandboxError('A sandbox credential is required.', 'Unauthorized', 'missing_token');
-    headers.set('authorization', `Bearer ${token}`);
-    if (organizationId) headers.set('x-kilocode-organizationid', organizationId);
+    const headers = new Headers({
+      accept: args.accept ?? 'application/json',
+      ...(await credentialHeaders(op, route, args.scope)),
+    });
     if (args.idempotencyKey !== undefined) {
       if (
         !route.idempotency ||
@@ -366,7 +389,26 @@ export function createTransport(options: ClientOptions) {
     return send(op, route, args, response => readJson(op, response, schema));
   }
 
-  return { request, json };
+  /** Opens a WebSocket to one route with the same credential headers as a request. */
+  async function socket(
+    op: Operation,
+    route: Endpoint,
+    args: Pick<WireRequest, 'params' | 'scope'> = {}
+  ): Promise<WebSocketLike> {
+    const url = endpointUrl(origin, route, args.params).toString().replace(/^http/, 'ws');
+    const headers = await credentialHeaders(op, route, args.scope);
+    try {
+      return openSocket(url, headers);
+    } catch {
+      throw new SandboxError(
+        'This runtime cannot open an authenticated WebSocket. Pass the webSocket client option.',
+        'InvalidRequest',
+        'websocket_unsupported'
+      );
+    }
+  }
+
+  return { request, json, socket };
 }
 
 async function readJson<Schema extends z.ZodType>(

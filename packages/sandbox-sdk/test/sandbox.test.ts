@@ -238,12 +238,14 @@ void test('an abort can bound a hanging resolver before any HTTP request', async
   await assert.rejects(client.me({ timeoutMs: 10 }), { code: 'deadline_exceeded' });
 });
 
-void test('a permanent workspace failure stops readiness polling', async () => {
-  const { client, calls } = mock(() => Response.json({ ...sandbox, status: 'failed' }));
+void test('a permanent workspace failure stops readiness polling and keeps its reason', async () => {
+  const failed = { ...sandbox, status: 'failed', errorCode: 'workspace_setup_failed' };
+  const { client, calls } = mock(() => Response.json(failed));
   const box = await client.sandboxes.get(sandboxId);
+  assert.equal(box.info.errorCode, 'workspace_setup_failed');
   await assert.rejects(box.waitReady(), {
     code: 'sandbox_not_ready',
-    details: { status: 'failed', deletionState: 'active' },
+    details: { status: 'failed', deletionState: 'active', errorCode: 'workspace_setup_failed' },
   });
   assert.equal(calls.length, 2);
 });

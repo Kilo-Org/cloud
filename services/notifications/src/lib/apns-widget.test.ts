@@ -1,7 +1,11 @@
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildWidgetApnsRequest, sendWidgetApns } from './apns-widget';
 import { toGlanceableContentState } from './glanceable-delivery';
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 vi.mock('./apns-live-activity', () => ({ signApnsJwt: vi.fn(async () => 'test-provider-jwt') }));
 const credentials = {
@@ -47,6 +51,44 @@ describe('WidgetKit reload hints', () => {
     });
     expect(onGone).toHaveBeenCalledExactlyOnceWith('gone-widget');
     expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+  it('clears the deadline timer and cancels the body after the fetch settles', async () => {
+    const timerIds: Array<ReturnType<typeof setTimeout>> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation((handler, ms, ...args) => {
+      const id = realSetTimeout(handler, ms, ...args);
+      if (ms === 10_000) timerIds.push(id);
+      return id;
+    });
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const cancelled: string[] = [];
+    const fetchFn = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('accepted'));
+            },
+            cancel() {
+              cancelled.push('widget');
+            },
+          }),
+          { status: 200 }
+        )
+    );
+
+    await sendWidgetApns({
+      credentials,
+      tokens: ['test-widget'],
+      onGone: vi.fn(),
+      fetchFn,
+    });
+
+    expect(timerIds.length).toBeGreaterThan(0);
+    for (const id of timerIds) {
+      expect(clear).toHaveBeenCalledWith(id);
+    }
+    expect(cancelled).toEqual(['widget']);
   });
   it('does not let Home titles enter Live Activity content state', () => {
     const snapshot = buildGlanceableSnapshot({

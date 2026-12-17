@@ -11,7 +11,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { NextResponse } from 'next/server';
 import { eq, isNotNull } from 'drizzle-orm';
-import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { GetAuthResponse, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
@@ -56,11 +56,6 @@ jest.mock('@kilocode/worker-utils/organization-sso', () => {
         : actual.admitsInteractiveOrganizationCredential(...args),
   };
 });
-
-function enableSupportAccess(enabled: boolean) {
-  if (enabled) process.env.SUPPORT_ACCESS_ENABLED = 'true';
-  else delete process.env.SUPPORT_ACCESS_ENABLED;
-}
 
 /** A browser-session sign-in; the staff admission refuses any other credential. */
 function sessionAuth(user: User): typeof getUserFromAuth {
@@ -107,8 +102,8 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   afterEach(async () => {
-    enableSupportAccess(false);
     mockRequestHeaders = new Headers();
+
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(support_access_grant_events);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -125,44 +120,6 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   describe('admin users', () => {
-    test('should allow admin users without checking organization membership', async () => {
-      const adminUser = await insertTestUser({ is_admin: true });
-
-      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
-        getUserFromAuthOverride: sessionAuth(adminUser),
-      });
-
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.user).toEqual({ ...adminUser, role: 'owner' });
-        expect(result.data.organization.id).toBe(testOrganizationId);
-      }
-    });
-
-    test('labels the admin elevation with the surface the caller reports', async () => {
-      const adminUser = await insertTestUser({ is_admin: true });
-      const events: AdminAccessEvent[] = [];
-      setAdminAccessSinkForTest(event => events.push(event));
-
-      try {
-        const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
-          getUserFromAuthOverride: sessionAuth(adminUser),
-          surface: 'server-component',
-        });
-        expect(result.success).toBe(true);
-      } finally {
-        setAdminAccessSinkForTest(null);
-      }
-
-      expect(events).toHaveLength(1);
-      expect(events[0]).toMatchObject({
-        kind: 'kilo_admin_elevation',
-        reason: 'organization_access_rest',
-        surface: 'server-component',
-        target: `organization:${testOrganizationId}`,
-      });
-    });
-
     test('fails closed when the membership query throws', async () => {
       const adminUser = await insertTestUser({ is_admin: true });
       const events: AdminAccessEvent[] = [];
@@ -197,6 +154,7 @@ describe('getAuthorizedOrgContext', () => {
         selectSpy.mockRestore();
         setAdminAccessSinkForTest(null);
       }
+
       expect(events).toHaveLength(0);
     });
 
@@ -221,40 +179,6 @@ describe('getAuthorizedOrgContext', () => {
         setAdminAccessSinkForTest(null);
       }
       expect(events.filter(event => event.kind === 'kilo_admin_elevation')).toHaveLength(0);
-    });
-
-    test('should allow admin users even if they are not in organization_memberships', async () => {
-      const adminUser = await insertTestUser({ is_admin: true });
-
-      const memberships = await db
-        .select()
-        .from(organization_memberships)
-        .where(eq(organization_memberships.kilo_user_id, adminUser.id));
-      expect(memberships).toHaveLength(0);
-
-      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
-        getUserFromAuthOverride: sessionAuth(adminUser),
-      });
-
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.user).toEqual({ ...adminUser, role: 'owner' });
-        expect(result.data.organization.id).toBe(testOrganizationId);
-      }
-    });
-
-    test('should allow admin users with specific role requirements', async () => {
-      const adminUser = await insertTestUser({ is_admin: true });
-
-      const result = await getAuthorizedOrgContext(testOrganizationId, ['owner'], {
-        getUserFromAuthOverride: sessionAuth(adminUser),
-      });
-
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.user).toEqual({ ...adminUser, role: 'owner' });
-        expect(result.data.organization.id).toBe(testOrganizationId);
-      }
     });
 
     test('an admin with a qualifying membership keeps the real role without admission', async () => {
@@ -317,19 +241,6 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.nextResponse.status).toBe(403);
         expect(result.stepUp).toBeUndefined();
         expect(result.adminNetworkDenial).toBe('outside-allowlist');
-      }
-    });
-
-    test('a staff grant acts with the primary row its admission re-read', async () => {
-      const adminUser = await insertTestUser({ is_admin: true });
-
-      const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
-        getUserFromAuthOverride: sessionAuth({ ...adminUser, google_user_name: 'Stale Name' }),
-      });
-
-      expect(result.success).toBe(true);
-      if (result.success) {
-        expect(result.data.user).toEqual({ ...adminUser, role: 'owner' });
       }
     });
 
@@ -432,6 +343,67 @@ describe('getAuthorizedOrgContext', () => {
         const responseBody = await result.nextResponse.json();
         expect(responseBody.error).toBe('Organization not found');
       }
+    });
+
+    test('reuses resolvedAuth without authenticating again and still checks authorization', async () => {
+      const regularUser = await insertTestUser({ is_admin: false });
+      const resolvedAuth: GetAuthResponse = {
+        user: regularUser,
+        authFailedResponse: null,
+      };
+      let overrideCalls = 0;
+      const override: typeof getUserFromAuth = async () => {
+        overrideCalls += 1;
+        throw new Error('getUserFromAuth should not be called for resolved auth');
+      };
+
+      const refused = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        getUserFromAuthOverride: override,
+        resolvedAuth,
+      });
+      expect(refused.success).toBe(false);
+      if (!refused.success) expect(refused.nextResponse.status).toBe(404);
+      expect(overrideCalls).toBe(0);
+
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: regularUser.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      const admitted = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        getUserFromAuthOverride: override,
+        resolvedAuth,
+      });
+      expect(admitted.success).toBe(true);
+      if (admitted.success) expect(admitted.data.user.role).toBe('member');
+      expect(overrideCalls).toBe(0);
+    });
+
+    test('ignores resolvedAuth when a UTS scope is present', async () => {
+      const member = await insertTestUser();
+      const outsider = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+      const result = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        resolvedAuth: { user: member, authFailedResponse: null },
+        requestHeaders: new Headers(),
+        uts: 'kilo-api:organizations.read',
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: outsider, authFailedResponse: null };
+        },
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.uts).toEqual({ scope: 'kilo-api:organizations.read' });
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.nextResponse.status).toBe(404);
     });
 
     test('should allow non-admin users with correct role when roles are specified', async () => {
@@ -861,7 +833,6 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   test('when on, admits an allowlisted REST read with a support grant', async () => {
-    enableSupportAccess(true);
     const admin = await insertTestUser({
       is_admin: true,
     });
@@ -894,7 +865,6 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   test('when on, denies a REST read whose route is not allowlisted', async () => {
-    enableSupportAccess(true);
     const admin = await insertTestUser({
       is_admin: true,
     });
@@ -931,7 +901,6 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   test('when on, a non-member admin without a grant gets a grant-required denial', async () => {
-    enableSupportAccess(true);
     const admin = await insertTestUser({ is_admin: true });
 
     const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
@@ -955,7 +924,6 @@ describe('getAuthorizedOrgContext', () => {
   });
 
   test('when on, a grant lookup failure returns a retryable 503', async () => {
-    enableSupportAccess(true);
     const admin = await insertTestUser({ is_admin: true });
     const originalSelect = db.select.bind(db);
     const selectSpy = jest.spyOn(db, 'select').mockImplementation((...args) => {

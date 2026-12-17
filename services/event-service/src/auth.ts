@@ -9,6 +9,7 @@ import {
 } from '@kilocode/worker-utils/kilo-token-auth';
 import {
   createUtsUserGate,
+  stsFeedAuthFromEnv,
   type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -157,7 +158,11 @@ export async function authenticateBearer(
   options.onStage?.('bearer_gate');
   const decision = await gate.decide(
     token,
-    { environment: env.WORKER_ENV, feed: env.UTS_FEED },
+    {
+      environment: env.WORKER_ENV,
+      feed: env.UTS_FEED,
+      feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'event-service'),
+    },
     'connectTicket',
     promise => ctx?.waitUntil(promise)
   );

@@ -6,6 +6,7 @@ import {
   type AlarmCandidate,
   type SandboxAlarmObligation,
 } from '../alarm-failure-backoff.js';
+import type { WorkspaceScm } from './workspace-scm.js';
 import {
   firstAlarmAt,
   MAINTENANCE_ALARM_AT_KEY,
@@ -109,6 +110,7 @@ export type SandboxAlarmOwners = TeardownOwners &
       refreshReadyRuntime(state: AllocationState): void;
     };
     workspace: { idleTimeoutMs(state: AllocationState): number };
+    workspaceScm: Pick<WorkspaceScm, 'renewDue' | 'renewalAt'>;
     processes: Pick<
       WorkspaceProcesses,
       'reconcileWorkspaceProcessSignals' | 'nextWorkspaceProcessSignalAt'
@@ -141,6 +143,13 @@ export async function runSandboxAlarm(
       backoff,
       SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
       () => reconcileLaunch(platform, storage, db, owners)
+    );
+    // Off the serial queue: the broker call must not hold it. The renewal writes on the queue.
+    await runAlarmObligation(
+      platform,
+      backoff,
+      SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant,
+      async () => owners.workspaceScm.renewDue(await owners.allocation.read())
     );
     await platform.enqueue(async () => {
       try {
@@ -607,6 +616,10 @@ async function alarmCandidates(
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
       at: readWorkspacePrepareGrant(db)?.expiresAt ?? null,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceScmGrant],
+      at: owners.workspaceScm.renewalAt(),
     },
   ];
 }

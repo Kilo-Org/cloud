@@ -176,10 +176,9 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
     env: {
       ENVIRONMENT: 'development',
       KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
-      SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-      SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
       SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
       CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
       STS: { mintTokens: vi.fn(mintPrepareToken) },
       GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
     } as unknown as CloudflareEnv,
@@ -202,9 +201,6 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
 
 describe('buildSecurityAnalysisCallbackTarget', () => {
   it('keeps deployment callback routing defaults on durable Worker ingress', () => {
-    expect(workerConfig.match(/"SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker"/g)).toHaveLength(
-      2
-    );
     expect(workerConfig).toContain('"pattern": "security-auto-analysis.kilosessions.ai"');
     expect(workerConfig).toContain('"custom_domain": true');
     expect(workerConfig).toContain(
@@ -219,8 +215,6 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     await expect(
       buildSecurityAnalysisCallbackTarget(
         {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test/',
         },
         finding.id,
@@ -239,41 +233,10 @@ describe('buildSecurityAnalysisCallbackTarget', () => {
     });
   });
 
-  it('adds an independent attempt proof to web callback targets', async () => {
-    await expect(
-      buildSecurityAnalysisCallbackTarget(
-        {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai/',
-          SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
-        },
-        finding.id,
-        CALLBACK_SECRET,
-        'attempt-token'
-      )
-    ).resolves.toEqual({
-      url: `https://app.kilo.ai/api/internal/security-analysis-callback/${finding.id}?attempt=attempt-token`,
-      headers: {
-        'X-Callback-Token': await deriveCallbackToken({
-          secret: CALLBACK_SECRET,
-          scope: 'security-analysis-callback',
-          resourceParts: [finding.id, 'attempt-token'],
-        }),
-        'X-Security-Analysis-Attempt-Proof': await deriveCallbackToken({
-          secret: CALLBACK_SECRET,
-          scope: 'security-analysis-attempt-proof',
-          resourceParts: [finding.id, 'attempt-token'],
-        }),
-      },
-    });
-  });
-
   it('requires a public Worker base URL for Worker callback routing', async () => {
     await expect(
       buildSecurityAnalysisCallbackTarget(
         {
-          SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
-          SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.kilo.ai',
           SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: '',
         },
         'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
@@ -327,9 +290,10 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       },
     });
 
-    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
-      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-    });
+    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+      expect.any(String)
+    );
     const prepare = requests[0];
     expect(prepare?.headers.get('authorization')).toBe('Bearer control-token');
     expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(
@@ -346,6 +310,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       resourceParts: [finding.id, 'manual-claim-token'],
     });
     expect(prepareBody).toMatchObject({
+      createdOnPlatform: 'security-agent',
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget: {
         headers: { 'X-Callback-Token': expectedCallbackToken },
       },
@@ -414,7 +380,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       try {
         const result = await startSecurityAnalysis({
           ...params,
-          env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
+          env: { ...params.env, ENVIRONMENT: 'production' } as CloudflareEnv,
           lifecycleClaim: { ...params.lifecycleClaim, claimToken: proof },
         });
         expect(result.started).toBe(!fail);
@@ -469,14 +435,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       expect.objectContaining({ id: 'user-123' }),
       'next-auth-secret',
       'development',
-      undefined,
       organizationId
     );
     expect(generateTriageToken).toHaveBeenCalledWith(
       expect.objectContaining({ id: 'user-123' }),
       'next-auth-secret',
       'development',
-      undefined,
       organizationId
     );
     expect(triageSecurityFinding).toHaveBeenCalledWith(expect.objectContaining({ organizationId }));
@@ -510,7 +474,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       );
 
     const params = createParams(true, cloudAgentFetch as never);
-    params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'sts';
+    params.env.ENVIRONMENT = 'production';
     params.lifecycleClaim.claimToken = crypto.randomUUID();
 
     await expect(startSecurityAnalysis(params)).resolves.toEqual({
@@ -612,38 +576,34 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(clearSupersededAnalysisStatus).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'legacy', 'both'])(
-    'pins the STS result read in production whatever the deployment switch is %j',
-    async SECURITY_ANALYSIS_RESULT_READ_AUTH => {
-      vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
-      vi.mocked(triageSecurityFinding).mockResolvedValue({
-        ...existingTriage,
-        needsSandboxAnalysis: false,
-        suggestedAction: 'manual_review',
-      });
-      const params = createParams(true, vi.fn() as never);
-      params.env.ENVIRONMENT = 'production';
-      params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = SECURITY_ANALYSIS_RESULT_READ_AUTH;
+  it('pins the STS result read in production', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue({
+      ...existingTriage,
+      needsSandboxAnalysis: false,
+      suggestedAction: 'manual_review',
+    });
+    const params = createParams(true, vi.fn() as never);
+    params.env.ENVIRONMENT = 'production';
 
-      await expect(startSecurityAnalysis(params)).resolves.toEqual({
-        started: true,
-        triageOnly: true,
-        transition: {
-          transitioned: true,
-          fromState: undefined,
-          attemptCount: undefined,
-          toState: 'completed',
-        },
-      });
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: true,
+      triageOnly: true,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'completed',
+      },
+    });
 
-      expect(setFindingPending).toHaveBeenCalledWith(
-        {},
-        expect.objectContaining({ findingId: finding.id }),
-        null,
-        { phase: 'reserve', selector: 'sts' }
-      );
-    }
-  );
+    expect(setFindingPending).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ findingId: finding.id }),
+      null,
+      { phase: 'reserve', selector: 'sts' }
+    );
+  });
 
   it('launches sandbox analysis when explicitly forced by remediation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);

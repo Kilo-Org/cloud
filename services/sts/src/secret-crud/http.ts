@@ -77,7 +77,7 @@ async function verifyWorkloadToken(
   try {
     const jwks = createLocalJWKSet({ keys: [...tokenJwks] as never[] });
     const { payload } = await jwtVerify(token, jwks, {
-      issuer: [...config.acceptedIssuers],
+      issuer: config.issuer,
       audience: STS_SECRET_CRUD.audience,
       algorithms: ['EdDSA'],
       clockTolerance: 60,

@@ -24,7 +24,7 @@ import {
 import { and, eq, exists, isNull, lt, or, sql } from 'drizzle-orm';
 import { availableAccountCondition } from './account-availability.js';
 import { normalizeBitbucketUuid } from './bitbucket-url.js';
-import { readGitTokenServiceSecret } from './secrets';
+import { readGitTokenServiceSecret, type StsBrokerEnv } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
@@ -103,10 +103,11 @@ export type BitbucketWorkspaceAccessTokenAuthorizationResult =
   | { status: 'reconnect_required' }
   | { status: 'temporarily_unavailable' };
 
-type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> & {
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
-  BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
-};
+type AuthorizationEnv = Pick<CloudflareEnv, 'HYPERDRIVE' | 'STS'> &
+  StsBrokerEnv & {
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID?: string;
+    BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY?: string;
+  };
 type AuthorizationDependencies = {
   store?: BitbucketWorkspaceAccessTokenAuthorizationStore;
   now?: () => Date;

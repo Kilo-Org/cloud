@@ -13,13 +13,13 @@ import {
 } from '@kilocode/worker-utils/usage-writer-client';
 import {
   STS_WEB_USAGE_RECORD_CLASSIFIER,
-  productionWebInternalAuth,
+  webInternalSender,
   resolveWebInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
 import { ZodError } from 'zod';
 import type { DecisionScope } from './decision-cache';
-import { readAutoRoutingSecret } from './secrets';
+import { stsBrokerProof, readAutoRoutingSecret, type StsBrokerEnv } from './secrets';
 
 export type ClassifierCallKind = 'sync' | 'background' | 'speculative' | 'preview';
 
@@ -134,19 +134,22 @@ export async function buildClassifierUsage(
 
 export async function writeClassifierUsage(
   env: Pick<ClassifierUsageEnv, 'KILO_WEB_API_BASE_URL' | 'STS_ENVIRONMENT'> &
+    StsBrokerEnv &
     Omit<WebInternalAuthEnv, 'STS'> & { STS?: Parameters<typeof readAutoRoutingSecret>[0]['STS'] },
   usage: UsageRecordRequest,
   ctx?: SecretsExecutionContext
 ): Promise<LlmUsageWriteOutcome> {
   try {
     const url = new URL('/api/internal/usage/record', env.KILO_WEB_API_BASE_URL).href;
-    // Production pins `sts`; elsewhere `WEB_INTERNAL_AUTH` selects the internal secret or a
-    // `web:usage.classifier.record` STS token. Without either the DO keeps the event and retries.
+    // Production and the local stack send a `web:usage.classifier.record` STS token; any other
+    // development deployment sends the internal secret. Without either the DO keeps the event
+    // and retries.
     const credential = await resolveWebInternalCredential(
-      productionWebInternalAuth(env, env.STS_ENVIRONMENT === 'production'),
+      webInternalSender(env, env.STS_ENVIRONMENT === 'production'),
       STS_WEB_USAGE_RECORD_CLASSIFIER,
       () => readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx),
-      url
+      url,
+      { brokerProof: () => stsBrokerProof(env) }
     );
     if (credential.kind === 'unavailable') return { kind: 'unavailable', reason: 'missing_config' };
     return await recordLlmUsage(

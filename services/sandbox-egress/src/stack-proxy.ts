@@ -11,6 +11,7 @@ import {
   awsStackProxyVersionSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy-proof';
+import { createEgressDiagnostics, type EgressDiagnostics } from './egress-diagnostics.js';
 import { isEntrypoint } from './entrypoint.js';
 import {
   createHostCertificates,
@@ -25,7 +26,7 @@ import {
   type InstanceRole,
 } from './proxy-aws.js';
 import { createPublicResolver } from './resolver.js';
-import { createStackLink } from './stack-link.js';
+import { createStackLink, workerOrigin } from './stack-link.js';
 import { createTransparentHttpServer } from './transparent-http.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 import { createVmEndpointServer } from './vm-endpoints.js';
@@ -60,6 +61,10 @@ let stage = 'configuration';
 export interface OwnershipMonitor {
   check(): Promise<boolean>;
   stop(): void;
+}
+
+export function flushDiagnosticsOnAbort(signal: AbortSignal, diagnostics: EgressDiagnostics) {
+  signal.addEventListener('abort', () => diagnostics.flush(), { once: true });
 }
 
 export function createOwnershipMonitor(input: {
@@ -226,11 +231,19 @@ async function startStackProxy() {
       void rm(readyFile, { force: true }).catch(() => {});
     },
   });
-  const http = createTransparentHttpServer({ leases: link.grants, resolve });
+  const diagnostics = createEgressDiagnostics({
+    workerHost: workerOrigin(config.KILO_ORIGIN).hostname,
+    onReport: report => {
+      link.publishEgressDiagnostics(report);
+    },
+  });
+  flushDiagnosticsOnAbort(controller.signal, diagnostics);
+  const http = createTransparentHttpServer({ leases: link.grants, resolve, diagnostics });
   const tls = createTransparentTlsServer({
     leases: link.grants,
     resolve,
     certificate: hostname => certificates.certificate(hostname),
+    diagnostics,
   });
   const vm = createVmEndpointServer({
     lookup: source => link.grants.lookup(source),
@@ -268,6 +281,7 @@ async function startStackProxy() {
     await rm(readyFile, { force: true }).catch(() => {});
     http.close();
     tls.close();
+    diagnostics.close();
     vm.close();
     vm.closeAllConnections();
     link.grants.close();

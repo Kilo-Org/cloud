@@ -93,10 +93,23 @@ const responseFixture = {
   },
   comparisonContext: {
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     minAccuracy: 0.8,
     eligibleCandidates: [
-      { model: 'fixture/prediction', variant: 'high', accuracy: 0.8, avgCostUsd: 0.02 },
-      { model: 'fixture/alternative', variant: null, accuracy: 0.7, avgCostUsd: 0 },
+      {
+        model: 'fixture/prediction',
+        variant: 'high',
+        accuracy: 0.8,
+        avgCostUsd: 0.02,
+        benchmarkRuns: 30,
+      },
+      {
+        model: 'fixture/alternative',
+        variant: null,
+        accuracy: 0.7,
+        avgCostUsd: 0,
+        benchmarkRuns: null,
+      },
     ],
     currentModel: null,
   },
@@ -107,6 +120,7 @@ const measuredCurrent = {
   variant: null,
   accuracy: 0.9,
   avgCostUsd: 0.04,
+  benchmarkRuns: 12,
 } as const;
 
 /** A worker that returns its numbers for the current model the gateway sent, when it has them. */
@@ -279,12 +293,14 @@ test('sends only the normalized draft and projects the public response', async (
     comparisons: {
       status: 'available',
       tableVersion: 'bench-v1',
+      tableGeneratedAt: '2026-12-01T00:00:00Z',
       candidates: [
         {
           model: 'fixture/prediction',
           variant: 'high',
           avgCostUsdPerBenchmarkCase: 0.02,
           taskFit: 'meets_threshold',
+          benchmarkRuns: 30,
           predicted: true,
           current: false,
         },
@@ -293,6 +309,7 @@ test('sends only the normalized draft and projects the public response', async (
           variant: null,
           avgCostUsdPerBenchmarkCase: 0,
           taskFit: 'below_threshold',
+          benchmarkRuns: null,
           predicted: false,
           current: false,
         },
@@ -327,12 +344,14 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
   expect(body.comparisons).toEqual({
     status: 'available',
     tableVersion: 'bench-v1',
+    tableGeneratedAt: '2026-12-01T00:00:00Z',
     candidates: [
       {
         model: 'fixture/prediction',
         variant: 'high',
         avgCostUsdPerBenchmarkCase: 0.02,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 30,
         predicted: true,
         current: false,
       },
@@ -341,6 +360,7 @@ test('returns worker benchmark numbers only for allowed pairs and a verified cur
         variant: null,
         avgCostUsdPerBenchmarkCase: 0.04,
         taskFit: 'meets_threshold',
+        benchmarkRuns: 12,
         predicted: false,
         current: true,
       },

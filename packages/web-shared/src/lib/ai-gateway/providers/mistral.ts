@@ -20,12 +20,6 @@ export function applyMistralModelSettings(requestToMutate: GatewayRequest) {
     return;
   }
 
-  // mistral recommends this
-  // https://kilo-code.slack.com/archives/C09PV151JMN/p1764597849596819
-  if (requestToMutate.body.temperature === undefined) {
-    requestToMutate.body.temperature = 0.2;
-  }
-
   // mistral doesn't support strict for our schema
   dropToolStrictProperties(requestToMutate.body);
 }

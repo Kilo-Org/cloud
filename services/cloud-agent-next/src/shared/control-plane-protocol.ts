@@ -18,7 +18,11 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
-import { gitAuthorSchema, sessionAttachMcpServersSchema } from './sandbox-control-protocol.js';
+import {
+  branchSelectionFields,
+  gitAuthorSchema,
+  sessionAttachMcpServersSchema,
+} from './sandbox-control-protocol.js';
 import {
   sessionTerminalClosePayloadSchema,
   sessionTerminalConnectPayloadSchema,
@@ -30,6 +34,7 @@ import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
 import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
 import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
+import { sandboxTerminalIdSchema, sandboxTerminalSizeSchema } from './sandbox-terminal-protocol.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
@@ -113,6 +118,22 @@ export const reviewPublicationRecoveryProviderSchema = z.enum(['gitlab', 'bitbuc
 export type ReviewPublicationRecoveryProvider = z.infer<
   typeof reviewPublicationRecoveryProviderSchema
 >;
+
+/**
+ * What the wrapper observed of the Bitbucket review's summary write command when
+ * the turn closed without a verified summary. `not_attempted` means no write
+ * command matched the trusted pull request; `attempted_no_exit` means a matching
+ * command ran but reported no exit status; the other two name the exit class of
+ * the last matching attempt. The value is one fixed enum, so it never carries
+ * command text, a path, a comment body or provider output.
+ */
+export const reviewPublicationSummaryWriteSchema = z.enum([
+  'not_attempted',
+  'attempted_no_exit',
+  'attempted_exit_zero',
+  'attempted_exit_nonzero',
+]);
+export type ReviewPublicationSummaryWrite = z.infer<typeof reviewPublicationSummaryWriteSchema>;
 
 /**
  * Event name the wrapper uses inside `session.events` to report one GitHub
@@ -265,12 +286,19 @@ export const controlPlaneCommandFailureSchema = z
   .strict();
 export type ControlPlaneCommandFailure = z.infer<typeof controlPlaneCommandFailureSchema>;
 
+/**
+ * Persisted in route rows and parsed strictly on read. A rollback that stops
+ * writing a reason must keep its value in this list while stored rows can carry
+ * it: removing a value an older Worker cannot parse makes the failed route
+ * unreadable, so the session cannot retry.
+ */
 export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'preparation_timeout',
   'preparation_cancelled',
   'workspace_setup_failed',
   'credential_upgrade_required',
   'repository_access_failed',
+  'github_repository_access_denied',
   'github_installation_token_rejected',
   'github_ip_allow_list',
   'agent_unavailable',
@@ -504,15 +532,7 @@ export const controlPlaneWorkspaceRootSchema = z
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS),
       })
       .strict(),
-    branch: z.string().min(1).max(256),
-    /** The branch is the session's generated one: create it when the remote has none. */
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base of the launch repository; other roots never carry one. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
   })
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
@@ -564,12 +584,9 @@ const routeSpecObjectSchema = z
         ])
       )
       .optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base: create the working branch from origin/<baseBranch>. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The exact commit the working branch starts from, resolved by the web router. */
-    baseSha: z
+    ...branchSelectionFields,
+    /** Exact head commit recorded for a synthetic review checkout. */
+    expectedHeadSha: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
@@ -1153,19 +1170,36 @@ export const controlPlaneOutcomeSchema = z
   });
 
 /**
- * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
- * never puts it in the first `onOutcome` argument: it passes the merge-base
- * outcome first and this diagnostic as the optional second argument, so a
- * Session DO from the merge base reads only the first argument and settles.
+ * The wrapper's outcome frame adds the bounded native subtype and the branch
+ * the agent is on when the turn settles. The Sandbox DO never puts those in the
+ * first `onOutcome` argument: it passes the merge-base outcome first and this
+ * diagnostic as the optional second argument, so a Session DO from the merge
+ * base reads only the first argument and settles.
  */
 export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
   assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+  /**
+   * The branch the agent is on when the turn settles. The Session DO keeps it
+   * as the workspace's observed branch; it never changes the requested
+   * upstream branch that gates auto-commit on main/master.
+   */
+  branch: z.string().min(1).max(256).optional(),
+  /** The repository whose branch was observed; absent for a legacy single root. */
+  branchRepoFullName: z.string().min(1).max(500).optional(),
 });
 export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
 
-/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+/**
+ * The optional second `onOutcome` argument. Missing or invalid data is ignored.
+ * Every field is optional so a sender that carries only a branch, or only the
+ * native subtype, still reaches a receiver that understands that field.
+ */
 export const controlPlaneOutcomeDiagnosticSchema = z
-  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .object({
+    assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+    branch: z.string().min(1).max(256).optional(),
+    branchRepoFullName: z.string().min(1).max(500).optional(),
+  })
   .strict();
 export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
 
@@ -1490,6 +1524,15 @@ const controlPlaneHelloFrameSchema = z
      */
     gitFailureEvidence: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper understands the automatic-git fields:
+     * the route `branchMode: 'default'` and `requestedBranch`, and the outcome
+     * `branch` / `branchRepoFullName`. The Worker sends and echoes those only
+     * when the wrapper advertised it, so an older wrapper never rejects a
+     * strict frame. `autoBranch` is not a wire field: the Worker derives the
+     * route mode from it.
+     */
+    autoGit: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1517,6 +1560,12 @@ const controlPlaneHelloFrameSchema = z
      * Git environment. A wrapper without it never receives `git.signing`.
      */
     supportsGitSigning: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper runs sandbox v1 interactive terminals. A
+     * wrapper without it never receives `sandbox.terminal.*`. The wrapper sends
+     * no terminal frame of its own, so the Worker does not echo it.
+     */
+    sandboxTerminals: z.literal(true).optional(),
   })
   .strict();
 
@@ -1540,6 +1589,12 @@ const controlPlaneWelcomeFrameSchema = z
      * its strict failure schema rejects.
      */
     gitFailureEvidence: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `autoGit` capability. The wrapper sends the
+     * automatic-git fields and the outcome branch only after this echo, so an
+     * older Worker never reads a field its strict schemas reject.
+     */
+    autoGit: z.literal(true).optional(),
   })
   .strict();
 
@@ -1604,6 +1659,13 @@ export const CONTROL_PLANE_CHECKOUT_PHASES = [
 ] as const;
 export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
 
+export const CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES = [
+  'used',
+  'verification_failed',
+] as const;
+export type ControlPlaneReviewCheckoutFallbackOutcome =
+  (typeof CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES)[number];
+
 export const controlPlaneReviewCheckoutDiagnosticsSchema = z
   .object({
     /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
@@ -1613,6 +1675,8 @@ export const controlPlaneReviewCheckoutDiagnosticsSchema = z
     reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
     checkoutMs: z.number().int().nonnegative().max(86_400_000),
     checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+    /** Present only when the stored expected head commit fallback was selected or failed verification. */
+    expectedHeadFallback: z.enum(CONTROL_PLANE_REVIEW_CHECKOUT_FALLBACK_OUTCOMES).optional(),
   })
   .strict();
 export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
@@ -1731,7 +1795,10 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
-    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    /**
+     * Present when a fresh synthetic review checkout failed with a checkout
+     * timeout or expected head commit verification failure.
+     */
     reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * How many `refs/remotes/origin/*` branches the fresh clone had, present only
@@ -2233,13 +2300,7 @@ export const sandboxPrepareSpecSchema = z
     attemptId: z.string().min(1).max(128),
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     git: controlPlaneRouteGitSchema.optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
     /** A verified root that may still need preparation. */
     retainedAllocationId: z.string().min(1).max(256).optional(),
@@ -2379,6 +2440,50 @@ const controlPlaneSandboxProcessStartFrameSchema = z
     /** Zero means no timeout; the DO enforces its own detached-process cap. */
     timeoutMs: z.number().int().nonnegative().max(SANDBOX_COMMAND_LIMITS.timeoutMs),
     detached: z.literal(true).optional(),
+  })
+  .strict();
+
+/** Starts one PTY shell; idempotent for a live terminal with the same ID. */
+const controlPlaneSandboxTerminalCreateFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.create'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    ...sandboxTerminalSizeSchema.shape,
+    cwd: sandboxCommandFields.cwd,
+    env: sandboxCommandFields.env,
+  })
+  .strict();
+
+/**
+ * Asks the wrapper to dial back to the Worker with a single-use capability. The
+ * wrapper answers after the dial-back socket is open, so the DO can pair it.
+ */
+const controlPlaneSandboxTerminalConnectFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.connect'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+    capability: z.string().regex(/^[a-f0-9]{64}$/),
+  })
+  .strict();
+
+const controlPlaneSandboxTerminalCloseFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close'),
+    requestId: z.string().min(1).max(128),
+    terminalId: sandboxTerminalIdSchema,
+  })
+  .strict();
+
+/**
+ * Hangs up every terminal, as a stop does before it captures the disk: each attached client gets
+ * the exit message. The wrapper answers once every shell has exited.
+ */
+const controlPlaneSandboxTerminalCloseAllFrameSchema = z
+  .object({
+    type: z.literal('sandbox.terminal.close_all'),
+    requestId: z.string().min(1).max(128),
   })
   .strict();
 
@@ -2615,6 +2720,10 @@ export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   controlPlaneSandboxFileWriteChunkFrameSchema,
   controlPlaneSandboxFileWriteEndFrameSchema,
   controlPlaneSandboxFileDataFrameSchema,
+  controlPlaneSandboxTerminalCreateFrameSchema,
+  controlPlaneSandboxTerminalConnectFrameSchema,
+  controlPlaneSandboxTerminalCloseFrameSchema,
+  controlPlaneSandboxTerminalCloseAllFrameSchema,
   controlPlaneSandboxResultFrameSchema,
 ]);
 
@@ -2771,8 +2880,24 @@ export type ControlPlaneSandboxFileWriteEndFrame = z.infer<
 export type ControlPlaneSandboxFileDataFrame = z.infer<
   typeof controlPlaneSandboxFileDataFrameSchema
 >;
+export type ControlPlaneSandboxTerminalCreateFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCreateFrameSchema
+>;
+export type ControlPlaneSandboxTerminalConnectFrame = z.infer<
+  typeof controlPlaneSandboxTerminalConnectFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseFrameSchema
+>;
+export type ControlPlaneSandboxTerminalCloseAllFrame = z.infer<
+  typeof controlPlaneSandboxTerminalCloseAllFrameSchema
+>;
 export type ControlPlaneSandboxResultFrame = z.infer<typeof controlPlaneSandboxResultFrameSchema>;
 export type ControlPlaneSandboxRequestFrame =
+  | ControlPlaneSandboxTerminalCreateFrame
+  | ControlPlaneSandboxTerminalConnectFrame
+  | ControlPlaneSandboxTerminalCloseFrame
+  | ControlPlaneSandboxTerminalCloseAllFrame
   | ControlPlaneSandboxPrepareFrame
   | ControlPlaneSandboxChangesFrame
   | ControlPlaneSandboxProcessStartFrame

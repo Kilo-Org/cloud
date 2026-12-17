@@ -7,6 +7,8 @@ import {
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
   UtsSignInCreateResponseSchema,
+  UtsMailboxRecoveryClaimsSchema,
+  UtsMailboxRecoveryHeaderSchema,
   UtsSignInResolveRequestSchema,
   UtsSignInResolveResponseSchema,
   googleEmailIsAuthoritative,
@@ -132,12 +134,54 @@ describe('the sign-in resolve contract', () => {
       { outcome: 'email_in_use' },
       { outcome: 'refused' },
       { outcome: 'mailbox_unverified' },
+      { outcome: 'mailbox_unverified', accountId: 'original-account' },
       { outcome: 'sso_required' },
       { outcome: 'retry' },
       { outcome: 'ready', accountId: 'account-fixture' },
+      { outcome: 'ready', accountId: 'original-account', mailboxRecovery: true },
+      { outcome: 'email_in_use', providers: ['linkedin', 'github'] },
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: ['linkedin'] },
     ])
       expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
   });
+
+  it.each([
+    ['an empty provider list', { outcome: 'email_in_use', providers: [] }],
+    [
+      'an unbounded provider list',
+      { outcome: 'email_in_use', providers: Array(17).fill('github') },
+    ],
+    ['an empty provider name', { outcome: 'email_in_use', providers: [''] }],
+    ['a step without providers', { outcome: 'mailbox_step_up', accountId: 'original-account' }],
+    ['a step without an account', { outcome: 'mailbox_step_up', providers: ['linkedin'] }],
+    [
+      'a step with an empty provider list',
+      { outcome: 'mailbox_step_up', accountId: 'original-account', providers: [] },
+    ],
+  ])('refuses %s', (_label, answer) => {
+    expect(UtsSignInResolveResponseSchema.safeParse(answer).success).toBe(false);
+  });
+});
+
+it('keeps recovery out of the strict body and rejects ambiguous or oversized headers', () => {
+  const claims = { accountId: 'original-account', email: 'name+tag@example.com' };
+  // base64url of {"accountId":"original-account","email":"name+tag@example.com"}
+  const encoded =
+    'eyJhY2NvdW50SWQiOiJvcmlnaW5hbC1hY2NvdW50IiwiZW1haWwiOiJuYW1lK3RhZ0BleGFtcGxlLmNvbSJ9';
+  expect(UtsMailboxRecoveryHeaderSchema.parse(encoded)).toBe(encoded);
+  for (const header of ['', `${encoded}, ${encoded}`, 'a'.repeat(4097)])
+    expect(UtsMailboxRecoveryHeaderSchema.safeParse(header).success).toBe(false);
+  expect(UtsMailboxRecoveryClaimsSchema.parse(claims)).toEqual(claims);
+  expect(UtsMailboxRecoveryClaimsSchema.safeParse({ ...claims, subject: 'extra' }).success).toBe(
+    false
+  );
+  expect(
+    UtsSignInResolveRequestSchema.safeParse({
+      provider: 'linkedin',
+      subject: 'subject-1',
+      mailboxRecovery: claims,
+    }).success
+  ).toBe(false);
 });
 
 describe('googleEmailIsAuthoritative', () => {

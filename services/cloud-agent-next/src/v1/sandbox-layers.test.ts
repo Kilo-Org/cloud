@@ -17,6 +17,12 @@ import {
 import { V1Failure } from './errors.js';
 
 const OWNER = { type: 'user' as const, id: 'user-1' };
+
+/** The layers leave the Worker for the Sandbox DO, so they must carry none of these tokens. */
+function expectNoGitToken(layers: object, ...tokens: string[]) {
+  const serialized = JSON.stringify(layers);
+  for (const token of tokens) expect(serialized).not.toContain(token);
+}
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
 const PROFILE_ID = '22222222-2222-4222-8222-222222222222';
 const WORKTREE_ID = 'worktree_33333333-3333-4333-8333-333333333333';
@@ -197,10 +203,10 @@ describe('one environment-backed sandbox', () => {
       },
       setupCommands: ['pnpm install', 'pnpm profile-setup'],
       startCommands: ['pnpm start'],
-      launchCredential: 'git-token',
       egressMode: 'allowlist',
       egressAllowlist: ['registry.example.com', 'api.example.com'],
     });
+    expectNoGitToken(layers, 'git-token');
     expect(layers.environment).toMatchObject({
       environmentId: ENVIRONMENT_ID,
       configurationRevision: 3,
@@ -258,23 +264,20 @@ describe('one environment-backed sandbox', () => {
       { fullName: 'acme/web', branch: 'trunk' },
       { fullName: 'acme/api', branch: 'trunk' },
     ]);
-    // Both members are on one host, but each keeps its own repository-scoped
-    // token: the wrapper writes the matching record for the root it clones.
-    expect(layers.launchCredential).toBe('token-for-acme/web');
-    expect(layers.hostCredentials).toEqual([
-      {
-        url: 'https://github.com/acme/api',
-        token: 'token-for-acme/api',
-        platform: 'github',
-      },
+    // Each member is authorized for this owner, but no token leaves the Worker: the Sandbox DO
+    // issues its own placeholder for every repository.
+    expect(resolveGitCredential.mock.calls.map(([repository]) => repository.fullName)).toEqual([
+      'acme/web',
+      'acme/api',
     ]);
+    expectNoGitToken(layers, 'token-for-acme/web', 'token-for-acme/api');
     expect(layers.environment?.repositories?.map(member => member.branch)).toEqual([
       'trunk',
       'trunk',
     ]);
   });
 
-  it('writes one credential for each host a multi-repository environment adds', async () => {
+  it('authorizes each host a multi-repository environment adds without keeping its token', async () => {
     const gitlabCloneUrl = 'https://gitlab.example.com/group/api';
     const reference: EnvironmentReference = {
       environmentId: ENVIRONMENT_ID,
@@ -325,19 +328,15 @@ describe('one environment-backed sandbox', () => {
     );
 
     expect(layers.git).toEqual({ url: 'https://github.com/acme/web', platform: 'github' });
-    expect(layers.launchCredential).toBe('github-token');
-    // One record for the non-launch host; the launch repository's token is the
-    // `git` credential and is not repeated.
-    expect(layers.hostCredentials).toEqual([
-      { url: gitlabCloneUrl, token: 'gitlab-token', platform: 'gitlab' },
-    ]);
+    expect(resolveGitCredential).toHaveBeenCalledTimes(2);
+    expectNoGitToken(layers, 'github-token', 'gitlab-token');
     expect(layers.roots?.map(root => root.git)).toEqual([
       { url: 'https://github.com/acme/web', platform: 'github' },
       { url: gitlabCloneUrl, platform: 'gitlab' },
     ]);
   });
 
-  it('keeps a single private V2 repository on its launch credential', async () => {
+  it('keeps a single private V2 repository as one root without its token', async () => {
     const reference = environmentReference([{ repoFullName: 'acme/widgets', leaf: 'widgets' }]);
     const members = reference.repositories ?? [];
     const layers = await resolveSandboxLayers(
@@ -362,8 +361,7 @@ describe('one environment-backed sandbox', () => {
     );
 
     expect(layers.roots).toHaveLength(1);
-    expect(layers.launchCredential).toBe('git-token');
-    expect(layers.hostCredentials).toEqual([]);
+    expectNoGitToken(layers, 'git-token');
   });
 
   it('adds the pinned repository hosts to an allowlisted environment', async () => {
@@ -575,6 +573,20 @@ describe('one environment-backed sandbox', () => {
     expect(layers.provider).toBe('aws-ec2');
   });
 
+  it.each(['vercel-small', 'vercel-large'] as const)(
+    'skips a saved retired %s allocation and uses the default placement',
+    async sandboxAllocation => {
+      const environment = oneRepositoryEnvironment({ sandboxAllocation });
+      const resolvePlacement = vi.fn(async () => awsPlacement);
+      const layers = await resolveSandboxLayers(
+        deps({ loadEnvironment: async () => environment, resolvePlacement }),
+        { worktreeId: WORKTREE_ID, environmentId: ENVIRONMENT_ID }
+      );
+      expect(resolvePlacement).toHaveBeenCalledWith({});
+      expect(layers.provider).toBe('aws-ec2');
+    }
+  );
+
   it('lets a registered provider take the environment size without becoming a caller placement', async () => {
     const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
     const resolvePlacement = vi.fn(async () => awsPlacement);
@@ -595,23 +607,20 @@ describe('one environment-backed sandbox', () => {
   it('ignores a saved size when its provider differs from the registered one', async () => {
     const environment = oneRepositoryEnvironment({ sandboxAllocation: 'aws-ec2-8g' });
     const resolvePlacement = vi.fn(async () => ({
-      provider: 'vercel' as const,
-      allocation: 'vercel-small' as const,
-      binding: {
-        kind: 'vercel' as const,
-        source: { kind: 'byoc' as const, userId: 'user-1', credentialId: 'credential-1' },
-      } as V1ResolvedPlacement['binding'],
+      provider: 'kilo-managed' as const,
+      allocation: 'cloudflare-containers-standard-3' as const,
+      binding: { kind: 'cloudflare-containers' } as V1ResolvedPlacement['binding'],
     }));
     const layers = await resolveSandboxLayers(
       deps({ loadEnvironment: async () => environment, resolvePlacement }),
       {
         worktreeId: WORKTREE_ID,
         environmentId: ENVIRONMENT_ID,
-        requiredProvider: 'vercel',
+        requiredProvider: 'kilo-managed',
       }
     );
-    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'vercel' });
-    expect(layers.provider).toBe('vercel');
+    expect(resolvePlacement).toHaveBeenCalledWith({ provider: 'kilo-managed' });
+    expect(layers.provider).toBe('kilo-managed');
   });
 
   it('uses a pinned placement even when the saved allocation is unmapped', async () => {

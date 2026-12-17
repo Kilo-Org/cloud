@@ -27,7 +27,6 @@ import { productionStsRoute } from './production-sts-route';
 const route = productionStsRoute({
   scopeContract: STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE,
   path: `/api/v1${BENCHMARK_CASE_INFERENCE_GATEWAY_PATH}`,
-  acceptModeVariable: 'BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT',
 });
 const { scope, metadataUrl } = route;
 

@@ -1,3 +1,6 @@
+jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
+  isFreeModel: jest.fn(async () => false),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   readOpenAiChatGptConnectionState: jest.fn(),
   readOpenAiChatGptStoredConnection: jest.fn(),
@@ -53,6 +56,7 @@ jest.mock('next/server', () => ({
 
 import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import {
   readOpenAiChatGptConnectionState,
@@ -158,6 +162,28 @@ async function buildProviderForTest(requestedModel = REQUESTED_MODEL) {
     throw new Error('expected an openai-chatgpt provider');
   }
   return result.provider;
+}
+
+async function applyGatewayTransforms(
+  provider: Awaited<ReturnType<typeof buildProviderForTest>>,
+  body: GatewayResponsesRequest
+) {
+  const extraHeaders: Record<string, string> = {};
+  await applyProviderSpecificLogic({
+    provider,
+    requestedModel: REQUESTED_MODEL,
+    requestToMutate: { kind: 'responses', body },
+    originalHeaders: EmptyFraudDetectionHeaders,
+    extraHeaders,
+    userByok: null,
+    userId: USER_ID,
+    organizationId: null,
+    sessionId: null,
+    taskId: null,
+    isNonTrialEnterprise: false,
+    dataRegion: null,
+  });
+  return extraHeaders;
 }
 
 async function transformResponsesRequest(
@@ -553,7 +579,7 @@ describe('checkOpenAiChatGptByok', () => {
       text,
     };
 
-    await transformResponsesRequest(provider, body);
+    await applyGatewayTransforms(provider, body);
 
     expect(body.tools).toEqual([
       { type: 'function', name: 'search', parameters: originalParameters, strict: false },
@@ -570,7 +596,7 @@ describe('checkOpenAiChatGptByok', () => {
     const originalTools = structuredClone(tools);
     const body: GatewayResponsesRequest = { model: REQUESTED_MODEL, input: 'hello', tools };
 
-    await transformResponsesRequest(provider, body);
+    await applyGatewayTransforms(provider, body);
 
     expect(body.tools).toEqual(originalTools);
   });
@@ -584,7 +610,7 @@ describe('checkOpenAiChatGptByok', () => {
     const originalTools = structuredClone(tools);
     const body: GatewayResponsesRequest = { model: REQUESTED_MODEL, input: 'hello', tools };
 
-    await transformResponsesRequest(provider, body);
+    await applyGatewayTransforms(provider, body);
 
     expect(body.tools).toEqual(originalTools);
   });
@@ -597,7 +623,7 @@ describe('checkOpenAiChatGptByok', () => {
         JSON.stringify({ model: REQUESTED_MODEL, input: 'hello', tools })
       ) as GatewayResponsesRequest;
 
-      await transformResponsesRequest(provider, body);
+      await applyGatewayTransforms(provider, body);
 
       expect(body.tools).toEqual(tools);
     }
@@ -613,7 +639,7 @@ describe('checkOpenAiChatGptByok', () => {
         ...(parallelToolCalls === undefined ? {} : { parallel_tool_calls: parallelToolCalls }),
       };
 
-      await transformResponsesRequest(provider, body);
+      await applyGatewayTransforms(provider, body);
 
       expect(body).not.toHaveProperty('tools');
       expect(body.parallel_tool_calls).toBe(parallelToolCalls);
@@ -814,7 +840,7 @@ describe('checkOpenAiChatGptByok', () => {
       provider: { only: ['openai'] },
       tools: [tool],
     };
-    const extraHeaders = await transformResponsesRequest(provider, body);
+    const extraHeaders = await applyGatewayTransforms(provider, body);
 
     const mockFetch = jest.fn().mockResolvedValue(new Response('{}', { status: 200 }));
     global.fetch = mockFetch;

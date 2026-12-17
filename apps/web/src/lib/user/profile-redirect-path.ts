@@ -3,10 +3,9 @@ import {
   getSingleUserOrganization,
   getUserOrganizationsWithSeats,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
+import { classifyOrganizationWithBillingParent } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { findLiveSalesDemoForUser } from '@/lib/organizations/sales-demo';
 import { compareOrganizationsForDefault } from '@/lib/organizations/sales-demo-sort';
-import { classifyOrganizationEntitlement } from '@kilocode/web-shared/lib/organizations/trial-utils';
 
 // Resolve where a user whose personal account is disabled should land by default.
 // Prefers a sales demo org, then their oldest organization (stable across
@@ -42,13 +41,8 @@ export async function getProfileRedirectPath(user: User) {
   // Check if user is a member of exactly one organization (skip redirect if multiple)
   const singleOrg = await getSingleUserOrganization(user.id);
   if (singleOrg) {
-    const latestPurchase = await getMostRecentSeatPurchase(singleOrg.id);
-    const classification = classifyOrganizationEntitlement({
-      organization: singleOrg,
-      latestSeatPurchaseStatus: latestPurchase?.subscription_status ?? null,
-      now: new Date(),
-    });
-    if (classification.isTrialExpiredForEnforcement) {
+    const classification = await classifyOrganizationWithBillingParent(singleOrg);
+    if (!classification.hasEntitlement) {
       return '/profile';
     }
     return `/organizations/${singleOrg.id}`;

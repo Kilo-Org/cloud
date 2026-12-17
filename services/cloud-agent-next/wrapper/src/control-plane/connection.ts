@@ -13,6 +13,8 @@ import {
   RUNTIME_WEB_SEARCH_VERSION,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  REVIEW_EXPECTED_HEAD_HEADER,
+  REVIEW_EXPECTED_HEAD_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -39,20 +41,52 @@ const RECONNECT_JITTER_DIVISOR = 4;
  * capability-bearing hello is retried with the previous capability set first,
  * then with older sets and finally the bare hello every supported Worker accepts.
  * The first retry keeps every capability and field of the immediately preceding
- * release, including `sandboxV1` and the process inventory, and drops only the
- * newest capability, so a Workspace-first sandbox does not shut the wrapper down
- * on a rollback. The next retry drops the outcome subtype, then `sandboxV1` and
- * its process inventory, then `supportsGitSigning`, so older Workers keep
- * worktree Git, transfers, previews and startup commands. The process inventory
- * exists only beside `sandboxV1`, so older sets omit it.
+ * release, including `autoGit`, `sandboxV1` and the process inventory, and drops
+ * only `sandboxTerminals`, so a rollback to the merge-base Worker does not shut
+ * the wrapper down. The next retry drops `autoGit`, then `gitFailureEvidence`,
+ * the outcome subtype, then `sandboxV1` and its process inventory, then
+ * `supportsGitSigning`, so older Workers keep worktree Git, transfers, previews
+ * and startup commands. The process inventory exists only beside `sandboxV1`, so
+ * older sets omit it.
  */
 const FALLBACK_HELLO_CAPABILITIES = [
   {
     heartbeatAck: true,
     workspaceSnapshots: true,
     redactsNamedSecrets: true,
-    // The merge-base Worker accepts the outcome subtype, so only
-    // `gitFailureEvidence` is new in the full hello.
+    // The merge-base Worker accepts everything but `sandboxTerminals`.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    autoGit: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `autoGit` keeps `gitFailureEvidence` and the outcome subtype.
+    assistantOutcomeSubtype: true,
+    gitFailureEvidence: true,
+    installsSkillsSh: true,
+    startCommands: true,
+    worktreeGit: true,
+    transferGrants: true,
+    previewTunnel: true,
+    supportsGitSigning: true,
+    sandboxV1: true,
+  },
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    // A Worker built before `gitFailureEvidence` still has the outcome subtype;
+    // keep it so that rollback target can reconnect.
     assistantOutcomeSubtype: true,
     installsSkillsSh: true,
     startCommands: true,
@@ -199,6 +233,11 @@ export type ControlPlaneConnection = {
    * so a `session.failed` may carry the git classifier's closed evidence.
    */
   supportsGitFailureEvidence(): boolean;
+  /**
+   * True when the welcome echoed the wrapper's `autoGit` capability, so the
+   * automatic-git fields and the outcome branch may be sent.
+   */
+  supportsAutoGit(): boolean;
   start(): void;
   send(frame: ControlPlaneWrapperFrame): void;
   sendWakeupRequest(frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>): boolean;
@@ -272,6 +311,7 @@ export function createControlPlaneConnection(
   let sandboxV1Supported = false;
   let assistantOutcomeSubtypeSupported = false;
   let gitFailureEvidenceSupported = false;
+  let autoGitSupported = false;
   const outbox: OutboxEntry[] = [];
   let outboxBytes = 0;
   let droppedEvents = 0;
@@ -327,30 +367,32 @@ export function createControlPlaneConnection(
         if (removed.kind === 'event') droppedEvents += 1;
       }
     }
-    const outcome =
-      frame.type === 'session.outcome' && frame.assistantUnknownSubtype !== undefined
-        ? frame
-        : undefined;
+    const outcome = frame.type === 'session.outcome' ? frame : undefined;
     outbox.push({ serialized, bytes, kind, ...(outcome === undefined ? {} : { outcome }) });
     outboxBytes += bytes;
   }
 
   /**
-   * One frame serialized for the receiving connection. The bounded native
-   * subtype is dropped when the connection's welcome did not echo the
-   * capability, so an old Worker's strict outcome parser never rejects the
-   * frame. Every other frame is unchanged.
+   * One frame serialized for the receiving connection. An outcome keeps only the
+   * fields the welcome echoed: the bounded native subtype needs
+   * `assistantOutcomeSubtype`, and the observed branch needs `autoGit`. An old
+   * Worker's strict parser therefore never rejects the frame. Every other frame
+   * is unchanged.
    */
   function serializeForCapability(frame: ControlPlaneWrapperFrame): string {
-    if (
-      assistantOutcomeSubtypeSupported ||
-      frame.type !== 'session.outcome' ||
-      frame.assistantUnknownSubtype === undefined
-    )
-      return JSON.stringify(frame);
-    const withoutSubtype = { ...frame };
-    delete withoutSubtype.assistantUnknownSubtype;
-    return JSON.stringify(withoutSubtype);
+    if (frame.type !== 'session.outcome') return JSON.stringify(frame);
+    const subtypeSupported =
+      assistantOutcomeSubtypeSupported || frame.assistantUnknownSubtype === undefined;
+    const branchSupported =
+      autoGitSupported || (frame.branch === undefined && frame.branchRepoFullName === undefined);
+    if (subtypeSupported && branchSupported) return JSON.stringify(frame);
+    const withoutUnsupported = { ...frame };
+    if (!subtypeSupported) delete withoutUnsupported.assistantUnknownSubtype;
+    if (!branchSupported) {
+      delete withoutUnsupported.branch;
+      delete withoutUnsupported.branchRepoFullName;
+    }
+    return JSON.stringify(withoutUnsupported);
   }
 
   function write(target: WebSocket, serialized: string): boolean {
@@ -380,7 +422,7 @@ export function createControlPlaneConnection(
       const entry = outbox[0];
       if (!entry) break;
       const serialized =
-        entry.outcome === undefined || assistantOutcomeSubtypeSupported
+        entry.outcome === undefined || (assistantOutcomeSubtypeSupported && autoGitSupported)
           ? entry.serialized
           : serializeForCapability(entry.outcome);
       if (!write(target, serialized)) return false;
@@ -512,6 +554,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     const previous = socket;
     socket = null;
     phase = 'idle';
@@ -538,6 +581,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (phase === 'closed') return;
     if (wasConnected) reportDisconnectEpisode('closed');
     else if (wasConnecting) reportDisconnectEpisode('connect_attempt');
@@ -580,6 +624,7 @@ export function createControlPlaneConnection(
       sandboxV1Supported = frame.sandboxV1 === true;
       assistantOutcomeSubtypeSupported = frame.assistantOutcomeSubtype === true;
       gitFailureEvidenceSupported = frame.gitFailureEvidence === true;
+      autoGitSupported = frame.autoGit === true;
       // The capability decides how a buffered outcome is replayed, so it must be
       // current before the outbox flush.
       if (!flushOutbox(target)) return;
@@ -616,6 +661,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     let target: WebSocket;
     try {
       target = new WebSocketWithHeaders(options.url, {
@@ -627,6 +673,7 @@ export function createControlPlaneConnection(
           [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
           [RUNTIME_WEB_SEARCH_HEADER]: RUNTIME_WEB_SEARCH_VERSION,
           [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION,
+          [REVIEW_EXPECTED_HEAD_HEADER]: REVIEW_EXPECTED_HEAD_VERSION,
           ...(options.runtimeHarness === 'kilo2'
             ? { [CLOUD_WAKEUP_HEADER]: CLOUD_WAKEUP_CAPABILITY }
             : {}),
@@ -675,6 +722,7 @@ export function createControlPlaneConnection(
           redactsNamedSecrets: true,
           assistantOutcomeSubtype: true,
           gitFailureEvidence: true,
+          autoGit: true,
           installsSkillsSh: true,
           startCommands: true,
           worktreeGit: true,
@@ -682,6 +730,7 @@ export function createControlPlaneConnection(
           previewTunnel: true,
           supportsGitSigning: true,
           sandboxV1: true,
+          sandboxTerminals: true,
           ...(processes.length === 0 ? {} : { processes }),
         })
       )
@@ -741,6 +790,7 @@ export function createControlPlaneConnection(
     sandboxV1Supported = false;
     assistantOutcomeSubtypeSupported = false;
     gitFailureEvidenceSupported = false;
+    autoGitSupported = false;
     if (reconnectTimer !== undefined) {
       clearTimeout(reconnectTimer);
       reconnectTimer = undefined;
@@ -765,6 +815,7 @@ export function createControlPlaneConnection(
     supportsSandboxV1: () => sandboxV1Supported,
     supportsAssistantOutcomeSubtype: () => assistantOutcomeSubtypeSupported,
     supportsGitFailureEvidence: () => gitFailureEvidenceSupported,
+    supportsAutoGit: () => autoGitSupported,
     start,
     send,
     sendWakeupRequest,

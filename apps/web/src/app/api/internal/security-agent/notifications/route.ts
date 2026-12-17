@@ -7,11 +7,12 @@ import {
 } from '@/lib/internal-api-auth';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import {
   agent_configs,
   kilocode_users,
   organization_memberships,
+  organizations,
   security_findings,
   security_finding_notifications,
 } from '@kilocode/db/schema';
@@ -103,20 +104,25 @@ function manageNotificationsUrl(finding: {
 
 async function recipientStillAuthorized(row: {
   recipientUserId: string;
+  recipientBlockedAt: string | null;
+  recipientBlockedReason: string | null;
   ownedByOrganizationId: string | null;
   ownedByUserId: string | null;
 }): Promise<boolean> {
+  if (row.recipientBlockedAt !== null || row.recipientBlockedReason !== null) return false;
   if (row.ownedByUserId) return row.recipientUserId === row.ownedByUserId;
   if (!row.ownedByOrganizationId) return false;
 
   const [membership] = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
     .where(
       and(
         eq(organization_memberships.organization_id, row.ownedByOrganizationId),
         eq(organization_memberships.kilo_user_id, row.recipientUserId),
-        eq(organization_memberships.role, 'owner')
+        eq(organization_memberships.role, 'owner'),
+        isNull(organizations.deleted_at)
       )
     )
     .limit(1);
@@ -266,6 +272,8 @@ export async function POST(req: NextRequest) {
       notificationStatus: security_finding_notifications.status,
       recipientUserId: security_finding_notifications.recipient_user_id,
       recipientEmail: kilocode_users.google_user_email,
+      recipientBlockedAt: kilocode_users.blocked_at,
+      recipientBlockedReason: kilocode_users.blocked_reason,
       findingId: security_findings.id,
       ownedByOrganizationId: security_findings.owned_by_organization_id,
       ownedByUserId: security_findings.owned_by_user_id,

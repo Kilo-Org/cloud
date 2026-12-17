@@ -21,10 +21,14 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createBearerCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { setAdminStepUpEnabledForTest } from '@kilocode/web-shared/lib/config.server';
 import { assertPrivilegedPermission, requirePrivilegedActor } from './require-privileged-actor';
 
 const webSessionId = 'guard-web-session';
-const originalSwitch = process.env.ADMIN_STEP_UP_ENABLED;
+
+function setStepUpEnabled(enabled: boolean): void {
+  setAdminStepUpEnabledForTest(enabled);
+}
 
 async function adminUser(overrides: Parameters<typeof insertTestUser>[0] = {}) {
   return insertTestUser({ is_admin: true, ...overrides });
@@ -148,11 +152,12 @@ describe('requirePrivilegedActor', () => {
   }
 
   beforeEach(() => {
-    process.env.ADMIN_STEP_UP_ENABLED = 'false';
+    setStepUpEnabled(false);
   });
 
   afterEach(async () => {
-    process.env.ADMIN_STEP_UP_ENABLED = originalSwitch;
+    setAdminStepUpEnabledForTest(undefined);
+
     for (const userId of createdUserIds.splice(0)) {
       await db
         .delete(session_step_up_proofs)
@@ -216,9 +221,9 @@ describe('requirePrivilegedActor', () => {
     });
   });
 
-  describe('switch on', () => {
+  describe('step-up enforced', () => {
     beforeEach(() => {
-      process.env.ADMIN_STEP_UP_ENABLED = 'true';
+      setStepUpEnabled(true);
     });
 
     it('denies a session without a proof', async () => {

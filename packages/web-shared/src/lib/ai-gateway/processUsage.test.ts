@@ -33,7 +33,7 @@ import {
   reportUsageEvent,
 } from '@kilocode/web-shared/lib/bouncer/client';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { CustomPricingTiers } from '@kilocode/db/schema-types';
+import type { ModelPricing } from '@kilocode/db/schema-types';
 import { calculateTieredCost_mUsd } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
 import { verifyApproval } from '@kilocode/web-shared/tests/helpers/approval.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -1146,30 +1146,33 @@ describe('toMicrodollars', () => {
 });
 
 describe('mapToUsageStats', () => {
-  test('applies BYOK multiplier when is_byok is true', () => {
-    // Create a sample OpenRouterGeneration with is_byok set to true
-    const byokGeneration: OpenRouterGeneration = {
-      data: {
-        id: 'test-byok-id',
-        total_cost: 0.1,
-        upstream_inference_cost: 2.0, // Example cost for BYOK
-        is_byok: true,
-        created_at: '2025-05-14T00:00:00Z',
-        model: 'test-model',
-        origin: 'test-origin',
-        usage: 0.1,
-        native_tokens_prompt: 100,
-        native_tokens_completion: 50,
-        native_tokens_cached: 0,
-      },
-    };
+  test.each([
+    { provider: 'openrouter', expected: 2_000_000, extras: undefined },
+    { provider: 'vercel', expected: 100_000, extras: 100_000 },
+  ] as const)(
+    'only reverses a missing inference quote from an OpenRouter fee: $provider',
+    ({ provider, expected, extras }) => {
+      // Create a sample OpenRouterGeneration with is_byok set to true
+      const byokGeneration: OpenRouterGeneration = {
+        data: {
+          id: 'test-byok-id',
+          total_cost: 0.1,
+          is_byok: true,
+          created_at: '2025-05-14T00:00:00Z',
+          model: 'test-model',
+          origin: 'test-origin',
+          usage: 0.1,
+          native_tokens_prompt: 100,
+          native_tokens_completion: 50,
+          native_tokens_cached: 0,
+        },
+      };
 
-    // Call mapToUsageStats with the BYOK generation
-    const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', 'openrouter');
-
-    // Verify that the cost is multiplied by OPENROUTER_BYOK_COST_MULTIPLIER
-    expect(result.cost_mUsd).toBe(toMicrodollars(0.1 * 20.0)); // 0.1 * 20 = 2, then convert to microdollars
-  });
+      const result = mapToUsageStats(byokGeneration, 'test response', 'fake-user-id', provider);
+      expect(result.cost_mUsd).toBe(expected);
+      expect(result.nonInferenceCost_mUsd).toBe(extras);
+    }
+  );
 
   test('does not apply BYOK multiplier when is_byok is false', () => {
     // Create a sample OpenRouterGeneration with is_byok set to false
@@ -1484,6 +1487,64 @@ describe('logMicrodollarUsage', () => {
 
   describe('served model recovery', () => {
     const generationModel = 'anthropic/claude-3-7-sonnet-20250219';
+    test.each([
+      { reasoningTokens: undefined, expectedCost: 120 },
+      { reasoningTokens: 0, expectedCost: 100 },
+      { reasoningTokens: 5, expectedCost: 110 },
+    ])(
+      'prices Vercel generation usage with response reasoning count $reasoningTokens',
+      async ({ reasoningTokens, expectedCost }) => {
+        const user = await insertTestUser({ microdollars_used: 0 });
+        const context = createBaseUsageContext(user);
+        const messageId = `gen-${crypto.randomUUID()}`;
+        jest.mocked(fetchGeneration).mockResolvedValueOnce({
+          data: {
+            id: messageId,
+            model: context.requested_model,
+            provider_name: 'Provider',
+            is_byok: false,
+            total_cost: 0.0005,
+            created_at: new Date().toISOString(),
+            origin: '',
+            usage: 0.0005,
+            native_tokens_prompt: 100,
+            native_tokens_completion: 40,
+            native_tokens_reasoning: 10,
+          },
+        });
+
+        const response = { ...BASE_USAGE_STATS, messageId, inference_provider: null };
+        const usage = processOpenRouterUsage(
+          {
+            prompt_tokens: 100,
+            completion_tokens: 50,
+            completion_tokens_details: { reasoning_tokens: reasoningTokens },
+            is_byok: false,
+            cost: 0.0005,
+          },
+          response,
+          'vercel'
+        );
+        await processTokenData(
+          { ...response, ...usage },
+          {
+            ...context,
+            provider: 'vercel',
+            custom_llm_pricing: [
+              {
+                start_context_length: 0,
+                input: 0,
+                output: 2,
+                reasoning: 4,
+              },
+            ],
+          }
+        );
+
+        expect((await findUserById(user.id))?.microdollars_used).toBe(expectedCost);
+      }
+    );
+
     const responseAlias = 'anthropic/claude-3.7-sonnet';
     const requestedModel = 'openrouter/free';
 
@@ -3079,12 +3140,10 @@ describe('logMicrodollarUsage', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 1,
+            cache_write: 3,
           },
         ],
       }
@@ -3132,12 +3191,10 @@ describe('logMicrodollarUsage', () => {
         custom_llm_pricing: [
           {
             start_context_length: 0,
-            pricing: {
-              prompt_per_million: 2,
-              completion_per_million: 10,
-              input_cache_read_per_million: 1,
-              input_cache_write_per_million: 3,
-            },
+            input: 2,
+            output: 10,
+            cache_read: 1,
+            cache_write: 3,
           },
         ],
       }
@@ -3263,6 +3320,42 @@ describe('logMicrodollarUsage', () => {
       market_cost: 700,
     });
     expect((await findUserById(user.id))?.microdollars_used).toBe(userByok ? 1000 : 1700);
+  });
+
+  test('records OpenCode Go subscription tokens without attributing a metered cost', async () => {
+    const user = await insertTestUser();
+    const result = await countAndStoreUsage(
+      Response.json({
+        id: 'go-subscription',
+        model: 'deepseek-v4.1-flash',
+        choices: [{ index: 0, message: { content: 'OK' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 41,
+          completion_tokens: 10,
+          cost: 0,
+          opencode: { billing_source: 'go', list_cost: 0.00001215 },
+        },
+      }),
+      {
+        ...createBaseUsageContext(user),
+        api_kind: 'chat_completions',
+        provider: 'direct-byok',
+        user_byok: true,
+        isStreaming: false,
+        requested_model: 'opencode-go/deepseek-v4.1-flash',
+      },
+      undefined,
+      { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'opencode-go' }
+    ).usagePromise;
+    assert(result);
+    const usage = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    const metadata = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.id, result.usageId),
+    });
+    expect(usage).toMatchObject({ cost: 0, input_tokens: 41, output_tokens: 10, has_error: false });
+    expect(metadata).toMatchObject({ market_cost: 0, is_user_byok: true });
   });
 
   describe.each([
@@ -3557,15 +3650,12 @@ describe('logMicrodollarUsage', () => {
       google_user_email: 'byok-non-inference-custom-pricing@example.com',
     });
     const usageStats = { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 12_316 };
-    const customLlmPricing: CustomPricingTiers = [
+    const customLlmPricing: ModelPricing = [
       {
         start_context_length: 0,
-        pricing: {
-          prompt_per_million: 2,
-          completion_per_million: 8,
-          input_cache_read_per_million: 0.5,
-          input_cache_write_per_million: null,
-        },
+        input: 2,
+        output: 8,
+        cache_read: 0.5,
       },
     ];
     const customInferenceCost_mUsd = calculateTieredCost_mUsd(

@@ -12,6 +12,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   dropExpiredWebhookEventPartitions,
   isTransientPartitionError,
+  listWebhookEventPartitions,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
 } from '@/lib/integrations/db/webhook-event-partitions';
@@ -29,34 +30,55 @@ function describeIssue({ step, name, error }: MaintenanceIssue): string {
   return `${step} ${name}: ${error instanceof Error ? error.message : String(error)}`;
 }
 
+type StepOutcome<T> = { value: T | null; issue: MaintenanceIssue | null };
+
+async function isolateStep<T>(step: string, run: () => Promise<T>): Promise<StepOutcome<T>> {
+  try {
+    return { value: await run(), issue: null };
+  } catch (error) {
+    return {
+      value: null,
+      issue: { step, name: 'all', error, blocking: !isTransientPartitionError(error) },
+    };
+  }
+}
+
 /**
  * Keeps `webhook_events_v2` writable and within retention. Never throws: each
  * step is isolated so a failure in one cannot stop the coming days' partitions
  * from being created.
  */
 async function maintainPartitions() {
+  const pruneOutcome = isolateStep('prune', () => pruneExpiredWebhookEventSignatures(db));
+  const lifecycleOutcome = (async () => {
+    const snapshot = await isolateStep('provision', () => listWebhookEventPartitions(db));
+    const existingPartitions = snapshot.value ?? undefined;
+    const provisioning = snapshot.issue
+      ? { value: null, issue: snapshot.issue }
+      : await isolateStep('provision', () =>
+          provisionWebhookEventPartitions(db, new Date(), existingPartitions)
+        );
+    const retention = await isolateStep('drop', () =>
+      dropExpiredWebhookEventPartitions(db, new Date(), existingPartitions)
+    );
+    return { provisioning, retention };
+  })();
+
+  const [prune, lifecycle] = await Promise.all([pruneOutcome, lifecycleOutcome]);
+  const { provisioning, retention } = lifecycle;
+
   const issues: MaintenanceIssue[] = [];
-  const isolate = async <T>(step: string, run: () => Promise<T>): Promise<T | null> => {
-    try {
-      return await run();
-    } catch (error) {
-      issues.push({ step, name: 'all', error, blocking: !isTransientPartitionError(error) });
-      return null;
-    }
-  };
-
-  const provisioning = await isolate('provision', () => provisionWebhookEventPartitions(db));
-  const retention = await isolate('drop', () => dropExpiredWebhookEventPartitions(db));
-  const signatures = await isolate('prune', () => pruneExpiredWebhookEventSignatures(db));
-
-  for (const { name, error } of provisioning?.errors ?? []) {
+  for (const outcome of [provisioning, retention, prune]) {
+    if (outcome.issue) issues.push(outcome.issue);
+  }
+  for (const { name, error } of provisioning.value?.errors ?? []) {
     issues.push({ step: 'provision', name, error, blocking: !isTransientPartitionError(error) });
   }
-  for (const { name, error } of retention?.errors ?? []) {
+  for (const { name, error } of retention.value?.errors ?? []) {
     issues.push({ step: 'drop', name, error, blocking: !isTransientPartitionError(error) });
   }
   // Inserts for today or tomorrow fail without these, however transient the cause.
-  for (const name of provisioning?.missingSoon ?? []) {
+  for (const name of provisioning.value?.missingSoon ?? []) {
     issues.push({
       step: 'provision',
       name,
@@ -65,7 +87,12 @@ async function maintainPartitions() {
     });
   }
 
-  return { provisioning, retention, signatures, issues };
+  return {
+    provisioning: provisioning.value,
+    retention: retention.value,
+    signatures: prune.value,
+    issues,
+  };
 }
 
 export async function GET(request: Request) {

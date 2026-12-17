@@ -285,6 +285,7 @@ describe('processResponsesApiUsage', () => {
     expect(result).toEqual({
       inputTokens: 10,
       outputTokens: 5,
+      reasoningTokens: 0,
       cacheHitTokens: 4,
       cacheWriteTokens: 2,
       cost_mUsd: 200,

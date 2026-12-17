@@ -715,9 +715,8 @@ export function identityStoreSignIn(
       }
     },
     exchangeDeviceCode: async input => {
-      // The pre-read names the family of an approval that already committed. An approval that
-      // commits between it and the statement is resolved once, outside the rolled-back
-      // transaction, and never read as a personal grant.
+      // An approval that commits after the pre-read can add an organization or SSO proof.
+      // Resolve the new binding once, outside the rolled-back transaction.
       const binding = await store.drizzle(db =>
         deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
       );
@@ -731,15 +730,9 @@ export function identityStoreSignIn(
         return await store.transaction(tx => exchangeDeviceCode(tx, input, authority, personal));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        const retryBinding =
-          (await store.drizzle(db =>
-            deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
-          )) ??
-          ({
-            accountId: error.accountId,
-            orgId: error.orgId,
-            requireSsoAuthority: error.requireSsoAuthority,
-          } satisfies OrgBinding);
+        const retryBinding = await store.drizzle(db =>
+          deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
+        );
         [authority, personal] = await Promise.all([
           authorityFor(error.accountId, error.orgId, error.requireSsoAuthority),
           personalSsoOf(retryBinding),

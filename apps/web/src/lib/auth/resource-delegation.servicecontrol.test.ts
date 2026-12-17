@@ -1,20 +1,13 @@
 import { describe, expect, test } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 
-const shared = { enabled: true, family: '' };
 const originalEnv = process.env;
 beforeEach(() => {
   process.env = { ...originalEnv, NEXTAUTH_SECRET: 'service-control-test-secret' };
-  shared.enabled = true;
-  shared.family = '';
 });
 afterEach(() => {
   process.env = originalEnv;
 });
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  isResourceTokenIssuanceEnabled: (family: string) =>
-    shared.enabled && (!shared.family || shared.family === family),
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: jest.fn(),
 }));
@@ -70,37 +63,6 @@ describe('workflow service control tokens', () => {
       ).rejects.toThrow('current authorization pepper');
     }
   );
-
-  test('preserves the legacy workflow token shape when shared issuance is disabled', async () => {
-    shared.enabled = false;
-    const user = defineTestUser({ api_token_pepper: 'workflow-pepper' });
-    const token = await generateCloudAgentWorkflowToken(user, {
-      expiresIn: 300,
-      tokenSource: 'reviewer',
-      botId: 'reviewer',
-    });
-    const claims = jwt.verify(token, 'service-control-test-secret') as jwt.JwtPayload;
-    expect(claims).toMatchObject({
-      kiloUserId: user.id,
-      tokenSource: 'reviewer',
-      botId: 'reviewer',
-    });
-    expect(claims).not.toHaveProperty('tokenPurpose');
-    expect(claims.exp! - claims.iat!).toBe(300);
-  });
-});
-
-test('only enables the selected cloud-agent-next workflow family', async () => {
-  shared.family = 'cloud-agent-next';
-  const user = defineTestUser({ api_token_pepper: 'workflow-pepper' });
-  const cloud = jwt.decode(
-    await generateCloudAgentWorkflowToken(user, {
-      expiresIn: 300,
-      tokenSource: 'reviewer',
-    })
-  ) as jwt.JwtPayload;
-  expect(cloud.tokenPurpose).toBe('internal-service');
-  expect(cloud.exp! - cloud.iat!).toBe(300);
 });
 
 test.each([undefined, ''])(

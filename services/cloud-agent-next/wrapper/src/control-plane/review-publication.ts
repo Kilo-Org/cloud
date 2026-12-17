@@ -6,8 +6,11 @@ import {
   decidePublicationRecovery,
   isVerifiedPublicationSignal,
   messageInfoReportsAssistantError,
+  observeBitbucketSummaryWrite,
   observesPublicationToolCall,
   publicationSignalClass,
+  summaryWriteStopSignal,
+  type BitbucketSummaryWriteAttempt,
   type PublicationRecoveryDecision,
   type PublicationRecoverySignal,
 } from '../publication-recovery.js';
@@ -17,6 +20,7 @@ import type {
   CodeReviewPublicationResult,
   ControlPlaneReviewPublicationTarget,
   GitLabReviewRecoveryWarning,
+  ReviewPublicationSummaryWrite,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ActivityMessage, HarnessActivity } from './harness-activity.js';
 
@@ -33,7 +37,11 @@ export function createReviewPublication(input: {
   bitbucketReviewTarget?: BitbucketReviewTarget;
   submit: (signal: AbortSignal) => Promise<void>;
   abortAndResume: () => void;
-  warn: (message: string, recoveryReason?: GitLabReviewRecoveryWarning) => void;
+  warn: (
+    message: string,
+    recoveryReason?: GitLabReviewRecoveryWarning,
+    summaryWrite?: ReviewPublicationSummaryWrite
+  ) => void;
   /** Emits the countable GitHub publication decision; unused without a GitHub target. */
   report: (result: CodeReviewPublicationResult) => void;
   /** V2 completion must also confirm the recovery submission's response and drain. */
@@ -56,6 +64,8 @@ export function createReviewPublication(input: {
   let reported: CodeReviewPublicationResult | undefined;
   /** The publish tool was seen in any status; only then can a null signal mean a failed call. */
   let observedCall = false;
+  /** The last Bitbucket summary write the turn ran, whatever its outcome. */
+  let bitbucketSummaryWrite: BitbucketSummaryWriteAttempt | null = null;
   /** The event feed was interrupted, so a hidden publish call cannot be ruled out. */
   let incompleteObservation = false;
   let assistantMessage: { id: string; created?: number } | undefined;
@@ -111,9 +121,23 @@ export function createReviewPublication(input: {
     reportDecision('seal');
   }
 
+  /**
+   * The Bitbucket summary write stop signal for a review with no verified
+   * summary, or undefined when the summary is verified or the review has no
+   * Bitbucket target. Telemetry only: it reads the same observation the warning
+   * uses and changes no recovery state.
+   */
+  function summaryWriteSignal(): ReviewPublicationSummaryWrite | undefined {
+    if (bitbucketTarget === undefined) return undefined;
+    if (isVerifiedPublicationSignal(signal)) return undefined;
+    return summaryWriteStopSignal(bitbucketSummaryWrite);
+  }
+
   return {
     /** Reports the final sealed result; recovery behavior is unchanged. */
     finalizeResult,
+    /** The bounded Bitbucket write stop signal; undefined for a verified summary. */
+    summaryWriteSignal,
     /**
      * Marks the observation incomplete after an event-feed interruption. A
      * hidden publish call can no longer be ruled out, so telemetry reports
@@ -164,6 +188,10 @@ export function createReviewPublication(input: {
       if (messages.get(messageId)?.role !== 'assistant') return;
       if (activity.type === 'part' && activity.part.tool) {
         if (!directTarget && observesPublicationToolCall(activity.part.tool)) observedCall = true;
+        if (bitbucketTarget !== undefined) {
+          const write = observeBitbucketSummaryWrite(activity.part.tool, bitbucketTarget);
+          if (write !== null) bitbucketSummaryWrite = write;
+        }
         if (!isVerifiedPublicationSignal(signal)) {
           const result =
             gitlabTarget !== undefined
@@ -211,7 +239,11 @@ export function createReviewPublication(input: {
           signal === null
         ) {
           unverifiedWarned = true;
-          input.warn('Review summary was not verified as published', 'unverified');
+          input.warn(
+            'Review summary was not verified as published',
+            'unverified',
+            summaryWriteSignal()
+          );
         }
         return false;
       }

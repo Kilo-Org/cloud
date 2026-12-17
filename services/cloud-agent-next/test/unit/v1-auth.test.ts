@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
-import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -113,6 +113,7 @@ const env = {
   CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   STS: {},
   SANDBOX_SESSION: {
     idFromName: (name: string) => name,
@@ -154,9 +155,11 @@ async function personalAccessToken(overrides: Partial<UtsPatRecord> = {}) {
   return { token, patId };
 }
 
+let interactiveSession = crypto.randomUUID();
 const interactive = (org?: string, exp?: number) =>
   fixture.mint({
     sub: USER,
+    sid: interactiveSession,
     aud: 'cloud-agent-next',
     scope: SANDBOX_V1_SCOPES.use,
     ...(org === undefined ? {} : { org, amr: ['sso'] }),
@@ -164,6 +167,7 @@ const interactive = (org?: string, exp?: number) =>
   });
 
 beforeEach(async () => {
+  interactiveSession = crypto.randomUUID();
   records.clear();
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
@@ -217,6 +221,45 @@ it.each(['UTS', 'organization PAT'] as const)(
     await expect(admit(bearer, ORG_ID)).rejects.toMatchObject({
       status: 403,
       code: 'sso_required',
+    });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reports %s revalidation as unavailable while the revocation feed is down',
+  async kind => {
+    // A separate feed binding isolates the unavailable cooldown from the shared development feed.
+    const outage = await createUtsFixture('production');
+    const outageEnv = { ...env, ENVIRONMENT: 'production', UTS_FEED: outage.feed } as Env;
+    const bearer =
+      kind === 'UTS'
+        ? await outage.mint({
+            sub: USER,
+            aud: 'cloud-agent-next',
+            scope: SANDBOX_V1_SCOPES.use,
+          })
+        : (await personalAccessToken()).token;
+    const admitted = await authenticateV1(outageEnv, request(bearer), 'POST /v1/sandboxes', ctx);
+    outage.setAvailable(false);
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+  }
+);
+
+it.each(['UTS', 'organization PAT'] as const)(
+  'reports %s revalidation as unavailable while organization policy cannot be read',
+  async kind => {
+    const bearer =
+      kind === 'UTS'
+        ? await interactive(ORG_ID)
+        : (await personalAccessToken({ org: ORG_ID, ssoOrg: 'workos-own' })).token;
+    const admitted = await admit(bearer, ORG_ID);
+    mocks.access.mockRejectedValue(new Error('database unavailable'));
+    await expect(admitted?.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
     });
   }
 );
@@ -282,7 +325,13 @@ it('refuses a missing client address, legacy and bot credentials, and a missing 
   }
   mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
   await expect(admit(token)).rejects.toMatchObject({ status: 401 });
-  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx);
+  expect(mocks.serviceToken).toHaveBeenCalledWith(env.STS, expect.any(Object), ctx, {
+    brokerProof: {
+      key: env.STS_BROKER_CALLER_HMAC_KEY,
+      caller: 'cloud-agent-next',
+      environment: 'production',
+    },
+  });
 });
 
 it.each([
@@ -320,7 +369,7 @@ it.each(['UTS', 'PAT'] as const)(
     expect(await auth?.revalidate()).toBe(true);
     await nextHead();
     if (kind === 'PAT') await fixture.setRevokedPats([pat.patId]);
-    else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+    else await fixture.setRevokedSessions([interactiveSession]);
     expect(await auth?.revalidate()).toBe(false);
     if (!auth) throw new Error('Missing authorization');
     expect(
@@ -427,6 +476,8 @@ function installWorkspace() {
     writeWorkspaceFile: vi.fn().mockResolvedValue({ ok: true, value: { size: 4 } }),
     removeWorkspacePath: vi.fn().mockResolvedValue({ ok: true }),
     signalWorkspaceProcess: vi.fn().mockResolvedValue({ ok: true }),
+    createWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
+    closeWorkspaceTerminal: vi.fn().mockResolvedValue({ ok: true, result: {} }),
     execWorkspaceCommand: vi.fn(async (input: { processId: string }) => ({
       ok: true,
       processId: input.processId,
@@ -494,6 +545,44 @@ it('uses one real sandbox use PAT for HTTP create, files, exec, chat and delete'
   expect((await http(token, 'POST', `${SANDBOX}/chats`, TURN)).status).toBe(201);
   expect((await http(token, 'DELETE', SANDBOX)).status).toBe(202);
   expect((await http(token, 'GET', SANDBOX)).status).toBe(404);
+});
+
+it('refuses terminal create and delete on an older wrapper with 409 terminal_unsupported', async () => {
+  const { token } = await personalAccessToken();
+  const { control } = installWorkspace();
+  const unsupported = {
+    ok: false,
+    error: {
+      code: 'terminal_unsupported',
+      message: 'This sandbox runs an older runtime without terminals.',
+      retryable: false,
+    },
+  };
+  control.createWorkspaceTerminal.mockResolvedValue(unsupported);
+  control.closeWorkspaceTerminal.mockResolvedValue(unsupported);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+
+  const create = await http(token, 'POST', `${SANDBOX}/terminals`, { cols: 80, rows: 24 });
+  expect(create.status).toBe(409);
+  expect(await create.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(409);
+  expect(await remove.json()).toMatchObject({ error: { code: 'terminal_unsupported' } });
+  expect(control.closeWorkspaceTerminal).toHaveBeenCalledWith(terminalId);
+});
+
+it('answers terminal delete on a stopped sandbox with not_found', async () => {
+  const { token } = await personalAccessToken();
+  const { handle } = installWorkspace();
+  mocks.requireSandbox.mockResolvedValue({
+    ...handle,
+    status: 'stopped',
+  } as unknown as SandboxHandle);
+  const terminalId = '00000000-0000-4000-8000-000000000001';
+  const remove = await http(token, 'DELETE', `${SANDBOX}/terminals/${terminalId}`);
+  expect(remove.status).toBe(404);
+  expect(await remove.json()).toMatchObject({ error: { code: 'not_found' } });
 });
 
 it('replays a settled chat turn without re-running the balance or compute gates', async () => {
@@ -922,7 +1011,7 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
       } else {
         await nextHead();
         if (authority === 'revoked PAT') await fixture.setRevokedPats([pat.patId]);
-        else await fixture.setRevokedSessions([FIXTURE_SESSION]);
+        else await fixture.setRevokedSessions([interactiveSession]);
         vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5_100);
       }
       const exit = await reader.read();

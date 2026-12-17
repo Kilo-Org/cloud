@@ -1,5 +1,6 @@
 import { createMessageId } from '../session/message-id.js';
 import type { Hono } from 'hono';
+import { isUnconfirmedMessageSend } from '@kilocode/app-shared/cloud-agent-error';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -32,7 +33,15 @@ import {
   replayResponse,
   requestHash,
 } from './idempotency.js';
-import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
+import {
+  V1Failure,
+  conflict,
+  invalid,
+  notFound,
+  parseBody,
+  parseQuery,
+  readJsonBody,
+} from './errors.js';
 import {
   auditQuerySchema,
   changesCaptureSchema,
@@ -71,10 +80,8 @@ import {
   requireRunning,
   requireSandbox,
   sandboxInfo,
-  startOutcome,
   startSandbox,
   stopSandbox,
-  type SandboxHandle,
 } from './workspaces.js';
 import {
   createChat,
@@ -93,6 +100,8 @@ import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
 import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
 import { chatFeedHandlers } from './chat-feed-routes.js';
+import { terminalHandlers } from './terminals.js';
+import { controlError, requireReady } from './sandbox-ready.js';
 import { environmentHandlers } from './environments.js';
 import { environmentBuildHandlers } from './environment-builds.js';
 import { profileHandlers } from './profiles.js';
@@ -119,95 +128,6 @@ function accepted(
   );
 }
 
-/** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
-function preferWaitSeconds(request: Request): number {
-  const value = request.headers.get('prefer');
-  if (value === null) return 0;
-  const match = /wait=(\d{1,3})/i.exec(value);
-  if (match === null) return 0;
-  return Math.min(20, Math.max(0, Number(match[1])));
-}
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise(resolve => setTimeout(resolve, ms));
-}
-
-/**
- * The active-compute gate: a stopped sandbox may be woken and held for `Prefer: wait`, and a
- * sandbox that is still starting answers `503 sandbox_starting` with `dispatched: false`.
- */
-async function requireReady(
-  env: Env,
-  auth: V1Auth,
-  ready: SandboxHandle,
-  request: Request
-): Promise<SandboxHandle> {
-  // The caller already resolved and checked this workspace; do not repeat the ownership read and
-  // summary just to learn it is running. A wake or a wait reloads it as the state changes.
-  let handle = ready;
-  if (handle.status === 'running') return handle;
-  if (handle.status !== 'stopped' && handle.status !== 'starting') {
-    requireRunning(handle);
-  }
-  if (handle.status === 'stopped') {
-    await startSandbox(env, auth, handle);
-    handle = await requireSandbox(env, auth, handle.row.worktreeId);
-    const started = startOutcome(handle);
-    if (started !== null) return started;
-  }
-  const wait = preferWaitSeconds(request);
-  if (wait > 0) {
-    const deadline = Date.now() + wait * 1000;
-    while (Date.now() < deadline) {
-      await sleep(400);
-      handle = await requireSandbox(env, auth, handle.row.worktreeId);
-      const polled = startOutcome(handle);
-      if (polled !== null) return polled;
-    }
-  }
-  throw new V1Failure(503, 'sandbox_starting', 'The sandbox is starting', {
-    retryable: true,
-    retryAfterSeconds: 2,
-    details: { dispatched: false, sandbox: sandboxInfo(handle.row, handle.runtime) },
-  });
-}
-
-function controlError(
-  error: { code: string; message: string; retryable: boolean } | undefined
-): V1Failure {
-  if (error === undefined) {
-    return new V1Failure(503, 'sandbox_unavailable', 'The sandbox is unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
-  }
-  if (error.code === 'sandbox_not_running' || error.code === 'not_ready') {
-    return new V1Failure(409, 'sandbox_not_running', error.message, {
-      retryable: error.retryable,
-    });
-  }
-  if (error.code === 'idempotency_conflict' || error.code === 'conflict') {
-    return new V1Failure(409, error.code, error.message);
-  }
-  if (error.code === 'idempotency_in_progress') {
-    return new V1Failure(409, error.code, error.message, { retryable: true, retryAfterSeconds: 1 });
-  }
-  if (error.code === 'quota_exceeded' || error.code === 'container_limit_reached') {
-    return new V1Failure(403, 'quota_exceeded', error.message);
-  }
-  if (error.code === 'invalid_path') return invalid('invalid_path', error.message);
-  if (error.code === 'payload_too_large') {
-    return new V1Failure(413, 'payload_too_large', error.message);
-  }
-  if (error.code === 'not_found') return notFound(error.message);
-  return new V1Failure(
-    error.retryable ? 503 : 400,
-    error.code,
-    error.message,
-    error.retryable ? { retryable: true, retryAfterSeconds: 2 } : {}
-  );
-}
-
 function idempotentHeaders(key: string | null): Record<string, string> {
   return key === null ? {} : { 'idempotency-key': key };
 }
@@ -216,6 +136,7 @@ function idempotentHeaders(key: string | null): Record<string, string> {
 export function registerV1Routes(app: Hono<HonoContext>): void {
   const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
     ...chatFeedHandlers,
+    ...terminalHandlers,
     ...environmentHandlers,
     ...environmentBuildHandlers,
     ...profileHandlers,
@@ -858,6 +779,15 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         return json(sent);
       } catch (error) {
         await claim?.fail();
+        // A keyless send has no message identity a retry can reuse: repeating it
+        // mints a new id and can run the same prompt twice. Answer a conflict so
+        // the caller checks the chat instead of retrying.
+        if (key === null && isUnconfirmedSendError(error)) {
+          throw conflict(
+            'message_delivery_unconfirmed',
+            'The message may have been queued. Check the chat turns before sending again.'
+          );
+        }
         throw error;
       }
     },
@@ -975,6 +905,14 @@ function handleFailure(routeId: V1RouteId, error: unknown): Response {
     failure.status >= 500 ? 'error' : 'warn'
   );
   return failure.response();
+}
+
+/**
+ * The Worker's unknown-outcome send refusal. A request without an
+ * `Idempotency-Key` has no message identity to retry with.
+ */
+function isUnconfirmedSendError(error: unknown): boolean {
+  return error instanceof TRPCError && isUnconfirmedMessageSend(error.code, error.message);
 }
 
 function publicFailure(error: unknown): V1Failure {

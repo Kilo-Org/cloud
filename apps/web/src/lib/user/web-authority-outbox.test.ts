@@ -6,6 +6,7 @@ import {
   internal_read_proxy_revocations,
   kilocode_users,
   uts_account_import_outbox,
+  uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
@@ -27,13 +28,10 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { blockUser } from './block';
 
-const flag = process.env.UTS_WEB_AUTHORITY_OUTBOX;
-const scrub = process.env.UTS_WEB_AUTHORITY_SCRUB;
-const copy = process.env.UTS_WEB_ACCOUNT_COPY;
 const browserSessions = process.env.UTS_BROWSER_SESSIONS;
+const hold = process.env.UTS_WEB_AUTHORITY_HOLD;
 const actor = 'system:proof';
 const fixtureIds: string[] = [];
-const legacyAuthority = () => (process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on');
 
 async function insertTestUser() {
   const user = await seedUser();
@@ -42,23 +40,19 @@ async function insertTestUser() {
 }
 
 beforeEach(() => {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_ACCOUNT_COPY = 'off';
-  process.env.UTS_BROWSER_SESSIONS = 'off';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
 });
 
 afterEach(async () => {
-  if (flag === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-  else process.env.UTS_WEB_AUTHORITY_OUTBOX = flag;
-  if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-  else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
-  if (copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
-  else process.env.UTS_WEB_ACCOUNT_COPY = copy;
   if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = browserSessions;
+  if (hold === undefined) delete process.env.UTS_WEB_AUTHORITY_HOLD;
+  else process.env.UTS_WEB_AUTHORITY_HOLD = hold;
   const ids = fixtureIds.splice(0);
   if (ids.length === 0) return;
   await db.delete(uts_account_import_outbox).where(inArray(uts_account_import_outbox.user_id, ids));
+  await db.delete(uts_web_authority_intents).where(inArray(uts_web_authority_intents.subject, ids));
   await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, ids));
   await db
     .delete(uts_web_authority_versions)
@@ -67,7 +61,6 @@ afterEach(async () => {
 
 describe('Web lifecycle authority outbox', () => {
   it('logs a dead-lettered operation with its identity and reason', async () => {
-    legacyAuthority();
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(tx, user.id, {
@@ -104,7 +97,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('redacts an unknown outbox kind in the dead-letter log', async () => {
-    legacyAuthority();
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
     await db.insert(uts_web_authority_outbox).values({
@@ -138,7 +130,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('discards a retired organization straggler silently', async () => {
-    legacyAuthority();
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
     // A previous release can enqueue these while the new one rolls out. Neither reaches UTS,
@@ -191,7 +182,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('claims a later event while a straggler the discard cannot reach is still queued', async () => {
-    legacyAuthority();
     const user = await insertTestUser();
     await db
       .insert(uts_web_authority_versions)
@@ -254,7 +244,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('rejects an unmarked writer without waiting for the sender lock', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     const locked = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -281,41 +270,11 @@ describe('Web lifecycle authority outbox', () => {
     }
   });
 
-  it('leaves the legacy mutation in place without creating an event by default', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+  it('leaves the legacy mutation in place without creating an event while copy is off', async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     const user = await insertTestUser();
     await expect(blockUser({ kiloUserId: user.id, reason: 'proof' })).resolves.toBe(true);
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
-    await expect(drainWebAuthority({})).resolves.toEqual({ enabled: false });
-  });
-
-  it('does not capture or dispatch personal payloads before sticky scrub is enabled', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-    const user = await insertTestUser();
-    await db.transaction(async tx => {
-      await tx
-        .update(kilocode_users)
-        .set({ google_user_email: 'changed@example.invalid' })
-        .where(eq(kilocode_users.id, user.id));
-      await enqueueUserAuthority(
-        tx,
-        user.id,
-        primaryEmailAuthorityEvent('changed@example.invalid', actor)
-      );
-    });
-    await expect(
-      db
-        .select()
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, user.id))
-    ).resolves.toEqual([]);
-    await expect(
-      db
-        .select()
-        .from(uts_web_authority_versions)
-        .where(eq(uts_web_authority_versions.subject, user.id))
-    ).resolves.toEqual([]);
     await expect(drainWebAuthority({})).resolves.toEqual({ enabled: false });
   });
 
@@ -344,7 +303,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('rolls back the block and stable outbox operation together', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await expect(
       withWebAuthorityWriter(async tx => {
@@ -362,7 +320,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('keeps a retry at the front of the subject and reuses the exact receipt across claims', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -408,7 +365,6 @@ describe('Web lifecycle authority outbox', () => {
   it.each(['retry', 'invalid_event'] as const)(
     'sends a block before an older mailbox %s',
     async disposition => {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
       const user = await insertTestUser();
       await withWebAuthorityWriter(tx =>
         enqueueUserAuthority(
@@ -437,8 +393,7 @@ describe('Web lifecycle authority outbox', () => {
     }
   );
 
-  it('scrubs personal payloads while capture is paused and sends the terminal row on resume', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  it('fails closed on deletion for a hold-enrolled subject while copy is paused', async () => {
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -447,7 +402,83 @@ describe('Web lifecycle authority outbox', () => {
         primaryEmailAuthorityEvent('fixture@example.invalid', actor)
       )
     );
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Hold-enrolled authority deletion requires active copy transport');
+    await expect(
+      db
+        .select({
+          holdRequired: uts_web_authority_versions.hold_required,
+          deleted: uts_web_authority_versions.deleted,
+        })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, user.id))
+    ).resolves.toEqual([{ holdRequired: true, deleted: false }]);
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'email',
+        body: {
+          actor,
+          primary_email: 'fixture@example.invalid',
+          move: { kind: 'unconfirmed' },
+        },
+      }),
+    ]);
+  });
+
+  it('fails closed on paused deletion with an unresolved hold intent', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    await db
+      .update(uts_web_authority_versions)
+      .set({ hold_required: true })
+      .where(eq(uts_web_authority_versions.subject, user.id));
+    await db.insert(uts_web_authority_intents).values({
+      subject: user.id,
+      intent_id: randomUUID(),
+      phase: 'reserved',
+      request: {},
+      lease_id: randomUUID(),
+      due_at: sql`clock_timestamp() + interval '75 seconds'`,
+    });
+    process.env.UTS_BROWSER_SESSIONS = 'off';
+    await expect(
+      db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor))
+    ).rejects.toThrow('Unresolved Web authority intent blocks deletion');
+    await expect(
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+    ).resolves.not.toEqual([]);
+  });
+
+  it('scrubs pending lifecycle payloads on deletion while copy is paused', async () => {
+    const user = await insertTestUser();
+    await withWebAuthorityWriter(tx =>
+      enqueueUserAuthority(
+        tx,
+        user.id,
+        primaryEmailAuthorityEvent('fixture@example.invalid', actor)
+      )
+    );
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     await db.transaction(tx => captureDeletedUserAuthority(tx, user.id, actor));
     await expect(
       drainWebAuthority({
@@ -464,18 +495,16 @@ describe('Web lifecycle authority outbox', () => {
     ).resolves.toEqual([
       expect.objectContaining({ kind: 'revoke', body: { actor, reason: 'account_deleted' } }),
     ]);
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+    process.env.UTS_BROWSER_SESSIONS = 'on';
     await expect(
       drainWebAuthority({ send: async () => ({ state: 'done' }) })
     ).resolves.toMatchObject({ done: 1 });
   });
 
-  it('rolls back the account write when sticky scrub cannot reach an existing authority table', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+  it('rolls back the account write when authority capture cannot reach an existing authority table', async () => {
     const user = await insertTestUser();
     await expect(
-      db.transaction(async tx => {
+      withWebAuthorityWriter(async tx => {
         await tx.execute(
           sql`ALTER TABLE web_uts_authority.uts_web_authority_outbox RENAME TO unavailable_outbox_fixture`
         );
@@ -485,7 +514,14 @@ describe('Web lifecycle authority outbox', () => {
           .where(eq(kilocode_users.id, user.id));
         await captureDeletedUserAuthority(tx, user.id, actor);
       })
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      cause: {
+        code: '42P01',
+        message: expect.stringMatching(
+          /relation "web_uts_authority\.uts_web_authority_outbox" does not exist/
+        ),
+      },
+    });
     await expect(
       db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).resolves.toMatchObject({ google_user_name: user.google_user_name });
@@ -496,7 +532,6 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('supersedes pending personal payloads on deletion and cannot queue against the tombstone', async () => {
-    process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
     const user = await insertTestUser();
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -545,7 +580,7 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('revokes read-proxy access for a mailbox move while authority capture is off', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    process.env.UTS_BROWSER_SESSIONS = 'off';
     const user = await insertTestUser();
     await db
       .update(kilocode_users)
@@ -569,22 +604,15 @@ describe('Web lifecycle authority outbox', () => {
   });
 
   it('requires the writer fence for copy-mode writers while holds may prepare', async () => {
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-    process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
-    try {
-      const user = await insertTestUser();
-      await expect(
-        db.transaction(tx =>
-          enqueueUserAuthority(tx, user.id, {
-            kind: 'revoke',
-            body: { actor, reason: 'access_block' },
-          })
-        )
-      ).rejects.toThrow(UnfencedWebAuthorityWriterError);
-    } finally {
-      delete process.env.UTS_WEB_AUTHORITY_HOLD;
-    }
+    const user = await insertTestUser();
+    await expect(
+      db.transaction(tx =>
+        enqueueUserAuthority(tx, user.id, {
+          kind: 'revoke',
+          body: { actor, reason: 'access_block' },
+        })
+      )
+    ).rejects.toThrow(UnfencedWebAuthorityWriterError);
   });
 
   it('does not skip an unconditional read-proxy revocation after a conditional no-op in the same transaction', async () => {

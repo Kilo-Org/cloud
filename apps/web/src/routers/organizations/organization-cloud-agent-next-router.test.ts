@@ -2722,11 +2722,11 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
   it('authorizes membership and forwards the organization with the caller token', async () => {
     const capabilities: SandboxSelectionCapabilities = {
       enabled: true,
-      defaultDestination: { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'default' },
+      defaultDestination: getSandboxAllocationRequest('aws-ec2-8g'),
       options: [
         { allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3') },
         {
-          allocation: getSandboxAllocationRequest('vercel-large'),
+          allocation: getSandboxAllocationRequest('aws-ec2-8g'),
         },
       ],
     };
@@ -2850,24 +2850,41 @@ describe('organizationCloudAgentNextRouter.getSandboxSelectionOptions', () => {
     ).rejects.toThrow('Worker unavailable');
   });
 
-  it('rejects a malformed Worker capability response', async () => {
+  it('drops a retired Vercel offer from a Worker deployed before the retirement', async () => {
+    const awsSmall = getSandboxAllocationRequest('aws-ec2-4g');
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
       options: [
         {
           allocation: {
             provider: { id: 'vercel', account: 'byoc' },
-            instanceType: 'medium' as 'small',
-          },
+            instanceType: 'small',
+          } as unknown as SelectableSandboxAllocationRequest,
         },
+        { allocation: awsSmall },
       ],
     });
     const caller = createCaller({ user: { id: 'member', is_admin: false } as User });
 
     await expect(
       caller.getSandboxSelectionOptions({ organizationId: ORGANIZATION_ID })
-    ).rejects.toThrow('Output validation failed');
+    ).resolves.toEqual({ enabled: true, options: [{ allocation: awsSmall }] });
   });
+
+  it.each([{ provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'medium' }])(
+    'rejects a malformed Worker capability response: %j',
+    async allocation => {
+      mockGetSandboxSelectionOptions.mockResolvedValueOnce({
+        enabled: true,
+        options: [{ allocation: allocation as SelectableSandboxAllocationRequest }],
+      });
+      const caller = createCaller({ user: { id: 'member', is_admin: false } as User });
+
+      await expect(
+        caller.getSandboxSelectionOptions({ organizationId: ORGANIZATION_ID })
+      ).rejects.toThrow('Output validation failed');
+    }
+  );
 });
 
 describe('organizationCloudAgentNextRouter.prepareSession', () => {
@@ -3336,8 +3353,6 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
 
   it.each([
     ...SELECTABLE_SANDBOX_ALLOCATIONS.map(allocation => getSandboxAllocationRequest(allocation)),
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
-    { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'large' },
   ] satisfies SelectableSandboxAllocationRequest[])(
     'forwards a structured sandbox destination without changing its account: %j',
     async sandboxAllocation => {
@@ -3359,7 +3374,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
     });
     const input = {
       ...sandboxInput,
-      sandboxAllocation: getSandboxAllocationRequest('vercel-small'),
+      sandboxAllocation: getSandboxAllocationRequest('aws-ec2-4g'),
       operationKey: '12345678-1234-4234-9234-123456789abc',
       initialMessageId: 'msg_123456789abc123456789ABCDE',
       autoInitiate: true,

@@ -853,6 +853,25 @@ it.each(['Rate limit reached', 'Request timed out', 'insufficient credits'])(
 // Kilo v2 0.0.0-v2-77 reports every model catalog load failure with this text.
 const catalogFailure = (detail: string) =>
   `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`;
+const catalogSafeMessages = new Map([
+  [catalogFailure('HTTP 404'), 'The Kilo model catalog could not be loaded (HTTP 404)'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('HTTP 404')}`,
+    'The Kilo model catalog could not be loaded (HTTP 404)',
+  ],
+  [catalogFailure('HTTP 500'), 'The Kilo model catalog could not be loaded (HTTP 500)'],
+  [catalogFailure('HTTP 408'), 'The Kilo model catalog could not be loaded (HTTP 408)'],
+  [catalogFailure('schema'), 'The Kilo model catalog could not be loaded (unreadable response)'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('schema')}`,
+    'The Kilo model catalog could not be loaded (unreadable response)',
+  ],
+  [
+    `SessionRunnerModel.ModelNotSelectedError: ${catalogFailure('schema')}`,
+    'The Kilo model catalog could not be loaded (unreadable response)',
+  ],
+  [catalogFailure('network'), 'The Kilo model catalog could not be loaded (network error)'],
+]);
 
 it.each([
   [catalogFailure('HTTP 404'), 'model_catalog_unavailable'],
@@ -900,6 +919,7 @@ it.each([
   expect(failure.reason).toBe(reason);
   if (reason === 'model_unavailable') expect(failure.terminalCode).toBe('model_missing');
   if (reason === 'model_catalog_unavailable') {
+    expect(failure.safeMessage).toBe(catalogSafeMessages.get(message)!);
     expect(classifyAssistantFailure(failure.safeMessage)).toEqual(failure);
     expect(failure.terminalCode).toBeUndefined();
   }

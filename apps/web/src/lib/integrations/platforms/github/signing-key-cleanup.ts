@@ -94,9 +94,10 @@ function retryDelayMs(attempts: number): number {
 
 /** Processes due retired-key rows in a bounded batch. Safe to call concurrently. */
 export async function processGitHubSigningKeyCleanups(
-  options: { limit?: number; now?: Date } = {}
+  options: { limit?: number; now?: Date; deadlineMs?: number } = {}
 ): Promise<GitHubSigningKeyCleanupSummary> {
   const now = options.now ?? new Date();
+  const deadlineMs = options.deadlineMs ?? Infinity;
   const limit = Math.min(Math.max(1, options.limit ?? MAX_CLEANUP_BATCH), MAX_CLEANUP_BATCH);
   const rows = await db
     .select()
@@ -105,12 +106,12 @@ export async function processGitHubSigningKeyCleanups(
     .orderBy(asc(github_signing_key_cleanups.next_attempt_at))
     .limit(limit);
   const summary: GitHubSigningKeyCleanupSummary = {
-    processed: rows.length,
+    processed: 0,
     scheduled: 0,
     alreadyUnavailable: 0,
     failed: 0,
   };
-  if (rows.length === 0) return summary;
+  if (rows.length === 0 || Date.now() >= deadlineMs) return summary;
 
   let manager: ReturnType<typeof getGitHubSigningKeyManager>;
   try {
@@ -120,11 +121,14 @@ export async function processGitHubSigningKeyCleanups(
       'github_user_signing_key_cleanup_failed',
       error instanceof GitHubSigningKeyKmsError ? error.code : 'KmsConfigurationUnavailable'
     );
+    summary.processed = rows.length;
     summary.failed = rows.length;
     return summary;
   }
 
   for (const row of rows) {
+    if (Date.now() >= deadlineMs) break;
+    summary.processed += 1;
     try {
       const result = await retireQueuedKey(manager, row.kms_key_arn, row.reason);
       if (result === 'scheduled') summary.scheduled += 1;

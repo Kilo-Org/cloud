@@ -31,7 +31,7 @@ NEXTAUTH_SECRET=
 SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_DEV=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
 
 # Kilo-managed AWS KMS GitHub commit signing (optional locally; signing routes fail closed
-# with key_unavailable until an isolated test signing account/role is configured).
+# with signing_unavailable until an isolated test signing account/role is configured).
 # JSON AWS bootstrap credentials that can only assume GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN.
 GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS=
 GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN=

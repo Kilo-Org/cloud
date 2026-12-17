@@ -89,6 +89,36 @@ describe('GitHub signing key cleanup outbox (simulated KMS manager)', () => {
     expect(new Date(row.next_attempt_at).getTime() - later.getTime()).toBe(24 * HOUR_MS);
   });
 
+  it('leaves unattempted rows due when the cleanup deadline passes', async () => {
+    await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'removed');
+    await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_2, 'removed');
+    const now = new Date(Date.now() + 60_000);
+    const deadlineMs = now.getTime() + 60_000;
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(now.getTime());
+    mockKms.scheduleKeyDeletion.mockImplementationOnce(async () => {
+      clock.mockReturnValue(deadlineMs);
+      throw new GitHubSigningKeyKmsError('ThrottlingException');
+    });
+
+    try {
+      await expect(processGitHubSigningKeyCleanups({ now, deadlineMs })).resolves.toEqual({
+        processed: 1,
+        scheduled: 0,
+        alreadyUnavailable: 0,
+        failed: 1,
+      });
+      expect(mockKms.scheduleKeyDeletion).toHaveBeenCalledTimes(1);
+      const rows = await db.select().from(github_signing_key_cleanups);
+      const attemptedArn = mockKms.scheduleKeyDeletion.mock.calls[0][0];
+      expect(rows.find(row => row.kms_key_arn === attemptedArn)?.attempts).toBe(1);
+      const unattempted = rows.find(row => row.kms_key_arn !== attemptedArn);
+      expect(unattempted?.attempts).toBe(0);
+      expect(Date.parse(unattempted?.next_attempt_at ?? '')).toBeLessThanOrEqual(now.getTime());
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it('deletes rows whose KMS key is already unavailable or gone', async () => {
     await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_1, 'revoked');
     await enqueueGitHubSigningKeyCleanup(db, KEY_ARN_2, 'abandoned');

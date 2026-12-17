@@ -491,6 +491,90 @@ async function botKeyRoute(
           return gateRequiredResponse();
       }
     }
+    case 'oidc_policies': {
+      if (request.method === 'GET') {
+        const botUserId = new URL(request.url).searchParams.get('bot_user_id') ?? undefined;
+        const result = await deps.account(store => store.listOidcPolicies(session, botUserId));
+        if (result.outcome !== 'listed') {
+          if (result.outcome === 'org_sso_required') return orgSsoRequired();
+          if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+          return notOrgAdmin();
+        }
+        return jsonResponse(
+          {
+            policies: result.policies.map(p => ({
+              id: p.id,
+              org: p.orgId,
+              bot_user_id: p.botUserId,
+              name: p.name,
+              issuer: p.issuer,
+              audience: p.audience ?? deps.config.endpoints.issuer,
+              subject_pattern: p.subjectPattern,
+              extra_claims: p.extraClaims,
+              max_ttl_seconds: p.maxTtlSeconds,
+              created_by: p.createdBy,
+              created_at: p.createdAt,
+              last_used_at: p.lastUsedAt,
+            })),
+          },
+          200
+        );
+      }
+      if (request.method !== 'POST') return methodNotAllowed('GET, POST');
+      const body = await readJson(request, CreateOidcTrustPolicyRequestSchema);
+      if (body.status === 'invalid') return body.response;
+      const result = await deps.account(store =>
+        store.createOidcPolicy({
+          ...session,
+          botUserId: body.value.bot_user_id,
+          name: body.value.name,
+          issuer: body.value.issuer,
+          audience: body.value.audience,
+          subjectPattern: body.value.subject_pattern,
+          extraClaims: body.value.extra_claims,
+          maxTtlSeconds: body.value.max_ttl_seconds,
+        })
+      );
+      if (result.outcome !== 'created') {
+        if (result.outcome === 'invalid_request') {
+          return accountError('invalid_request', 400, result.message ?? 'invalid OIDC policy');
+        }
+        if (result.outcome === 'org_sso_required') return orgSsoRequired();
+        if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        return notOrgAdmin();
+      }
+      const p = result.policy;
+      return jsonResponse(
+        {
+          id: p.id,
+          org: p.orgId,
+          bot_user_id: p.botUserId,
+          name: p.name,
+          issuer: p.issuer,
+          audience: p.audience ?? deps.config.endpoints.issuer,
+          subject_pattern: p.subjectPattern,
+          extra_claims: p.extraClaims,
+          max_ttl_seconds: p.maxTtlSeconds,
+          created_by: p.createdBy,
+          created_at: p.createdAt,
+          last_used_at: p.lastUsedAt,
+        },
+        201
+      );
+    }
+    case 'oidc_policy': {
+      if (request.method !== 'DELETE') return methodNotAllowed('DELETE');
+      const outcome = await deps.account(store =>
+        store.revokeOidcPolicy({ ...session, policyId: route.policyId })
+      );
+      if (outcome === 'revoked') {
+        return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+      }
+      if (outcome === 'not_found') return accountError('not_found', 404, 'OIDC policy not found');
+      if (outcome === 'org_sso_required') return orgSsoRequired();
+      if (outcome === 'unavailable') return dependencyUnavailable(2);
+      return notOrgAdmin();
+    }
   }
 }
 

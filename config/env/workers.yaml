@@ -1557,3 +1557,8 @@ vars:
     targets:
       - target: worker:cloud-agent-next
         as: WS_ALLOWED_ORIGINS
+  UTS_FEED_RPC_AUTH_MODE:
+    description: Cloudflare Worker Wrangler non-secret variable `UTS_FEED_RPC_AUTH_MODE`.
+    production: enforce
+    targets:
+      - worker:uts

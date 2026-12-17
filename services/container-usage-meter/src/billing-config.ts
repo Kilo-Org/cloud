@@ -267,7 +267,7 @@ export function billingConfigFromEnv(
       console.warn(
         JSON.stringify({
           event: 'container_billing_configuration_wildcard',
-          message: 'Wildcard Cloud Agent allowlist entries are accepted outside production',
+          message: 'Wildcard Cloud Agent allowlist entries are accepted in development',
           fields: wildcardFields,
         })
       );

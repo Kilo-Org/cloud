@@ -277,6 +277,9 @@ export class SentryBillingAdmissionContainer extends instrumentCloudAgentDurable
         async getBillingMode() {
           return 'paid';
         },
+        async getBillingPolicy() {
+          return { policy: 'charged', admitted: true };
+        },
       },
     });
   }

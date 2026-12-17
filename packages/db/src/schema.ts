@@ -5401,6 +5401,10 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .where(sql`${table.github_connection_role} = 'workflow'`)
       .concurrently(),
+    index('IDX_platform_integrations_github_installation_id')
+      .on(table.github_installation_id)
+      .concurrently()
+      .where(sql`${table.github_installation_id} IS NOT NULL`),
     uniqueIndex('UQ_platform_integrations_github_workflow_identity')
       .on(sql`COALESCE(${table.github_app_type}, 'standard')`, table.platform_installation_id)
       .where(sql`${table.github_connection_role} = 'workflow'`)

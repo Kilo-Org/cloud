@@ -75,6 +75,12 @@ describe('pages-auth-code', () => {
     { ...grant, challenge: 'short' },
     { ...grant, challenge: `${'C'.repeat(42)}/` },
     { ...grant, challenge: 7 },
+    { ...grant, ssoWorkosOrganizationId: '' },
+    { ...grant, ssoWorkosOrganizationId: 7 },
+    { ...grant, ssoWorkosOrganizationId: 'x'.repeat(256) },
+    { ...grant, ssoSourceOrganizationId: '' },
+    { ...grant, ssoSourceOrganizationId: 7 },
+    { ...grant, ssoSourceOrganizationId: 'x'.repeat(256) },
   ])('a signed payload with an unusable field is refused: %j', async payload => {
     const code = await createSignedToken({ ...payload, purpose: 'pages-auth' });
 

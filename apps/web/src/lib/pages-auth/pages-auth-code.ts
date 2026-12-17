@@ -37,7 +37,17 @@ export type PagesAuthGrant = {
   state: string;
   /** base64url(SHA-256(verifier)) the exchange must see, when the deployment sent one. */
   challenge?: string;
+  /** WorkOS organization a UTS browser session verified, when it signed in through SSO. */
+  ssoWorkosOrganizationId?: string;
+  /** Kilo source organization a legacy NextAuth session signed through, when it did so. */
+  ssoSourceOrganizationId?: string;
 };
+
+function isValidOptionalSsoOrganizationId(value: unknown): value is string | undefined {
+  return (
+    value === undefined || (typeof value === 'string' && value.length > 0 && value.length <= 255)
+  );
+}
 
 function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant | null {
   if (payload.purpose !== CODE_PURPOSE) return null;
@@ -52,11 +62,23 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
   ) {
     return null;
   }
+  if (
+    !isValidOptionalSsoOrganizationId(payload.ssoWorkosOrganizationId) ||
+    !isValidOptionalSsoOrganizationId(payload.ssoSourceOrganizationId)
+  ) {
+    return null;
+  }
   return {
     userId: payload.userId,
     audience: payload.audience,
     state: payload.state,
     ...(payload.challenge === undefined ? {} : { challenge: payload.challenge }),
+    ...(payload.ssoWorkosOrganizationId === undefined
+      ? {}
+      : { ssoWorkosOrganizationId: payload.ssoWorkosOrganizationId }),
+    ...(payload.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: payload.ssoSourceOrganizationId }),
   };
 }
 

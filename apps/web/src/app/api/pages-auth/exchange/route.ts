@@ -8,6 +8,18 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  resolveSsoAuthorityForDomain,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoDomainAuthority,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { PAGES_DEV_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
@@ -47,8 +59,23 @@ const PAGES_TOKEN_CLAIM_NAMES: ReadonlySet<string> = new Set([
   'credentialExchange',
 ]);
 
+const SSO_POLICY_RETRY_AFTER_SECONDS = 60;
+
 function refuse(status: number, error: string) {
   return NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'no-store' } });
+}
+
+function ssoPolicyUnavailable() {
+  return NextResponse.json(
+    { error: 'temporarily_unavailable' },
+    {
+      status: 503,
+      headers: {
+        'Cache-Control': 'no-store',
+        'Retry-After': String(SSO_POLICY_RETRY_AFTER_SECONDS),
+      },
+    }
+  );
 }
 
 type Exchange =
@@ -173,6 +200,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   }
 
   let userId: string;
+  let ssoProof: SsoProof;
   if (exchange.kind === 'code') {
     const grant = await verifyPagesAuthCode(exchange.code);
     if (!grant || grant.audience !== audience || grant.state !== exchange.state) {
@@ -189,6 +217,14 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       return refuse(400, 'invalid_code');
     }
     userId = grant.userId;
+    ssoProof = browserSsoProof({
+      ...(grant.ssoSourceOrganizationId === undefined
+        ? {}
+        : { kiloSourceOrganizationId: grant.ssoSourceOrganizationId }),
+      ...(grant.ssoWorkosOrganizationId === undefined
+        ? {}
+        : { workosOrganizationId: grant.ssoWorkosOrganizationId }),
+    });
   } else {
     const uts =
       audience === PAGES_DEV_AUDIENCE ? await verifyPagesDevUtsToken(exchange.token) : null;
@@ -202,10 +238,20 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         }
       );
     }
-    const tokenUserId =
-      uts?.kind === 'user' ? uts.userId : await userIdFromPagesToken(exchange.token, audience);
-    if (!tokenUserId) return refuse(400, 'invalid_token');
-    userId = tokenUserId;
+    if (uts?.kind === 'user') {
+      userId = uts.userId;
+      ssoProof = interactiveSsoProof({
+        amr: uts.amr,
+        ...(uts.ssoOrganizationId === undefined
+          ? {}
+          : { workosOrganizationId: uts.ssoOrganizationId }),
+      });
+    } else {
+      const tokenUserId = await userIdFromPagesToken(exchange.token, audience);
+      if (!tokenUserId) return refuse(400, 'invalid_token');
+      userId = tokenUserId;
+      ssoProof = NO_SSO_PROOF;
+    }
   }
 
   // The credential and the code/token both validated: this is an accepted caller.
@@ -216,15 +262,41 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
     return refuse(403, 'account_unavailable');
   }
 
+  // The account's primary email domain stays the authority: a domain that requires SSO admits
+  // only a credential whose verified provenance signs through that domain's source organization.
+  const emailDomain = getLowerDomainFromEmail(user.google_user_email);
+  if (emailDomain !== 'gmail.com') {
+    if (emailDomain === null) return refuse(403, 'sso_required');
+    let authority: SsoDomainAuthority;
+    try {
+      authority = await resolveSsoAuthorityForDomain(emailDomain);
+    } catch {
+      return ssoPolicyUnavailable();
+    }
+    if (!admitsSsoPolicy(authority, ssoProof)) return refuse(403, 'sso_required');
+  }
+
   const [organizations, providers] = await Promise.all([
     getProfileOrganizations(user.id, { excludeAccessBlocked: true }),
     getUserAuthProviders(user.id),
   ]);
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(
+      organizations.map(organization => organization.id)
+    );
+  } catch {
+    return ssoPolicyUnavailable();
+  }
+  const admittedOrganizations = organizations.filter(organization => {
+    const policy = policies.get(organization.id);
+    return policy !== undefined && admitsSsoPolicy(policy, ssoProof);
+  });
   const verified = hasPagesVerifiedPrimaryAddress(user.google_user_email, providers);
   const imageUrl = validHttpsImageUrl(user.google_user_image_url);
   const capabilities = pagesDirectoryCapabilities();
   const memberSearchProof = capabilities.includes('member_search')
-    ? await createPagesMemberSearchProof({ userId: user.id, audience })
+    ? await createPagesMemberSearchProof({ userId: user.id, audience, ssoProof })
     : null;
 
   return NextResponse.json(
@@ -235,7 +307,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
         ...(verified ? { verified_email: user.google_user_email } : {}),
         image_url: imageUrl,
       },
-      organizations,
+      organizations: admittedOrganizations,
       directory: { capabilities },
       ...(memberSearchProof === null ? {} : { member_search_proof: memberSearchProof }),
     },

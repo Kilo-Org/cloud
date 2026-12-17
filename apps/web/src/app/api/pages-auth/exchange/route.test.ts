@@ -4,6 +4,13 @@ import jwt from 'jsonwebtoken';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
+import {
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  resolveSsoAuthorityForDomain,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
@@ -23,7 +30,10 @@ import {
   type WebStsDeployment,
 } from '@/lib/internal-api-auth';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
-import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  isPagesMemberSearchProofFor,
+  verifyPagesMemberSearchProof,
+} from '@/lib/pages-auth/pages-member-search-proof';
 import { getUserAuthProviders } from '@/lib/user';
 import { POST } from './route';
 
@@ -38,6 +48,14 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
 
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   getProfileOrganizations: jest.fn(),
+}));
+
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...(jest.requireActual(
+    '@kilocode/web-shared/lib/organizations/organization-sso-policy'
+  ) as object),
+  resolveSsoAuthorityForDomain: jest.fn(),
+  resolveEffectiveOrganizationSsoPolicies: jest.fn(),
 }));
 
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
@@ -59,6 +77,10 @@ const mockedFindUserById = jest.mocked(findUserById);
 const mockedGetUserAuthProviders = jest.mocked(getUserAuthProviders);
 const mockedIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
 const mockedGetProfileOrganizations = jest.mocked(getProfileOrganizations);
+const mockedResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
+const mockedResolveEffectiveOrganizationSsoPolicies = jest.mocked(
+  resolveEffectiveOrganizationSsoPolicies
+);
 
 const NEXTAUTH_TEST_SECRET = 'synthetic-pages-auth-exchange-secret';
 const NOW = new Date('2026-03-01T12:00:00.000Z');
@@ -206,6 +228,15 @@ beforeEach(() => {
   mockedGetUserAuthProviders.mockResolvedValue(
     providerRows(['google', 'ada@kilo.test', 'kilo.test'])
   );
+  mockedResolveSsoAuthorityForDomain.mockResolvedValue({
+    status: 'not_required',
+    domain: 'kilo.test',
+  });
+  mockedResolveEffectiveOrganizationSsoPolicies.mockImplementation(async ids => {
+    return new Map<string, EffectiveOrganizationSsoPolicy>(
+      ids.map(id => [id, { status: 'not_required', organizationId: id }])
+    );
+  });
 });
 
 afterEach(() => {
@@ -239,6 +270,209 @@ describe('POST /api/pages-auth/exchange', () => {
       excludeAccessBlocked: true,
     });
     expect(mockedGetUserAuthProviders).toHaveBeenCalledWith('user-1');
+  });
+
+  describe('organization SSO enforcement', () => {
+    const requiredOrgPolicy: EffectiveOrganizationSsoPolicy = {
+      status: 'required',
+      organizationId: 'org-1',
+      source: 'self',
+      sourceOrganizationId: 'source-org-1',
+      domains: ['kilo.test'],
+      workosOrganizationId: 'org_workos_1',
+    };
+
+    test('omits an SSO-required organization the credential has no provenance for', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map([['org-1', requiredOrgPolicy]])
+      );
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([]);
+    });
+
+    test('admits an SSO-required organization the credential proves', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map([['org-1', requiredOrgPolicy]])
+      );
+
+      const response = await exchange({
+        code: await createPagesAuthCode({
+          userId: 'user-1',
+          audience: PAGES_DEV,
+          state: STATE,
+          challenge: CHALLENGE,
+          ssoSourceOrganizationId: 'source-org-1',
+        }),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual(organizations);
+    });
+
+    test('refuses a domain that requires SSO when the credential lacks its provenance', async () => {
+      mockedResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+        status: 'required',
+        domain: 'kilo.test',
+        sourceOrganizationId: 'source-org-1',
+        workosOrganizationId: 'org_workos_1',
+      });
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+      expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+    });
+
+    test('refuses a misconfigured domain authority', async () => {
+      mockedResolveSsoAuthorityForDomain.mockResolvedValueOnce({
+        status: 'misconfigured',
+        domain: 'kilo.test',
+        reason: 'ambiguous_domain',
+      });
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+      expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+    });
+
+    test('fails closed with 503 and Retry-After when the domain authority lookup fails', async () => {
+      mockedResolveSsoAuthorityForDomain.mockRejectedValueOnce(new Error('database down'));
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(mockedGetProfileOrganizations).not.toHaveBeenCalled();
+    });
+
+    test('fails closed with 503 and Retry-After when organization policies cannot be read', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockRejectedValueOnce(
+        new Error('database down')
+      );
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+    });
+
+    test('omits a misconfigured organization', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            {
+              status: 'misconfigured',
+              organizationId: 'org-1',
+              reason: 'ambiguous_domain',
+            },
+          ],
+        ])
+      );
+
+      const response = await exchange({
+        code: await codeFor(),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([]);
+    });
+
+    test('keeps SSO provenance isolated to its own source organization and direct children', async () => {
+      const otherOrganization = { id: 'org-2', name: 'Other', role: 'member' };
+      mockedGetProfileOrganizations.mockResolvedValueOnce([
+        ...organizations,
+        otherOrganization,
+      ] as never);
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          ['org-1', requiredOrgPolicy],
+          [
+            'org-2',
+            {
+              ...requiredOrgPolicy,
+              organizationId: 'org-2',
+              sourceOrganizationId: 'source-org-2',
+            },
+          ],
+        ])
+      );
+
+      const response = await exchange({
+        code: await createPagesAuthCode({
+          userId: 'user-1',
+          audience: PAGES_DEV,
+          state: STATE,
+          challenge: CHALLENGE,
+          ssoSourceOrganizationId: 'source-org-1',
+        }),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual(organizations);
+    });
+
+    test('binds the exchanged credential SSO provenance into member_search_proof', async () => {
+      delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
+
+      const response = await exchange({
+        code: await createPagesAuthCode({
+          userId: 'user-1',
+          audience: PAGES_DEV,
+          state: STATE,
+          challenge: CHALLENGE,
+          ssoSourceOrganizationId: 'source-org-1',
+        }),
+        audience: PAGES_DEV,
+        state: STATE,
+      });
+      const { member_search_proof: proof } = await response.json();
+
+      await expect(
+        verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).resolves.toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        ssoProof: expect.objectContaining({
+          kind: 'browser',
+          kiloSourceOrganizationId: 'source-org-1',
+        }),
+      });
+    });
   });
 
   describe('member search', () => {
@@ -637,6 +871,41 @@ describe('POST /api/pages-auth/exchange', () => {
   });
 
   describe('token flow', () => {
+    test('gives a legacy Pages token no SSO provenance and omits SSO-enforced organizations', async () => {
+      delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            {
+              status: 'required',
+              organizationId: 'org-1',
+              source: 'self',
+              sourceOrganizationId: 'source-org-1',
+              domains: ['kilo.test'],
+              workosOrganizationId: 'org_workos_1',
+            },
+          ],
+        ])
+      );
+
+      const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
+      const body = await response.json();
+
+      expect(response.status).toBe(200);
+      expect(body.organizations).toEqual([]);
+      await expect(
+        verifyPagesMemberSearchProof(body.member_search_proof, {
+          userId: 'user-1',
+          audience: PAGES_DEV,
+        })
+      ).resolves.toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        ssoProof: NO_SSO_PROOF,
+      });
+    });
+
     test('answers with the person a token for the deployment names', async () => {
       const response = await exchange({ token: tokenFor(), audience: PAGES_DEV });
 
@@ -877,6 +1146,69 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'invalid_credential' });
       expect(mockUtsTransport).not.toHaveBeenCalled();
+    });
+
+    test('preserves verified UTS SSO claims as provenance and binds them into member_search_proof', async () => {
+      delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            {
+              status: 'required',
+              organizationId: 'org-1',
+              source: 'self',
+              sourceOrganizationId: 'source-org-1',
+              domains: ['kilo.test'],
+              workosOrganizationId: 'org_workos_1',
+            },
+          ],
+        ])
+      );
+      const token = await issuer.token(claims({ amr: ['sso'], sso_org: 'org_workos_1' }));
+
+      const response = await exchangeUts(token);
+      const body = await response.json();
+
+      expect(response.status).toBe(200);
+      expect(body.organizations).toEqual(organizations);
+      await expect(
+        verifyPagesMemberSearchProof(body.member_search_proof, {
+          userId: 'user-1',
+          audience: PAGES_DEV,
+        })
+      ).resolves.toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        ssoProof: interactiveSsoProof({
+          amr: ['sso'],
+          workosOrganizationId: 'org_workos_1',
+        }),
+      });
+    });
+
+    test('omits an SSO-enforced organization when UTS provenance names another WorkOS organization', async () => {
+      mockedResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map<string, EffectiveOrganizationSsoPolicy>([
+          [
+            'org-1',
+            {
+              status: 'required',
+              organizationId: 'org-1',
+              source: 'self',
+              sourceOrganizationId: 'source-org-1',
+              domains: ['kilo.test'],
+              workosOrganizationId: 'org_workos_2',
+            },
+          ],
+        ])
+      );
+      const token = await issuer.token(claims({ amr: ['sso'], sso_org: 'org_workos_1' }));
+
+      const response = await exchangeUts(token);
+
+      expect(response.status).toBe(200);
+      expect((await response.json()).organizations).toEqual([]);
     });
 
     test('exchanges only identity and trades a scoped code beside it', async () => {

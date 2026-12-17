@@ -37,7 +37,12 @@ type PagesDevToken =
   | { kind: 'legacy' }
   | { kind: 'invalid' }
   | { kind: 'unavailable'; retryAfterSeconds: number }
-  | { kind: 'user'; userId: string };
+  | {
+      kind: 'user';
+      userId: string;
+      amr: readonly string[] | undefined;
+      ssoOrganizationId?: string;
+    };
 
 const INVALID: PagesDevToken = { kind: 'invalid' };
 
@@ -91,5 +96,10 @@ export async function verifyPagesDevUtsToken(token: string): Promise<PagesDevTok
   if (claims.exp - claims.iat > PAGES_DEV_MAX_LIFETIME_SECONDS || claims.exp <= Date.now() / 1000) {
     return INVALID;
   }
-  return { kind: 'user', userId: caller.subject };
+  return {
+    kind: 'user',
+    userId: caller.subject,
+    amr: claims.amr,
+    ...(claims.sso_org === undefined ? {} : { ssoOrganizationId: claims.sso_org }),
+  };
 }

@@ -3424,6 +3424,13 @@
       "when": 1797487595373,
       "tag": "0488_credit_transactions_refund_principal_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 489,
+      "version": "7",
+      "when": 1797490231888,
+      "tag": "0489_organization_seats_purchases_org_created_at_index",
+      "breakpoints": true
     }
   ]
 }

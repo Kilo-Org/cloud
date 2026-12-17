@@ -32,6 +32,12 @@ export async function handleWorkloadOidcGrant(
   if (serviceAccountId.status !== 'present') {
     return oauthError('invalid_request', 400, 'service_account_id is required');
   }
+  if (scope.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'scope must not be repeated');
+  }
+  if (expiresInRaw.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'expires_in must not be repeated');
+  }
 
   let expiresIn: number | undefined;
   if (expiresInRaw.status === 'present' && expiresInRaw.value.trim() !== '') {

@@ -520,7 +520,12 @@ export async function handleOAuthRequest(
         ...(deps.workloadOidc
           ? {
               workloadOidcGrant: (tokenRequest, params) =>
-                handleWorkloadOidcGrant(tokenRequest, params, deps, deps.workloadOidc!),
+                handleWorkloadOidcGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
             }
           : {}),
       });

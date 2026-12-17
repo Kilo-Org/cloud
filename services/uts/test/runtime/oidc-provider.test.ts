@@ -863,6 +863,45 @@ describe('RFC 9470 acr_values at /authorize', () => {
     expect(seen[0]?.stepUp?.afterMs).toBeGreaterThanOrEqual(before);
   });
 
+  it('vets a prompt=none unmet_authentication_requirements redirect like any prompt=none error', async () => {
+    const future = new Date(Date.now() + 60_000);
+    const sameOrigin = await call(
+      new Request(
+        await authorizeUrl({ scope: 'openid', prompt: 'none', acr_values: UTS_ACR_AAL2 })
+      ),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: approving(future, [], ['oauth']),
+      })
+    );
+    const location = locationOf(sameOrigin);
+    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT);
+    expect(location.searchParams.get('error')).toBe('unmet_authentication_requirements');
+
+    // RFC 9700 section 4.11.2: another origin sees the error here, never a redirect.
+    for (const redirectUri of [OTHER_ORIGIN_REDIRECT, LOOPBACK_REDIRECT]) {
+      const grants = fakeGrants();
+      const response = await call(
+        new Request(
+          await authorizeUrl({
+            scope: 'openid',
+            prompt: 'none',
+            acr_values: UTS_ACR_AAL2,
+            redirect_uri: redirectUri,
+          })
+        ),
+        oauthDeps(grants.access, {
+          clients: cimdClients,
+          handoff: approving(future, [], ['oauth']),
+        })
+      );
+      expect(response.status, redirectUri).toBe(400);
+      expect(response.headers.get('Location'), redirectUri).toBeNull();
+      expect(await errorOf(response), redirectUri).toBe('unmet_authentication_requirements');
+      expect(grants.calls).toEqual([]);
+    }
+  });
+
   it('states the sign-in level as acr in the access and ID tokens once the switch is on', async () => {
     const { body } = await oidcSignIn({ ...config, emitAcrClaim: true });
     expect(decodeJwt(body.access_token).acr).toBe(UTS_ACR_AAL2);

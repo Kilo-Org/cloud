@@ -1,6 +1,7 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_API_UTS_SCOPES,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
@@ -21,7 +22,10 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
-import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
+import {
+  CLI_ORG_SSO_CONTINUATION,
+  cliOrgSsoReturnTo,
+} from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -415,6 +419,39 @@ describe('sign-in hand-off', () => {
       status: 'approved',
       approval: { accountId: live.accountId, amr: ['oauth'] },
     });
+  });
+
+  it('sends a resumed CLI organization SSO return that needs a step-up to sign in without its spent continuation', async () => {
+    const orgId = crypto.randomUUID();
+    const original = `/authorize?${new URLSearchParams({
+      client_id: 'kilo-cli',
+      org: orgId,
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      state: 'cli-state',
+    }).toString()}`;
+    const resumed = cliOrgSsoReturnTo(original, COOKIE, 'verified');
+    expect(resumed).toContain(`${CLI_ORG_SSO_CONTINUATION}=verified.`);
+    const live: BrowserSession = { ...session(5), amr: ['sso'] };
+    const handoff = signInHandoff(
+      fakeSignIn({
+        cliOrgPreflight: async () => ({ kind: 'eligible', session: live, hasSelectedProof: true }),
+      }).deps,
+      null
+    );
+    const cli: PendingAuthorization = {
+      ...pending(),
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      audiences: ['kilo-api'],
+      orgHint: orgId,
+      stepUp: { acr: UTS_ACR_AAL2, afterMs: Date.now() - 1_000 },
+    };
+    const shown = await handoff(withCookie(`${config.endpoints.issuer}${resumed}`), cli);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await shown.response.text();
+    expect(html).toContain('Sign in with a passkey');
+    // The continuation is bound to the session token the new sign-in replaces.
+    expect(html).not.toContain(CLI_ORG_SSO_CONTINUATION);
+    expect(html).toContain(`data-return-to="${original.replaceAll('&', '&amp;')}"`);
   });
 
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {

@@ -247,8 +247,14 @@ async function cliOrgHandoff(
     const requested = `${url.pathname}${url.search}`;
     if (preflight.kind === 'anonymous' || needsStepUp(pending, preflight.session)) {
       if (pending.oidc?.promptNone === true) return { status: 'refused', error: 'login_required' };
-      const returnTo = returnPathOf(requested);
-      if (returnTo !== requested)
+      // A resumed SSO continuation is bound to the session token it was minted for, which the new
+      // sign-in replaces, so the page returns to the request without it and the request starts the
+      // organization's check again under the new session.
+      const target = new URL(url);
+      target.searchParams.delete(CLI_ORG_SSO_CONTINUATION);
+      const signInRequested = `${target.pathname}${target.search}`;
+      const returnTo = returnPathOf(signInRequested);
+      if (returnTo !== signInRequested)
         return tooLongSignInRequest(appSignInHref(deps.config.environment));
       return {
         status: 'interaction',

@@ -1055,14 +1055,20 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
    * (RFC 9700 section 4.11.2). Dependency failures keep their 503/500 status when answered directly.
    */
   const promptNoneFail = (
-    error: PromptNoneError | 'temporarily_unavailable' | 'server_error'
+    error:
+      | PromptNoneError
+      | 'temporarily_unavailable'
+      | 'server_error'
+      | 'unmet_authentication_requirements'
   ): Response => {
     const description =
       error === 'temporarily_unavailable'
         ? 'the authorization service is temporarily unavailable'
         : error === 'server_error'
           ? 'the authorization could not be completed'
-          : 'the authorization needs the user';
+          : error === 'unmet_authentication_requirements'
+            ? 'the sign-in does not reach the requested authentication level'
+            : 'the authorization needs the user';
     if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
       return fail(error, description);
     }
@@ -1175,10 +1181,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       : fail('access_denied', 'a fresh browser sign-in is required');
   }
   if (requiredAcr !== null && !acrSatisfies(acrOfAmr(approval.amr), requiredAcr)) {
-    return fail(
-      'unmet_authentication_requirements',
-      'the sign-in does not reach the requested authentication level'
-    );
+    return oidc?.promptNone
+      ? promptNoneFail('unmet_authentication_requirements')
+      : fail(
+          'unmet_authentication_requirements',
+          'the sign-in does not reach the requested authentication level'
+        );
   }
   // A recovery request restores one personal session; an approval that selected an organization
   // is a different action and would mint a code the signed request never asked for.

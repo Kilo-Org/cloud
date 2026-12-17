@@ -214,7 +214,7 @@ async function revokeMailboxAccess(
   const deniedEmailDeviceCodes =
     (await revokeDeviceCodes(sql`${dc.amr} && ${emailAmr}`)).rowCount ?? 0;
   const deniedNonSsoDeviceCodes = requiredSso
-    ? (await revokeDeviceCodes(notRequiredSso(dc.amr, dc.selectedSsoOrganization))).rowCount ?? 0
+    ? ((await revokeDeviceCodes(notRequiredSso(dc.amr, dc.selectedSsoOrganization))).rowCount ?? 0)
     : 0;
 
   const ac = authorizationCodes;

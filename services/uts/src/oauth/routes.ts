@@ -120,6 +120,7 @@ import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleIntrospect } from './introspect';
 import { handlePushedAuthorization } from './par';
+import type { SealKey } from './pushed-request';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
 import { type TokenRefusals, tokenRefusalWriter } from './refusals';
@@ -612,6 +613,14 @@ export async function handleOAuthRequest(
     (await handleEmailRequest(request, pathname, signIn.methods)) ??
     (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
+  // The seal key of `/authorize` and `/par`: absent only where it is not configured; while STS
+  // gave no usable bundle it is `unavailable`, and both answer a retryable 503.
+  const sealKey: SealKey | undefined =
+    signIn.methods.emailHashKey !== undefined
+      ? { status: 'on', key: signIn.methods.emailHashKey }
+      : signIn.methods.settings.emailHashKey.status === 'unavailable'
+        ? { status: 'unavailable' }
+        : undefined;
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
@@ -619,19 +628,13 @@ export async function handleOAuthRequest(
       return await handleAuthorize(request, {
         ...deps,
         ...secret,
-        ...(signIn.methods.emailHashKey === undefined
-          ? {}
-          : { sealKey: signIn.methods.emailHashKey }),
+        ...(sealKey === undefined ? {} : { sealKey }),
       });
     case UTS_PAR_PATH:
       // Served only where pushed requests can be sealed, as the metadata lists it.
-      return signIn.methods.emailHashKey === undefined
-        ? null
-        : await handlePushedAuthorization(
-            request,
-            { ...deps, ...secret },
-            signIn.methods.emailHashKey
-          );
+      if (sealKey === undefined) return null;
+      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
+      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

@@ -71,7 +71,7 @@ import {
   targetMismatch,
 } from './params';
 import { CodeChallengeSchema } from './pkce';
-import { isPushedRequestUri, resolvePushedRequest } from './pushed-request';
+import { type SealKey, isPushedRequestUri, resolvePushedRequest } from './pushed-request';
 import { prefersHtml } from '../http-negotiation';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
 import { uniqueCookie } from '../signin/cookies';
@@ -334,8 +334,9 @@ export type AuthorizeDeps = {
   /**
    * Server-side key that AES-GCM seals the `prompt=login`/`max_age=0` re-auth cookie and the
    * pushed authorization requests (src/oauth/pushed-request.ts), each under its own purpose.
+   * Absent where it is not configured.
    */
-  sealKey?: Uint8Array;
+  sealKey?: SealKey;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -1048,13 +1049,13 @@ async function authorize(
         // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
-        if (deps.sealKey === undefined) {
+        if (deps.sealKey?.status !== 'on') {
           return refuse(
             'temporarily_unavailable',
             'the authorization service is temporarily unavailable'
           );
         }
-        const sealKey = deps.sealKey;
+        const sealKey = deps.sealKey.key;
         const stamped = await readOidcReauthStamp(
           effectiveRequest,
           sealKey,

@@ -74,18 +74,24 @@ function ledgerGrants(implementation: Partial<GrantStore> = {}) {
   });
 }
 
-/** Endpoint deps whose sign-in settings hold the seal key (null: no key, so no `/par`). */
+/**
+ * Endpoint deps whose sign-in settings hold the seal key (null: not configured, so no `/par`;
+ * `unavailable`: configured, but STS gave no usable bundle).
+ */
 function parDeps(
   grants: GrantsAccess,
   overrides: Partial<OAuthDeps & SecretDeps> = {},
-  key: Uint8Array | null = SEAL_KEY
+  key: Uint8Array | null | 'unavailable' = SEAL_KEY
 ): OAuthDeps {
+  const unavailable = { status: 'unavailable' as const };
+  const methods =
+    key === null
+      ? noSignInMethods
+      : key === 'unavailable'
+        ? { ...noSignInMethods, settings: { ...noSignInMethods.settings, emailHashKey: unavailable } }
+        : { ...noSignInMethods, emailHashKey: key };
   return oauthDeps(grants, {
-    signIn: {
-      config,
-      signIn: unexpectedStore,
-      methods: key === null ? noSignInMethods : { ...noSignInMethods, emailHashKey: key },
-    },
+    signIn: { config, signIn: unexpectedStore, methods },
     handoff: approve,
     ...overrides,
   });
@@ -330,6 +336,32 @@ describe('POST /par', () => {
     );
     expect(json.status).toBe(400);
     expect(await errorOf(json)).toBe('invalid_request');
+  });
+
+  it('answers a retryable 503 while STS holds back the seal key, at /par and at /authorize', async () => {
+    const pushedUri = await push(parDeps(ledgerGrants().access));
+    const grants = ledgerGrants();
+    const outage = parDeps(grants.access, {}, 'unavailable');
+
+    const pushed = await call(formRequest('/par', cliPush), outage);
+    expect(pushed.status).toBe(503);
+    expect(pushed.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(pushed)).toBe('temporarily_unavailable');
+
+    const resolved = await call(
+      authorizeWith({ client_id: 'kilo-cli', request_uri: pushedUri }),
+      outage
+    );
+    expect(resolved.status).toBe(503);
+    expect(resolved.headers.get('Retry-After')).toBe('2');
+    expect(await errorOf(resolved)).toBe('temporarily_unavailable');
+    // Nothing was spent: the client retries the same request_uri once the bundle is back.
+    expect(grants.calls).toEqual([]);
+    const restored = await call(
+      authorizeWith({ client_id: 'kilo-cli', request_uri: pushedUri }),
+      parDeps(grants.access)
+    );
+    expect(restored.status).toBe(302);
   });
 
   it('is not served without the seal key', async () => {

@@ -18,6 +18,13 @@ const PURPOSE = 'uts.par.request.v1';
 /** The ledger namespace of pushed request ids (`dpop_proofs.jkt`). */
 const LEDGER_NAMESPACE = 'uts.par.request_uri.v1';
 
+/**
+ * The server seal key (`SIGNIN_EMAIL_HASH_KEY`) as `/authorize` and `/par` see it: `on` with the
+ * key, or `unavailable` while STS gave no usable bundle, so a caller answers a retryable 503. A
+ * deployment without the key passes none.
+ */
+export type SealKey = { status: 'on'; key: Uint8Array } | { status: 'unavailable' };
+
 /** The pushed parameters a sealed URI may carry, so the URI stays well under URL limits. */
 export const MAX_PUSHED_PARAMS_LENGTH = 8 * 1024;
 
@@ -65,16 +72,17 @@ export type PushedRequestResolution =
  * the client and expiry checks pass, so a client that names another's URI cannot use it up.
  */
 export async function resolvePushedRequest(
-  key: Uint8Array | undefined,
+  sealKey: SealKey | undefined,
   grants: GrantsAccess,
   clientId: string,
   requestUri: string,
   nowMs: number
 ): Promise<PushedRequestResolution> {
-  if (key === undefined || !isPushedRequestUri(requestUri)) return { status: 'refused' };
+  if (sealKey?.status === 'unavailable') return { status: 'unavailable' };
+  if (sealKey === undefined || !isPushedRequestUri(requestUri)) return { status: 'refused' };
   const sealed = requestUri.slice(UTS_PAR_REQUEST_URI_PREFIX.length);
   if (!/^[A-Za-z0-9_-]+$/.test(sealed)) return { status: 'refused' };
-  const plain = await openContinuation(key, PURPOSE, sealed);
+  const plain = await openContinuation(sealKey.key, PURPOSE, sealed);
   if (plain === null) return { status: 'refused' };
   let value: unknown;
   try {

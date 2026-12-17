@@ -1,6 +1,6 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import {
-  createFeedRpcProof,
+  mintFeedRpcProof,
   signerOfTokenKid,
   UTS_ENDPOINTS,
   UTS_SIGNER_COUNT,
@@ -249,9 +249,9 @@ describe('SignerKeys entrypoint reads', () => {
       endpoints: UTS_ENDPOINTS.production,
     };
     const key = 'uts-feed-rpc-test-key-production-0001';
-    const proof = await createFeedRpcProof(key, {
+    const proof = await mintFeedRpcProof(key, {
       entrypoint: 'SignerKeys',
-      method: 'read',
+      method: 'jwks',
       environment: 'production',
       caller: 'uts-feed',
     });

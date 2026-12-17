@@ -237,6 +237,11 @@ export interface SettleWindow {
   readonly sign: () => DownloadSign;
   /** How long to wait for the call's decision, measured from the settle's own entry: never `since + timeoutMs`. */
   readonly timeoutMs: number;
+  /**
+   * Optional subscription for sign changes (a Document the call started completing or failing): when present, the
+   * settle wakes on the notification instead of polling `sign()`. Callers that omit it keep the bounded fallback.
+   */
+  readonly onSignChange?: ((listener: () => void) => () => void) | undefined;
 }
 
 export interface DownloadHold {
@@ -292,7 +297,12 @@ export const DOWNLOAD_SIGN_GRACE_MS = 30;
 /** How long an announcement stays claimable by a late item. */
 const ANNOUNCEMENT_TTL_MS = 5000;
 
-const HOLD_POLL_MS = 10;
+/** The bounded fallback interval only for callers that do not supply {@link SettleWindow.onSignChange}. */
+const SIGN_FALLBACK_POLL_MS = 10;
+
+/** What one tracked item contributes to a settle's decided signature: empty while it is still held. */
+const settledSignature = (one: TrackedDownload): string =>
+  one.kind === 'held' ? '' : `${String(one.itemId)}:${one.kind},`;
 
 /** The page identity two urls are compared by: `origin` plus `pathname`. */
 const pageOf = (url: string | undefined): string | undefined => {
@@ -444,14 +454,6 @@ export interface DownloadHoldNavigation {
   readonly until: number;
 }
 
-const waitFor = (milliseconds: number): Promise<void> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-
-  setTimeout(resolve, milliseconds);
-
-  return promise;
-};
-
 export const createDownloadHold = ({
   cancel,
   now = Date.now,
@@ -480,6 +482,22 @@ export const createDownloadHold = ({
   const watched = new Set<string>();
   /** The files each tab has already had decided, by the url the browser named: what a late announcement belongs to. */
   const settledFiles = new Map<number, SettledFile[]>();
+  /** Settles waiting on this session's download transitions, announcements, or sign changes. */
+  const settleWaiters = new Map<string, Set<() => void>>();
+  /** Unattributed items waiting for an announcement that names their tab. */
+  const announcementWaiters = new Set<() => void>();
+
+  const notifySettle = (session: string): void => {
+    const waiters = settleWaiters.get(session);
+
+    if (waiters === undefined) {
+      return;
+    }
+
+    for (const wake of waiters) {
+      wake();
+    }
+  };
 
   const announcementKey = (download: DownloadHoldAnnouncement): string =>
     download.guid === undefined || download.guid === ''
@@ -784,6 +802,7 @@ export const createDownloadHold = ({
       url: state.url,
     });
     noteSettled(state.tabId, state.url, state.since);
+    notifySettle(state.need.session);
     suggest();
   };
 
@@ -814,6 +833,7 @@ export const createDownloadHold = ({
     report(settled);
     tracked.set(state.itemId, settled);
     noteSettled(state.tabId, state.url, state.since);
+    notifySettle(state.need.session);
   };
 
   /** The state a cancelled item settled into: `blocked`, or `escaped` when the browser says otherwise. */
@@ -872,24 +892,52 @@ export const createDownloadHold = ({
   };
 
   /** Waits up to {@link ATTRIBUTION_WAIT_MS} for an announcement to name the item's tab. */
-  const waitForAnnouncement = async (item: DownloadHoldItem): Promise<number | undefined> => {
+  const waitForAnnouncement = (item: DownloadHoldItem): Promise<number | undefined> => {
     const url = item.url === undefined || item.url === '' ? undefined : item.url;
-    const until = now() + ATTRIBUTION_WAIT_MS;
-
-    for (;;) {
+    const findTab = (): number | undefined => {
       for (const [tabId, list] of announcements) {
         if (list.some(entry => !entry.claimed && announcementMatches(entry, url))) {
           return tabId;
         }
       }
 
-      if (now() >= until) {
-        return undefined;
+      return undefined;
+    };
+    const immediate = findTab();
+
+    if (immediate !== undefined) {
+      return Promise.resolve(immediate);
+    }
+
+    const { promise, resolve } = Promise.withResolvers<number | undefined>();
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    let done = false;
+    const finish = (tabId?: number): void => {
+      if (done) {
+        return;
       }
 
-      // eslint-disable-next-line no-await-in-loop -- one bounded poll for the announcement Chrome sends first
-      await waitFor(HOLD_POLL_MS);
-    }
+      done = true;
+      announcementWaiters.delete(check);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      resolve(tabId);
+    };
+    const check = (): void => {
+      const tabId = findTab();
+
+      if (tabId !== undefined) {
+        finish(tabId);
+      }
+    };
+
+    announcementWaiters.add(check);
+    timer = setTimeout(() => {
+      finish();
+    }, ATTRIBUTION_WAIT_MS);
+
+    return promise;
   };
 
   /**
@@ -926,6 +974,7 @@ export const createDownloadHold = ({
     };
 
     tracked.set(item.id, state);
+    notifySettle(tab.session);
 
     if (armed === undefined) {
       void block(state, suggest);
@@ -1058,6 +1107,15 @@ export const createDownloadHold = ({
         list.push(entry);
       }
 
+      for (const check of announcementWaiters) {
+        check();
+      }
+
+      const session = tabs.get(download.tabId)?.session;
+      if (session !== undefined) {
+        notifySettle(session);
+      }
+
       watch(entry);
     },
     arm: need => {
@@ -1081,6 +1139,8 @@ export const createDownloadHold = ({
           tracked.delete(itemId);
         }
       }
+
+      notifySettle(session);
     },
     drain: session => {
       const reports = owed.get(session) ?? [];
@@ -1094,6 +1154,8 @@ export const createDownloadHold = ({
           tracked.delete(itemId);
         }
       }
+
+      notifySettle(session);
 
       return reports;
     },
@@ -1114,54 +1176,143 @@ export const createDownloadHold = ({
       /** When this call's decided set last grew: the gesture's next item restarts the quiet window. */
       let decidedAt: number | undefined = 0;
       let decidedSeen = '';
+      /** Resolves the wait that is currently parked on a timer or notification. */
+      let wakeCurrent: (() => void) | null = null;
+      const wake = (): void => {
+        wakeCurrent?.();
+      };
+      let waiters = settleWaiters.get(session);
 
-      for (;;) {
-        const states = [...tracked.values()].filter(
-          one => one.need.session === session && one.since >= window.since
+      if (waiters === undefined) {
+        waiters = new Set<() => void>();
+        settleWaiters.set(session, waiters);
+      }
+      waiters.add(wake);
+      const stopSignChange = window.onSignChange?.(wake);
+
+      /** Waits until the next deadline or until a download, announcement, close, drain, or sign change wakes it. */
+      const waitUntil = (delayMs: number): Promise<void> => {
+        const { promise, resolve } = Promise.withResolvers<void>();
+        let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+        const cleanup = (): void => {
+          if (timer !== undefined) {
+            clearTimeout(timer);
+          }
+          if (wakeCurrent === onWake) {
+            wakeCurrent = null;
+          }
+        };
+        const onWake = (): void => {
+          cleanup();
+          resolve();
+        };
+
+        wakeCurrent = onWake;
+        timer = setTimeout(
+          () => {
+            cleanup();
+            resolve();
+          },
+          Math.max(0, delayMs)
         );
-        const decided = states.filter(one => one.kind !== 'held');
-        const signature = decided.map(one => `${String(one.itemId)}:${one.kind}`).join(',');
 
-        if (signature !== decidedSeen) {
-          decidedSeen = signature;
-          decidedAt = decided.length === 0 ? undefined : now();
-        }
+        return promise;
+      };
 
-        // One gesture can hand the browser several files: a decision that stopped the first is not the whole answer
-        // While the click's other item is still on its way, so the call keeps listening until the gesture has been
-        // Quiet for the window, or the call's own bound is spent.
-        const quiet = decidedAt !== undefined && now() - decidedAt >= SETTLE_QUIET_MS;
+      try {
+        for (;;) {
+          let statesCount = 0;
+          let decidedCount = 0;
+          let decidedSignature = '';
 
-        if (decided.length > 0 && decided.length === states.length && (now() >= until || quiet)) {
-          return 'decided';
-        }
+          for (const one of tracked.values()) {
+            if (one.need.session === session && one.since >= window.since) {
+              statesCount += 1;
+              decidedCount += one.kind === 'held' ? 0 : 1;
+              decidedSignature += settledSignature(one);
+            }
+          }
 
-        const sign = window.sign();
+          if (decidedSignature !== decidedSeen) {
+            decidedSeen = decidedSignature;
+            decidedAt = decidedCount === 0 ? undefined : now();
+          }
 
-        // A download started: the browser creates the item a moment after it announces the file, so the call
-        // Waits for that item instead of answering before it exists.
-        if (sign === 'download') {
-          signed = true;
-        }
+          // One gesture can hand the browser several files: a decision that stopped the first is not the whole answer
+          // While the click's other item is still on its way, so the call keeps listening until the gesture has been
+          // Quiet for the window, or the call's own bound is spent.
+          const currentNow = now();
+          const quiet = decidedAt !== undefined && currentNow - decidedAt >= SETTLE_QUIET_MS;
 
-        if (now() >= until) {
-          // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
-          // Announced and never created, may exist; nothing at all is a call that started no download.
-          if (decided.length > 0) {
+          if (decidedCount > 0 && decidedCount === statesCount && (currentNow >= until || quiet)) {
             return 'decided';
           }
 
-          return states.length > 0 || signed ? 'waiting_for_item' : 'no_sign';
-        }
+          let sign: DownloadSign | null = null;
 
-        // An item of this call exists and its decision is not written yet: the call may not answer over it, however
-        // The announcement fared — the item itself is proof the browser started the file.
-        if (states.length === 0 && !signed && sign !== 'pending' && now() >= graceUntil) {
-          return 'no_sign';
-        }
+          // A download started: the browser creates the item a moment after it announces the file, so the call
+          // Waits for that item instead of answering before it exists. Once an item exists or the sign is known to
+          // Be a download, rereading it cannot change the outcome.
+          if (statesCount === 0 && !signed) {
+            sign = window.sign();
+            if (sign === 'download') {
+              signed = true;
+            }
+          }
 
-        // eslint-disable-next-line no-await-in-loop -- one bounded poll for this call's own decision
-        await waitFor(HOLD_POLL_MS);
+          if (currentNow >= until) {
+            // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
+            // Announced and never created, may exist; nothing at all is a call that started no download.
+            if (decidedCount > 0) {
+              return 'decided';
+            }
+
+            return statesCount > 0 || signed ? 'waiting_for_item' : 'no_sign';
+          }
+
+          // An item of this call exists and its decision is not written yet: the call may not answer over it, however
+          // The announcement fared — the item itself is proof the browser started the file.
+          if (statesCount === 0 && !signed && sign !== 'pending' && currentNow >= graceUntil) {
+            return 'no_sign';
+          }
+
+          let deadline = until;
+
+          if (decidedCount > 0 && decidedCount === statesCount && decidedAt !== undefined) {
+            const quietDeadline = decidedAt + SETTLE_QUIET_MS;
+
+            if (quietDeadline < deadline) {
+              deadline = quietDeadline;
+            }
+          }
+
+          if (statesCount === 0 && !signed && sign !== 'pending' && graceUntil < deadline) {
+            deadline = graceUntil;
+          }
+
+          // Callers without a sign subscription still wake to see a pending Document settle, bounded by the poll.
+          if (
+            window.onSignChange === undefined &&
+            statesCount === 0 &&
+            !signed &&
+            sign === 'pending'
+          ) {
+            const pollDeadline = currentNow + SIGN_FALLBACK_POLL_MS;
+
+            if (pollDeadline < deadline) {
+              deadline = pollDeadline;
+            }
+          }
+
+          // eslint-disable-next-line no-await-in-loop -- event-driven wake on transitions, with one timer per deadline
+          await waitUntil(deadline - now());
+        }
+      } finally {
+        waiters.delete(wake);
+        if (waiters.size === 0) {
+          settleWaiters.delete(session);
+        }
+        stopSignChange?.();
       }
     },
     tab: input => {

@@ -615,6 +615,12 @@ export interface BrowserToolSession {
    * have to wait for it.
    */
   readonly watchDownloads: (listener: (download: BrowserToolDownload) => void) => () => void;
+  /**
+   * Calls `listener` whenever the session's network request buffer changes (a request starts, answers, finishes or
+   * fails), and returns the function that stops it. A settle waiting on an unanswered Document wakes on the answer
+   * instead of polling the buffer.
+   */
+  readonly watchNetwork: (listener: () => void) => () => void;
   /** The tab's viewport identity, shared with every caller view of this tab. */
   readonly viewportState: BrowserToolViewportState;
 }
@@ -1675,6 +1681,8 @@ export const createBrowserToolSession = ({
   const downloadBuffer: BrowserToolDownload[] = [];
   // Listeners a still-armed guard registered for the announcement itself, not the buffer it drains.
   const downloadListeners = new Set<(download: BrowserToolDownload) => void>();
+  // Listeners waiting on a network request transition (a settle watching an unanswered Document).
+  const networkListeners = new Set<() => void>();
   // Listeners a live response interceptor registered for the pauses it must answer, one per armed interceptor.
   const fetchPauseListeners = new Set<(params: Record<string, unknown> | undefined) => void>();
   const networkById = new Map<string, MutableNetworkRequest>();
@@ -1845,6 +1853,20 @@ export const createBrowserToolSession = ({
     });
   };
 
+  const notifyNetwork = (): void => {
+    for (const listener of networkListeners) {
+      listener();
+    }
+  };
+
+  const watchNetwork = (listener: () => void): (() => void) => {
+    networkListeners.add(listener);
+
+    return () => {
+      networkListeners.delete(listener);
+    };
+  };
+
   const getOrCreateNetworkRequest = (requestId: string, url: string): MutableNetworkRequest => {
     const existing = networkById.get(requestId);
 
@@ -1900,6 +1922,8 @@ export const createBrowserToolSession = ({
     if (timestamp !== undefined) {
       entry.startedAt = timestamp;
     }
+
+    notifyNetwork();
   };
 
   const handleResponseReceived = (params: Record<string, unknown> | undefined): void => {
@@ -1930,6 +1954,8 @@ export const createBrowserToolSession = ({
     if (type !== undefined) {
       entry.resourceType = type;
     }
+
+    notifyNetwork();
   };
 
   const handleLoadingFinished = (params: Record<string, unknown> | undefined): void => {
@@ -1945,6 +1971,8 @@ export const createBrowserToolSession = ({
     if (timestamp !== undefined) {
       entry.finishedAt = timestamp;
     }
+
+    notifyNetwork();
   };
 
   const handleLoadingFailed = (params: Record<string, unknown> | undefined): void => {
@@ -1963,6 +1991,8 @@ export const createBrowserToolSession = ({
     if (timestamp !== undefined) {
       entry.finishedAt = timestamp;
     }
+
+    notifyNetwork();
   };
 
   /**
@@ -4079,6 +4109,7 @@ export const createBrowserToolSession = ({
       watchDialogs,
       watchDownloads,
       watchFetchPauses,
+      watchNetwork,
     };
   };
 
@@ -4130,5 +4161,6 @@ export const createBrowserToolSession = ({
     watchDialogs,
     watchDownloads,
     watchFetchPauses,
+    watchNetwork,
   };
 };

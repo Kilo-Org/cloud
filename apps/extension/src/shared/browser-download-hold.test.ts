@@ -191,6 +191,8 @@ interface FakeStorage {
   readonly release: () => void;
   readonly setItem: (key: string, value: unknown) => Promise<void>;
   readonly store: () => unknown;
+  /** How many times the host wrote the record, including no-op writes of the same value. */
+  readonly writeCount: () => number;
 }
 
 /** A `storage.session` stand-in: one value per key, and optionally a deferred read for the hydration race. */
@@ -204,6 +206,7 @@ const makeStorage = ({
   const keys: string[] = [];
   const values = new Map<string, unknown>();
   const { promise, resolve } = Promise.withResolvers<void>();
+  let writes = 0;
 
   if (initial !== undefined) {
     values.set(DOWNLOAD_HOLD_STATE_KEY, initial);
@@ -233,9 +236,11 @@ const makeStorage = ({
       resolve();
     },
     setItem: async (key: string, value: unknown): Promise<void> => {
+      writes += 1;
       values.set(key, value);
     },
     store: (): unknown => values.get(DOWNLOAD_HOLD_STATE_KEY),
+    writeCount: (): number => writes,
   };
 };
 
@@ -1435,6 +1440,48 @@ describe('the recorded state', () => {
     expect(downloads.order.indexOf('cancel')).toBeLessThan(downloads.order.indexOf('suggest'));
     expect(storage.recordKeys()).toStrictEqual([]);
   });
+
+  it('writes the record only when its persisted state actually changes', async () => {
+    const storage = makeStorage({});
+    const downloads = makeDownloads();
+    const hold = startChrome(downloads, storage);
+    const attachment = 'https://app.example/reports/q4.pdf';
+
+    // An idle wake with nothing registered leaves the stored record alone.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(0);
+
+    hold.tab(agentTab());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(1);
+
+    // Re-registering the same tab and step, detaching an untracked tab, closing an unknown session, and draining a
+    // Session with no owed reports all leave the persisted record identical, so none of them writes it.
+    hold.tab(agentTab());
+    hold.tab({ detach: 99 });
+    hold.closeSession('missing');
+    hold.drain('session-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(1);
+
+    const need = armedNeed({ url: attachment });
+
+    hold.arm(need);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(2);
+
+    hold.arm({ ...need });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(2);
+
+    hold.tab({ detach: 7 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(3);
+
+    hold.closeSession('session-1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writeCount()).toBe(4);
+  });
 });
 
 describe('a sign-gated settle', () => {
@@ -1662,5 +1709,50 @@ describe('a sign-gated settle', () => {
 
     expect(outcome).toBe('decided');
     expect(reports).toStrictEqual(['stopped:report.txt', 'stopped:second.txt']);
+  });
+
+  it('wakes a pending sign settle on its notification without polling the sign', async () => {
+    const downloads = makeDownloads();
+    const { hold } = makeHold(downloads);
+    let sign: DownloadSign = 'pending';
+    const notifications: { notify: (() => void) | undefined } = { notify: undefined };
+    const subscribe = vi.fn((listener: () => void) => {
+      notifications.notify = listener;
+
+      return () => {
+        notifications.notify = undefined;
+      };
+    });
+    let signCalls = 0;
+
+    hold.tab(agentTab());
+
+    const settled = hold.settle('session-1', {
+      graceMs: 40,
+      onSignChange: subscribe,
+      sign: () => {
+        signCalls += 1;
+
+        return sign;
+      },
+      since: Date.now(),
+      timeoutMs: 1500,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    // One timer parked for the exact deadline, never a 10 ms poll.
+    expect(vi.getTimerCount()).toBe(1);
+
+    const callsWhilePending = signCalls;
+
+    await vi.advanceTimersByTimeAsync(400);
+    expect(signCalls).toBe(callsWhilePending);
+
+    sign = 'none';
+    notifications.notify?.();
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(settled).resolves.toBe('no_sign');
+    expect(notifications.notify).toBeUndefined();
   });
 });

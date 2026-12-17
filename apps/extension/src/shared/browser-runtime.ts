@@ -4110,6 +4110,8 @@ export const createBrowserRuntime = ({
           return (
             (await downloadHold?.settle(settleSession, {
               graceMs: DOWNLOAD_START_GRACE_MS,
+              // A Document the call started settling wakes the settle directly instead of polling the network buffer.
+              onSignChange: runSession.watchNetwork,
               sign: (): DownloadSign => {
                 if (signedDownload() !== null || navigatedToFile) {
                   return 'download';

@@ -880,6 +880,37 @@ describe('browser tool session', () => {
     ]);
   });
 
+  it('notifies network watchers on request, response, finish and failure transitions', async () => {
+    const { debuggerApi, session } = createSession();
+    let calls = 0;
+    const stop = session.watchNetwork(() => {
+      calls += 1;
+    });
+
+    await session.attach();
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: { url: 'https://example.com/doc' },
+      requestId: 'doc',
+      type: 'Document',
+    });
+    debuggerApi.emitEvent(7, 'Network.responseReceived', {
+      requestId: 'doc',
+      response: { status: 200 },
+    });
+    debuggerApi.emitEvent(7, 'Network.loadingFinished', { requestId: 'doc', timestamp: 2 });
+    debuggerApi.emitEvent(7, 'Network.requestWillBeSent', {
+      request: { url: 'https://example.com/missing' },
+      requestId: 'fail',
+    });
+    debuggerApi.emitEvent(7, 'Network.loadingFailed', { requestId: 'fail', timestamp: 3 });
+
+    expect(calls).toBe(5);
+
+    stop();
+    debuggerApi.emitEvent(7, 'Network.loadingFinished', { requestId: 'doc', timestamp: 4 });
+    expect(calls).toBe(5);
+  });
+
   it('records failed requests and bounds the network buffer', async () => {
     const { debuggerApi, session } = createSession();
 

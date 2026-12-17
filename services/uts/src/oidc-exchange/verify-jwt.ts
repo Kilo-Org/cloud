@@ -3,7 +3,13 @@
  * `services/uts/src/signin/providers/exchange.ts`.
  */
 
-import { createLocalJWKSet, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  jwtVerify,
+  type JSONWebKeySet,
+  type JWTPayload,
+} from 'jose';
 import type { JwksDocument } from './ssrf-jwks';
 
 export type VerifiedOidcJwt = {
@@ -17,7 +23,34 @@ export type VerifiedOidcJwt = {
 };
 
 const CLOCK_SKEW_SECONDS = 30;
-const SUPPORTED_ALGS = ['RS256', 'ES256', 'EdDSA'];
+const SUPPORTED_ALGS = [
+  'RS256',
+  'RS384',
+  'RS512',
+  'ES256',
+  'ES384',
+  'ES512',
+  'PS256',
+  'PS384',
+  'PS512',
+  'EdDSA',
+];
+
+/**
+ * UTF-8-safe extraction of the unverified `iss` claim via `jose`'s `decodeJwt`.
+ * Used strictly to pre-filter candidate policies before cryptographic verification.
+ */
+export function decodeUnverifiedOidcIssuer(token: string): string | null {
+  try {
+    const decoded = decodeJwt(token);
+    if (typeof decoded.iss !== 'string' || decoded.iss.length === 0) {
+      return null;
+    }
+    return new URL(decoded.iss).toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
 
 export async function verifyExternalOidcJwt(
   token: string,

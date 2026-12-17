@@ -7,7 +7,7 @@ import type { IdentityStore } from '../db/client';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
 import { fetchIssuerJwks } from './ssrf-jwks';
 import { listActiveOidcPoliciesForBot, touchOidcPolicyLastUsed } from './store';
-import { verifyExternalOidcJwt } from './verify-jwt';
+import { decodeUnverifiedOidcIssuer, verifyExternalOidcJwt } from './verify-jwt';
 
 export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
@@ -88,37 +88,15 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  // Extract unverified iss only to reject malformed tokens early and avoid JWKS fan-out to unrelated issuers.
-  const parts = request.subjectToken.split('.');
-  if (parts.length !== 3 || !parts[1]) {
-    return {
-      ok: false,
-      status: 400,
-      error: 'invalid_grant',
-      description: 'Malformed external OIDC token',
-    };
-  }
-  let unverifiedIssuer: string | null = null;
-  try {
-    const padded = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-    const decoded = JSON.parse(atob(padded)) as { iss?: unknown };
-    if (typeof decoded.iss === 'string' && decoded.iss.length > 0) {
-      unverifiedIssuer = new URL(decoded.iss).toString().replace(/\/+$/, '');
-    }
-  } catch {
-    return {
-      ok: false,
-      status: 400,
-      error: 'invalid_grant',
-      description: 'Malformed external OIDC token payload',
-    };
-  }
+  // Extract unverified iss via UTF-8-safe jose decodeJwt to reject malformed tokens early
+  // and avoid JWKS fan-out to unrelated issuers.
+  const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.subjectToken);
   if (!unverifiedIssuer) {
     return {
       ok: false,
       status: 400,
       error: 'invalid_grant',
-      description: 'External OIDC token missing iss claim',
+      description: 'Malformed external OIDC token or missing iss claim',
     };
   }
 

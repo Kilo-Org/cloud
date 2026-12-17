@@ -18,7 +18,7 @@ const JWKS_CACHE_MAX_ENTRIES = 256;
 
 const BLOCKED_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.arpa'] as const;
 
-export function isAllowedOidcHttpsUrl(raw: string): URL | null {
+function validatePublicOidcHttpsUrl(raw: string, allowQuery: boolean): URL | null {
   let parsed: URL;
   try {
     parsed = new URL(raw);
@@ -28,7 +28,8 @@ export function isAllowedOidcHttpsUrl(raw: string): URL | null {
   if (parsed.protocol !== 'https:') return null;
   if (parsed.username !== '' || parsed.password !== '') return null;
   if (parsed.port !== '' && parsed.port !== '443') return null;
-  if (parsed.search !== '' || parsed.hash !== '') return null;
+  if (parsed.hash !== '') return null;
+  if (!allowQuery && parsed.search !== '') return null;
 
   const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (!host || host === 'localhost') return null;
@@ -38,6 +39,16 @@ export function isAllowedOidcHttpsUrl(raw: string): URL | null {
   if (BLOCKED_HOST_SUFFIXES.some(suffix => host.endsWith(suffix))) return null;
 
   return parsed;
+}
+
+/** Validates an OIDC issuer URL (OIDC Discovery 1.0 forbids query/fragment on issuer). */
+export function isAllowedOidcHttpsUrl(raw: string): URL | null {
+  return validatePublicOidcHttpsUrl(raw, false);
+}
+
+/** Validates a discovered `jwks_uri` URL (same SSRF guards, permitting query parameters). */
+export function isAllowedOidcJwksUrl(raw: string): URL | null {
+  return validatePublicOidcHttpsUrl(raw, true);
 }
 
 export type JwkKey = {
@@ -176,7 +187,7 @@ export async function fetchIssuerJwks(
     if (typeof discovery?.jwks_uri !== 'string') {
       throw new Error('OIDC discovery document missing jwks_uri');
     }
-    const parsedJwksUri = isAllowedOidcHttpsUrl(discovery.jwks_uri);
+    const parsedJwksUri = isAllowedOidcJwksUrl(discovery.jwks_uri);
     if (!parsedJwksUri) {
       throw new Error('OIDC jwks_uri must be a public HTTPS URL');
     }

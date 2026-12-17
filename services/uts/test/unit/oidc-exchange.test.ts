@@ -8,9 +8,13 @@ import {
   clearOidcJwksCache,
   fetchIssuerJwks,
   isAllowedOidcHttpsUrl,
+  isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
-import { verifyExternalOidcJwt } from '../../src/oidc-exchange/verify-jwt';
+import {
+  decodeUnverifiedOidcIssuer,
+  verifyExternalOidcJwt,
+} from '../../src/oidc-exchange/verify-jwt';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -209,5 +213,88 @@ describe('External OIDC JWT verification (ES256)', () => {
         }
       )
     ).toBeNull();
+  });
+
+  it('allows query parameters on jwks_uri while rejecting them on issuer URLs', () => {
+    expect(isAllowedOidcHttpsUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')).toBeNull();
+    expect(
+      isAllowedOidcJwksUrl('https://login.microsoftonline.com/common/discovery/v2.0/keys?appid=123')
+    ).not.toBeNull();
+    expect(isAllowedOidcJwksUrl('https://169.254.169.254/keys?v=1')).toBeNull();
+  });
+
+  it('decodes unverified iss safely when JWT payload contains non-ASCII UTF-8 characters', () => {
+    const token = `${jsonToBase64Url({ alg: 'RS256', typ: 'JWT' })}.${jsonToBase64Url({
+      iss: 'https://accounts.google.com/',
+      name: 'Café 🚀 日本語',
+    })}.sig`;
+    expect(decodeUnverifiedOidcIssuer(token)).toBe('https://accounts.google.com');
+  });
+
+  it('matches nested dot-path, boolean, numeric, and array extra claims while blocking prototype keys', () => {
+    const payload = {
+      email_verified: true,
+      project_number: 42,
+      groups: ['devs', 'admins'],
+      google: { compute_engine: { project_id: 'prod-123' } },
+      'kubernetes.io/serviceaccount/namespace': 'payments',
+    };
+    expect(
+      matchOidcExtraClaims(
+        {
+          email_verified: 'true',
+          project_number: '42',
+          groups: 'admins',
+          'google.compute_engine.project_id': 'prod-123',
+          'kubernetes.io/serviceaccount/namespace': 'payments',
+        },
+        payload
+      )
+    ).toBe(true);
+    expect(matchOidcExtraClaims({ groups: 'root' }, payload)).toBe(false);
+    expect(matchOidcExtraClaims({ __proto__: 'polluted' }, payload)).toBe(false);
+    expect(matchOidcExtraClaims({ 'google.__proto__.x': 'y' }, payload)).toBe(false);
+  });
+
+  it('verifies ES384-signed OIDC JWTs', async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      true,
+      ['sign', 'verify']
+    );
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'es384-1';
+    publicJwk.use = 'sig';
+    publicJwk.alg = 'ES384';
+
+    const now = Math.floor(Date.now() / 1000);
+    const header = { alg: 'ES384', typ: 'JWT', kid: 'es384-1' };
+    const payload = {
+      iss: 'https://vault.example.com/v1/identity/oidc',
+      sub: 'worker-prod',
+      aud: 'https://uts.kiloapps.io',
+      iat: now,
+      exp: now + 300,
+    };
+    const signingInput = `${jsonToBase64Url(header)}.${jsonToBase64Url(payload)}`;
+    const sigBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-384' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const jwt = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+
+    const verified = await verifyExternalOidcJwt(
+      jwt,
+      { keys: [publicJwk] },
+      {
+        issuer: 'https://vault.example.com/v1/identity/oidc',
+        audience: 'https://uts.kiloapps.io',
+        nowSeconds: now,
+      }
+    );
+    expect(verified).not.toBeNull();
+    expect(verified?.header.alg).toBe('ES384');
+    expect(verified?.payload.sub).toBe('worker-prod');
   });
 });

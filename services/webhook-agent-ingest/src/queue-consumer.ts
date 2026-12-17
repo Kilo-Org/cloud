@@ -288,6 +288,16 @@ export async function processKiloclawChatMessage(
           brokerProof: stsBrokerProof(env),
         })
       : undefined;
+    if (read !== undefined && read.kind !== 'token') {
+      console.warn(
+        JSON.stringify({
+          event: 'kilo_chat_sts_unavailable',
+          scope: STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope,
+          reason: read.reason,
+          deniedReason: read.deniedReason,
+        })
+      );
+    }
     const auth = read?.kind === 'token' ? read.token : undefined;
     result = await getKiloChat(env).postMessageAsUser(
       {

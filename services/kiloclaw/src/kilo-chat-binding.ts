@@ -35,5 +35,16 @@ export async function kiloChatSandboxDestroyAuth(
   const read = await readStsToken(env.STS, STS_KILO_CHAT_SANDBOX_DESTROY, ctx, {
     brokerProof: brokerProofFromEnv(env, 'kiloclaw', 'production'),
   });
-  return read.kind === 'token' ? read.token : undefined;
+  if (read.kind !== 'token') {
+    console.warn(
+      JSON.stringify({
+        event: 'kilo_chat_sts_unavailable',
+        scope: STS_KILO_CHAT_SANDBOX_DESTROY.scope,
+        reason: read.reason,
+        deniedReason: read.deniedReason,
+      })
+    );
+    return undefined;
+  }
+  return read.token;
 }

@@ -5,6 +5,7 @@ import {
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
@@ -19,6 +20,7 @@ import {
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
@@ -117,6 +119,7 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
@@ -163,6 +166,8 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
+  signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -393,6 +398,7 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
@@ -538,6 +544,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_TICKETS_PATH ||
+    pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
     readsSecrets(pathname)
   );
@@ -577,6 +584,14 @@ export async function handleOAuthRequest(
       return await handleIntrospect(request, deps);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
+    case UTS_END_SESSION_PATH:
+      return await handleEndSession(request, {
+        config: deps.config,
+        keys: deps.signerKeys,
+        clients: deps.clients,
+        signInStore: deps.signInStore,
+        publish: deps.publish,
+      });
   }
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);

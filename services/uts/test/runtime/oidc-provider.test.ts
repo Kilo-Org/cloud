@@ -246,6 +246,9 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
       request_parameter_supported: false,
       request_uri_parameter_supported: false,
       claims_parameter_supported: false,
+      end_session_endpoint: `${ISSUER}/logout`,
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
     });
     expect(document.claims_supported).toEqual(
       expect.arrayContaining(['sub', 'nonce', 'at_hash', 'auth_time', 'email', 'email_verified'])
@@ -266,6 +269,7 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
     const oauthDocument = AuthorizationServerMetadataSchema.parse(await oauthResponse.json());
     expect(document).toMatchObject(oauthDocument);
     expect(oauthDocument).not.toHaveProperty('userinfo_endpoint');
+    expect(oauthDocument).not.toHaveProperty('end_session_endpoint');
     expect(oauthDocument.scopes_supported).toEqual(document.scopes_supported);
   });
 

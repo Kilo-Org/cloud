@@ -130,7 +130,15 @@ export function clientIdUrlProblem(clientId: string): string | null {
   // `URL` reports an empty trailing `?` or `#` as no query or fragment, yet keeps it in `href`.
   if (clientId.includes('?') || clientId.includes('#')) return 'has a query or fragment';
   if (url.pathname === '/' || url.pathname === '') return 'has no path';
-  const host = url.hostname;
+  return publicHostProblem(url.hostname);
+}
+
+/**
+ * Why `host` (a WHATWG `URL` hostname) is not a public domain UTS may send a request to, or null
+ * when it is: never an IP literal, a single label, `localhost`, a name of a private name space, or
+ * a Kilo-owned zone.
+ */
+export function publicHostProblem(host: string): string | null {
   if (host.startsWith('[') || IPV4_LITERAL.test(host)) return 'names an IP address';
   if (!DOMAIN_NAME.test(host)) return 'does not name a domain';
   if (host === 'localhost' || PRIVATE_NAME_SUFFIXES.some(suffix => host.endsWith(suffix))) {

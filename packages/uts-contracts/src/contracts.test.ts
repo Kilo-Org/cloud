@@ -1692,6 +1692,21 @@ describe('OpenIdProviderMetadataSchema', () => {
     ).toBe(false);
   });
 
+  it('takes the logout members when present and a document without them', () => {
+    const withLogout = {
+      ...document,
+      end_session_endpoint: 'https://uts.kiloapps.io/logout',
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
+    };
+    expect(OpenIdProviderMetadataSchema.parse(withLogout)).toEqual(withLogout);
+    expect(OpenIdProviderMetadataSchema.safeParse(document).success).toBe(true);
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({ ...document, end_session_endpoint: '/logout' })
+        .success
+    ).toBe(false);
+  });
+
   it('refuses a document that claims request objects or the claims parameter', () => {
     for (const member of [
       'request_parameter_supported',

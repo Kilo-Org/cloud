@@ -303,7 +303,7 @@ type AccessTokenCheck =
 const importedKeyCache = new Map<string, CryptoKey>();
 const IMPORTED_KEY_CACHE_MAX = 128;
 
-async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
+export async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
   const cacheKey = `${kid}:${jwk.x}`;
   const cached = importedKeyCache.get(cacheKey);
   if (cached !== undefined) return cached;

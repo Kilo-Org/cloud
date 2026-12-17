@@ -394,6 +394,51 @@ describe('egress failure diagnostics at the transparent listeners', () => {
     }
   });
 
+  it('records SCM forwarding connection and DNS failures', async () => {
+    for (const [code, reason] of [
+      ['connection_failed', 'upstream_connect_or_tls_failed'],
+      ['dns_unavailable', 'doh_resolution_failed'],
+    ] as const) {
+      const f = fixture();
+      f.control.forwardScm.mockRejectedValueOnce(new EgressTransportError(code));
+      const c = diagnosticCollector();
+      const proxy = createTransparentTlsServer({
+        leases: f.leases,
+        resolve: async () => [publicAddress],
+        certificate: host => certificates.certificate(host),
+        diagnostics: c.diagnostics,
+      });
+      const port = await listen(proxy.server);
+      const socket = connectTls({
+        host: '127.0.0.1',
+        port,
+        servername: 'github.com',
+        ca: certificates.authority,
+      });
+      socket.on('error', () => {});
+      try {
+        await once(socket, 'secureConnect');
+        socket.write(
+          'GET /o/r.git/info/refs HTTP/1.1\r\nHost: github.com\r\nConnection: close\r\n\r\n'
+        );
+        const chunks: Buffer[] = [];
+        for await (const chunk of socket) chunks.push(chunk as Buffer);
+        expect(Buffer.concat(chunks).toString()).toContain('503');
+        await expectDiagnostic(c, {
+          reason,
+          destinationBucket: 'scm',
+          protocol: 'https',
+          count: 1,
+        });
+      } finally {
+        socket.destroy();
+        proxy.close();
+        f.leases.close();
+        c.diagnostics.close();
+      }
+    }
+  });
+
   it('records transparent tunnel connect failures', async () => {
     const f = fixture();
     const c = diagnosticCollector();

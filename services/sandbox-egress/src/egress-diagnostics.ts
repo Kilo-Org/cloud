@@ -53,11 +53,20 @@ export function withDnsDiagnostics(
     try {
       return await resolve(hostname, signal);
     } catch (error) {
-      if (isDnsFailure(error, signal))
-        diagnostics.record('doh_resolution_failed', hostname, protocol);
+      recordDohFailure(error, signal, diagnostics, hostname, protocol);
       throw error;
     }
   };
+}
+
+export function recordDohFailure(
+  error: unknown,
+  signal: AbortSignal,
+  diagnostics: EgressDiagnostics,
+  hostname: string,
+  protocol: Protocol
+) {
+  if (isDnsFailure(error, signal)) diagnostics.record('doh_resolution_failed', hostname, protocol);
 }
 
 /** Records a lease failure with its specific cause; client cancellations stay silent. */

@@ -11,7 +11,7 @@ import {
   awsStackProxyVersionSchema,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { createAwsStackProxyProof } from '@kilocode/worker-utils/aws-stack-proxy-proof';
-import { createEgressDiagnostics } from './egress-diagnostics.js';
+import { createEgressDiagnostics, type EgressDiagnostics } from './egress-diagnostics.js';
 import { isEntrypoint } from './entrypoint.js';
 import {
   createHostCertificates,
@@ -61,6 +61,10 @@ let stage = 'configuration';
 export interface OwnershipMonitor {
   check(): Promise<boolean>;
   stop(): void;
+}
+
+export function flushDiagnosticsOnAbort(signal: AbortSignal, diagnostics: EgressDiagnostics) {
+  signal.addEventListener('abort', () => diagnostics.flush(), { once: true });
 }
 
 export function createOwnershipMonitor(input: {
@@ -233,6 +237,7 @@ async function startStackProxy() {
       link.publishEgressDiagnostics(report);
     },
   });
+  flushDiagnosticsOnAbort(controller.signal, diagnostics);
   const http = createTransparentHttpServer({ leases: link.grants, resolve, diagnostics });
   const tls = createTransparentTlsServer({
     leases: link.grants,

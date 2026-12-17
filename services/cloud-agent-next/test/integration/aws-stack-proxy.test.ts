@@ -202,6 +202,45 @@ describe('AWS stack proxy DO', () => {
     }
   });
 
+  it('ignores egress diagnostics below protocol 4 without closing the link', async () => {
+    await proxy.configure(stack);
+    const link = await connect(proxy);
+    const fields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      await link.prove(3);
+      link.send({
+        type: 'egress_diagnostics',
+        diagnostics: {
+          intervalMs: 60_000,
+          endedAt: '2026-01-01T00:00:00.000Z',
+          counts: [
+            {
+              reason: 'listener_max_connections',
+              destinationBucket: 'unknown',
+              protocol: 'https',
+              count: 1,
+            },
+          ],
+        },
+      });
+      link.send({ type: 'heartbeat' });
+      expect(await link.next('renew')).toMatchObject({ type: 'renew' });
+      await vi.waitFor(() =>
+        expect(fields.mock.calls.map(([value]) => value)).toContainEqual({
+          reason: 'protocol_unsupported',
+        })
+      );
+      expect(fields.mock.calls.map(([value]) => value)).not.toContainEqual(
+        expect.objectContaining({ logTag: 'aws_stack_proxy_egress_failures' })
+      );
+      expect(warn).toHaveBeenCalledWith('AWS stack proxy egress diagnostics ignored');
+    } finally {
+      fields.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
   it('accepts a GitHub GraphQL SCM decision larger than the former small-message cap', async () => {
     await proxy.configure(stack);
     const link = await connect(proxy);

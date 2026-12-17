@@ -12,6 +12,7 @@ import {
   type AwsStackProxyWorkerMessage,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
+import { createEgressDiagnostics } from './egress-diagnostics.js';
 import { createHostCertificates, createProxyAuthority } from './host-certificates.js';
 import {
   createStackLink,
@@ -20,7 +21,7 @@ import {
   MAX_PENDING_EGRESS_DIAGNOSTICS,
   type LinkSocket,
 } from './stack-link.js';
-import { createOwnershipMonitor } from './stack-proxy.js';
+import { createOwnershipMonitor, flushDiagnosticsOnAbort } from './stack-proxy.js';
 import { createTransparentTlsServer } from './transparent-tls.js';
 const installationId = '00000000-0000-4000-8000-000000000000';
 const nonce = 'n'.repeat(43);
@@ -345,6 +346,44 @@ describe('stack proxy link', () => {
       { type: 'egress_diagnostics', diagnostics: report },
     ]);
     await f.stop();
+  });
+
+  it('flushes diagnostics on abort before the link closes the socket', async () => {
+    const sockets: FakeSocket[] = [];
+    const controller = new AbortController();
+    const stack = createStackLink({
+      origin: 'https://worker.example/',
+      installationId,
+      prove: async () => proof,
+      upstream: async () => new Response('ok'),
+      readSecret: async () => {
+        throw new Error('No secret in this test');
+      },
+      connect: url => {
+        const socket = new FakeSocket(url);
+        sockets.push(socket);
+        return socket;
+      },
+      reconnectDelayMs: () => 0,
+    });
+    const diagnostics = createEgressDiagnostics({
+      workerHost: 'worker.example',
+      intervalMs: 3_600_000,
+      onReport: report => {
+        stack.publishEgressDiagnostics(report);
+      },
+    });
+    flushDiagnosticsOnAbort(controller.signal, diagnostics);
+    const running = stack.run(controller.signal);
+    const socket = sockets[0];
+    if (!socket) throw new Error('Missing link socket');
+    await handshake(socket);
+    diagnostics.record('listener_max_connections', undefined, 'https');
+    controller.abort();
+    await running;
+    expect(socket.sent.filter(message => message.type === 'egress_diagnostics')).toHaveLength(1);
+    stack.grants.close();
+    diagnostics.close();
   });
 
   it('stops draining queued diagnostics when the socket closes mid-flush', async () => {

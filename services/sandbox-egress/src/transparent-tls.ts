@@ -16,7 +16,6 @@ import {
   noopEgressDiagnostics,
   recordLeaseFailure,
   recordUpstreamConnectFailure,
-  recordUpstreamFailure,
   withDnsDiagnostics,
   type EgressDiagnostics,
 } from './egress-diagnostics.js';
@@ -205,16 +204,11 @@ function acceptRestrictedTls(
           await request.body?.cancel();
           return routing.response;
         }
-        try {
-          return await fetchAtAddress(
-            routing.type === 'rewritten' ? routing.request : request,
-            connection.address,
-            send
-          );
-        } catch (error) {
-          recordUpstreamFailure(error, signal, diagnostics, connection.hostname, 'https');
-          throw error;
-        }
+        return fetchAtAddress(
+          routing.type === 'rewritten' ? routing.request : request,
+          connection.address,
+          send
+        );
       },
       upgrade: (request, target, socket, head) => {
         // A WebSocket handshake cannot carry a secret: its frames are not inspected after it.

@@ -4,7 +4,12 @@ import type { Duplex } from 'node:stream';
 import { createServer as createTlsServer } from 'node:tls';
 import { buildEgressAuditRequest } from '@kilocode/worker-utils/egress-audit';
 import { incomingRequest, sendHttpResponse } from './http-message.js';
-import { recordLeaseFailure, type EgressDiagnostics } from './egress-diagnostics.js';
+import {
+  recordDohFailure,
+  recordLeaseFailure,
+  recordUpstreamFailure,
+  type EgressDiagnostics,
+} from './egress-diagnostics.js';
 import { intercepted, permitted, type EgressLease, type EgressPolicy } from './egress-lease.js';
 import type { HostTlsMaterial } from './host-certificates.js';
 
@@ -36,6 +41,11 @@ export function acceptAuthorizedTls(
   const { client, head, hostname, lease, signal, diagnostics } = input;
   client.setTimeout(120_000);
   let busy = false;
+  const recordForwardFailure = (error: unknown) => {
+    if (!diagnostics) return;
+    recordUpstreamFailure(error, signal, diagnostics, hostname, 'https');
+    recordDohFailure(error, signal, diagnostics, hostname, 'https');
+  };
   async function admit(request: IncomingMessage) {
     const host = request.headers.host?.toLowerCase();
     if (
@@ -109,7 +119,8 @@ export function acceptAuthorizedTls(
         }
         const upstream = await transport.forward(outbound);
         sendHttpResponse(upstream, response, signal);
-      })().catch(() => {
+      })().catch(error => {
+        recordForwardFailure(error);
         if (!response.headersSent) response.writeHead(503, { Connection: 'close' }).end();
         else response.destroy();
       });

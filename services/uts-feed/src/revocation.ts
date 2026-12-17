@@ -10,11 +10,12 @@ import {
   feedListHash,
   readCapped,
   type FeedReadsBinding,
+  type FeedReadsHead,
   type FeedReadsLists,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import type { FeedConfig } from './env';
-import { callWithFeedRpcProof, timedRpcCall } from './rpc';
+import { callWithFeedRpcProof, timedRpcCall, type TimedRpcResult } from './rpc';
 
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
@@ -22,8 +23,21 @@ import { callWithFeedRpcProof, timedRpcCall } from './rpc';
  * seconds; it reads a list by its hash and keeps it in that cache once the bytes match the hash.
  */
 
-/** A feed object gets this long to answer before the next one is read. */
+/** A feed object gets this long to answer a list read before the next one is read. */
 export const FEED_OBJECT_TIMEOUT_MS = 1000;
+
+/**
+ * A feed object gets this long to answer a head read. The verifier gives the whole head stage
+ * 2.5 s, and the hedged second object starts after `FEED_HEAD_HEDGE_DELAY_MS`, so the worst-case
+ * head fail-over ends 1.7 s after the read starts and fits inside that budget.
+ */
+export const FEED_HEAD_TIMEOUT_MS = 1400;
+
+/** How long a head read waits for the start feed before also reading the next object. */
+export const FEED_HEAD_HEDGE_DELAY_MS = 300;
+
+/** 2 x 1 s list attempts plus 500 ms overhead: within the verifier's 2.5 s stage. */
+const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
 
 /** A feed object that failed is skipped for this long, unless every object failed. */
 export const FEED_FAILED_OBJECT_MS = 30 * 1000;
@@ -166,7 +180,6 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
   );
 }
 
-const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
 /** Kept free of zone-cache probes for admission and timer overhead beyond both object attempts. */
 const ZONE_CACHE_PROBE_MARGIN_MS = 100;
 const HTTPS_RESULT_MS = 1_000;
@@ -581,11 +594,19 @@ async function coalesceRead<T extends HeadRead | ListRead>(
   return UPSTREAM_BUSY;
 }
 
+type HeadAttempt = {
+  feed: number;
+  pending: Promise<TimedRpcResult<FeedReadsHead>>;
+};
+
+const HEDGE_ELAPSED = Symbol('hedge_elapsed');
+
 async function headFromObjects(
   reads: FeedReadsBinding,
   config: FeedConfig,
   deadline?: number,
-  withList = false
+  withList = false,
+  ctx?: ExecutionContext
 ): Promise<HeadRead> {
   const state = failuresFor(config.environment);
   let misconfigured = 0;
@@ -598,24 +619,33 @@ async function headFromObjects(
     }
   };
   const order = readOrder(state, Date.now());
-  for (const feed of order) {
-    if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline) {
-      logTimedOut('error');
-      return UNAVAILABLE;
-    }
+  const attempts: HeadAttempt[] = [];
+  let next = 0;
+  let hedgePending = true;
+  const launchNext = (): boolean => {
+    const feed = order[next];
+    if (feed === undefined) return false;
+    if (deadline !== undefined && Date.now() + FEED_HEAD_TIMEOUT_MS > deadline) return false;
+    next += 1;
     // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
     // ignores the extra argument and answers head-only, and a newer one then sends the list
     // its head covers. Either way the caller falls back to `serveList` when no list arrived.
-    const timed = await timedRpcCall(
-      () =>
-        callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'head' }, (...auth) =>
-          reads.head(feed, withList ? { list: true } : undefined, ...auth)
-        ),
-      FeedReadsHeadSchema,
-      FEED_OBJECT_TIMEOUT_MS,
-      'uts_feed.head',
-      { context: { feed }, timeoutLogLevel: 'none' }
-    );
+    attempts.push({
+      feed,
+      pending: timedRpcCall(
+        () =>
+          callWithFeedRpcProof(config, { entrypoint: 'FeedReads', method: 'head' }, (...auth) =>
+            reads.head(feed, withList ? { list: true } : undefined, ...auth)
+          ),
+        FeedReadsHeadSchema,
+        FEED_HEAD_TIMEOUT_MS,
+        'uts_feed.head',
+        { context: { feed }, timeoutLogLevel: 'none' }
+      ),
+    });
+    return true;
+  };
+  const settle = async (feed: number, timed: TimedRpcResult<FeedReadsHead>) => {
     if (timed.status === 'timed_out') timedOut.push(feed);
     const answer = timed.status === 'ok' ? timed.data : null;
     const now = Date.now();
@@ -663,9 +693,66 @@ async function headFromObjects(
       misconfigured += 1;
     }
     state.failedAt[feed] = now;
+    return undefined;
+  };
+  /** Handles a losing object after the other answered, so its timeout is still observed. */
+  const detach = () => {
+    for (const attempt of attempts.splice(0)) {
+      const work = attempt.pending
+        .then(async timed => {
+          await settle(attempt.feed, timed);
+          logTimedOut('warn');
+        })
+        .catch(() => {
+          state.failedAt[attempt.feed] = Date.now();
+        });
+      if (ctx !== undefined) ctx.waitUntil(work);
+      else void work;
+    }
+  };
+  if (order.length > 0 && !launchNext()) {
+    logTimedOut('error');
+    return UNAVAILABLE;
+  }
+  while (attempts.length > 0) {
+    let settled: { attempt: HeadAttempt; timed: TimedRpcResult<FeedReadsHead> };
+    if (attempts.length === 1 && next < order.length && hedgePending) {
+      const hedged = Promise.withResolvers<typeof HEDGE_ELAPSED>();
+      const timer = setTimeout(() => hedged.resolve(HEDGE_ELAPSED), FEED_HEAD_HEDGE_DELAY_MS);
+      try {
+        const first = attempts[0];
+        if (first === undefined) break;
+        const outcome = await Promise.race([
+          first.pending.then(timed => ({ attempt: first, timed })),
+          hedged.promise,
+        ]);
+        if (outcome === HEDGE_ELAPSED) {
+          if (!launchNext()) hedgePending = false;
+          continue;
+        }
+        settled = outcome;
+      } finally {
+        clearTimeout(timer);
+      }
+    } else {
+      settled = await Promise.race(
+        attempts.map(attempt => attempt.pending.then(timed => ({ attempt, timed })))
+      );
+    }
+    const index = attempts.indexOf(settled.attempt);
+    if (index !== -1) attempts.splice(index, 1);
+    const result = await settle(settled.attempt.feed, settled.timed);
+    if (result !== undefined) {
+      detach();
+      return result;
+    }
+    if (attempts.length === 0 && next < order.length && !launchNext()) {
+      logTimedOut('error');
+      return UNAVAILABLE;
+    }
   }
   logTimedOut('error');
-  return misconfigured === order.length ? { status: 'misconfigured' } : { status: 'unavailable' };
+  return misconfigured === order.length ? { status: 'misconfigured' } : UNAVAILABLE;
 }
 
 /** One head fill: objects, then the isolate copy and the data-center cache under this deployment. */
@@ -677,7 +764,7 @@ async function fillHead(
   deadline?: number,
   withList = false
 ): Promise<HeadRead> {
-  const result = await headFromObjects(reads, config, deadline, withList);
+  const result = await headFromObjects(reads, config, deadline, withList, ctx);
   if (result.status === 'ok' && result.listBytes !== undefined) {
     // The verified list beside the head: cache it exactly as a `serveList` fill does, so the
     // next list read for this hash answers from cache without another object call.

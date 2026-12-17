@@ -19,7 +19,11 @@ import { readConfig, type Env, type UtsConfig } from '../env';
 import { admitFeedRpcCaller } from '../feed-rpc-auth';
 import type { UtsFeedDO } from './UtsFeedDO';
 
-const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+/** Let a cold or cross-region head object use most of the feed Worker's 1.4 s head window. */
+export const FEED_HEAD_OBJECT_CALL_DEADLINE_MS = 1_100;
+
+/** List objects keep the original object window inside the feed Worker's 1 s list timeout. */
+export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
 
 type Refused = { status: 'refused' };
 
@@ -62,7 +66,9 @@ export async function feedCall<
       })
     );
     if (auth === 'unavailable') return { status: 'unavailable' };
-    const deadlineAt = Date.now() + FEED_OBJECT_CALL_DEADLINE_MS;
+    const objectDeadlineMs =
+      method === 'head' ? FEED_HEAD_OBJECT_CALL_DEADLINE_MS : FEED_OBJECT_CALL_DEADLINE_MS;
+    const deadlineAt = Date.now() + objectDeadlineMs;
     return await withCallScope({ deadlineAt }, async () => {
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),

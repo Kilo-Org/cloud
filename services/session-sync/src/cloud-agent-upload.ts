@@ -21,6 +21,38 @@ export type CloudAgentUploadEnv = Partial<SessionSyncSecretsEnv> & {
   CLOUD_AGENT_SYNC_AUTH?: CloudAgentSyncAuthorizationBinding;
 };
 
+/**
+ * The Cloud Agent binding caps its own upload authorization at 4.5 s; leave room for a cold
+ * Worker start and the RPC hop without outlasting the SDK's 15 s request deadline.
+ */
+export const CLOUD_AGENT_UPLOAD_AUTHORIZATION_TIMEOUT_MS = 7_000;
+
+/** Repeated denials from one network and reason log at most once per window. */
+const PRESENCE_DENIAL_LOG_INTERVAL_MS = 60_000;
+const PRESENCE_DENIAL_LOG_MAX_KEYS = 64;
+const presenceDenialLogAt = new Map<string, number>();
+
+/** Test seam: forgets the presence-runner denial log throttle state. */
+export function resetPresenceDenialLogThrottle(): void {
+  presenceDenialLogAt.clear();
+}
+
+function shouldLogPresenceDenial(key: string, now: number): boolean {
+  const last = presenceDenialLogAt.get(key);
+  if (last !== undefined && now - last < PRESENCE_DENIAL_LOG_INTERVAL_MS) return false;
+  if (presenceDenialLogAt.size >= PRESENCE_DENIAL_LOG_MAX_KEYS) {
+    for (const [other, at] of presenceDenialLogAt) {
+      if (now - at >= PRESENCE_DENIAL_LOG_INTERVAL_MS) presenceDenialLogAt.delete(other);
+    }
+    if (presenceDenialLogAt.size >= PRESENCE_DENIAL_LOG_MAX_KEYS) {
+      const oldest = presenceDenialLogAt.keys().next().value;
+      if (oldest !== undefined) presenceDenialLogAt.delete(oldest);
+    }
+  }
+  presenceDenialLogAt.set(key, now);
+  return true;
+}
+
 function failure(status: number, code: string, message: string): Response {
   return jsonResponse(
     { error: { code, message, retryable: status === 503 } },
@@ -41,6 +73,8 @@ async function resolve(
   if (!env.CLOUD_AGENT_SYNC_AUTH)
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   const { originProof, ...credential } = input;
+  const startedAt = Date.now();
+  let timedOut = false;
   try {
     const result = await withTimeout(
       env.CLOUD_AGENT_SYNC_AUTH.authorizeUpload({
@@ -48,8 +82,11 @@ async function resolve(
         // Older Cloud Agent bindings reject unknown fields, including undefined ones.
         ...(originProof === undefined ? {} : { originProof }),
       }),
-      5_000,
-      'Cloud Agent upload authorization timed out'
+      CLOUD_AGENT_UPLOAD_AUTHORIZATION_TIMEOUT_MS,
+      'Cloud Agent upload authorization timed out',
+      () => {
+        timedOut = true;
+      }
     );
     if (result === null)
       return failure(401, 'invalid_credential', 'The Cloud Agent credential is invalid or expired');
@@ -60,6 +97,7 @@ async function resolve(
         event: 'session_sync_cloud_agent_upload_authorization_retry',
         operation: 'cloud-agent-upload',
         retryable: retry.data.retryable,
+        durationMs: Date.now() - startedAt,
       });
       return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
     }
@@ -68,9 +106,17 @@ async function resolve(
       return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
     return parsed.data;
   } catch (error) {
+    const errorClass = error instanceof Error ? error.name : typeof error;
+    const reason = timedOut
+      ? 'deadline'
+      : errorClass === 'TimeoutError'
+        ? 'dependency_timeout'
+        : 'binding_error';
     console.error('Session sync auth dependency failure', {
       operation: 'cloud-agent-upload',
-      errorClass: error instanceof Error ? error.name : typeof error,
+      errorClass,
+      reason,
+      durationMs: Date.now() - startedAt,
     });
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   }
@@ -166,16 +212,22 @@ export async function authorizeCloudAgentPresenceRunner(
     }
   | Response
 > {
-  // The context is built only when a rejection is logged, and the line is scheduled rather than
-  // awaited: a cold STS bundle must not delay the refusal it describes. A minted ticket costs
-  // nothing at all.
+  // The context is built only when a rejection is considered, and the line is scheduled rather
+  // than awaited: a cold STS bundle must not delay the refusal it describes. Repeated denials from
+  // one network and reason log once per window so a hammering client cannot flood logs. A minted
+  // ticket costs nothing at all.
   const reject = (status: number, code: string, reason: string, message: string) => {
     const log = (async () => {
+      const context = await clientGeoContext(request, {
+        hashKey: await clientGeoHashKey(env, ctx),
+      });
+      const network = context.clientIpHash ?? `${context.cfAsn ?? '-'}:${context.cfCountry ?? '-'}`;
+      if (!shouldLogPresenceDenial(`${reason}|${code}|${network}`, Date.now())) return;
       console.warn({
         event: 'cloud_agent_presence_runner_denied',
         reason,
         code,
-        ...(await clientGeoContext(request, { hashKey: await clientGeoHashKey(env, ctx) })),
+        ...context,
       });
     })();
     if (ctx !== undefined) ctx.waitUntil(log);

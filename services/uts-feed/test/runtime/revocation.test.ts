@@ -31,7 +31,9 @@ import { resetIsolate } from '../../src/jwks';
 import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
+  FEED_HEAD_HEDGE_DELAY_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
+  FEED_HEAD_TIMEOUT_MS,
   FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
   getHeldList,
@@ -332,12 +334,28 @@ describe('head', () => {
     expect(retried.calls).toEqual(['head 1']);
   });
 
-  it('gives feed 0 one second, then reads feed 1', async () => {
-    const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
-    const started = Date.now();
-    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
-    expect(Date.now() - started).toBeLessThan(3000);
+  it('hedges to feed 1 after a short delay while feed 0 still stalls', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS - 1);
+      expect(reads.calls).toEqual(['head 0']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the hedged head failover inside the verifier stage budget', () => {
+    // The verifier gives a whole head fetch 2.5 s (FEED_FETCH_TIMEOUT_MS in packages/verify).
+    expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(2_500);
   });
 
   it('skips a failed object for 30 seconds, unless every object failed', async () => {
@@ -2195,7 +2213,7 @@ describe('shard timeout logging', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
@@ -2214,7 +2232,7 @@ describe('shard timeout logging', () => {
       const stalled = () => new Promise(() => undefined);
       const reads = feedReads([stalled, stalled]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS * 2);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toEqual({ status: 'unavailable' });
       expect(warn).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith(

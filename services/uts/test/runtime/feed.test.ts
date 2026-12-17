@@ -16,7 +16,7 @@ import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
-import { feedCall } from '../../src/feed/reads';
+import { FEED_HEAD_OBJECT_CALL_DEADLINE_MS, feedCall } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
@@ -517,14 +517,14 @@ describe('FeedReads call budget', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('answers unavailable when the object outlives its own deadline', async () => {
+  it('gives a head object the full head deadline after the bundle mint', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
     const answer = await headCall(ctx, 400, () => new Promise<never>(() => undefined));
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
-    expect(elapsed).toBeGreaterThanOrEqual(1_150);
-    expect(elapsed).toBeLessThan(1_500);
+    expect(elapsed).toBeGreaterThanOrEqual(400 + FEED_HEAD_OBJECT_CALL_DEADLINE_MS - 50);
+    expect(elapsed).toBeLessThan(400 + FEED_HEAD_OBJECT_CALL_DEADLINE_MS + 500);
   });
 });

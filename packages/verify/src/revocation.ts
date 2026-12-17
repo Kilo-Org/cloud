@@ -31,10 +31,11 @@ export const FEED_MAX_FETCHED_HEAD_AGE_MS = 30_000;
 export const FEED_MAX_HEAD_AGE_MS = 55_000;
 /**
  * A feed refresh (the head, then the list when its hash changed) that has not answered by then
- * counts as a failure. It must outlast the feed Worker's own fail-over: a feed object gets 1 s
- * before the second one is read, and the feed's HTTPS read deadline is 2 x 1 s + 0.5 s, so a
- * verifier that gave up at 1 s would turn the Worker's normal failover into a 503. 2.5 s covers
- * both objects and a changed-list read under one bounded budget, still far inside the 30 s wait.
+ * counts as a failure. It must outlast the feed Worker's own fail-over: a head gets 1.4 s per
+ * object and hedges to the other after 0.3 s (1.7 s worst case), while a list read waits 1 s per
+ * object sequentially inside the HTTPS read deadline of 2 x 1 s + 0.5 s, so a verifier that gave
+ * up early would turn the Worker's normal failover into a 503. 2.5 s covers both objects and a
+ * changed-list read under one bounded budget, still far inside the 30 s wait.
  */
 export const FEED_FETCH_TIMEOUT_MS = 2_500;
 /** After a failed fetch, the next fetch waits this long. */
@@ -480,8 +481,9 @@ export function createRevocationFeed(
           }
         }
         if (list === null) {
-          // Both feed Worker endpoints independently fail over past a 1 s primary read; give the
-          // list stage up to 2.5 s once head succeeds, capped to the attempt heartbeat deadline so
+          // The feed Worker's head stage hedges after 0.3 s with 1.4 s per object and its list
+          // stage fails over past a 1 s primary read; give the list stage up to 2.5 s once head
+          // succeeds, capped to the attempt heartbeat deadline so
           // a whole-list fallback after a slow shard stage never outlives the heartbeat.
           const remainingMs = heartbeatDeadlineAt - Date.now();
           if (remainingMs <= 0) throw new Error('revocation refresh heartbeat exhausted');

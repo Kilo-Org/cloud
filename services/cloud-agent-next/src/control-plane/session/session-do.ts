@@ -20,7 +20,11 @@ import {
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import { DurableObject } from 'cloudflare:workers';
-import { factoryStopFenceSchema, type FactoryStopFence } from '../factory-stop.js';
+import {
+  factoryStopFenceSchema,
+  type FactoryStopFence,
+  type FactoryStopResult,
+} from '../factory-stop.js';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import {
   cloudWakeupCommandSchema,
@@ -580,8 +584,10 @@ const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const FACTORY_CHECK_KEY = 'factory_grant_check';
 const FACTORY_SANDBOX_RETRY_KEY = 'factory_delivery_retry';
+const FACTORY_COMPUTE_RETRY_KEY = 'factory_compute_delivery_retry';
 const FACTORY_SANDBOX_RETRY_WINDOW_MS = 20_000;
 const factorySandboxRetrySchema = z.object({ dueAt: z.number(), expiresAt: z.number() });
+type FactoryDeliveryRetryKey = typeof FACTORY_SANDBOX_RETRY_KEY | typeof FACTORY_COMPUTE_RETRY_KEY;
 const FACTORY_TERMINATION_KEY = 'factory_termination';
 const FACTORY_DENIED = 'Factory workflow authorization denied';
 const FACTORY_UNAVAILABLE = 'Factory workflow authorization could not be verified';
@@ -885,7 +891,7 @@ export type SessionGitCommitSigningAuthorization =
  */
 export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   getAllocationState(): Promise<AllocationView>;
-  stopFactoryAllocation(input: FactoryStopFence): Promise<'confirmed' | 'pending'>;
+  stopFactoryAllocation(input: FactoryStopFence): Promise<FactoryStopResult>;
   endWakeup?(sessionId: string, id: string): Promise<void>;
   status(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneStatusResult>;
   prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView>;
@@ -5612,18 +5618,29 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.armAlarm();
     const { deadlineAt } = this.transportPass();
     const peer = this.sandboxPeerFor(fence.sandboxId);
-    let confirmed = false;
+    let stop: FactoryStopResult = 'pending';
     try {
-      confirmed =
-        peer !== null &&
-        (await withCallScope({ deadlineAt }, () => peer.stopFactoryAllocation(fence))) ===
-          'confirmed';
-      if (confirmed) {
+      if (peer !== null) {
+        stop = await withCallScope({ deadlineAt }, () =>
+          peer.stopFactoryAllocation({
+            ...fence,
+            ...(termination.reason === FACTORY_DENIED ? { grantDenied: true } : {}),
+          })
+        );
+      }
+      if (stop === 'not_owned') {
+        logControlDiagnostic(
+          'factory_stop_claim_mismatch',
+          { sessionId: fence.sessionId, sandboxId: fence.sandboxId },
+          'warn'
+        );
+      }
+      if (stop !== 'pending') {
         if (this.registration === null) this.ctx.storage.kv.delete(FACTORY_TERMINATION_KEY);
         else this.ctx.storage.kv.put(FACTORY_TERMINATION_KEY, { ...next, cleanup: null });
       }
     } finally {
-      if (!confirmed && attempts === delays.length) {
+      if (stop === 'pending' && attempts === delays.length) {
         logControlDiagnostic(
           'factory_stop_unconfirmed',
           {
@@ -5719,15 +5736,19 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           }
         });
         await this.runAlarmObligation(SESSION_ALARM_OBLIGATIONS.transportRecovery, async () => {
-          const factoryRetry = this.factorySandboxRetry();
+          const factoryRetry = this.factoryDeliveryRetry();
           if (factoryRetry !== undefined && factoryRetry.dueAt <= now) {
             if (factoryRetry.expiresAt <= now) {
-              await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+              if (factoryRetry.key === FACTORY_COMPUTE_RETRY_KEY) {
+                await this.failComputeAdmissionQueued();
+              } else {
+                await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+              }
             } else {
               await this.recoverQueued(this.transportPass(false));
-              const pending = this.factorySandboxRetry();
-              if (pending?.dueAt === factoryRetry.dueAt) {
-                this.scheduleFactorySandboxRetry(factoryRetry.expiresAt);
+              const pending = this.factoryDeliveryRetry();
+              if (pending?.key === factoryRetry.key && pending.dueAt === factoryRetry.dueAt) {
+                this.scheduleFactorySandboxRetry(factoryRetry.expiresAt, factoryRetry.key);
               }
             }
             return;
@@ -5981,7 +6002,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         obligations: [SESSION_ALARM_OBLIGATIONS.transportRecovery],
         at: firstAlarmAt(
           this.transportRecovery?.dueAt ?? null,
-          this.factorySandboxRetry()?.dueAt ?? null
+          this.factoryDeliveryRetry()?.dueAt ?? null
         ),
       },
       {
@@ -7806,11 +7827,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const queued = this.messages.filter(message => message.state === 'queued');
     if (queued.length === 0) return;
     const factory = this.hasFactoryGrant();
-    const retry = this.factorySandboxRetry();
+    const retry = this.factoryDeliveryRetry();
     if (retry !== undefined) {
       const now = Date.now();
       if (retry.expiresAt <= now) {
-        await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+        if (retry.key === FACTORY_COMPUTE_RETRY_KEY) {
+          await this.failComputeAdmissionQueued();
+        } else {
+          await this.denyFactoryWork(FACTORY_UNAVAILABLE);
+        }
         return;
       }
       if (retry.dueAt > now) return;
@@ -7857,12 +7882,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     markAnswered(pass);
+    if (result === 'compute_admission_unavailable' && factory) {
+      const computeRetry = this.factorySandboxRetry(FACTORY_COMPUTE_RETRY_KEY);
+      this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
+      if (computeRetry !== undefined && computeRetry.expiresAt <= Date.now()) {
+        await this.failComputeAdmissionQueued();
+      } else {
+        this.scheduleFactorySandboxRetry(computeRetry?.expiresAt, FACTORY_COMPUTE_RETRY_KEY);
+        await this.endTransportWindow();
+      }
+      return;
+    }
     if (result === 'factory_authorization_unavailable' && factory) {
-      this.scheduleFactorySandboxRetry(retry?.expiresAt);
+      this.scheduleFactorySandboxRetry(
+        retry?.key === FACTORY_SANDBOX_RETRY_KEY ? retry.expiresAt : undefined
+      );
       await this.endTransportWindow();
       return;
     }
-    if (retry !== undefined && result !== 'not_ready')
+    if (retry?.key === FACTORY_SANDBOX_RETRY_KEY && result !== 'not_ready')
       this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
     if (result === 'factory_authorization_denied' && factory) {
       await this.denyFactoryWork();
@@ -7903,6 +7941,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.armAlarm();
       return;
     }
+    if (retry?.key === FACTORY_COMPUTE_RETRY_KEY && Date.now() >= pass.deadlineAt) {
+      await this.endTransportWindow();
+      return;
+    }
     // `not_ready`: keep them queued and act on the view `prepare` returns
     // (spec §5). A `ready` view only updates the stored route and returns: it
     // must not re-enter delivery in this task, or a write that keeps losing to
@@ -7919,25 +7961,48 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.applyView(view, pass);
   }
 
-  private factorySandboxRetry() {
+  private factoryDeliveryRetry() {
+    // A verifier outage keeps its fail-closed policy without resetting the compute deadline.
+    const authorization = this.factorySandboxRetry();
+    if (authorization !== undefined)
+      return { ...authorization, key: FACTORY_SANDBOX_RETRY_KEY } as const;
+    const compute = this.factorySandboxRetry(FACTORY_COMPUTE_RETRY_KEY);
+    return compute === undefined
+      ? undefined
+      : ({ ...compute, key: FACTORY_COMPUTE_RETRY_KEY } as const);
+  }
+
+  private factorySandboxRetry(key: FactoryDeliveryRetryKey = FACTORY_SANDBOX_RETRY_KEY) {
     if (!this.hasFactoryGrant()) return undefined;
-    const stored = this.ctx.storage.kv.get(FACTORY_SANDBOX_RETRY_KEY);
+    const stored = this.ctx.storage.kv.get(key);
     if (stored === undefined) return undefined;
     if (!this.messages.some(message => message.state === 'queued')) {
-      this.ctx.storage.kv.delete(FACTORY_SANDBOX_RETRY_KEY);
+      this.ctx.storage.kv.delete(key);
       return undefined;
     }
     // A fresh prepare can legitimately outlast the outage window. Retain the
     // deadline in case it fails for the same reason, but do not retry it while in flight.
-    if (this.route.state === 'preparing') return undefined;
+    if (key === FACTORY_SANDBOX_RETRY_KEY && this.route.state === 'preparing') return undefined;
     return factorySandboxRetrySchema.safeParse(stored).data;
   }
 
-  private scheduleFactorySandboxRetry(expiresAt = Date.now() + FACTORY_SANDBOX_RETRY_WINDOW_MS) {
-    this.ctx.storage.kv.put(FACTORY_SANDBOX_RETRY_KEY, {
+  private scheduleFactorySandboxRetry(
+    expiresAt = Date.now() + FACTORY_SANDBOX_RETRY_WINDOW_MS,
+    key: FactoryDeliveryRetryKey = FACTORY_SANDBOX_RETRY_KEY
+  ) {
+    this.ctx.storage.kv.put(key, {
       dueAt: Math.min(Date.now() + ALARM_FAILURE_BACKOFF_MS, expiresAt),
       expiresAt,
     });
+  }
+
+  private async failComputeAdmissionQueued(): Promise<void> {
+    await this.settleMessages(
+      this.messages.filter(message => message.state === 'queued').map(message => message.messageId),
+      'failed',
+      'compute_admission_unavailable'
+    );
+    await this.endTransportWindow();
   }
 
   private recordDeliveredRuntimeHarness(): void {
@@ -8083,14 +8148,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       view.state === 'unknown' ||
       (view.state === 'failed' &&
         this.route.state === 'failed' &&
-        view.attemptId === this.route.attemptId)
+        view.attemptId === this.route.attemptId &&
+        view.reason === this.route.reason)
     ) {
       const prepared = await this.prepareSandbox(pass);
       if (prepared === null) return;
       if (
         prepared.state === 'failed' &&
         this.route.state === 'failed' &&
-        prepared.attemptId === this.route.attemptId
+        prepared.attemptId === this.route.attemptId &&
+        prepared.reason === this.route.reason
       ) {
         await this.endTransportWindow();
         return;

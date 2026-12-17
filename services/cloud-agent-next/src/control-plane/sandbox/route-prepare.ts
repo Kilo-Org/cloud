@@ -247,7 +247,7 @@ type RouteCredentials = {
 export type RouteOwners = Pick<LeaseOwners, 'lease'> &
   Pick<SnapshotStartOwners, 'routes'> & {
     allocation: Pick<Allocation, 'read' | 'touch'>;
-    stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
+    stop: Pick<WorkspaceStopState, 'factoryGrantDenied' | 'inFlight' | 'read'>;
     sessions: Pick<
       SessionPeers,
       | 'bindLease'
@@ -495,7 +495,7 @@ export async function runPrepare(
 ): Promise<ControlPlaneRouteView> {
   // Stale preparation (work created before the Stop) must not revive the sandbox.
   const stop = await owners.stop.read();
-  if (!workspaceMutable(db) || owners.stop.inFlight())
+  if (!workspaceMutable(db) || owners.stop.inFlight() || owners.stop.factoryGrantDenied())
     return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
   if (
     stop.epoch > 0 &&
@@ -531,8 +531,9 @@ export async function runPrepare(
     let metadata: Awaited<ReturnType<typeof fetchSessionMetadata>>;
     try {
       const userId = workspace.spec.owner.userId;
-      metadata = await withCallScope({ deadlineAt: Date.now() + 1_000 }, () =>
-        fetchSessionMetadata(platform.env(), userId, claim.sessionId)
+      const deadlineAt = Date.now() + 1_000;
+      metadata = await withCallScope({ deadlineAt }, () =>
+        fetchSessionMetadata(platform.env(), userId, claim.sessionId, { deadlineAt })
       );
     } catch (error) {
       if (error instanceof InvalidSessionMetadataError) return denied;
@@ -854,15 +855,23 @@ export async function runDeliver(
           'Factory delivery admission timed out'
         ).catch(() => null)
       : await check;
-    if (admission === null) return 'factory_authorization_unavailable';
+    if (admission === null) {
+      logControlDiagnostic(
+        'sandbox_v1_compute_refused',
+        { sandboxId: platform.sandboxId, reason: 'entitlement_check_unavailable' },
+        'warn'
+      );
+      return 'compute_admission_unavailable';
+    }
     if (!admission.ok) {
       if (factory && admission.reason === 'workflow_not_authorized') {
         return 'factory_authorization_denied';
       }
-      if (factory && admission.reason === 'authentication_unavailable' && admission.retryable) {
+      if (factory && admission.factoryVerifierUnavailable) {
         return 'factory_authorization_unavailable';
       }
-      return admission.retryable ? 'not_ready' : 'compute_not_entitled';
+      if (!admission.retryable) return 'compute_not_entitled';
+      return factory ? 'compute_admission_unavailable' : 'not_ready';
     }
   }
   let route = await readRoute(db, payload.sessionId);

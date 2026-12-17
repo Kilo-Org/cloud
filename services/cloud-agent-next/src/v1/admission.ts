@@ -496,7 +496,16 @@ export async function admitWorkspaceCompute(input: {
   providerBinding: unknown;
   allocation: string | null;
   factoryWorkspace?: WorkspaceSpecRecord['spec'];
-}): Promise<{ ok: true } | { ok: false; reason: string; retryable?: true }> {
+}): Promise<
+  | { ok: true }
+  | { ok: false; reason: string; retryable?: true; factoryVerifierUnavailable?: never }
+  | {
+      ok: false;
+      reason: 'authentication_unavailable';
+      retryable: true;
+      factoryVerifierUnavailable: true;
+    }
+> {
   const principal = { userId: input.owner.userId, orgId: input.owner.orgId };
   if (!sandboxV1Enabled(input.env, principal)) return { ok: false, reason: 'rollout_not_enabled' };
   try {
@@ -505,7 +514,20 @@ export async function admitWorkspaceCompute(input: {
       const grantId = input.factoryWorkspace.factoryGrantId;
       const { userId, orgId } = principal;
       if (!grantId || !orgId) return { ok: false, reason: 'workflow_not_authorized' };
-      const binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
+      let binding: Awaited<ReturnType<typeof verifyFactoryGrant>>;
+      try {
+        binding = await verifyFactoryGrant(input.env, { userId, orgId, grantId });
+      } catch (error) {
+        if (!(error instanceof V1Failure) || error.code !== 'authentication_unavailable') {
+          throw error;
+        }
+        return {
+          ok: false,
+          reason: error.code,
+          retryable: true,
+          factoryVerifierUnavailable: true,
+        };
+      }
       if (!binding || !matchesFactorySandbox({ ...binding, grantId }, input.factoryWorkspace)) {
         return { ok: false, reason: 'workflow_not_authorized' };
       }

@@ -403,7 +403,8 @@ it('settles accepted work once and retries the same allocation until the stop is
   };
   expect(await termination(stub)).toMatchObject({ settled: true, cleanup: { fence } });
   await fireStop(stub, true);
-  expect(stop).toHaveBeenCalledExactlyOnceWith(fence);
+  const denial = { ...fence, grantDenied: true };
+  expect(stop).toHaveBeenCalledExactlyOnceWith(denial);
   expect(await termination(stub)).toMatchObject({ cleanup: { fence, attempts: 1 } });
   expect((await termination(stub))?.cleanup?.dueAt).toBeGreaterThan(Date.now());
   await evictAllDurableObjects();
@@ -418,7 +419,7 @@ it('settles accepted work once and retries the same allocation until the stop is
   await stub.onOutcome({ sessionId, lastMessageId: message.messageId, status: 'completed' });
   stop.mockResolvedValueOnce('confirmed');
   await fireStop(stub);
-  expect(stop.mock.calls).toEqual(Array.from({ length: 7 }, () => [fence]));
+  expect(stop.mock.calls).toEqual(Array.from({ length: 7 }, () => [denial]));
   expect(
     diagnostic.mock.calls.filter(
       ([fields]) => fields.diagnosticEvent === 'factory_stop_unconfirmed'
@@ -442,7 +443,8 @@ it('keeps the retained Factory stop alarm through deletion even if finalization 
   const cleanup = pending?.cleanup;
   if (!cleanup) throw new Error('Missing Factory stop');
   expect(cleanup.attempts).toBe(1);
-  expect(stop).toHaveBeenCalledExactlyOnceWith(cleanup.fence);
+  const denial = { ...cleanup.fence, grantDenied: true };
+  expect(stop).toHaveBeenCalledExactlyOnceWith(denial);
 
   await runInDurableObject(stub, async (instance, state) => {
     const getAlarm = vi
@@ -466,7 +468,7 @@ it('keeps the retained Factory stop alarm through deletion even if finalization 
 
   stop.mockResolvedValue('confirmed');
   expect(await runDurableObjectAlarm(stub)).toBe(true);
-  expect(stop.mock.calls).toEqual([[cleanup.fence], [cleanup.fence]]);
+  expect(stop.mock.calls).toEqual([[denial], [denial]]);
   expect(await termination(stub)).toBeUndefined();
   expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeNull();
 });
@@ -659,6 +661,113 @@ it('holds queued dispatch on a UTS 503 and resumes only after revalidation', asy
   expect(await check(stub)).toBeUndefined();
 });
 
+it.each([
+  { utsDelayMs: 2_000, expected: 'allowed' },
+  { utsDelayMs: 4_250, expected: 'unavailable' },
+])('uses the shared STS and UTS deadline for a $expected Session verification', async input => {
+  const { stub, register } = await setup();
+  await register();
+  await runInDurableObject(stub, instance => {
+    instance.env.ENVIRONMENT = 'development';
+    const sts = createTestStsDouble();
+    instance.env.STS = {
+      ...sts,
+      async mintTokens(request, proof) {
+        await scheduler.wait(3_500);
+        return sts.mintTokens(request, proof);
+      },
+    };
+  });
+  const { verifyFactoryGrant: realVerify } = await vi.importActual<{
+    verifyFactoryGrant: typeof verifyFactoryGrant;
+  }>('../../src/v1/factory-workflow.js');
+  verify.mockImplementation(realVerify);
+  const uts = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    if (!init?.signal) throw new Error('Missing UTS verification deadline');
+    await scheduler.wait(input.utsDelayMs, { signal: init.signal });
+    return Response.json({ factory: binding });
+  });
+
+  await expect(
+    runInDurableObject(stub, instance => instance['currentFactoryGrant']())
+  ).resolves.toBe(input.expected);
+  expect(uts).toHaveBeenCalledTimes(1);
+  expect(uts.mock.calls[0]?.[1]?.signal?.aborted).toBe(input.expected === 'unavailable');
+});
+
+it.each(['ready', 'prepare mismatch', 'status mismatch', 'unavailable'] as const)(
+  'reconciles Factory metadata retry on the same attempt: %s',
+  async outcome => {
+    const { stub, register, peer } = await setup();
+    await register();
+    peer.prepareView = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'factory_authorization_unavailable',
+    };
+    await stub.send(message);
+    expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+    expect(peer.deliverCalls).toEqual([]);
+
+    const mismatch = {
+      state: 'failed',
+      attemptId: peer.attemptId,
+      reason: 'invalid_configuration',
+    } as const;
+    if (outcome === 'status mismatch') {
+      peer.statusViews = [mismatch];
+    } else if (outcome === 'prepare mismatch' || outcome === 'ready') {
+      peer.statusViews = [{ state: 'unknown' }];
+      peer.prepareViews = [outcome === 'ready' ? peer.view('ready') : mismatch];
+    }
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const key = 'factory_delivery_retry';
+      const retry = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+      if (retry === undefined) throw new Error('Missing Factory metadata retry');
+      const dueAt = Date.now();
+      state.storage.kv.put(key, { ...retry, dueAt });
+      await instance.alarm();
+      if (outcome === 'unavailable') {
+        const pending = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+        expect(pending?.expiresAt).toBe(retry.expiresAt);
+        expect(pending?.dueAt).toBeGreaterThan(dueAt);
+      } else {
+        expect(state.storage.kv.get(key)).toBeUndefined();
+      }
+    });
+    expect(peer.prepareCalls).toHaveLength(outcome === 'status mismatch' ? 1 : 2);
+    expect(await termination(stub)).toBeUndefined();
+
+    if (outcome === 'ready') {
+      expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+      expect(peer.deliverCalls.map(call => call.messages[0]?.messageId)).toEqual([
+        message.messageId,
+      ]);
+    } else {
+      expect(peer.deliverCalls).toEqual([]);
+      if (outcome === 'unavailable') {
+        expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+        await runInDurableObject(stub, async (instance, state) => {
+          const now = Date.now();
+          state.storage.kv.put('factory_delivery_retry', { dueAt: now, expiresAt: now });
+          await instance.alarm();
+        });
+        expect(peer.prepareCalls).toHaveLength(2);
+        expect(await stub.getSession()).toMatchObject({
+          messages: [
+            { state: 'failed', reason: 'Factory workflow authorization could not be verified' },
+          ],
+        });
+      } else {
+        expect(await stub.getSession()).toMatchObject({
+          messages: [{ state: 'failed', reason: 'invalid_configuration' }],
+        });
+      }
+    }
+  }
+);
+
 it.each(['ready', 'unavailable'] as const)(
   'holds the original retry budget while a new prepare attempt is pending, then handles %s',
   async outcome => {
@@ -765,4 +874,91 @@ it.each([false, true])('bounds Sandbox-only delivery outages (expires=%s)', asyn
       ? [{ state: 'failed', reason: 'Factory workflow authorization could not be verified' }]
       : [{ state: 'accepted' }],
   });
+});
+
+const computeDeliveryRetryKey = 'factory_compute_delivery_retry';
+const authorizationDeliveryRetryKey = 'factory_delivery_retry';
+
+async function fireDeliveryRetry(stub: Stub, key: string, expire = false) {
+  return runInDurableObject(stub, async (instance, state) => {
+    const retry = state.storage.kv.get<{ dueAt: number; expiresAt: number }>(key);
+    if (retry === undefined) throw new Error(`Missing retry: ${key}`);
+    const now = Date.now();
+    expect(retry.dueAt).toBeLessThanOrEqual(now + 5_000);
+    state.storage.kv.put(key, { dueAt: now, expiresAt: expire ? now : retry.expiresAt });
+    await instance.alarm();
+    return retry;
+  });
+}
+
+it('retries Factory compute admission after eviction and accepts the same message only once', async () => {
+  const { stub, register, peer } = await setup();
+  await register();
+  peer.deliverResults = ['compute_admission_unavailable'];
+  await stub.send(message);
+  expect(peer.deliverCalls).toHaveLength(1);
+  expect(peer.prepareCalls).toHaveLength(1);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'queued' }] });
+  await stub.send(message);
+  expect(peer.deliverCalls).toHaveLength(1);
+
+  await evictAllDurableObjects();
+  await attach(stub, peer);
+  await fireDeliveryRetry(stub, computeDeliveryRetryKey);
+  await stub.send(message);
+  expect(peer.prepareCalls).toHaveLength(1);
+  expect(peer.deliverCalls.map(call => call.messages[0]?.messageId)).toEqual([
+    message.messageId,
+    message.messageId,
+  ]);
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+  expect(await termination(stub)).toBeUndefined();
+});
+
+it('fails only queued work when compute remains unavailable after a Sandbox verifier outage', async () => {
+  const { stub, register, peer } = await setup();
+  const accepted = { ...message, messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMm' };
+  await register();
+  await stub.send(accepted);
+  peer.deliverResults = ['factory_authorization_unavailable'];
+  peer.deliverResult = 'compute_admission_unavailable';
+  await stub.send(message);
+  await fireDeliveryRetry(stub, authorizationDeliveryRetryKey);
+  expect(await termination(stub)).toBeUndefined();
+  expect(
+    await runInDurableObject(stub, (_, state) =>
+      state.storage.kv.get(authorizationDeliveryRetryKey)
+    )
+  ).toBeUndefined();
+  const firstComputeRetry = await fireDeliveryRetry(stub, computeDeliveryRetryKey);
+  const lastComputeRetry = await fireDeliveryRetry(stub, computeDeliveryRetryKey, true);
+  expect(lastComputeRetry.expiresAt).toBe(firstComputeRetry.expiresAt);
+  expect(peer.deliverCalls).toHaveLength(4);
+  expect(peer.prepareCalls).toHaveLength(1);
+  expect(await stub.getSession()).toMatchObject({
+    messages: [{ state: 'accepted' }, { state: 'failed', reason: 'compute_admission_unavailable' }],
+  });
+  expect(await termination(stub)).toBeUndefined();
+
+  peer.deliverResult = 'sent';
+  await stub.send({ ...message, messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMp' });
+  expect(peer.deliverCalls).toHaveLength(5);
+  expect(await stub.getSession()).toMatchObject({
+    messages: [{ state: 'accepted' }, { state: 'failed' }, { state: 'accepted' }],
+  });
+});
+
+it('still uses the fail-closed verifier policy after a compute admission outage', async () => {
+  const { stub, register, peer } = await setup();
+  await register();
+  peer.deliverResults = ['compute_admission_unavailable', 'factory_authorization_unavailable'];
+  await stub.send(message);
+  await fireDeliveryRetry(stub, computeDeliveryRetryKey);
+  expect(await termination(stub)).toBeUndefined();
+  await fireDeliveryRetry(stub, authorizationDeliveryRetryKey, true);
+  expect(peer.deliverCalls).toHaveLength(2);
+  expect(await stub.getSession()).toMatchObject({
+    messages: [{ state: 'failed', reason: 'Factory workflow authorization could not be verified' }],
+  });
+  expect(await termination(stub)).toMatchObject({ settled: true });
 });

@@ -152,6 +152,7 @@ export async function applyAllocationEvent(
   const timers = { ...platform.timers(), requireStopConfirmation };
   const factoryStop = requireStopConfirmation ? owners.stop.factory() : undefined;
   if (isSandboxV1Workspace(workspaceSpec)) {
+    if (factoryStop?.grantDenied && event.type === 'ensure') return previous;
     if (
       factoryStop?.forceAt != null &&
       (event.type === 'ensure' ||

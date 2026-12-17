@@ -305,6 +305,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'agent_unavailable',
   'billing_blocked',
   'billing_unavailable',
+  'compute_admission_unavailable',
   'container_limit_reached',
   'account_blocked',
   'invalid_configuration',
@@ -1216,6 +1217,7 @@ export const controlPlaneDeliverResultSchema = z.enum([
   'sent',
   'not_ready',
   'compute_not_entitled',
+  'compute_admission_unavailable',
   'factory_authorization_denied',
   'factory_authorization_unavailable',
 ]);

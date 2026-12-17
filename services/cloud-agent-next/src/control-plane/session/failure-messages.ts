@@ -37,6 +37,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   billing_blocked: 'Sandbox billing requires additional credits',
   billing_unavailable:
     'Sandbox billing or capacity verification is unavailable. Try again shortly.',
+  compute_admission_unavailable:
+    'Sandbox compute eligibility could not be verified. Try again shortly.',
   container_limit_reached:
     'Container limit reached. Stop an existing container before starting another.',
   account_blocked: 'This account is blocked.',

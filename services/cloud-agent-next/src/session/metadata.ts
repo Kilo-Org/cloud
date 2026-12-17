@@ -1,3 +1,4 @@
+import { stubRetryForDeadline } from '@kilocode/worker-utils';
 import { logger } from '../logger.js';
 import { parseSessionMetadata } from '../persistence/session-metadata.js';
 import type { CloudAgentSessionState } from '../persistence/types.js';
@@ -21,18 +22,24 @@ export async function fetchSessionMetadata(
   env: Pick<Env, 'SANDBOX_SESSION'>,
   userId: string,
   sessionId: string,
-  replayBudget?: DOReplayBudget
+  options?: DOReplayBudget | { deadlineAt: number }
 ): Promise<CloudAgentSessionState | null> {
-  const metadata = replayBudget
-    ? await readSessionDO(
-        env,
-        userId,
-        sessionId,
-        'getMetadata',
-        async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
-        replayBudget
-      )
-    : await getSandboxSessionStub(env, userId, sessionId).getMetadata();
+  const metadata =
+    options !== undefined && 'replay' in options
+      ? await readSessionDO(
+          env,
+          userId,
+          sessionId,
+          'getMetadata',
+          async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
+          options
+        )
+      : await getSandboxSessionStub(
+          env,
+          userId,
+          sessionId,
+          options === undefined ? undefined : { retry: stubRetryForDeadline(options.deadlineAt) }
+        ).getMetadata();
   if (!metadata) return null;
   try {
     return parseSessionMetadata(metadata);

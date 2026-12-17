@@ -1,4 +1,3 @@
-import { withTimeout } from '@kilocode/worker-utils';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import {
   RUNTIME_TOKEN_DESTINATIONS,
@@ -90,10 +89,10 @@ export async function checkFactoryGrant(
   )
     return 'denied';
   try {
-    const binding = await withTimeout(
-      verifyFactoryGrant(env, { userId: metadata.identity.userId, orgId, grantId }, ctx),
-      5_000,
-      'Factory workflow verification timed out'
+    const binding = await verifyFactoryGrant(
+      env,
+      { userId: metadata.identity.userId, orgId, grantId },
+      ctx
     );
     return binding?.repository === metadata.repository.repo.toLowerCase() &&
       Date.parse(authorization.delegationExpiresAt) > Date.now()

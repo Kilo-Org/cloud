@@ -145,6 +145,8 @@ export function classifyControlPlaneFailure(
       return { stage: 'pre_dispatch', code: 'account_blocked' };
     case 'billing_unavailable':
       return { stage: 'pre_dispatch', code: 'admission_billing_unavailable' };
+    case 'compute_admission_unavailable':
+      return { stage: 'pre_dispatch', code: 'delivery_failure_unknown' };
     case 'invalid_configuration':
     case 'network_secret_configuration_invalid':
     case 'sandbox_create_failed':

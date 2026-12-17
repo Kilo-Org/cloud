@@ -927,7 +927,7 @@ describe('sandbox v1 admission and previews without chats', () => {
           allocationId: replacementId,
           grantId: crypto.randomUUID(),
         })
-      ).resolves.toBe('pending');
+      ).resolves.toBe('not_owned');
       expect(await stub.getAllocationState()).toMatchObject({
         kind: 'starting',
         allocationId: replacementId,
@@ -1003,6 +1003,95 @@ describe('sandbox v1 admission and previews without chats', () => {
       expect.objectContaining({ intentId: allocationId })
     );
     wrapper.close();
+  });
+
+  it('settles definitive Factory denial against the current allocation and fences wake after eviction', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    retainDisk(provider);
+    const claim = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    };
+    expect(await stub.claimFactoryChat(claim)).toBe('reserved');
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const { providerRef } = await stub.getAllocationState();
+    const stop = vi.spyOn(provider.adapter, 'stop').mockResolvedValue('retryable');
+    const stale = {
+      ...claim,
+      sandboxId: SANDBOX_ID,
+      allocationId: crypto.randomUUID(),
+      attemptId: 'previous-attempt',
+      deniedAt: Date.now(),
+    };
+    const denial = { ...stale, grantDenied: true as const };
+    const key = 'factory_workspace_stop';
+    await expect(stub.stopFactoryAllocation(stale)).resolves.toBe('pending');
+    await expect(
+      stub.stopFactoryAllocation({ ...denial, grantId: crypto.randomUUID() })
+    ).resolves.toBe('not_owned');
+    await runInDurableObject(stub, (_, state) => {
+      expect(state.storage.kv.get(key)).toBeUndefined();
+    });
+    await expect(stub.stopFactoryAllocation(denial)).resolves.toBe('pending');
+    wrapper.close();
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    await runInDurableObject(stub, (instance, state) => {
+      setTimers(instance, { providerStopLadderMs: [60_000] });
+      expect(state.storage.kv.get(key)).toMatchObject({ grantId, allocationId, grantDenied: true });
+      state.storage.kv.put(key, { grantId, allocationId, grantDenied: true, forceAt: Date.now() });
+    });
+    await alarmAt(stub);
+    expect(stop).toHaveBeenCalledExactlyOnceWith(
+      providerRef,
+      expect.objectContaining({ intentId: allocationId })
+    );
+    await expect(stub.stopFactoryAllocation(denial)).resolves.toBe('pending');
+    stop.mockResolvedValue('terminal');
+    await runInDurableObject(stub, async (instance, state) => {
+      const allocation = await instance.getAllocationState();
+      expect(allocation).toMatchObject({ kind: 'stopping', allocationId, stopPending: true });
+      seedAllocation(state, { ...allocation, stopAt: Date.now() });
+    });
+    await alarmAt(stub);
+    await expect(stub.stopFactoryAllocation(denial)).resolves.toBe('confirmed');
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({
+      preparing: false,
+      error: { code: 'compute_not_entitled', retryable: false },
+    });
+    await expect(stub.stopFactoryAllocation(denial)).resolves.toBe('confirmed');
+    expect(provider.launchEnvs).toHaveLength(1);
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+
+  it('fences initial Factory preparation when denial finds no allocation', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    const claim = {
+      grantId,
+      sessionId: prepareSpec.sessionId,
+      kiloSessionId: 'ses_12345678901234567890123456',
+    };
+    expect(await stub.claimFactoryChat(claim)).toBe('reserved');
+    await expect(
+      stub.stopFactoryAllocation({
+        ...claim,
+        sandboxId: SANDBOX_ID,
+        allocationId: null,
+        attemptId: null,
+        deniedAt: Date.now(),
+        grantDenied: true,
+      })
+    ).resolves.toBe('confirmed');
+    await expect(stub.prepareV1WorkspaceSandbox({ spec: prepareSpec })).resolves.toMatchObject({
+      error: { code: 'compute_not_entitled', retryable: false },
+    });
+    expect(await stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
+    expect(provider.launchEnvs).toHaveLength(0);
   });
 
   it('keeps an explicit Factory stop pending if the provider create has not returned', async () => {
@@ -1120,7 +1209,7 @@ describe('sandbox v1 admission and previews without chats', () => {
     wrapper.close();
   });
 
-  it('distinguishes temporary unavailability from denial at Factory delivery', async () => {
+  it('distinguishes compute outages and refusals from Factory verification failures at delivery', async () => {
     const { stub, provider } = await adoptedStub({ factoryGrantId: crypto.randomUUID() });
     const { wrapper, allocationId } = await prepareToReady(stub, provider);
     const deliver = () =>
@@ -1140,17 +1229,36 @@ describe('sandbox v1 admission and previews without chats', () => {
         ok: false,
         reason: 'authentication_unavailable',
         retryable: true,
+        factoryVerifierUnavailable: true,
       }));
     });
     await expect(deliver()).resolves.toBe('factory_authorization_unavailable');
+    for (const reason of [
+      'account_check_unavailable',
+      'billing_policy_unavailable',
+      'byoc_entitlement_unavailable',
+      'authentication_unavailable',
+    ]) {
+      await runInDurableObject(stub, instance => {
+        setComputeAdmission(instance, async () => ({ ok: false, reason, retryable: true }));
+      });
+      await expect(deliver()).resolves.toBe('compute_admission_unavailable');
+    }
     await runInDurableObject(stub, instance => {
-      setComputeAdmission(instance, async () => ({
-        ok: false,
-        reason: 'billing_policy_unavailable',
-        retryable: true,
-      }));
+      setComputeAdmission(instance, async () => {
+        throw new Error('Compute admission unavailable');
+      });
     });
-    await expect(deliver()).resolves.toBe('not_ready');
+    await expect(deliver()).resolves.toBe('compute_admission_unavailable');
+    const admission = Promise.withResolvers<{ ok: true }>();
+    await runInDurableObject(stub, instance => {
+      setComputeAdmission(instance, () => admission.promise);
+    });
+    try {
+      await expect(deliver()).resolves.toBe('compute_admission_unavailable');
+    } finally {
+      admission.resolve({ ok: true });
+    }
     for (const reason of ['managed_compute_not_paid', 'byoc_not_ready', 'rollout_not_enabled']) {
       await runInDurableObject(stub, instance => {
         setComputeAdmission(instance, async () => ({ ok: false, reason }));
@@ -1161,6 +1269,7 @@ describe('sandbox v1 admission and previews without chats', () => {
       setComputeAdmission(instance, async () => ({ ok: false, reason: 'workflow_not_authorized' }));
     });
     await expect(deliver()).resolves.toBe('factory_authorization_denied');
+    expect(await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 100)).toBeNull();
     wrapper.close();
   });
 

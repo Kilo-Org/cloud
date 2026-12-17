@@ -185,7 +185,7 @@ export type LaunchOwners = SnapshotStartOwners & {
     'allocationName' | 'bind' | 'build' | 'containment' | 'harness' | 'leaseMs' | 'setHarness'
   >;
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
-  stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
+  stop: Pick<WorkspaceStopState, 'factoryGrantDenied' | 'inFlight' | 'read'>;
   prepare: Pick<WorkspacePrepareState, 'authorizes'>;
   teardown: RetainedWorkspaceReleaseState;
   routes: {
@@ -266,6 +266,8 @@ async function assertV1ComputeAdmission(
   db: LaunchDatabase,
   owners: LaunchOwners
 ): Promise<void> {
+  if (owners.stop.factoryGrantDenied())
+    throw startRefusal('compute_not_entitled', 'Factory workflow authorization denied', false);
   const admission = await workspaceComputeAdmission(platform, db, owners);
   if (admission.ok) return;
   if (admission.retryable)

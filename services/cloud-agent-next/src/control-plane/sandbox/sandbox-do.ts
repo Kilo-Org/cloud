@@ -35,7 +35,11 @@ import {
   reserveFactoryChat,
   type FactoryChatReservation,
 } from './factory-chat.js';
-import { factoryStopFenceSchema, type FactoryStopFence } from '../factory-stop.js';
+import {
+  factoryStopFenceSchema,
+  type FactoryStopFence,
+  type FactoryStopResult,
+} from '../factory-stop.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -715,7 +719,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.allocationView(await this.owners.allocation.read());
   }
 
-  async stopFactoryAllocation(input: FactoryStopFence): Promise<'confirmed' | 'pending'> {
+  async stopFactoryAllocation(input: FactoryStopFence): Promise<FactoryStopResult> {
     await this.initialized;
     const fence = factoryStopFenceSchema.parse(input);
     return this.enqueue(async () => {
@@ -729,7 +733,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         claim.sessionId !== fence.sessionId ||
         claim.kiloSessionId !== fence.kiloSessionId
       )
-        return 'pending';
+        return 'not_owned';
       return requestFactoryAllocationStop(
         this.platform,
         this.ctx.storage,

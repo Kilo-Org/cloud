@@ -40,7 +40,12 @@ const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const FACTORY_WORKSPACE_STOP_KEY = 'factory_workspace_stop';
 const FACTORY_STOP_TARGET_KEY = 'factory_session_stop_target';
 const FACTORY_STOP_GRACE_MS = 20_000;
-type FactoryWorkspaceStop = { grantId: string; allocationId: string; forceAt: number | null };
+type FactoryWorkspaceStop = {
+  grantId: string;
+  allocationId: string | null;
+  forceAt: number | null;
+  grantDenied?: true;
+};
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
 type WorkspaceReconnectRetry = {
   allocationId: string | null;
@@ -74,6 +79,7 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
   return {
     /** True from the start of a stop until its tail has run on the queue. */
     inFlight: () => flight !== null || factory()?.forceAt != null,
+    factoryGrantDenied: () => factory()?.grantDenied === true,
     read,
     factory,
     setFactory: (stop: FactoryWorkspaceStop) => storage.kv.put(FACTORY_WORKSPACE_STOP_KEY, stop),
@@ -171,15 +177,30 @@ export async function beginFactoryWorkspaceStop(
   platform: Platform,
   db: StopDatabase,
   owners: StopOwners,
-  allocationId: string
+  allocationId: string | null,
+  grantDenied?: true
 ): Promise<void> {
   const workspace = readWorkspaceSpec(db);
   const grantId = isSandboxV1Workspace(workspace) ? workspace?.spec.factoryGrantId : undefined;
   const existing = owners.stop.factory();
-  if (!grantId || existing?.allocationId === allocationId) return;
+  if (!grantId) return;
+  const denied = grantDenied ?? (existing?.grantId === grantId ? existing.grantDenied : undefined);
+  if (existing?.grantId === grantId && existing.allocationId === allocationId) {
+    if (denied && !existing.grantDenied) owners.stop.setFactory({ ...existing, grantDenied: true });
+    return;
+  }
+  if (allocationId === null) {
+    if (denied) owners.stop.setFactory({ grantId, allocationId, forceAt: null, grantDenied: true });
+    return;
+  }
   const forceAt = Date.now() + FACTORY_STOP_GRACE_MS;
   await platform.armBy(forceAt);
-  owners.stop.setFactory({ grantId, allocationId, forceAt });
+  owners.stop.setFactory({
+    grantId,
+    allocationId,
+    forceAt,
+    ...(denied && { grantDenied: denied }),
+  });
   platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
 }
 
@@ -192,6 +213,14 @@ export async function requestFactoryAllocationStop(
   fence: FactoryStopFence
 ): Promise<'confirmed' | 'pending'> {
   const state = await owners.allocation.read();
+  if (fence.grantDenied) {
+    await beginFactoryWorkspaceStop(platform, db, owners, state.allocationId, true);
+    return state.kind === 'stopped' &&
+      state.unconfirmedProviderRef === null &&
+      !owners.launch.busy()
+      ? 'confirmed'
+      : 'pending';
+  }
   const pinned =
     fence.allocationId === null
       ? storage.kv.get<{ allocationId: string | null }>(FACTORY_STOP_TARGET_KEY)

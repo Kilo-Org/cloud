@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
 const { getSandboxSessionStubMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
@@ -20,6 +21,10 @@ const SESSION_ID = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 describe('fetchSessionMetadata transport policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it.each([{ retryable: true }, { retryable: true, overloaded: true }])(
@@ -46,5 +51,44 @@ describe('fetchSessionMetadata transport policy', () => {
     await fetchSessionMetadata({} as never, USER_ID, SESSION_ID);
 
     expect(getMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { remainingMs: 1_000, retry: { timeoutMs: 1_000 } },
+    { remainingMs: 400, retry: { maxRetries: 0 } },
+  ])('uses the remaining stub retry budget ($remainingMs ms) for a single read', async input => {
+    vi.useFakeTimers();
+    const deadlineAt = Date.now() + input.remainingMs;
+    const error = new Error('Network connection lost.');
+    const getMetadata = vi.fn().mockRejectedValue(error);
+    getSandboxSessionStubMock.mockReturnValue({ getMetadata });
+    const env = {} as never;
+
+    await expect(fetchSessionMetadata(env, USER_ID, SESSION_ID, { deadlineAt })).rejects.toBe(
+      error
+    );
+    expect(getSandboxSessionStubMock).toHaveBeenCalledExactlyOnceWith(env, USER_ID, SESSION_ID, {
+      retry: input.retry,
+    });
+    expect(getMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it('still uses the supplied API replay budget instead of native retries', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    const getMetadata = vi.fn().mockRejectedValueOnce(new Error('Network connection lost.'));
+    getMetadata.mockResolvedValueOnce(null);
+    getSandboxSessionStubMock.mockReturnValue({ getMetadata });
+    const env = {} as never;
+
+    const read = fetchSessionMetadata(env, USER_ID, SESSION_ID, createDOReplayBudget());
+    await vi.advanceTimersByTimeAsync(25);
+
+    await expect(read).resolves.toBeNull();
+    expect(getMetadata).toHaveBeenCalledTimes(2);
+    expect(getSandboxSessionStubMock.mock.calls).toEqual([
+      [env, USER_ID, SESSION_ID, { retry: { maxRetries: 0 } }],
+      [env, USER_ID, SESSION_ID, { retry: { maxRetries: 0 } }],
+    ]);
   });
 });

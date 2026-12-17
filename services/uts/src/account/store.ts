@@ -377,14 +377,22 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
           : Promise.resolve(null),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const sessionSso = unwrapSettled(ssoResult);
+      let botMembershipOk = true;
       if (botMembershipResult !== null) {
         const botMembership = unwrapSettled(botMembershipResult);
         if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
-        if (botMembership.kind !== 'ok') return { outcome: 'bot_user_not_found' };
+        botMembershipOk = botMembership.kind === 'ok';
       }
-      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
-        createBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        createBotKey(
+          tx,
+          input,
+          admission.sso,
+          sessionSso,
+          admission.authorityVersion,
+          botMembershipOk
+        )
       );
     },
 

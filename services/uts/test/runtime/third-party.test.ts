@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   DeviceAuthorizationResponseSchema,
   KILO_GATEWAY_AUDIENCE,
@@ -204,30 +205,39 @@ describe('the third-party client resolver', () => {
     });
   });
 
-  it('logs the public client id with a metadata refusal or outage', async () => {
+  it('logs the client host and a hashed reference, never the metadata path', async () => {
+    const secretClientId = 'https://client.example.com/secret-path/metadata.json';
+    const clientRef = `sha256:${createHash('sha256').update(secretClientId).digest('base64url')}`;
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const refusedStore = fakeStore({ readClient: async () => null });
       const refused = await thirdPartyClients(
         resolverDeps(refusedStore.access, async () => new Response('', { status: 404 }))
-      )(CLIENT_ID, ADDRESS);
+      )(secretClientId, ADDRESS);
       expect(refused).toEqual({ kind: 'refused', reason: 'status 404' });
       const unavailableStore = fakeStore({ readClient: async () => null });
       const unavailable = await thirdPartyClients(
         resolverDeps(unavailableStore.access, async () => new Response('', { status: 503 }))
-      )(CLIENT_ID, ADDRESS);
+      )(secretClientId, ADDRESS);
       expect(unavailable.kind).toBe('unavailable');
-      const lines = warn.mock.calls.map(call => JSON.parse(String(call[0])));
-      expect(lines).toContainEqual({
+      const lines = warn.mock.calls.map(call => String(call[0]));
+      const records = lines.map(line => JSON.parse(line) as Record<string, unknown>);
+      expect(records).toContainEqual({
         event: 'uts.client_metadata.refused',
-        clientId: CLIENT_ID,
+        clientHost: 'client.example.com',
+        clientRef,
         reason: 'status 404',
       });
-      expect(lines).toContainEqual({
+      expect(records).toContainEqual({
         event: 'uts.client_metadata.unavailable',
-        clientId: CLIENT_ID,
+        clientHost: 'client.example.com',
+        clientRef,
         reason: 'status 503',
       });
+      for (const line of lines) {
+        expect(line).not.toContain('secret-path');
+        expect(line).not.toContain(secretClientId);
+      }
     } finally {
       warn.mockRestore();
     }

@@ -727,6 +727,47 @@ describe('org bot keys', () => {
     ).toBe('created');
   });
 
+  it('checks session, SSO policy and the Tier B gate before a missing bot user', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const request = (holder: Caller) => ({
+      ...botKeyInput(holder, orgId).input,
+      botUserId,
+    });
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [admin.browserSessionId]
+    );
+    expect((await account.createBotKey(request(admin))).outcome).toBe('invalid_session');
+    const stale = await webSession({ accountId: admin.accountId, minutesAgo: 30 });
+    expect((await account.createBotKey(request(stale))).outcome).toBe('gate_required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    authorityFixture.policy(orgId, 'required');
+    const fresh = await webSession({ accountId: admin.accountId });
+    expect((await account.createBotKey(request(fresh))).outcome).toBe('org_sso_required');
+  });
+
+  it('keeps a bot-user membership lookup outage retryable', async () => {
+    const { orgId, admin } = await organization();
+    const botUserId = `bot-sa-${randomUUID()}`;
+    const unavailable = identityStoreAccount(new IdentityStore(app), {
+      orgs: async input =>
+        input.appUserId === botUserId
+          ? { outcome: 'retry' as const }
+          : await authorityFixture.orgs(input),
+      sso: authorityFixture.sso,
+    });
+    expect(
+      (await unavailable.createBotKey({ ...botKeyInput(admin, orgId).input, botUserId })).outcome
+    ).toBe('unavailable');
+  });
+
   it('refuses an OIDC policy whose bot user is not an active organization member', async () => {
     const { orgId, admin } = await organization();
     const botUserId = `bot-sa-${randomUUID()}`;

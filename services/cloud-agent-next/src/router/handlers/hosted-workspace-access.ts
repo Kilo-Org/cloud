@@ -8,22 +8,24 @@ import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { TRPCError } from '@trpc/server';
 import { getPgDb } from '../../db/pg.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 
 type WorkspaceAccessContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'hostedTenant' | 'legacyTokenOrganizationId'
+  'env' | 'userId' | 'hostedTenant' | 'legacyTokenOrganizationId' | 'executionCtx'
 >;
 
 /** Reads one workspace, within the hosted CLI token's tenant when there is one. */
 export function getCloudAgentWorkspace(
-  ctx: Pick<TRPCContext, 'env' | 'hostedTenant' | 'legacyTokenOrganizationId'>,
+  ctx: Pick<TRPCContext, 'env' | 'hostedTenant' | 'legacyTokenOrganizationId' | 'executionCtx'>,
   params: GetCloudAgentWorkspaceParams
 ): Promise<GetCloudAgentWorkspaceResult> {
   const tenant = effectiveHostedTenant(ctx);
+  const ingest = sessionIngest(ctx.env, ctx.executionCtx);
   return tenant
-    ? ctx.env.SESSION_INGEST.getTenantCloudAgentWorkspace(tenant.organizationId, params)
-    : ctx.env.SESSION_INGEST.getCloudAgentWorkspace(params);
+    ? ingest.getTenantCloudAgentWorkspace(tenant.organizationId, params)
+    : ingest.getCloudAgentWorkspace(params);
 }
 
 /**

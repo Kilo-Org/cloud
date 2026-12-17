@@ -13,6 +13,7 @@ import { logger, withLogTags } from './logger.js';
 import { validateStreamTicket, STREAM_TICKET_AUDIENCE } from './auth.js';
 import { validateKiloToken } from './validate-kilo-token.js';
 import { readCloudAgentNextSecret, readOptionalCloudAgentNextSecret } from './secrets.js';
+import { sessionIngestAuthHeaders } from './session-ingest-auth.js';
 import { requestContext } from './request-context.js';
 import { createTrpcContext } from './trpc-context.js';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
@@ -803,7 +804,10 @@ async function forwardRuntimeCredentialProxy(
         new Request(
           `https://session-ingest/internal/session/${encodeURIComponent(claims.kiloSessionId)}/export`,
           {
-            headers: { 'X-Kilo-User-Id': credential.runtimeAuthorization.userId },
+            headers: {
+              ...(await sessionIngestAuthHeaders(c.env, requestContext(c))),
+              'X-Kilo-User-Id': credential.runtimeAuthorization.userId,
+            },
             redirect: 'manual',
           }
         )

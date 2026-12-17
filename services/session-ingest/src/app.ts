@@ -60,6 +60,12 @@ import {
 } from './session-access-invalidate-auth';
 import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
 import {
+  SERVICE_AUTHORIZATION_HEADER,
+  cloudAgentRpcReceiver,
+  cloudAgentRpcRoute,
+  serviceAuthorizationToken,
+} from './cloud-agent-rpc-auth';
+import {
   requireWebRouteCredential,
   webRouteCredentialMetadata,
   webRouteCredentialMetadataPath,
@@ -120,6 +126,34 @@ const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
   }
   return requireValidInternalSecret(c, next);
 });
+
+/**
+ * The cloud-agent-next service token on an internal HTTP route (SI-STS-01): the same
+ * `session-ingest:rpc.cloud-agent` admission and `SESSION_INGEST_RPC_AUTH_MODE` as the RPC
+ * entrypoint. `expand` admits a tokenless legacy caller and logs it; `enforce` refuses it. A
+ * presented token is always verified, so a bad token is refused in both modes.
+ */
+function requireCloudAgentServiceToken(label: string) {
+  return createMiddleware<AppEnv>(async (c, next) => {
+    const caller = cloudAgentBindingCaller.safeParse(serviceBindingProps(c));
+    const ctx = requestContext(c);
+    const admission = await cloudAgentRpcReceiver.admit(
+      serviceAuthorizationToken(c.req.header(SERVICE_AUTHORIZATION_HEADER)),
+      c.env,
+      { ...cloudAgentRpcRoute, label },
+      {
+        waitUntil: p => ctx?.waitUntil(p),
+        mode: c.env.SESSION_INGEST_RPC_AUTH_MODE,
+        expectedCaller: caller.success ? caller.data.caller : undefined,
+      }
+    );
+    if (admission.status === 'admitted') return next();
+    if (admission.status === 'unavailable') {
+      return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+    }
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  });
+}
 
 /**
  * The invalidation route's guard: web's STS token
@@ -478,6 +512,7 @@ app.get(
   '/internal/session/:sessionId/export',
   rejectUnscopedUtsBearer,
   requireCloudAgentCaller,
+  requireCloudAgentServiceToken('internalSessionExport'),
   async c => {
     const kiloUserId = c.req.header('X-Kilo-User-Id');
     if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);

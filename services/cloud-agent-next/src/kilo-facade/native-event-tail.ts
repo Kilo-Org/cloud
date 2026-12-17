@@ -2,6 +2,7 @@ import { withTimeout } from '@kilocode/worker-utils';
 import type { NativeSnapshot, NativeSnapshotCursor } from '../control-plane/session/session-do.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { Env } from '../types.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import type { StreamEvent } from '../websocket/types.js';
 import {
   canRetainNativeEvent,
@@ -141,7 +142,7 @@ export async function openNativeEventTail(params: {
     seams.readPage ?? defaultReadPage(env, userId, cloudAgentSessionId, kiloSessionId);
   const resolveRoot =
     seams.resolveRoot ??
-    (input => env.SESSION_INGEST.resolveCloudAgentRootSessionForKiloSession(input));
+    (input => sessionIngest(env).resolveCloudAgentRootSessionForKiloSession(input));
 
   let done = false;
   let socket: SessionStreamSocket | null = null;

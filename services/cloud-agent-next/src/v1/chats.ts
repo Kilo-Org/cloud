@@ -5,6 +5,7 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { readCloudAgentNextSecret } from '../secrets.js';
+import { sessionIngest } from '../session-ingest-auth.js';
 import { runtimeAuthorizationLifetime } from '../session/runtime-authorization-lifetime.js';
 import {
   runtimeTokenAudienceMode,
@@ -326,7 +327,7 @@ export async function createChat(
     () => null
   );
   if (secret === null) throw authenticationUnavailable();
-  const ownership = await env.SESSION_INGEST.createSessionForCloudAgent({
+  const ownership = await sessionIngest(env, executionCtx).createSessionForCloudAgent({
     sessionId: kiloSessionId,
     kiloUserId: auth.principal.userId,
     cloudAgentSessionId: proposedId,

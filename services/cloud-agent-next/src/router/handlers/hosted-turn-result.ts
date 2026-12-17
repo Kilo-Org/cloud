@@ -18,6 +18,7 @@ import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { TurnResultRPCResponse } from '../../session/message-result.js';
 import { readSessionDO } from '../../session/session-read-rpc.js';
 import { isControlSession } from '../../session-identity.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import type { TRPCContext } from '../../types.js';
 import { createDOReplayBudget } from '../../utils/do-replay-budget.js';
 import { protectedProcedure } from '../auth.js';
@@ -61,10 +62,10 @@ async function resolveCloudAgentSessionId(
   if (isControlSession(sessionId)) return sessionId;
   let resolved: ResolveCloudAgentRootSessionForKiloSessionResult;
   try {
-    resolved = await ctx.env.SESSION_INGEST.resolveTenantCloudAgentRootSession(organizationId, {
-      kiloUserId: ctx.userId,
-      kiloSessionId: sessionId,
-    });
+    resolved = await sessionIngest(ctx.env, ctx.executionCtx).resolveTenantCloudAgentRootSession(
+      organizationId,
+      { kiloUserId: ctx.userId, kiloSessionId: sessionId }
+    );
   } catch (error) {
     logger
       .withFields({ event: FAILED_EVENT, reason: 'session_resolution_unavailable' })

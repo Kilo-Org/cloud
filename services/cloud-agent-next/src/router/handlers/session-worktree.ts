@@ -72,6 +72,7 @@ import {
 import { getWorktreeWorkspacePath } from '../../workspace.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
+import { sessionIngest } from '../../session-ingest-auth.js';
 import {
   AgentVariantSchema,
   AttachmentsSchema,
@@ -932,7 +933,7 @@ async function createOwnershipRow(
   const cloneFromKiloSessionId = options.clone?.cloneFromKiloSessionId;
   let response: unknown;
   try {
-    response = await ctx.env.SESSION_INGEST.createSessionForCloudAgent({
+    response = await sessionIngest(ctx.env, ctx.executionCtx).createSessionForCloudAgent({
       sessionId: progress.kiloSessionId,
       kiloUserId: ctx.userId,
       cloudAgentSessionId: progress.cloudAgentSessionId,
@@ -1217,7 +1218,7 @@ async function registerWorktreeSession(
   if (!result.data.success) {
     try {
       const cloneFromKiloSessionId = options?.clone?.cloneFromKiloSessionId;
-      await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
+      await sessionIngest(ctx.env, ctx.executionCtx).deleteSessionForCloudAgent({
         sessionId: progress.kiloSessionId,
         kiloUserId: ctx.userId,
         // A clone destination is not empty, so `onlyIfEmpty` would leave it
@@ -1794,7 +1795,7 @@ async function discardUnadmittedSibling(
 ): Promise<void> {
   const startedAt = Date.now();
   try {
-    await ctx.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    await sessionIngest(ctx.env, ctx.executionCtx).deleteHostedWorkspaceSession({
       kiloUserId: ctx.userId,
       workspaceId: progress.worktreeId,
       sessionId: progress.kiloSessionId,

@@ -18,6 +18,7 @@ import {
   type CloudAgentWorktreeId,
   type RecordCloudAgentWorktreeCleanupParams,
 } from '@kilocode/session-ingest-contracts';
+import { sessionIngest } from '../../session-ingest-auth';
 import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { getPgDb } from '../../db/pg';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant';
@@ -203,6 +204,7 @@ async function deleteWorktreeResourcesForOwner(
   env: Env,
   options: WorktreeDeletionOptions = {}
 ): Promise<z.infer<typeof DeleteWorktreeOutput>> {
+  const ingest = sessionIngest(env);
   const params: CloudAgentWorktreeDeletionParams = {
     worktreeId: scope.worktreeId,
     kiloUserId: scope.kiloUserId,
@@ -247,14 +249,14 @@ async function deleteWorktreeResourcesForOwner(
     let state: CloudAgentWorktreeDeletionState;
     try {
       state = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion(beginParams)
+        await ingest.beginCloudAgentWorktreeDeletion(beginParams)
       );
     } catch (error) {
       if (!(error instanceof Error && error.message.includes(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE)))
         throw error;
       setStage('inspect_runtime_history');
       const inspected = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.inspectCloudAgentWorktreeDeletion(beginParams)
+        await ingest.inspectCloudAgentWorktreeDeletion(beginParams)
       );
       const inspectedRuntimeLocations = needsRuntimeInspection(inspected)
         ? await inspectRuntimeLocations(env, beginParams, inspected)
@@ -262,7 +264,7 @@ async function deleteWorktreeResourcesForOwner(
       if (inspectedRuntimeLocations?.length === 0) throw error;
       setStage('begin_deletion');
       state = cloudAgentWorktreeDeletionStateSchema.parse(
-        await env.SESSION_INGEST.beginCloudAgentWorktreeDeletion({
+        await ingest.beginCloudAgentWorktreeDeletion({
           ...beginParams,
           ...(inspectedRuntimeLocations && { inspectedRuntimeLocations }),
         })
@@ -340,7 +342,7 @@ async function deleteWorktreeResourcesForOwner(
     }
     setStage('record_manifest');
     state = cloudAgentWorktreeDeletionStateSchema.parse(
-      await env.SESSION_INGEST.recordCloudAgentWorktreeCleanup({
+      await ingest.recordCloudAgentWorktreeCleanup({
         ...params,
         runtimeLocations,
         ...(childSessions.length > 0 ? { childSessions } : {}),
@@ -350,7 +352,7 @@ async function deleteWorktreeResourcesForOwner(
     locationCount = state.runtimeLocations.length;
 
     setStage('content_deletion');
-    const content = await env.SESSION_INGEST.deleteCloudAgentWorktreeContent(params);
+    const content = await ingest.deleteCloudAgentWorktreeContent(params);
     sessionCount = content.deletedSessionIds.length;
 
     let runtimeComplete = state.runtimeLocations.length > 0;
@@ -400,7 +402,7 @@ async function deleteWorktreeResourcesForOwner(
       setStage('record_cleanup');
       try {
         state = cloudAgentWorktreeDeletionStateSchema.parse(
-          await env.SESSION_INGEST.recordCloudAgentWorktreeCleanup({
+          await ingest.recordCloudAgentWorktreeCleanup({
             ...params,
             sessionIds: cleanup.sessionIds,
             completedRuntimeLocation: location,
@@ -485,9 +487,7 @@ async function deleteWorktreeResourcesForOwner(
     setStage('complete_deletion');
     let output: z.infer<typeof DeleteWorktreeOutput>;
     try {
-      output = DeleteWorktreeOutput.parse(
-        await env.SESSION_INGEST.completeCloudAgentWorktreeDeletion(params)
-      );
+      output = DeleteWorktreeOutput.parse(await ingest.completeCloudAgentWorktreeDeletion(params));
     } catch (error) {
       if (isHardDeletionError(error)) throw error;
       logControlDiagnostic(

@@ -483,6 +483,42 @@ test.each([
   }
 );
 
+test.each<[string, URLSearchParams, string | undefined]>([
+  [
+    'a same-origin callback',
+    new URLSearchParams({ callbackUrl: '/profile?tab=keys' }),
+    '/profile?tab=keys',
+  ],
+  [
+    'a cross-origin callback',
+    new URLSearchParams({ callbackUrl: 'https://other.example/signed-in' }),
+    '/users/after-sign-in',
+  ],
+  [
+    'a duplicated callback',
+    new URLSearchParams([
+      ['callbackUrl', '/profile'],
+      ['callbackUrl', '/other'],
+    ]),
+    undefined,
+  ],
+])('a magic link issue attempt carries the return path of %s', async (_case, body, returnPath) => {
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+  let seen: string | undefined = 'not-run';
+  const response = await withLegacyBrowserAttempt(
+    request('callback/email', {}, body),
+    ['callback', 'email'],
+    async () => {
+      seen = legacyBrowserAttempt()?.returnPath;
+      return Response.json({ url: '/users/after-sign-in' });
+    },
+    'issue'
+  );
+  expect(response.status).toBe(200);
+  expect(seen).toBe(returnPath);
+});
+
 test('a parked WorkOS proof carries only the merge-base account keys', async () => {
   const state = 'workos-parked-keys-state';
   const started = await start('workos', state, '/users/after-sign-in');

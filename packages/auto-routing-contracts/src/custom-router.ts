@@ -1225,6 +1225,7 @@ export const CustomRouterPoolPinsRequestSchema = z.object({
 export type CustomRouterPoolPinsRequest = z.infer<typeof CustomRouterPoolPinsRequestSchema>;
 
 export const CustomRouterPoolPinsSkippedReasonSchema = z.enum([
+  'variant_alias',
   'pool_changed',
   'entry_missing',
   'not_a_gateway_entry',

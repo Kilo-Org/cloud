@@ -565,7 +565,6 @@ export function signInPage(choices: SignInChoices): Response {
   const hasSwitcher = choices.providers.length > 0 && choices.otherProviders.length > 0;
   if (hasSwitcher) {
     const view = showOther ? 'other' : 'main';
-    const expanded = showOther ? 'true' : 'false';
     const checked = showOther ? ' checked' : '';
     parts.push(`<div class="provider-views" id="provider-views" data-view="${view}">
 <div class="provider-views-panels">
@@ -577,7 +576,7 @@ export function signInPage(choices: SignInChoices): Response {
 </div>
 </div>
 <div class="provider-views-control">
-<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="${expanded}" aria-pressed="${expanded}"${checked}>
+<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other"${checked}>
 <label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">
 <span class="provider-views-open-label"><span>Other sign-in options</span>${CHEVRON_MARK}</span>
 <span class="provider-views-close-label">${CHEVRON_MARK}<span>Back to main options</span></span>

@@ -3414,8 +3414,8 @@ describe('provider view switcher', () => {
     expect(toggle.checked).toBe(false);
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('role')).toBe('button');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
     // Pointer click toggles to Other without stealing focus onto a secondary link.
     await page.click('other-providers-state');
@@ -3424,7 +3424,6 @@ describe('provider view switcher', () => {
     expect(page.element('provider-view-main').inert).toBe(true);
     expect(page.element('provider-view-other').inert).toBe(false);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    expect(toggle.getAttribute('aria-pressed')).toBe('true');
     expect(page.active()).toBeNull();
 
     // Second pointer click restores the main view.
@@ -3434,7 +3433,6 @@ describe('provider view switcher', () => {
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(true);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
 
     // Keyboard Enter toggles to Other and focuses the first secondary provider link.
     let prevented = false;
@@ -3503,5 +3501,6 @@ describe('provider view switcher', () => {
     });
     expect(page.element('provider-view-main').inert).toBe(false);
     expect(page.element('provider-view-other').inert).toBe(false);
+    expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
   });
 });

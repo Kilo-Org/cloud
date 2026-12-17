@@ -90,14 +90,16 @@ const SCRIPT = `'use strict';
     providerViewOther
   ) {
     let keyboardToggle = false;
+    // Upgrade the native checkbox to a disclosure button only once script handlers (Enter,
+    // Escape and live aria-expanded) are wired; if the script fails to load, the native
+    // checkbox role keeps Space activation and live checked state accurate on its own.
+    providerViewsState.setAttribute('role', 'button');
     const syncProviderViews = (focusMode = null) => {
       const showOther = Boolean(providerViewsState.checked);
-      const expanded = showOther ? 'true' : 'false';
       providerViews.dataset.view = showOther ? 'other' : 'main';
       providerViewMain.inert = showOther;
       providerViewOther.inert = !showOther;
-      providerViewsState.setAttribute('aria-expanded', expanded);
-      providerViewsState.setAttribute('aria-pressed', expanded);
+      providerViewsState.setAttribute('aria-expanded', showOther ? 'true' : 'false');
       if (focusMode !== 'keyboard') return;
       const focusTarget = showOther
         ? providerViewOther.querySelector('a') || providerViewsState

@@ -875,7 +875,7 @@ describe('sign-in page tiles', () => {
     // The page's style-src 'self' would block an inline style; the marks use attributes only.
     expect(html).not.toMatch(/\sstyle=/);
     expect(html).toContain(
-      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="false" aria-pressed="false">'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
     );
     expect(html).toContain(
       '<label for="other-providers-state" class="button button-outline provider-views-toggle" id="other-providers-toggle">'
@@ -946,13 +946,13 @@ describe('last used badge', () => {
     expect(html).toContain(`<span>Continue with LinkedIn</span>${BADGE}</a>`);
     expect(html).toContain('<div class="provider-views" id="provider-views" data-view="other">');
     expect(html).toContain(
-      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="true" aria-pressed="true" checked>'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other" checked>'
     );
     const google = await configuredPage(EVERY_PROVIDER, `${LAST_METHOD_COOKIE}=google`);
     expect(google).toContain(`<span>Continue with Google</span>${BADGE}</a>`);
     expect(google).toContain('<div class="provider-views" id="provider-views" data-view="main">');
     expect(google).toContain(
-      '<input type="checkbox" id="other-providers-state" class="provider-views-state" role="button" aria-controls="provider-view-other" aria-expanded="false" aria-pressed="false">'
+      '<input type="checkbox" id="other-providers-state" class="provider-views-state" aria-controls="provider-view-other">'
     );
   });
 

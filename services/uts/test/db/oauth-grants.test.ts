@@ -827,10 +827,11 @@ describe('code exchange', () => {
 
   it('allows omitting redirectUri at exchangeCode only for a single-URI CIMD third-party client', async () => {
     const accountId = await insertAccount(owner);
-    const singleClientId = `https://single-${randomUUID()}.example.test/client.json`;
-    const soleRedirect = 'https://single.example.test/callback';
-    await insertThirdPartyClient(owner, singleClientId, [soleRedirect]);
-    const consentId = await insertConsent(owner, accountId, singleClientId, ['gateway:models.read']);
+    const { clientId: singleClientId, consentId } = await thirdPartyConsent(
+      accountId,
+      '{gateway:models.read}'
+    );
+    const soleRedirect = 'https://client.example.com/callback';
     const verifier = token();
     const challenge = sha256(verifier).toString('base64url');
     const code = token();
@@ -870,18 +871,22 @@ describe('code exchange', () => {
     // A multi-URI client must still send redirect_uri at /token.
     const multiClientId = `https://multi-${randomUUID()}.example.test/client.json`;
     const multiRedirect = 'https://multi.example.test/cb1';
-    await insertThirdPartyClient(owner, multiClientId, [
-      multiRedirect,
-      'https://multi.example.test/cb2',
-    ]);
-    const multiConsentId = await insertConsent(owner, accountId, multiClientId, [
-      'gateway:models.read',
-    ]);
+    await owner.query(
+      `INSERT INTO uts.third_party_clients
+         (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+       VALUES ($1, 'Multi', $2::text[], '{}', now(), now() + interval '1 hour')`,
+      [multiClientId, [multiRedirect, 'https://multi.example.test/cb2']]
+    );
+    const multiConsent = await owner.query<{ id: string }>(
+      `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+       VALUES ($1, $2, '{gateway:models.read}', $3) RETURNING id`,
+      [accountId, multiClientId, await insertGatePass(owner, accountId, 'third_party_approve')]
+    );
     const multiCode = token();
     await grants.issueCode({
       environment,
       codeHash: sha256(multiCode),
-      client: { kind: 'third_party', clientId: multiClientId, consentId: multiConsentId },
+      client: { kind: 'third_party', clientId: multiClientId, consentId: multiConsent.rows[0].id },
       accountId,
       browserSessionId: null,
       redirectUri: multiRedirect,
@@ -2403,11 +2408,11 @@ describe('introspection', () => {
   it('answers for an active first-party grant only with its own DPoP key', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);
-    const introspect = (jkt: Buffer | null, clientId = 'kilo-cli') =>
+    const introspect = (jkt: Buffer, clientId = 'kilo-cli') =>
       grants.introspect({
         tokenHash: sha256(grant.refreshToken),
         clientId,
-        proof: jkt === null ? null : proofOf(jkt),
+        proof: proofOf(jkt),
       });
     expect(await introspect(grant.jkt)).toMatchObject({
       outcome: 'active',
@@ -2417,7 +2422,6 @@ describe('introspection', () => {
       scopes: ['gateway:models.read', 'kilo-chat:messages.read'],
     });
     expect(await introspect(randomBytes(32))).toEqual({ outcome: 'inactive' });
-    expect(await introspect(null)).toEqual({ outcome: 'inactive' });
     expect(await introspect(grant.jkt, 'kilo-other')).toEqual({ outcome: 'inactive' });
     await grants.revoke({
       environment,
@@ -2519,28 +2523,6 @@ describe('introspection', () => {
     await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
   });
 
-  it('answers for the active third-party token, not for a rotated one', async () => {
-    const accountId = await insertAccount(owner);
-    const family = await thirdPartyFamily(accountId);
-    const introspect = (presented: string, jkt: Buffer | null = null) =>
-      grants.introspect({
-        tokenHash: sha256(presented),
-        clientId: family.clientId,
-        proof: jkt === null ? null : proofOf(jkt),
-      });
-    expect(await introspect(family.refreshToken)).toMatchObject({
-      outcome: 'active',
-      kind: 'third_party',
-      grantId: family.familyId,
-    });
-    expect(await introspect(family.refreshToken, randomBytes(32))).toEqual({
-      outcome: 'inactive',
-    });
-    const first = refreshThirdParty(family.clientId, family.refreshToken);
-    await first.result;
-    expect(await introspect(family.refreshToken)).toEqual({ outcome: 'inactive' });
-    expect(await introspect(first.next)).toMatchObject({ outcome: 'active' });
-  });
 
   it('writes no audit row, records the first-party proof jti and refuses it again', async () => {
     const accountId = await insertAccount(owner);

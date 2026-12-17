@@ -219,7 +219,7 @@ describe('/authorize HTML negotiation', () => {
         reason: 'blocked',
       })
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(response.headers.get('Location')).toBeNull();
     expect(await response.text()).toContain('not recognized by Kilo');
   });

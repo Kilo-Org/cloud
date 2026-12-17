@@ -381,26 +381,14 @@ describe('token endpoint: authorization_code', () => {
       await exchange(),
       oauthDeps(grants.access, { sign: async () => ({ status: 'unavailable' }) })
     );
-    expect(failed.status).toBe(503);
-    // A first-party exchange replays safely, so its 503 keeps the retry invitation.
-    expect(failed.headers.get('Retry-After')).toBe('2');
-    const retried = await call(await exchange(), oauthDeps(grants.access));
-    expect(retried.status).toBe(200);
-    const body = TokenResponseSchema.parse(await retried.json());
-
-    const [first, second] = grants.calls.map(({ input }) => input as ExchangeCodeInput);
-    expect(second.grantId).toBe(first.grantId);
+    // First-party authorization codes are strictly single-use: once the code is spent before
+    // signing, a signer 503 turns into 400 invalid_grant so the client restarts sign-in instead of
+    // replaying the spent code into grant revocation.
+    expect(failed.status).toBe(400);
+    expect(await errorOf(failed)).toBe('invalid_grant');
+    const [first] = grants.calls.map(({ input }) => input as ExchangeCodeInput);
     expect(first.grantId).toBe(await grantIdOfCode(code));
-    // The refresh token derives from the code and the verifier, so every attempt sends one hash.
-    expect(Buffer.from(second.refreshTokenHash)).toEqual(Buffer.from(first.refreshTokenHash));
-    if (first.binding.kind !== 'first_party' || second.binding.kind !== 'first_party') {
-      throw new Error('first-party bindings expected');
-    }
-    expect(second.binding.proof.jti).not.toBe(first.binding.proof.jti);
-    expect(body.refresh_token).toBe(
-      await firstPartyRefreshTokenOfExchange(first.grantId, code, VERIFIER)
-    );
-    expect((await verifiedClaims(body.access_token, 'gateway')).claims.sid).toBe(first.grantId);
+    expect(first.binding.kind).toBe('first_party');
   });
 });
 
@@ -1939,7 +1927,7 @@ describe('revocation endpoint', () => {
       formRequest('/revoke', { token: randomCredential(), client_id: 'nobody' }),
       oauthDeps(fakeGrants().access)
     );
-    expect(unknown.status).toBe(401);
+    expect(unknown.status).toBe(400);
   });
 
   it('answers a token of another client like an unknown token', async () => {

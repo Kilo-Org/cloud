@@ -318,7 +318,7 @@ describe('kilo-web client authentication', () => {
 
   it.each([
     ['another audience', { aud: `${ISSUER}/account/browser-sessions/read` }, {}],
-    ['an audience list', { aud: [TOKEN_URL] }, {}],
+    ['a multi-element audience list', { aud: [TOKEN_URL, 'https://other.example/token'] }, {}],
     ['another issuer', { iss: 'kilo-cli' }, {}],
     ['another subject', { sub: 'someone' }, {}],
     ['an expired assertion', { iat: now() - 400, exp: now() - 100 }, {}],

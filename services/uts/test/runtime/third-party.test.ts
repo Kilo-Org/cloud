@@ -1238,9 +1238,12 @@ describe('pre-registered browser consent', () => {
     expect(consent.status).toBe(302);
     expect(consent.headers.get('Location')).toMatch(/^http:\/\/localhost:49152\/callback\?/u);
 
+    // RFC 8252 section 7.3: loopback redirects allow any ephemeral port while requiring exact path.
     const otherPort = await authorize(request('http://localhost:49153/callback', client));
-    expect(otherPort.status).toBe(400);
-    expect(otherPort.headers.get('Location')).toBeNull();
+    expect(otherPort.status).toBe(200);
+    const otherPath = await authorize(request('http://localhost:49153/other', client));
+    expect(otherPath.status).toBe(400);
+    expect(otherPath.headers.get('Location')).toBeNull();
   });
 
   it.each([

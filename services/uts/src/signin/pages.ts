@@ -1427,7 +1427,7 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="refresh" content="0;url=${href}">
 <title>Returning to app</title>
-<link rel="stylesheet" href="${SIGNIN_STYLE_PATH}">
+<link rel="stylesheet" href="${SIGNIN_STYLE_URL}">
 </head>
 <body data-page="loopback-redirect">
 <main>

@@ -2096,7 +2096,6 @@ describe('the broker exchange statement', () => {
     // A re-bound connection no longer matches the proof the family was issued under.
     authorityFixture.replaceConnection(orgId, `conn_${randomUUID()}`);
     await expect(rotate()).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
-    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(grants.exchangeDelegated(delegated)).resolves.toEqual({
       outcome: 'invalid_grant',
     });

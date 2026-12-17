@@ -184,7 +184,8 @@ async function createGrant(
   ) {
     return oauthError('invalid_request', 400, 'invalid workflow grant parameters');
   }
-  const { purpose, scopes, target, org: orgId = null } = parsed.data;
+  const { purpose, scopes, target, org } = parsed.data;
+  const orgId = org?.toLowerCase() ?? null;
   if (purpose === 'factory-workflow' && !factoryWorkflowEnabled(deps)) {
     return oauthError('access_denied', 403);
   }

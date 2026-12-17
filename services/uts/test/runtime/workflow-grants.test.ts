@@ -39,6 +39,7 @@ import type { FeedPublish } from '../../src/revocation/publish';
 import {
   type WorkflowTokenPolicies,
   WorkflowTokenPolicySchema,
+  factoryWorkflowBinding,
   workflowTokenPolicies,
 } from '../../src/workflow-grants/policy';
 import {
@@ -168,7 +169,7 @@ const gitForgePolicies: WorkflowTokenPolicies = workflowTokenPolicies(
 );
 
 function recordingGrants(
-  create: () => Promise<CreateWorkflowGrantResult> = async () => ({
+  create: (input: WorkflowGrantInput) => Promise<CreateWorkflowGrantResult> = async () => ({
     outcome: 'created',
     grantId: crypto.randomUUID(),
   }),
@@ -196,7 +197,7 @@ function recordingGrants(
       verifyFactory,
       create: async input => {
         creates.push(input);
-        return await create();
+        return await create(input);
       },
       migrateGitForgeGrant: async input => {
         migrations.push(input);
@@ -365,6 +366,31 @@ describe('POST /account/workflow-grants', () => {
       orgId: ORG,
       sandboxV1EnabledIds: factoryConfig.sandboxV1EnabledIds,
     });
+  });
+
+  it('admits an uppercase Factory consent org through the configured org allowlist', async () => {
+    const grantId = crypto.randomUUID();
+    const store = recordingGrants(async input =>
+      factoryWorkflowBinding({ ...input, accountId: 'not-allowlisted' }) === null
+        ? { outcome: 'org_denied' }
+        : { outcome: 'created', grantId }
+    );
+    const deps = grantDeps({
+      config: factoryConfig,
+      policies: factoryPolicies,
+      grants: store.access,
+    });
+    const form = {
+      purpose: 'factory-workflow',
+      scope: SANDBOX_V1_SCOPES.use,
+      org: ORG.toUpperCase(),
+      factory: JSON.stringify(factory),
+    };
+    expect((await call({ ...form, org: crypto.randomUUID() }, deps)).status).toBe(403);
+    const response = await call(form, deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ grant_id: grantId });
+    expect(store.creates.at(-1)).toMatchObject({ orgId: ORG });
   });
 
   it('accepts a full workflow scope list and refuses one more before persisting it', async () => {

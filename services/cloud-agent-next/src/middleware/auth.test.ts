@@ -7,6 +7,7 @@ import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { WORKTREE_CHAT_SCOPE } from '@kilocode/worker-utils/worktree-runtime-grant';
 import { KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import {
   createUtsFixture,
   FIXTURE_BLOCKED_SUBJECT,
@@ -161,6 +162,70 @@ describe('authMiddleware', () => {
     );
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret-token-value');
   });
+
+  it('returns a retryable 503 when reading NEXTAUTH_SECRET fails transiently', async () => {
+    const app = new Hono<HonoContext>();
+    app.use('/trpc/*', authMiddleware);
+    app.post('/trpc/:procedure', () => new Response('ok'));
+
+    const response = await app.fetch(
+      new Request('https://worker.test/trpc/send', { method: 'POST' }),
+      {
+        NEXTAUTH_SECRET: {
+          get: async () => {
+            throw new SecretUnavailableError('unavailable');
+          },
+        },
+        HYPERDRIVE: { connectionString: 'postgres://test' },
+      } as unknown as Env
+    );
+    const body: any = await response.json();
+
+    expect(response.status).toBe(503);
+    expect(body.error).toMatchObject({
+      data: {
+        code: 'SERVICE_UNAVAILABLE',
+        httpStatus: 503,
+        clientError: { code: 'SERVICE_UNAVAILABLE', retryable: true },
+      },
+    });
+    expect(validateKiloToken).not.toHaveBeenCalled();
+  });
+
+  it.each(['denied', 'missing', 'not_granted'] as const)(
+    'keeps the non-retryable 401 when reading NEXTAUTH_SECRET fails with %s',
+    async reason => {
+      const app = new Hono<HonoContext>();
+      app.use('/trpc/*', authMiddleware);
+      app.post('/trpc/:procedure', () => new Response('ok'));
+
+      const response = await app.fetch(
+        new Request('https://worker.test/trpc/send', { method: 'POST' }),
+        {
+          NEXTAUTH_SECRET: {
+            get: async () => {
+              throw new SecretUnavailableError(reason);
+            },
+          },
+          HYPERDRIVE: { connectionString: 'postgres://test' },
+        } as unknown as Env
+      );
+      const body: any = await response.json();
+
+      expect(response.status).toBe(401);
+      expect(body.error).toMatchObject({
+        message: 'Invalid token',
+        data: {
+          path: 'send',
+          clientError: { code: 'UNAUTHORIZED', retryable: false },
+        },
+      });
+      expect(validateKiloToken).toHaveBeenCalledWith(null, {
+        secret: null,
+        connectionString: 'postgres://test',
+      });
+    }
+  );
 
   it('resolves NEXTAUTH_SECRET from Secrets Store before validating the token', async () => {
     vi.mocked(validateKiloToken).mockResolvedValue({

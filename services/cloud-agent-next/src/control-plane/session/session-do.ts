@@ -2781,9 +2781,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...(sandboxId === undefined ? {} : { sandboxId }),
       };
     }
-    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      () => null
-    );
+    let secret: string | null;
+    try {
+      secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+    } catch (error) {
+      if (secretReadFailure(error)?.retryable) return { type: 'unavailable' };
+      secret = null;
+    }
     const issuer = await this.runtimeHandleIssuer();
     const claims =
       issuer === 'uts'
@@ -6192,7 +6196,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     /** The `kilo-api` token, or the combined token from an earlier Worker version. */
     runtimeToken: string;
     runtimeTokens?: RuntimeTokens;
-  }): Promise<{ status: 'recovered' | 'not-needed' | 'denied' | 'busy' | 'retry' }> {
+  }): Promise<{
+    status: 'recovered' | 'not-needed' | 'denied' | 'busy' | 'retry' | 'unavailable';
+  }> {
     await this.initialized;
     const runtimeTokens = RuntimeTokensSchema.optional().safeParse(input.runtimeTokens);
     if (!runtimeTokens.success) return { status: 'denied' };
@@ -6201,9 +6207,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (metadata === null || metadata.identity.userId !== input.ownerId) {
         return { status: 'denied' as const };
       }
-      const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-        () => null
-      );
+      let secret: string | null;
+      try {
+        secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx);
+      } catch (error) {
+        if (secretReadFailure(error)?.retryable) return { status: 'unavailable' as const };
+        secret = null;
+      }
       if (!secret) return { status: 'denied' as const };
       let fresh: RuntimeAuthorization;
       try {

@@ -1626,6 +1626,53 @@ describe('browser tool session scripting backend', () => {
     expect(listeners).toHaveLength(0);
   });
 
+  it.each([
+    'https:allowed.example/path',
+    'https:/allowed.example/path',
+    'https:\\allowed.example/path',
+  ])('parses %s without a base before falling back to the current tab URL', async url => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://current.example/page' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Allowed', url: 'https://allowed.example/path' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = session.callTool('browser_navigate', { url });
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'https://allowed.example/path' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Allowed', url: 'https://allowed.example/path' },
+    });
+  });
+
   it('answers a same-document navigation once its url changes, without a load', async () => {
     type Updated = (
       tabId: number,

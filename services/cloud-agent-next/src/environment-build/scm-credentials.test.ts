@@ -222,9 +222,16 @@ describe('Cloudflare environment builder SCM issuance', () => {
   });
 
   it('refuses an AWS grant that carries the environment scope', async () => {
-    const f = cloudflare();
-    const grant = await issueBuildScmGrant(f.input);
-    expect(buildScmGrantSchema.safeParse({ ...grant, provider: 'aws-ec2' }).success).toBe(false);
+    const f = fixture();
+    const { owner } = f.input;
+    // Only the alias scope is wrong: the AWS outbound identity stays valid.
+    await expect(
+      issueBuildScmGrant({
+        ...f.input,
+        owner: { ...owner, sandboxId: builderCredentialScope(owner.environmentId) },
+      })
+    ).rejects.toThrow();
+    await expect(issueBuildScmGrant(f.input)).resolves.toMatchObject({ provider: 'aws-ec2' });
   });
 
   it('issues a GitLab alias for a clone URL without the .git suffix', async () => {

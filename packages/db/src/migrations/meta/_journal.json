@@ -3473,6 +3473,13 @@
       "when": 1797500000000,
       "tag": "0495_web_session_revoked_sessions_kilo_user_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 496,
+      "version": "7",
+      "when": 1797500001000,
+      "tag": "0496_kilocode_users_user_numeric_id_covering_index",
+      "breakpoints": true
     }
   ]
 }

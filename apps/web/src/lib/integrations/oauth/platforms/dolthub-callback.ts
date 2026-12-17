@@ -18,6 +18,7 @@ import {
   buildIntegrationOAuthRedirectPathFromState,
   organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 
 /**
@@ -28,7 +29,9 @@ import {
  */
 export async function handleDoltHubOAuthCallback(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
@@ -40,6 +43,16 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
 
     // Callback diagnostics use the shared callback context.
     const callbackContext = safeCallbackContext(searchParams);
+    const verified = await verifyOAuthState(state);
+
+    const stateOwner = verified ? parseOAuthStateOwner(verified.owner) : null;
+    const refusedState = stateOwner
+      ? signedOrganizationScopeRefusal(
+          signedOrganizationId,
+          stateOwner.type === 'org' ? stateOwner.id : null
+        )
+      : null;
+    if (refusedState) return refusedState;
 
     if (error) {
       captureMessage('DoltHub OAuth error', {
@@ -79,7 +92,6 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
       );
     }
 
-    const verified = await verifyOAuthState(state);
     if (!verified) {
       captureMessage('DoltHub callback invalid or tampered state signature', {
         level: 'warning',

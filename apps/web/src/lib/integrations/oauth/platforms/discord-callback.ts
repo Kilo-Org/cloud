@@ -32,6 +32,7 @@ import {
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
   organizationAccessDenialErrorCode,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 
@@ -58,10 +59,25 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const signedOrganizationId =
+      actor.status === 'web_session' ? actor.signedOrganizationId : undefined;
+    const verifiedOwner = verified ? parseOAuthStateOwner(verified.owner) : null;
+    const verifiedScopeRefusal = verifiedOwner
+      ? signedOrganizationScopeRefusal(
+          signedOrganizationId,
+          verifiedOwner.type === 'org' ? verifiedOwner.id : null
+        )
+      : null;
 
     // Handle OAuth errors from Discord
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        signedOrganizationId,
+      });
       captureMessage('Discord OAuth error', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -82,7 +98,13 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'discord' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'discord',
+        signedOrganizationId,
+      });
       captureMessage('Discord callback missing code', {
         level: 'warning',
         tags: { endpoint: 'discord/callback', source: 'discord_oauth' },
@@ -112,6 +134,8 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
       );
     }
+
+    if (verifiedScopeRefusal) return verifiedScopeRefusal;
 
     // 4. Verify the user completing the flow is the same user who initiated it
     if (verified.userId !== user.id) {

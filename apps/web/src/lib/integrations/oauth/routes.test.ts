@@ -83,4 +83,57 @@ describe('DoltHub OAuth connect route owner authorization', () => {
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
   });
+
+  test('refuses an organization-scoped token targeting a personal account', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(connectRequest(), 'dolthub');
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest('?organizationId=other-organization-id'),
+      'dolthub'
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test('allows an organization-scoped token targeting its own organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toLowerCase(),
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID.toUpperCase()}`),
+      'dolthub'
+    );
+
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID.toUpperCase(),
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
+  });
 });

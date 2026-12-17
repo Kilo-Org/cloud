@@ -9,6 +9,7 @@ import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
   buildIntegrationOAuthConnectErrorPath,
   redirectToSignInForOAuthConnect,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -25,10 +26,15 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
   const organizationId = request.nextUrl.searchParams.get('organizationId');
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       return redirectToSignInForOAuthConnect(request, detailPath(organizationId));
     }
+
+    const scopeRefusal = signedOrganizationScopeRefusal(signedOrganizationId, organizationId);
+    if (scopeRefusal) return scopeRefusal;
 
     const owner: Owner = organizationId
       ? { type: 'org', id: organizationId }

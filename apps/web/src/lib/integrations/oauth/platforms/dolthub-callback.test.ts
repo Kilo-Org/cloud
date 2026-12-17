@@ -202,4 +202,58 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
     });
     expect(redirectPath(response)).toBe('/integrations/dolthub?success=installed');
   });
+
+  test.each([
+    { target: 'a personal account', owner: `user_${USER_ID}` },
+    {
+      target: 'another organization',
+      owner: 'org_9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4',
+    },
+  ])('refuses an organization-scoped token targeting $target', async ({ owner }) => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState(owner, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('allows an organization-scoped token matching its organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toUpperCase(),
+    } as never);
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockedUpsertDoltHubInstallation).toHaveBeenCalledWith({
+      owner: { type: 'org', id: ORGANIZATION_ID },
+      tokens: TOKENS,
+    });
+    expect(redirectPath(response)).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/dolthub?success=installed`
+    );
+  });
 });

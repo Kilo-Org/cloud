@@ -4,8 +4,18 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { exchangeLinearOAuthCode } from '@/lib/integrations/linear-service';
-import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
+import {
+  cancelProviderOAuthAttempt,
+  consumeProviderOAuthAttempt,
+} from '@/lib/integrations/provider-oauth-attempts';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
+import { linkKiloUser } from '@/lib/bot-identity';
+import {
+  canKiloUserAccessPlatformIntegration,
+  getPlatformIntegrationById,
+} from '@/lib/bot/platform-helpers';
+import { verifyLinearBotLinkState } from '@/lib/bot/linear-link-state';
+import { PLATFORM } from '@/lib/integrations/core/constants';
 import { handleLinearOAuthCallback } from './linear-callback';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -68,12 +78,21 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedConsumeProviderOAuthAttempt = jest.mocked(consumeProviderOAuthAttempt);
+const mockedCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 const mockedExchangeLinearOAuthCode = jest.mocked(exchangeLinearOAuthCode);
 const mockedCaptureMessage = jest.mocked(captureMessage);
 const mockedCaptureException = jest.mocked(captureException);
+const mockedLinkKiloUser = jest.mocked(linkKiloUser);
+const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
+  canKiloUserAccessPlatformIntegration
+);
+const mockedGetPlatformIntegrationById = jest.mocked(getPlatformIntegrationById);
+const mockedVerifyLinearBotLinkState = jest.mocked(verifyLinearBotLinkState);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const AUTHORIZATION_CODE = 'linear-authorization-code';
+const ORGANIZATION_ID = '7e3011af-e99d-444f-8171-54c2225b87dc';
+const OTHER_ORGANIZATION_ID = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
 
 function makeCallbackRequest(query: string) {
   return new NextRequest(`http://localhost:3000/api/integrations/linear/callback?${query}`);
@@ -172,4 +191,112 @@ describe('handleLinearOAuthCallback diagnostics', () => {
     expect(redirectTarget(response)).toBe('/integrations/linear?error=installation_failed');
     expectRedactedDiagnostic(state, AUTHORIZATION_CODE);
   });
+
+  test('refuses an organization-scoped token targeting a personal account before membership or exchange', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await providerInstallState();
+
+    const response = await handleLinearOAuthCallback(
+      makeCallbackRequest(`code=${AUTHORIZATION_CODE}&state=${encodeURIComponent(state)}`)
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState(`org_${OTHER_ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'linear',
+      purpose: 'provider_install',
+    });
+
+    const response = await handleLinearOAuthCallback(
+      makeCallbackRequest(`code=${AUTHORIZATION_CODE}&state=${encodeURIComponent(state)}`)
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(ensureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { name: 'provider error', queryPrefix: 'error=access_denied&state=' },
+    { name: 'missing code', queryPrefix: 'state=' },
+  ])(
+    'does not cancel another owner attempt on $name when the token is organization-scoped',
+    async ({ queryPrefix }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: USER_ID },
+        authFailedResponse: null,
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      const state = await providerInstallState();
+
+      const response = await handleLinearOAuthCallback(
+        makeCallbackRequest(`${queryPrefix}${encodeURIComponent(state)}`)
+      );
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+      expect(mockedCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    { target: 'a personal integration', ownedByOrganizationId: null },
+    { target: 'another organization', ownedByOrganizationId: OTHER_ORGANIZATION_ID },
+  ])(
+    'refuses an organization-scoped token linking a Linear bot to $target',
+    async ({ ownedByOrganizationId }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: USER_ID },
+        authFailedResponse: null,
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      mockedVerifyLinearBotLinkState.mockResolvedValue({
+        userId: USER_ID,
+        platformIntegrationId: 'platform-integration-1',
+        organizationId: 'linear-workspace-1',
+        callbackPath: '/linear/link',
+      });
+      mockedGetPlatformIntegrationById.mockResolvedValue({
+        platform: PLATFORM.LINEAR,
+        platform_installation_id: 'linear-workspace-1',
+        owned_by_organization_id: ownedByOrganizationId,
+      } as never);
+
+      const response = await handleLinearOAuthCallback(
+        makeCallbackRequest(
+          `code=${AUTHORIZATION_CODE}&state=${encodeURIComponent('signed-bot-link-state')}`
+        )
+      );
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+      expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+      expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+      expect(mockedLinkKiloUser).not.toHaveBeenCalled();
+    }
+  );
 });

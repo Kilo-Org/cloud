@@ -328,4 +328,74 @@ describe('GET /api/integrations/gitlab/connect', () => {
       USER_ID
     );
   });
+
+  test('refuses an organization-scoped POST targeting a personal account before caching credentials', async () => {
+    const organizationId = '7e3011af-e99d-444f-8171-54c2225b87dc';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: organizationId,
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: null,
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped GET targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: '7e3011af-e99d-444f-8171-54c2225b87dc',
+    } as never);
+
+    const response = await callGitLabConnect(
+      makeRequest(
+        '/api/integrations/gitlab/connect?organizationId=9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4'
+      )
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped POST targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: '7e3011af-e99d-444f-8171-54c2225b87dc',
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
 });

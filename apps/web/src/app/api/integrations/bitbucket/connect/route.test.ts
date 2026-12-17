@@ -33,6 +33,13 @@ async function callPublicBitbucketConnect() {
   );
 }
 
+async function callPublicBitbucketConnectWithQuery(query: string) {
+  const { GET } = await import('../../[platform]/connect/route');
+  return GET(new NextRequest(`https://example.com/api/integrations/bitbucket/connect?${query}`), {
+    params: Promise.resolve({ platform: 'bitbucket' }),
+  });
+}
+
 describe('GET /api/integrations/bitbucket/connect', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -68,6 +75,47 @@ describe('GET /api/integrations/bitbucket/connect', () => {
     expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
       expect.objectContaining({ id: USER_ID }),
       ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+  });
+
+  test.each([
+    { target: 'a personal account', query: '' },
+    {
+      target: 'another organization',
+      query: 'organizationId=9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4',
+    },
+  ])('refuses an organization-scoped token targeting $target', async ({ query }) => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const response = await callPublicBitbucketConnectWithQuery(query);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  test('allows an organization-scoped token matching its organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toLowerCase(),
+    } as never);
+
+    const response = await callPublicBitbucketConnectWithQuery(
+      `organizationId=${ORGANIZATION_ID.toUpperCase()}`
+    );
+
+    expect(response.status).toBe(307);
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID.toUpperCase(),
       ORGANIZATION_BILLING_ROLES
     );
   });

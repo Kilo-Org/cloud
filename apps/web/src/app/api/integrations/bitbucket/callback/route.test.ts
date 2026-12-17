@@ -14,7 +14,9 @@ import {
   storeBitbucketIntegration,
 } from '@/lib/integrations/platforms/bitbucket/credentials';
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -41,6 +43,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedExchangeBitbucketOAuthCode = jest.mocked(exchangeBitbucketOAuthCode);
 const mockedFetchBitbucketUser = jest.mocked(fetchBitbucketUser);
 const mockedFetchBitbucketWorkspaces = jest.mocked(fetchBitbucketWorkspaces);
@@ -295,5 +298,71 @@ describe('GET /api/integrations/bitbucket/callback', () => {
       `/organizations/${ORGANIZATION_ID}/integrations/bitbucket?error=connection_exists`
     );
     expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { target: 'a personal account', owner: `user_${USER_ID}` },
+    {
+      target: 'another organization',
+      owner: 'org_9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4',
+    },
+  ])('refuses an organization-scoped token targeting $target', async ({ owner }) => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(owner, USER_ID, undefined, {
+      provider: 'bitbucket',
+    });
+
+    const response = await callPublicBitbucketCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedExchangeBitbucketOAuthCode).not.toHaveBeenCalled();
+    expect(mockedStoreBitbucketIntegration).not.toHaveBeenCalled();
+    expect(mockedScheduleBitbucketRepositoryCachePrime).not.toHaveBeenCalled();
+  });
+
+  test('allows an organization-scoped token matching its organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toLowerCase(),
+    } as never);
+    mockedEnsureMemberOrganizationAccess.mockResolvedValue('owner' as never);
+    mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
+    mockedStoreBitbucketIntegration.mockResolvedValue({
+      status: 'connected',
+      integrationId: 'integration-id',
+    });
+    const state = await createOAuthState(
+      `org_${ORGANIZATION_ID.toUpperCase()}`,
+      USER_ID,
+      undefined,
+      {
+        provider: 'bitbucket',
+      }
+    );
+
+    const response = await callPublicBitbucketCallback(makeRequest(state));
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID.toUpperCase()}/integrations/bitbucket?success=connected`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID.toUpperCase(),
+      ORGANIZATION_BILLING_ROLES
+    );
   });
 });

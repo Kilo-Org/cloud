@@ -40,6 +40,7 @@ import {
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
   organizationAccessDenialErrorCode,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -73,7 +74,8 @@ function htmlPage(title: string, message: string, status = 200): Response {
 async function handleLinearBotLinkCallback(
   request: NextRequest,
   user: { id: string },
-  state: VerifiedLinearBotLinkState
+  state: VerifiedLinearBotLinkState,
+  signedOrganizationId?: string
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const error = searchParams.get('error');
@@ -125,6 +127,12 @@ async function handleLinearBotLinkCallback(
   ) {
     return htmlPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
+
+  const scopeRefusal = signedOrganizationScopeRefusal(
+    signedOrganizationId,
+    integration.owned_by_organization_id ?? null
+  );
+  if (scopeRefusal) return scopeRefusal;
 
   if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return htmlPage('Link Unavailable', 'Linear linking is not enabled for this integration.', 404);
@@ -204,6 +212,8 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const signedOrganizationId =
+      actor.status === 'web_session' ? actor.signedOrganizationId : undefined;
 
     // Bot-link branch: dispatch on the discriminator-bearing state shape
     // BEFORE running install-flow logic. The two HMACs are over different
@@ -217,15 +227,28 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
           new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)
         );
       }
-      return await handleLinearBotLinkCallback(request, user, botLinkState);
+      return await handleLinearBotLinkCallback(request, user, botLinkState, signedOrganizationId);
     }
 
     const code = searchParams.get('code');
     const error = searchParams.get('error');
     const verifiedOwner = verified?.owner ?? null;
+    const verifiedOwnerParsed = verifiedOwner ? parseOAuthStateOwner(verifiedOwner) : null;
+    const verifiedScopeRefusal = verifiedOwnerParsed
+      ? signedOrganizationScopeRefusal(
+          signedOrganizationId,
+          verifiedOwnerParsed.type === 'org' ? verifiedOwnerParsed.id : null
+        )
+      : null;
 
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        signedOrganizationId,
+      });
       captureMessage('Linear OAuth error', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -245,7 +268,13 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     }
 
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'linear' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'linear',
+        signedOrganizationId,
+      });
       captureMessage('Linear callback missing code', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
@@ -274,6 +303,8 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
       );
     }
+
+    if (verifiedScopeRefusal) return verifiedScopeRefusal;
 
     if (verified.userId !== user.id) {
       captureMessage('Linear callback user mismatch (possible CSRF)', {

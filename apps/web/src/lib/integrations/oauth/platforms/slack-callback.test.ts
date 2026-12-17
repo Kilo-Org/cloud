@@ -55,12 +55,15 @@ import { NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
+import { cancelProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { handleSlackOAuthCallback } from './slack-callback';
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const ORGANIZATION_ID = '7e3011af-e99d-444f-8171-54c2225b87dc';
+const OTHER_ORGANIZATION_ID = '9a1f56f0-6a52-4c1f-9f5d-0b0f7f2e6ad4';
 const installation = { botToken: 'xoxb-token', botUserId: 'U_BOT', teamName: 'Kilo Team' };
 
 const permissionDeniedError = new TRPCError({
@@ -170,6 +173,91 @@ describe('handleSlackOAuthCallback organization authority', () => {
       'installed'
     );
     expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization-scoped token targeting a personal account', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, is_admin: false },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const { response } = await callCallback(`user_${USER_ID}`);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+  });
+
+  it('refuses an organization-scoped token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, is_admin: false },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const { response } = await callCallback(`org_${OTHER_ORGANIZATION_ID}`);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+    expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'provider error', queryPrefix: 'error=access_denied&state=' },
+    { name: 'missing code', queryPrefix: 'state=' },
+  ])(
+    'does not cancel another owner attempt on $name when the token is organization-scoped',
+    async ({ queryPrefix }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: USER_ID, is_admin: false },
+        authFailedResponse: null,
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      const state = await createOAuthState(`org_${OTHER_ORGANIZATION_ID}`, USER_ID, undefined, {
+        provider: 'slack',
+        purpose: 'provider_install',
+      });
+
+      const response = await handleSlackOAuthCallback(
+        makeCallbackRequest(`${queryPrefix}${encodeURIComponent(state)}`)
+      );
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+      expect(mockedCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockExchangeSlackOAuthCode).not.toHaveBeenCalled();
+      expect(mockUpsertSlackInstallation).not.toHaveBeenCalled();
+    }
+  );
+
+  it('allows an organization-scoped token matching its organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID, is_admin: false },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toLowerCase(),
+    } as never);
+
+    const { response } = await callCallback(`org_${ORGANIZATION_ID.toUpperCase()}`);
+
+    expect(new URL(response.headers.get('location') ?? '').searchParams.get('success')).toBe(
+      'installed'
+    );
+    expect(mockEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID.toUpperCase(),
+      ORGANIZATION_MANAGE_ROLES
+    );
   });
 });
 

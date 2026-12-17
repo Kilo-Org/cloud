@@ -7,6 +7,7 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
   parseOAuthStateOwner,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { safeCallbackContext, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
@@ -73,6 +74,7 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
       utsBrowserSession,
       webSessionId,
       webSessionPepper,
+      signedOrganizationId,
     } = await getUserFromAuth({ adminOnly: false });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
@@ -114,6 +116,10 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
       });
       return redirectWithStatus(null, 'error', 'invalid_state');
     }
+    const scopeRefusal = owner
+      ? signedOrganizationScopeRefusal(signedOrganizationId, owner.type === 'org' ? owner.id : null)
+      : null;
+    if (scopeRefusal) return scopeRefusal;
     if (verifiedState.userId !== user.id || !owner) {
       return redirectWithStatus(verifiedState, 'error', 'unauthorized');
     }

@@ -23,6 +23,7 @@ import {
   resolveOAuthCallbackActor,
   cancelMissingCodeProviderOAuthAttempt,
   organizationAccessDenialErrorCode,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -53,10 +54,25 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const signedOrganizationId =
+      actor.status === 'web_session' ? actor.signedOrganizationId : undefined;
+    const verifiedOwner = verified ? parseOAuthStateOwner(verified.owner) : null;
+    const verifiedScopeRefusal = verifiedOwner
+      ? signedOrganizationScopeRefusal(
+          signedOrganizationId,
+          verifiedOwner.type === 'org' ? verifiedOwner.id : null
+        )
+      : null;
 
     // Handle OAuth errors from Slack
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        signedOrganizationId,
+      });
       captureMessage('Slack OAuth error', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -77,7 +93,13 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      if (verifiedScopeRefusal) return verifiedScopeRefusal;
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        signedOrganizationId,
+      });
       captureMessage('Slack callback missing code', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -107,6 +129,8 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=invalid_state'), APP_URL)
       );
     }
+
+    if (verifiedScopeRefusal) return verifiedScopeRefusal;
 
     // 4. Verify the user completing the flow is the same user who initiated it
     if (verified.userId !== user.id) {

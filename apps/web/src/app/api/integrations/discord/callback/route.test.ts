@@ -19,7 +19,10 @@ import {
   upsertDiscordInstallation,
 } from '@/lib/integrations/discord-service';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
-import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
+import {
+  cancelProviderOAuthAttempt,
+  consumeProviderOAuthAttempt,
+} from '@/lib/integrations/provider-oauth-attempts';
 import { handleDiscordOAuthCallback } from '@/lib/integrations/oauth/platforms/discord-callback';
 import { createSignedToken } from '@/lib/signed-token';
 
@@ -74,6 +77,7 @@ const mockedReleasePreviousDiscordGuild = jest.mocked(releasePreviousDiscordGuil
 const mockedProbeBotInGuild = jest.mocked(probeBotInGuild);
 const mockedDiscardDiscordGuildRows = jest.mocked(discardDiscordGuildRows);
 const mockedConsumeProviderOAuthAttempt = jest.mocked(consumeProviderOAuthAttempt);
+const mockedCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 const mockedWithWorkspaceInstallationLock = jest.mocked(withWorkspaceInstallationLock);
 const mockedCaptureMessage = jest.mocked(captureMessage);
 const mockedCaptureException = jest.mocked(captureException);
@@ -599,6 +603,80 @@ describe('handleDiscordOAuthCallback', () => {
     expectRedirectLocation(response, '/integrations?error=invalid_state');
     expectRedactedDiagnostic(tampered, 'authorization-code');
   });
+
+  test('refuses an organization-scoped token targeting a personal account', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'discord',
+      purpose: 'provider_install',
+    });
+
+    const response = await callDiscordCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization-scoped token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState('org_other-organization-id', USER_ID, undefined, {
+      provider: 'discord',
+      purpose: 'provider_install',
+    });
+
+    const response = await callDiscordCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { name: 'OAuth error', queryPrefix: 'error=access_denied&state=' },
+    { name: 'missing code', queryPrefix: 'state=' },
+  ])(
+    'does not cancel another organization attempt on $name when the token is organization-scoped',
+    async ({ queryPrefix }) => {
+      mockedGetUserFromAuth.mockResolvedValue({
+        user: { id: USER_ID },
+        authFailedResponse: null,
+        signedOrganizationId: ORGANIZATION_ID,
+      } as never);
+      const state = await createOAuthState('org_other-organization-id', USER_ID, undefined, {
+        provider: 'discord',
+        purpose: 'provider_install',
+      });
+
+      const response = await callDiscordCallback(
+        makeCallbackRequest(`${queryPrefix}${encodeURIComponent(state)}`)
+      );
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+      expect(mockedCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+      expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+      expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+    }
+  );
 
   test('reports an installation failure with the shared callback context', async () => {
     const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {

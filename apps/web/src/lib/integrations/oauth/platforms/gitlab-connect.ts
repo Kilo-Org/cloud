@@ -19,6 +19,7 @@ import {
   buildIntegrationOAuthConnectErrorPath,
   organizationAccessDenialErrorCode,
   redirectToSignInForOAuthConnect,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import {
   APP_SHELL_FLOW_COOKIE,
@@ -55,6 +56,8 @@ type GitLabConnectCaller = {
   user: AuthenticatedOAuthUser;
   /** The app shell supplies its own session, and every redirect stays on its page. */
   shellSession?: AppShellSession;
+  /** Present when the web credential itself is bound to an organization. */
+  signedOrganizationId?: string;
 };
 
 /**
@@ -72,7 +75,9 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
   const searchParams = request.nextUrl.searchParams;
 
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       const hasLegacyQueryCredentials =
         searchParams.has('clientId') || searchParams.has('clientSecret');
@@ -85,7 +90,7 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
       );
     }
 
-    return await startGitLabOAuthConnect(request, { user });
+    return await startGitLabOAuthConnect(request, { user, signedOrganizationId });
   } catch (error) {
     return gitLabConnectFailure(request, error);
   }
@@ -98,10 +103,12 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
  */
 export async function startGitLabOAuthConnect(
   request: NextRequest,
-  { user, shellSession }: GitLabConnectCaller
+  { user, shellSession, signedOrganizationId }: GitLabConnectCaller
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const organizationId = searchParams.get('organizationId');
+  const scopeRefusal = signedOrganizationScopeRefusal(signedOrganizationId, organizationId);
+  if (scopeRefusal) return scopeRefusal;
   const instanceUrl = searchParams.get('instanceUrl') || undefined;
   const returnToParam = searchParams.get('returnTo') || undefined;
   const returnTo = shellSession
@@ -166,12 +173,14 @@ function gitLabConnectFailure(request: NextRequest, error: unknown): Response {
 
 export async function handleGitLabOAuthConnectPost(request: NextRequest): Promise<Response> {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    return await startGitLabOAuthConnectPost(request, { user });
+    return await startGitLabOAuthConnectPost(request, { user, signedOrganizationId });
   } catch (error) {
     return gitLabConnectPostFailure(request, error);
   }
@@ -183,13 +192,29 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
  */
 export async function startGitLabOAuthConnectPost(
   request: NextRequest,
-  { user, shellSession }: GitLabConnectCaller
+  { user, shellSession, signedOrganizationId }: GitLabConnectCaller
 ): Promise<Response> {
   let organizationId: string | null = null;
   let hasCustomCredentials = false;
 
   try {
     const rawBody = await request.json().catch(() => null);
+    if (
+      signedOrganizationId !== undefined &&
+      rawBody !== null &&
+      typeof rawBody === 'object' &&
+      !Array.isArray(rawBody)
+    ) {
+      const rawOrganizationId = (rawBody as { organizationId?: unknown }).organizationId;
+      if (
+        rawOrganizationId === undefined ||
+        rawOrganizationId === null ||
+        rawOrganizationId === ''
+      ) {
+        const scopeRefusal = signedOrganizationScopeRefusal(signedOrganizationId, null);
+        if (scopeRefusal) return scopeRefusal;
+      }
+    }
     const parsedBody = GitLabOAuthConnectPostBodySchema.safeParse(rawBody);
 
     if (!parsedBody.success) {
@@ -198,6 +223,8 @@ export async function startGitLabOAuthConnectPost(
 
     const { instanceUrl, clientId, clientSecret, returnTo: rawReturnTo } = parsedBody.data;
     organizationId = parsedBody.data.organizationId ?? null;
+    const scopeRefusal = signedOrganizationScopeRefusal(signedOrganizationId, organizationId);
+    if (scopeRefusal) return scopeRefusal;
     hasCustomCredentials = Boolean(clientId && clientSecret);
     const returnTo = shellSession
       ? buildAppShellIntegrationPath(PLATFORM.GITLAB, organizationId ?? undefined)

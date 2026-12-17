@@ -8,6 +8,8 @@ import type * as DomainGates from '@kilocode/web-shared/lib/user/domain-gates';
 import type * as AppShellFlow from '@/lib/integrations/oauth/app-shell-flow';
 import type * as AppShellSession from '@/lib/app-shell/session';
 import type * as CommonModule from './common';
+import type * as OAuthState from '@/lib/integrations/oauth-state';
+import type * as ProviderOAuthAttempts from '@/lib/integrations/provider-oauth-attempts';
 import type * as SignedToken from '@/lib/signed-token';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
@@ -25,6 +27,10 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
 }));
+jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
+  beginProviderOAuthAttempt: jest.fn(),
+  cancelProviderOAuthAttempt: jest.fn(async () => true),
+}));
 
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
@@ -38,17 +44,28 @@ const { findUserById } = jest.requireMock<typeof FindUserById>(
 const { isUserBlacklistedByDomain } = jest.requireMock<typeof DomainGates>(
   '@kilocode/web-shared/lib/user/domain-gates'
 );
+const { createOAuthState } = jest.requireActual<typeof OAuthState>(
+  '@/lib/integrations/oauth-state'
+);
+const { cancelProviderOAuthAttempt } = jest.requireMock<typeof ProviderOAuthAttempts>(
+  '@/lib/integrations/provider-oauth-attempts'
+);
 const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
   '@/lib/integrations/oauth/app-shell-flow'
 );
 const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { resolveOAuthCallbackActor } = jest.requireActual<typeof CommonModule>('./common');
+const {
+  resolveOAuthCallbackActor,
+  signedOrganizationScopeRefusal,
+  cancelMissingCodeProviderOAuthAttempt,
+} = jest.requireActual<typeof CommonModule>('./common');
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserById = jest.mocked(findUserById);
 const mockIsUserBlacklistedByDomain = jest.mocked(isUserBlacklistedByDomain);
+const mockCancelProviderOAuthAttempt = jest.mocked(cancelProviderOAuthAttempt);
 
 const USER_ID = 'user-1';
 const RAW_STATE = 'signed-state-for-this-attempt';
@@ -197,5 +214,92 @@ describe('resolveOAuthCallbackActor', () => {
       ).resolves.toEqual({ status: 'unauthenticated' });
     }
     expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+
+  test('preserves the credential signed organization on a web session', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: shellUser(USER_ID),
+      authFailedResponse: null,
+      signedOrganizationId: 'org-a',
+    });
+
+    await expect(
+      resolveOAuthCallbackActor({
+        request: callbackRequest(),
+        rawState: null,
+        verified: null,
+      })
+    ).resolves.toMatchObject({
+      status: 'web_session',
+      user: { id: USER_ID },
+      signedOrganizationId: 'org-a',
+    });
+  });
+});
+
+describe('signedOrganizationScopeRefusal', () => {
+  test('allows unscoped credentials and matching organizations case-insensitively', () => {
+    expect(signedOrganizationScopeRefusal(undefined, null)).toBeNull();
+    expect(signedOrganizationScopeRefusal(undefined, 'org-b')).toBeNull();
+    expect(signedOrganizationScopeRefusal('org-a', 'ORG-A')).toBeNull();
+    expect(signedOrganizationScopeRefusal('ORG-A', 'org-a')).toBeNull();
+  });
+
+  test.each([null, undefined, '', 'org-b'])(
+    'refuses an organization-scoped credential targeting %p',
+    async organizationId => {
+      const refusal = signedOrganizationScopeRefusal('org-a', organizationId);
+
+      expect(refusal?.status).toBe(403);
+      expect(refusal?.headers.get('cache-control')).toBe('no-store');
+      await expect(refusal?.json()).resolves.toEqual({ error: 'org_mismatch' });
+    }
+  );
+});
+
+describe('cancelMissingCodeProviderOAuthAttempt signed organization scope', () => {
+  test('does not cancel an attempt owned by a personal account or another organization', async () => {
+    for (const owner of [`user_${USER_ID}`, 'org_org-b']) {
+      const state = await createOAuthState(owner, USER_ID, undefined, {
+        provider: 'slack',
+        purpose: 'provider_install',
+      });
+
+      await expect(
+        cancelMissingCodeProviderOAuthAttempt({
+          state,
+          user: shellUser(USER_ID),
+          provider: 'slack',
+          signedOrganizationId: 'org-a',
+        })
+      ).resolves.toBe(false);
+    }
+
+    expect(mockCancelProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
+
+  test('cancels an attempt owned by the credential signed organization', async () => {
+    mockCancelProviderOAuthAttempt.mockResolvedValue(true);
+    const state = await createOAuthState('org_org-a', USER_ID, undefined, {
+      provider: 'slack',
+      purpose: 'provider_install',
+    });
+
+    await expect(
+      cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user: shellUser(USER_ID),
+        provider: 'slack',
+        signedOrganizationId: 'ORG-A',
+      })
+    ).resolves.toBe(true);
+
+    expect(mockCancelProviderOAuthAttempt).toHaveBeenCalledWith({
+      actorUserId: USER_ID,
+      owner: { type: 'org', id: 'org-a' },
+      provider: 'slack',
+      state,
+      purpose: 'provider_install',
+    });
   });
 });

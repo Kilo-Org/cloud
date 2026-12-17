@@ -23,6 +23,7 @@ import {
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
+  signedOrganizationScopeRefusal,
 } from '@/lib/integrations/oauth/common';
 import { storeGitLabOAuthIntegration } from '@/lib/integrations/platforms/gitlab/oauth-integration-writer';
 import { oauthStateHash } from '@/lib/integrations/oauth/callback-safety';
@@ -102,6 +103,13 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       );
     }
 
+    const { owner, instanceUrl, customCredentialsRef } = verifiedState;
+    const scopeRefusal = signedOrganizationScopeRefusal(
+      actor.status === 'web_session' ? actor.signedOrganizationId : undefined,
+      owner.type === 'org' ? owner.id : null
+    );
+    if (scopeRefusal) return scopeRefusal;
+
     if (verifiedState.userId !== user.id) {
       captureMessage('GitLab callback user mismatch (possible CSRF)', {
         level: 'warning',
@@ -113,7 +121,6 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       );
     }
 
-    const { owner, instanceUrl, customCredentialsRef } = verifiedState;
     const normalizedInstanceUrl = normalizeGitLabInstanceUrl(instanceUrl);
 
     if (owner.type === 'org') {

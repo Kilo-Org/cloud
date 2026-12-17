@@ -21,7 +21,7 @@ const config: FeedConfig = {
   endpoints: UTS_ENDPOINTS.production,
   cacheSegment: 'version-secret-segment',
   https: { status: 'unconfigured' },
-  feedRpcKeys: { status: 'absent' },
+  feedRpcKey: { status: 'absent' },
 };
 
 describe('feed zone cache keys', () => {

@@ -533,7 +533,27 @@ export async function signerKeysRead(
     { entrypoint: 'SignerKeys', method: 'jwks' },
     auth
   );
-  if (admission.status !== 'admitted') return admission;
+  if (admission.status === 'refused') return { status: 'refused' };
+  if (admission.status === 'unavailable') {
+    const wantsFeeds = SignerKeysRequestSchema.safeParse(request).data?.feeds === true;
+    return {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, index) => ({
+          signer: index,
+          status: 'unavailable' as const,
+        })),
+        ...(wantsFeeds
+          ? {
+              feeds: Array.from({ length: UTS_FEED_COUNT }, (_, index) => ({
+                feed: index,
+                status: 'unavailable' as const,
+              })),
+            }
+          : {}),
+      },
+    };
+  }
   const read = await readKeySetShard(env, config, shard);
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
     return read;

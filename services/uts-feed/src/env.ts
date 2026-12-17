@@ -3,9 +3,9 @@ import {
   UTS_ENDPOINTS,
   UTS_FEED_HTTPS_WORKLOADS,
   UtsEnvironmentSchema,
+  importFeedRpcKey,
   readFeedRpcSecretKeys,
   type FeedReadsBinding,
-  type FeedRpcSecretKeys,
   type WidgetGrantReadsBinding,
   type SignerKeysBinding,
   type UtsEndpoints,
@@ -55,13 +55,18 @@ export type FeedHttps =
       workloads: readonly string[];
     };
 
+export type FeedRpcSigningKey =
+  | { status: 'absent' }
+  | { status: 'misconfigured' }
+  | { status: 'configured'; key: Promise<CryptoKey> };
+
 export type FeedConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   /** A path segment no other Worker on the zone knows: this deployment's version id. */
   cacheSegment: string;
   https: FeedHttps;
-  feedRpcKeys: FeedRpcSecretKeys;
+  feedRpcKey: FeedRpcSigningKey;
 };
 
 const EnvVarsSchema = z.object({
@@ -103,22 +108,30 @@ export function readConfig(env: Env): FeedConfig {
   const held = configByEnv.get(env);
   if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  const feedRpcKeys = readFeedRpcSecretKeys({ UTS_FEED_RPC_HMAC_KEY: env.UTS_FEED_RPC_HMAC_KEY });
-  if (feedRpcKeys.status === 'misconfigured') {
+  const parsedKeys = readFeedRpcSecretKeys({ UTS_FEED_RPC_HMAC_KEY: env.UTS_FEED_RPC_HMAC_KEY });
+  let feedRpcKey: FeedRpcSigningKey;
+  if (parsedKeys.status === 'misconfigured') {
     console.error(
       JSON.stringify({
         event: 'uts_feed.feed_rpc.misconfigured_key',
-        name: feedRpcKeys.name,
-        length: feedRpcKeys.length,
+        name: parsedKeys.name,
+        length: parsedKeys.length,
       })
     );
+    feedRpcKey = { status: 'misconfigured' };
+  } else if (parsedKeys.status === 'absent') {
+    feedRpcKey = { status: 'absent' };
+  } else {
+    const key = importFeedRpcKey(parsedKeys.keys[0]);
+    void key.catch(() => {});
+    feedRpcKey = { status: 'configured', key };
   }
   const config: FeedConfig = {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     cacheSegment: vars.CF_VERSION_METADATA.id,
     https: httpsOf(vars.UTS_ENVIRONMENT, vars),
-    feedRpcKeys,
+    feedRpcKey,
   };
   configByEnv.set(env, config);
   return config;

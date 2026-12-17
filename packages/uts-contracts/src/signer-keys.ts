@@ -131,15 +131,13 @@ export type SignerKeysAnswer = z.infer<typeof SignerKeysAnswerSchema>;
 
 /**
  * The result of one `signerKeys()` call: the whole answer, which carries each signer's keys or
- * failure; `refused` when the caller fails admission; `unavailable` when a feed RPC key is
- * misconfigured; or `misconfigured` when the key-set shard refuses to load under its name or
- * jurisdiction, a deploy error that no retry fixes.
+ * failure; `refused` when the caller fails admission; or `misconfigured` when the key-set shard
+ * refuses to load under its name or jurisdiction, a deploy error that no retry fixes.
  */
 export const SignerKeysReadSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('answered'), answer: SignerKeysAnswerSchema }),
   z.strictObject({ status: z.literal('refused') }),
   z.strictObject({ status: z.literal('misconfigured') }),
-  z.strictObject({ status: z.literal('unavailable') }),
 ]);
 export type SignerKeysRead = z.infer<typeof SignerKeysReadSchema>;
 

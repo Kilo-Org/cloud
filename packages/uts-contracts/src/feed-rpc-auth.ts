@@ -67,17 +67,38 @@ const KeysSchema = z.array(FeedRpcKeySchema).nonempty();
 const encoder = new TextEncoder();
 
 const MAX_IMPORTED_KEYS = 16;
+const CACHE_DIGEST_PREFIX = 'uts-feed-rpc-cache-v1\n';
 // Store only completed imports: a rejection cannot poison the cache or cross a request boundary.
 const importedKeys = new Map<string, CryptoKey>();
 
+/** Imports one validated feed RPC secret as a non-extractable HMAC-SHA-256 key. */
+export async function importFeedRpcKey(key: string): Promise<CryptoKey> {
+  const parsedKey = FeedRpcKeySchema.parse(key);
+  return crypto.subtle.importKey(
+    'raw',
+    encoder.encode(parsedKey),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+}
+
 async function importKey(key: string): Promise<CryptoKey> {
-  const bytes = encoder.encode(key);
-  const digest = encodeBase64Url(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  // Domain-separate the cache fingerprint from HMAC-SHA-256's SHA-256(key) reduction for keys > 64 bytes.
+  const digest = encodeBase64Url(
+    new Uint8Array(
+      await crypto.subtle.digest('SHA-256', encoder.encode(`${CACHE_DIGEST_PREFIX}${key}`))
+    )
+  );
   const imported =
     importedKeys.get(digest) ??
-    (await crypto.subtle.importKey('raw', bytes, { name: 'HMAC', hash: 'SHA-256' }, false, [
-      'sign',
-    ]));
+    (await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(key),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    ));
   importedKeys.delete(digest);
   importedKeys.set(digest, imported);
   if (importedKeys.size > MAX_IMPORTED_KEYS) {
@@ -108,6 +129,17 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   return difference === 0;
 }
 
+/** Mints a proof for a single RPC target using an already-imported non-extractable HMAC key. */
+export async function mintFeedRpcProofWithKey(
+  key: CryptoKey,
+  target: FeedRpcTarget,
+  nowMs = Date.now()
+): Promise<string> {
+  const parsedTarget = FeedRpcTargetSchema.parse(target);
+  if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
+  return encodeBase64Url(await sign(key, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+}
+
 /** Mints a proof for a single RPC target in the current time bucket. */
 export async function mintFeedRpcProof(
   key: string,
@@ -115,10 +147,8 @@ export async function mintFeedRpcProof(
   nowMs = Date.now()
 ): Promise<string> {
   const parsedKey = FeedRpcKeySchema.parse(key);
-  const parsedTarget = FeedRpcTargetSchema.parse(target);
-  if (!Number.isFinite(nowMs)) throw new RangeError('Invalid feed RPC proof time');
   const imported = await importKey(parsedKey);
-  return encodeBase64Url(await sign(imported, parsedTarget, Math.floor(nowMs / BUCKET_MS)));
+  return mintFeedRpcProofWithKey(imported, target, nowMs);
 }
 
 /** Checks the current and adjacent buckets under the current key and, during rotation, the old key. */

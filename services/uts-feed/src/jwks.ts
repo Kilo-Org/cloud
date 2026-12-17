@@ -130,6 +130,7 @@ type MintRead =
  * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promise<MintRead> {
+  if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const timed = await timedRpcCall(
     () =>
       callWithFeedRpcProof(config, { entrypoint: 'SignerKeys', method: 'jwks' }, (...auth) =>
@@ -150,7 +151,6 @@ async function readFromMint(mint: SignerKeysBinding, config: FeedConfig): Promis
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.refused' }));
     return { status: 'misconfigured', reason: 'refused' };
   }
-  if (parsed.status === 'unavailable') return { status: 'unavailable' };
   if (parsed.status === 'misconfigured') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.shard_refused' }));
     return { status: 'misconfigured', reason: 'shard_refused' };
@@ -368,7 +368,7 @@ export async function serveKeySet(
   config: FeedConfig,
   ctx: ExecutionContext
 ): Promise<KeySetRead> {
-  if (config.feedRpcKeys.status === 'misconfigured') return { status: 'unavailable' };
+  if (config.feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
   const state = isolateFor(config.environment);
   const now = Date.now();
   const copy = servedFor(state, now);

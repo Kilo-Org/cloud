@@ -111,8 +111,24 @@ describe('UTS feed RPC caller admission', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const badValue = 'fixture-bad-key';
       const bad = { ...configuredEnv, UTS_FEED_RPC_HMAC_KEY_PREVIOUS: badValue };
-      expect(await call(ctx, bad, await proof(operation))).toEqual({ status: 'unavailable' });
-      expect(await call(ctx, bad, undefined)).toEqual({ status: 'unavailable' });
+      const expected =
+        operation.entrypoint === 'SignerKeys'
+          ? {
+              status: 'answered',
+              answer: {
+                signers: Array.from({ length: 16 }, (_, signer) => ({
+                  signer,
+                  status: 'unavailable',
+                })),
+                feeds: Array.from({ length: 2 }, (_, feed) => ({
+                  feed,
+                  status: 'unavailable',
+                })),
+              },
+            }
+          : { status: 'unavailable' };
+      expect(await call(ctx, bad, await proof(operation))).toEqual(expected);
+      expect(await call(ctx, bad, undefined)).toEqual(expected);
       expect(error).toHaveBeenCalledWith(
         JSON.stringify({
           event: 'uts.feed_rpc.misconfigured_key',
@@ -142,15 +158,15 @@ describe('UTS feed RPC caller admission', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('refuses an authenticated sender if the receiver has no feed key yet', async () => {
+  it('admits an authenticated sender with a warning if the receiver is rolled back before key provisioning', async () => {
     const ctx = callerContext();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect(await new FeedReads(ctx, env).list(0, hash, await proof(list))).toEqual({
-      status: 'refused',
+      status: 'not_found',
     });
     expect(warn).toHaveBeenCalledWith(
       JSON.stringify({
-        event: 'uts.feed_rpc.key_missing',
+        event: 'uts.feed_rpc.proof_ignored_unconfigured',
         ...list,
         caller: CALLER,
         environment: config.environment,

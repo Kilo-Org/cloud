@@ -62,8 +62,11 @@ export async function admitFeedRpcCaller(
 
   const target = { ...operation, caller, environment };
   if (secrets.status === 'absent') {
-    console.warn(JSON.stringify({ event: 'uts.feed_rpc.key_missing', ...target }));
-    return { status: 'refused' };
+    // Expand-phase rollback safety: a receiver rolled back to a version deployed before
+    // `UTS_FEED_RPC_HMAC_KEY` was provisioned stays in legacy mode instead of refusing signed
+    // calls from an already-signing feed Worker.
+    console.warn(JSON.stringify({ event: 'uts.feed_rpc.proof_ignored_unconfigured', ...target }));
+    return { status: 'admitted' };
   }
   if (!(await verifyFeedRpcProof(secrets.keys, target, auth))) {
     console.warn(JSON.stringify({ event: 'uts.feed_rpc.auth_refused', ...target }));

@@ -1,6 +1,6 @@
 import {
   FEED_DEPLOYMENTS,
-  mintFeedRpcProof,
+  mintFeedRpcProofWithKey,
   raceRpcCall,
   type FeedRpcOperation,
   type SafeParseSchema,
@@ -10,18 +10,19 @@ import type { FeedConfig } from './env';
 export type { SafeParseSchema };
 
 /** Keeps the legacy argument count when no key has been provisioned. */
-export function callWithFeedRpcProof(
-  { environment, feedRpcKeys }: FeedConfig,
+export async function callWithFeedRpcProof(
+  { environment, feedRpcKey }: FeedConfig,
   operation: FeedRpcOperation,
   call: (...auth: [proof?: string]) => Promise<unknown>
 ): Promise<unknown> {
-  if (feedRpcKeys.status === 'absent') return call();
-  if (feedRpcKeys.status === 'misconfigured') return Promise.resolve({ status: 'unavailable' });
-  return mintFeedRpcProof(feedRpcKeys.keys[0], {
+  if (feedRpcKey.status === 'absent') return call();
+  if (feedRpcKey.status === 'misconfigured') return { status: 'unavailable' };
+  const proof = await mintFeedRpcProofWithKey(await feedRpcKey.key, {
     ...operation,
     environment,
     caller: FEED_DEPLOYMENTS[environment],
-  }).then(proof => call(proof));
+  });
+  return call(proof);
 }
 
 /**

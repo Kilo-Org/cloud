@@ -637,7 +637,7 @@ export async function serveHead(
   https?: HttpsReadOptions,
   options?: { list?: boolean; owner?: string }
 ): Promise<HeadRead> {
-  if (config.feedRpcKeys.status === 'misconfigured') return UNAVAILABLE;
+  if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
   const now = Date.now();
   const held = headL1Get(config, now);
   if (held !== null) {
@@ -683,7 +683,7 @@ export async function serveList(
   https?: HttpsReadOptions,
   owner?: string
 ): Promise<ListRead> {
-  if (config.feedRpcKeys.status === 'misconfigured') return UNAVAILABLE;
+  if (config.feedRpcKey.status === 'misconfigured') return UNAVAILABLE;
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
   const l1Key = listL1Key(config, hash.data);

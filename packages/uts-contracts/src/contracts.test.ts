@@ -487,9 +487,6 @@ describe('SignerKeysAnswerSchema', () => {
       answer,
     });
     expect(SignerKeysReadSchema.parse({ status: 'refused' })).toEqual({ status: 'refused' });
-    expect(SignerKeysReadSchema.parse({ status: 'unavailable' })).toEqual({
-      status: 'unavailable',
-    });
     expect(SignerKeysReadSchema.parse({ status: 'misconfigured' })).toEqual({
       status: 'misconfigured',
     });

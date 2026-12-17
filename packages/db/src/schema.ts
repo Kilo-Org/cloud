@@ -707,7 +707,7 @@ export const web_session_signout_attempts = pgTable(
       .notNull(),
   },
   table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
-);
+).enableRLS();
 
 /**
  * One row per legacy web session a local sign-out revoked. The row names the
@@ -730,7 +730,7 @@ export const web_session_revoked_sessions = pgTable(
       .notNull(),
   },
   table => [index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at)]
-);
+).enableRLS();
 
 export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;
 export type NewWebSessionRevokedSession = typeof web_session_revoked_sessions.$inferInsert;
@@ -3589,7 +3589,7 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   non_inference_cost: bigint({ mode: 'number' }),
   is_free: boolean(),
   system_prompt_kind: text(),
-}).as(sql`
+}).with({ securityInvoker: true }).as(sql`
   SELECT
     mu.id,
     mu.kilo_user_id,
@@ -13408,7 +13408,7 @@ export const play_integrity_decode_budget = pgTable(
     decodes: integer('decodes').notNull(),
   },
   table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
-);
+).enableRLS();
 
 export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;
 export type NewPlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferInsert;

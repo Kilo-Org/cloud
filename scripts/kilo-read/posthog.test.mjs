@@ -67,7 +67,7 @@ test('PostHog rejects invalid arguments before any request', async t => {
   await assert.rejects(cli.run('flags', '--active', 'yes'), /--active must be one of/);
   await assert.rejects(cli.run('flag', '42', '--search', 'x'), /Unknown option for posthog flag/);
   await assert.rejects(cli.run('flag'), /requires exactly one <flag-id>/);
-  await assert.rejects(cli.run('flag', '0'), /flag-id/);
+  await assert.rejects(cli.run('flag', '0'), /^<flag-id> must be an integer from 1 to 2147483647\.$/);
   await assert.rejects(cli.run('nope'), /Specify a PostHog subcommand/);
   assert.deepEqual(cli.requests, []);
 });

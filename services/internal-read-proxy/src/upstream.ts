@@ -275,9 +275,10 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
       text.indexOf('kilo_irp_') !== -1 ||
       text.indexOf('xaat-') !== -1 ||
       text.indexOf('xapt-') !== -1 ||
-      text.indexOf('sntry') !== -1,
+      text.indexOf('sntry') !== -1 ||
+      text.indexOf('phx_') !== -1,
     pattern:
-      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+/g,
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+|phx_[A-Za-z0-9_-]+/g,
     replacement: SECRET,
   },
   {

@@ -1,4 +1,5 @@
 import {
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS,
   PosthogFlagsDependentsRequestSchema,
   PosthogFlagsGetRequestSchema,
@@ -90,7 +91,7 @@ export function posthogRoutes(
                 nextOffset: end < count && end <= 10_000 ? end : null,
                 flags: results,
               },
-              rowCount: results.length,
+              rowCount: Math.min(results.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
             };
           }
         );
@@ -136,7 +137,7 @@ export function posthogRoutes(
             PosthogUpstreamDependentsSchema,
             (dependents, durationMs) => ({
               result: { status: 'ok', durationMs, dependents },
-              rowCount: dependents.length,
+              rowCount: Math.min(dependents.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
             })
           )
       ),
@@ -158,7 +159,7 @@ export function posthogRoutes(
             PosthogUpstreamScheduledChangesSchema,
             (scheduledChanges, durationMs) => ({
               result: { status: 'ok', durationMs, scheduledChanges },
-              rowCount: scheduledChanges.length,
+              rowCount: Math.min(scheduledChanges.length, INTERNAL_READ_PROXY_MAX_RESULT_ROWS),
             })
           )
       ),

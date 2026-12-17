@@ -90,7 +90,15 @@ function parsePosthogArgs(args, defaultOrigin) {
     params.offset = integerOption(values.offset, 'offset', { min: 0, max: 10_000 });
   }
   if (action.id) {
-    params.flagId = integerOption(ids[0], 'flag-id', { min: 1, max: 2_147_483_647 });
+    const raw = ids[0];
+    if (!/^\d+$/.test(raw)) {
+      throw new Error('<flag-id> must be an integer from 1 to 2147483647.');
+    }
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 2_147_483_647) {
+      throw new Error('<flag-id> must be an integer from 1 to 2147483647.');
+    }
+    params.flagId = parsed;
   }
   return {
     service: values.service,

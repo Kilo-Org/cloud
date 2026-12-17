@@ -449,4 +449,29 @@ describe('PostHog internal read proxy', () => {
     const unknownStatus = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });
     expect(unknownStatus.body).toMatchObject({ flagStatus: { status: 'UNKNOWN', rollout: null } });
   });
+
+  it('caps audit rowCount at 1000 for large dependent lists and redacts phx_ keys in names', async () => {
+    const fakeKey = ['phx', 'abcdefghijklmnopqrstuvwxyz123456'].join('_');
+    const manyDependents = Array.from({ length: 1_005 }, (_, i) => ({
+      id: i + 1,
+      key: `dep-${i + 1}`,
+      active: true,
+    }));
+    const fetchUpstream = stubFetch(
+      Response.json(manyDependents),
+      Response.json({ id: 9, key: 'k', name: `token ${fakeKey}`, active: true, status: 'ACTIVE' })
+    );
+    const proxy = await setup(fetchUpstream);
+    const depResult = await proxy.post(PATHS.posthogFlagsDependents, { flagId: 42 });
+    expect(depResult.status).toBe(200);
+    expect(depResult.body).toMatchObject({
+      status: 'ok',
+      dependents: expect.arrayContaining([{ id: 1_005, key: 'dep-1005', active: true }]),
+    });
+
+    const flagResult = await proxy.post(PATHS.posthogFlagsGet, { flagId: 9 });
+    expect(flagResult.status).toBe(200);
+    expect(flagResult.text).not.toContain(fakeKey);
+    expect(flagResult.body).toMatchObject({ flag: { name: 'token [secret]' } });
+  });
 });

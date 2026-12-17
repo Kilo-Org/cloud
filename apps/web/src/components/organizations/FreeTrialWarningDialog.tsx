@@ -8,7 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button } from '@/components/Button';
+import { Button, LinkButton } from '@/components/Button';
 import { Lock } from 'lucide-react';
 import type { OrganizationWithMembersResponse } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { OrganizationTrialDisplayStatus } from '@kilocode/web-shared/lib/organizations/trial-utils';
@@ -20,6 +20,7 @@ type FreeTrialWarningDialogProps = {
   onClose?: () => void;
   onUpgradeClick?: () => void;
   contactBilling?: string;
+  invoicesHref?: string;
   container?: HTMLElement | null;
   modal?: boolean;
 };
@@ -31,6 +32,7 @@ export function FreeTrialWarningDialog({
   onClose,
   onUpgradeClick,
   contactBilling,
+  invoicesHref,
   container,
   modal = true,
 }: FreeTrialWarningDialogProps) {
@@ -77,6 +79,12 @@ export function FreeTrialWarningDialog({
             >
               Upgrade to Restore Access
             </Button>
+          )}
+
+          {isHardLock && invoicesHref && (
+            <LinkButton href={invoicesHref} variant="secondary" className="w-full">
+              View Invoices
+            </LinkButton>
           )}
 
           {trialStatus === 'trial_expired_soft' ? (

@@ -2,7 +2,6 @@
 import { z } from 'zod';
 import type { LocalAgentTransport } from './envelope';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
-import { createSerialTaskQueue } from './storage';
 import type { LocalAgentStorageArea } from './storage';
 
 /*
@@ -19,6 +18,11 @@ const REVOKED_CONTROLLER_LIMIT = 64;
 export const LOCAL_AGENT_DISCONNECTED_MESSAGE = 'The user disconnected this agent.';
 /** Enough stopped handles to answer a CLI that raced its own revoke, and nothing more. */
 const STOPPED_SESSION_LIMIT = 256;
+/** How long a warm mirror serves lookups before the next read revalidates against storage. */
+const REGISTRY_CACHE_TTL_MS = 30_000;
+/** Larger states are served without retaining an unbounded in-memory mirror. */
+const MIRROR_CONTROLLER_LIMIT = 256;
+const MIRROR_SESSION_LIMIT = 1024;
 
 export type LocalAgentSessionInput = {
   sessionId: string;
@@ -101,6 +105,8 @@ export type LocalAgentControllerRegistry = {
   takeAllSessions(): Promise<{ controllerId: string; sessionHandle: string }[]>;
   /** Whether a Stop all, a switch-off or a Disconnect ended this handle; false when storage cannot be read. */
   wasStopped(sessionHandle: string): Promise<boolean>;
+  /** Drops the cached mirror so the next read reloads from storage. */
+  invalidate(): Promise<void>;
 };
 
 const loadRegistryState = async (
@@ -156,6 +162,50 @@ const replaceSessions = (
   ...(entry.hubId === undefined ? {} : { hubId: entry.hubId }),
 });
 
+const cloneController = (controller: LocalAgentController): LocalAgentController => ({
+  ...controller,
+  sessions: controller.sessions.map(session => ({ ...session })),
+});
+
+type RegistryMirror = {
+  state: LocalAgentRegistryState;
+  sessionOwners: Map<string, string>;
+  stoppedSet: Set<string>;
+  loadedAt: number;
+};
+
+const buildMirror = (state: LocalAgentRegistryState, loadedAt: number): RegistryMirror | null => {
+  if (
+    state.controllers.length > MIRROR_CONTROLLER_LIMIT ||
+    state.revoked.length > REVOKED_CONTROLLER_LIMIT ||
+    state.stopped.length > STOPPED_SESSION_LIMIT
+  ) {
+    return null;
+  }
+
+  const sessionOwners = new Map<string, string>();
+  let sessionCount = 0;
+
+  for (const controller of state.controllers) {
+    sessionCount += controller.sessions.length;
+
+    if (sessionCount > MIRROR_SESSION_LIMIT) {
+      return null;
+    }
+
+    for (const session of controller.sessions) {
+      sessionOwners.set(session.sessionHandle, controller.controllerId);
+    }
+  }
+
+  return {
+    loadedAt,
+    sessionOwners,
+    state,
+    stoppedSet: new Set(state.stopped),
+  };
+};
+
 export const createLocalAgentControllerRegistry = ({
   createHandle,
   now,
@@ -165,10 +215,114 @@ export const createLocalAgentControllerRegistry = ({
   now: () => number;
   storage: LocalAgentStorageArea;
 }): LocalAgentControllerRegistry => {
-  const runExclusive = createSerialTaskQueue();
+  let mirror: RegistryMirror | null = null;
+  let generation = 0;
+  let pendingMutations = 0;
+  let writeTail: Promise<void> = Promise.resolve();
+  let inflightHydration: { generation: number; promise: Promise<LocalAgentRegistryState> } | null =
+    null;
+
+  const freshMirror = (): RegistryMirror | null => {
+    if (mirror === null) {
+      return null;
+    }
+
+    if (now() - mirror.loadedAt >= REGISTRY_CACHE_TTL_MS) {
+      mirror = null;
+      return null;
+    }
+
+    return mirror;
+  };
+
+  const waitForWrites = async (): Promise<void> => {
+    let draining = pendingMutations > 0;
+
+    while (draining) {
+      // eslint-disable-next-line no-await-in-loop -- wait for the serialized write queue to drain
+      await writeTail;
+      draining = pendingMutations > 0;
+    }
+  };
+
+  const loadSharedState = (): Promise<LocalAgentRegistryState> => {
+    if (inflightHydration !== null && inflightHydration.generation === generation) {
+      return inflightHydration.promise;
+    }
+
+    const startedAt = generation;
+    const promise = (async (): Promise<LocalAgentRegistryState> => {
+      try {
+        const state = await loadRegistryState(storage);
+
+        if (startedAt === generation && pendingMutations === 0) {
+          mirror = buildMirror(state, now());
+        }
+
+        return state;
+      } finally {
+        if (inflightHydration?.generation === startedAt) {
+          inflightHydration = null;
+        }
+      }
+    })();
+
+    inflightHydration = { generation: startedAt, promise };
+
+    return promise;
+  };
+
+  const readState = async (): Promise<LocalAgentRegistryState> => {
+    await waitForWrites();
+    const cached = freshMirror();
+
+    return cached === null ? loadSharedState() : cached.state;
+  };
+
+  const swallowWriteFailure = async (result: Promise<unknown>): Promise<void> => {
+    try {
+      await result;
+    } catch {
+      // The mutation's caller observes the failure; later queued writes still run.
+    }
+  };
+
+  const runWrite = <Value>(task: () => Promise<Value>): Promise<Value> => {
+    const previous = writeTail;
+    pendingMutations += 1;
+    const result = (async (): Promise<Value> => {
+      try {
+        await previous;
+        generation += 1;
+        return await task();
+      } catch (error) {
+        mirror = null;
+        generation += 1;
+        throw error;
+      } finally {
+        pendingMutations -= 1;
+      }
+    })();
+
+    writeTail = swallowWriteFailure(result);
+
+    return result;
+  };
+
+  const loadStateForMutation = (): Promise<LocalAgentRegistryState> => {
+    const cached = freshMirror();
+
+    return cached === null ? loadRegistryState(storage) : Promise.resolve(cached.state);
+  };
 
   const writeState = async (state: LocalAgentRegistryState): Promise<void> => {
+    const startedAt = generation;
     await storage.setItem(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, state);
+
+    // An invalidation during the write must not be defeated by a stale mirror.
+    if (startedAt === generation) {
+      mirror = buildMirror(state, now());
+    }
   };
 
   /**
@@ -176,8 +330,8 @@ export const createLocalAgentControllerRegistry = ({
    * ends and remembers its sessions as stopped by the user.
    */
   const dropController = (controllerId: string, refuse: boolean) =>
-    runExclusive(async () => {
-      const state = await loadRegistryState(storage);
+    runWrite(async () => {
+      const state = await loadStateForMutation();
       const removed = state.controllers.find(entry => entry.controllerId === controllerId) ?? null;
       const revoked = state.revoked.filter(entry => entry !== controllerId);
 
@@ -192,8 +346,8 @@ export const createLocalAgentControllerRegistry = ({
 
   return {
     closeSession: (controllerId, sessionHandle) =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runWrite(async () => {
+        const state = await loadStateForMutation();
         const controller = state.controllers.find(entry => entry.controllerId === controllerId);
         const remaining = controller?.sessions.filter(
           session => session.sessionHandle !== sessionHandle
@@ -217,13 +371,30 @@ export const createLocalAgentControllerRegistry = ({
         return closed;
       }),
 
-    listConnectedAgents: async () => connectedAgentsOf(await loadLocalAgentControllers(storage)),
+    invalidate: async () => {
+      generation += 1;
+      mirror = null;
+      inflightHydration = null;
 
-    listControllers: () => loadLocalAgentControllers(storage),
+      await waitForWrites();
+      generation += 1;
+      mirror = null;
+      inflightHydration = null;
+    },
+
+    listConnectedAgents: async () => {
+      const state = await readState();
+      return connectedAgentsOf(state.controllers);
+    },
+
+    listControllers: async () => {
+      const state = await readState();
+      return state.controllers.map(cloneController);
+    },
 
     openSession: (controllerId, input) =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runWrite(async () => {
+        const state = await loadStateForMutation();
         const controller = state.controllers.find(entry => entry.controllerId === controllerId);
 
         if (controller === undefined) {
@@ -255,8 +426,8 @@ export const createLocalAgentControllerRegistry = ({
       }),
 
     registerController: input =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runWrite(async () => {
+        const state = await loadStateForMutation();
 
         if (state.revoked.includes(input.controllerId)) {
           return false;
@@ -286,18 +457,32 @@ export const createLocalAgentControllerRegistry = ({
 
     revokeController: controllerId => dropController(controllerId, true),
 
-    sessionOwner: sessionHandle =>
-      runExclusive(async () => {
-        const controllers = await loadLocalAgentControllers(storage);
+    sessionOwner: async sessionHandle => {
+      if (pendingMutations === 0) {
+        const cached = freshMirror();
 
-        return controllers.find(controller =>
-          controller.sessions.some(session => session.sessionHandle === sessionHandle)
-        )?.controllerId;
-      }),
+        if (cached !== null) {
+          return cached.sessionOwners.get(sessionHandle);
+        }
+      }
+
+      await waitForWrites();
+      const afterWait = freshMirror();
+
+      if (afterWait !== null) {
+        return afterWait.sessionOwners.get(sessionHandle);
+      }
+
+      const state = await loadSharedState();
+
+      return state.controllers.find(controller =>
+        controller.sessions.some(session => session.sessionHandle === sessionHandle)
+      )?.controllerId;
+    },
 
     takeAllSessions: () =>
-      runExclusive(async () => {
-        const state = await loadRegistryState(storage);
+      runWrite(async () => {
+        const state = await loadStateForMutation();
         const revoked = state.controllers.flatMap(controller =>
           controller.sessions.map(session => ({
             controllerId: controller.controllerId,
@@ -314,16 +499,30 @@ export const createLocalAgentControllerRegistry = ({
         return revoked;
       }),
 
-    wasStopped: sessionHandle =>
-      runExclusive(async () => {
-        // Every request asks this first: storage trouble must not turn every agent call into an internal error.
-        try {
-          const { stopped } = await loadRegistryState(storage);
+    wasStopped: async sessionHandle => {
+      if (pendingMutations === 0) {
+        const cached = freshMirror();
 
-          return stopped.includes(sessionHandle);
-        } catch {
-          return false;
+        if (cached !== null) {
+          return cached.stoppedSet.has(sessionHandle);
         }
-      }),
+      }
+
+      // Every request asks this first: storage trouble must not turn every agent call into an internal error.
+      try {
+        await waitForWrites();
+        const afterWait = freshMirror();
+
+        if (afterWait !== null) {
+          return afterWait.stoppedSet.has(sessionHandle);
+        }
+
+        const { stopped } = await loadSharedState();
+
+        return stopped.includes(sessionHandle);
+      } catch {
+        return false;
+      }
+    },
   };
 };

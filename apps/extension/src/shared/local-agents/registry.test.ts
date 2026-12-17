@@ -2,11 +2,12 @@
 import { describe, expect, it } from 'vitest';
 import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
+  LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   createLocalAgentControllerRegistry,
   loadLocalAgentConnectedAgents,
   loadLocalAgentControllers,
 } from './registry';
-import type { LocalAgentStorageArea } from './storage';
+import type { LocalAgentStorageArea, LocalAgentStorageKey } from './storage';
 
 const CONTROLLER_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
 const SECOND_CONTROLLER_ID = '11111111-2222-4333-8444-555555555555';
@@ -298,6 +299,212 @@ describe('controller registry', () => {
     await expect(
       registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' })
     ).resolves.toBe(true);
+  });
+
+  it('serves repeated lookups from a warm mirror without re-reading storage', async () => {
+    const base = createMemoryStorage();
+    let reads = 0;
+    const storage = {
+      ...base,
+      getItem: (key: LocalAgentStorageKey) => {
+        reads += 1;
+        return base.getItem(key);
+      },
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const readsAfterWarmup = reads;
+
+    for (let round = 0; round < 10; round += 1) {
+      // eslint-disable-next-line no-await-in-loop -- deterministic structural work-count probe
+      await expect(registry.wasStopped(opened.sessionHandle)).resolves.toBe(false);
+      // eslint-disable-next-line no-await-in-loop -- see above
+      await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
+    }
+
+    const listed = await registry.listControllers();
+    listed[0]?.sessions.splice(0);
+
+    await expect(registry.listControllers()).resolves.toHaveLength(1);
+    await expect(registry.listConnectedAgents()).resolves.toHaveLength(1);
+    await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
+    expect(reads).toBe(readsAfterWarmup);
+  });
+
+  it('re-reads storage after explicit invalidation and TTL expiry', async () => {
+    const base = createMemoryStorage();
+    let reads = 0;
+    let clock = 1000;
+    const storage = {
+      ...base,
+      getItem: (key: LocalAgentStorageKey) => {
+        reads += 1;
+        return base.getItem(key);
+      },
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => clock,
+      storage,
+    });
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    await expect(registry.wasStopped(opened.sessionHandle)).resolves.toBe(false);
+    const warmReads = reads;
+
+    await registry.invalidate();
+    await expect(registry.wasStopped(opened.sessionHandle)).resolves.toBe(false);
+    expect(reads).toBe(warmReads + 1);
+
+    clock += 30_000;
+    await expect(registry.wasStopped(opened.sessionHandle)).resolves.toBe(false);
+    expect(reads).toBe(warmReads + 2);
+  });
+
+  it('coalesces concurrent cold reads onto a single storage read', async () => {
+    const base = createMemoryStorage();
+    const warm = createRegistry(base).registry;
+    await warm.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await warm.openSession(CONTROLLER_ID, SESSION);
+
+    let reads = 0;
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: {
+        ...base,
+        getItem: (key: LocalAgentStorageKey) => {
+          reads += 1;
+          return base.getItem(key);
+        },
+      },
+    });
+
+    await Promise.all(Array.from({ length: 5 }, () => registry.wasStopped(opened.sessionHandle)));
+    expect(reads).toBe(1);
+  });
+
+  it('waits for in-flight writes on invalidate and does not let them repopulate the mirror', async () => {
+    const base = createMemoryStorage();
+    const warm = createRegistry(base).registry;
+    await warm.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    let reads = 0;
+    const writeStarted = Promise.withResolvers<void>();
+    const releaseWrite = Promise.withResolvers<void>();
+    const storage: LocalAgentStorageArea = {
+      ...base,
+      getItem: (key: LocalAgentStorageKey) => {
+        reads += 1;
+        return base.getItem(key);
+      },
+      setItem: async (key: LocalAgentStorageKey, value: unknown) => {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        await base.setItem(key, value);
+      },
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+
+    const pendingOpen = registry.openSession(CONTROLLER_ID, SESSION);
+    await writeStarted.promise;
+
+    let invalidated = false;
+    const invalidation = (async () => {
+      await registry.invalidate();
+      invalidated = true;
+    })();
+    await Promise.resolve();
+    expect(invalidated).toBe(false);
+
+    releaseWrite.resolve();
+    const opened = await pendingOpen;
+    await invalidation;
+    expect(invalidated).toBe(true);
+
+    const readsBeforeLookup = reads;
+    await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
+    expect(reads).toBe(readsBeforeLookup + 1);
+  });
+
+  it('invalidates the mirror when a write fails so uncommitted state is never served', async () => {
+    const base = createMemoryStorage();
+    const warm = createRegistry(base).registry;
+    await warm.registerController({ controllerId: CONTROLLER_ID, transport: 'native' });
+    const opened = await warm.openSession(CONTROLLER_ID, SESSION);
+    let reads = 0;
+    let saveItem: (key: LocalAgentStorageKey, value: unknown) => void = () => {
+      throw new Error('storage unavailable');
+    };
+    const storage: LocalAgentStorageArea = {
+      ...base,
+      getItem: (key: LocalAgentStorageKey) => {
+        reads += 1;
+        return base.getItem(key);
+      },
+      setItem: (key: LocalAgentStorageKey, value: unknown) => {
+        saveItem(key, value);
+      },
+    };
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage,
+    });
+
+    await expect(registry.revokeController(CONTROLLER_ID)).rejects.toThrow('storage unavailable');
+    const readsAfterFailure = reads;
+
+    await expect(registry.sessionOwner(opened.sessionHandle)).resolves.toBe(CONTROLLER_ID);
+    expect(reads).toBe(readsAfterFailure + 1);
+
+    saveItem = (key, value) => base.setItem(key, value);
+    await expect(registry.revokeController(CONTROLLER_ID)).resolves.not.toBeNull();
+    await expect(registry.wasStopped(opened.sessionHandle)).resolves.toBe(true);
+  });
+
+  it('serves oversized states without retaining an unbounded mirror or truncating them', async () => {
+    const base = createMemoryStorage();
+    const controllers = Array.from({ length: 257 }, () => ({
+      connectedAt: 1,
+      controllerId: crypto.randomUUID(),
+      sessions: [],
+      transport: 'native' as const,
+    }));
+    base.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      controllers,
+      revoked: [],
+      stopped: [],
+    });
+    let reads = 0;
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: {
+        ...base,
+        getItem: (key: LocalAgentStorageKey) => {
+          reads += 1;
+          return base.getItem(key);
+        },
+      },
+    });
+
+    await expect(registry.listControllers()).resolves.toHaveLength(257);
+    const readsAfterFirstList = reads;
+
+    await expect(registry.wasStopped(crypto.randomUUID())).resolves.toBe(false);
+    await expect(registry.sessionOwner(crypto.randomUUID())).resolves.toBeUndefined();
+    expect(reads).toBe(readsAfterFirstList + 2);
   });
 
   it('keeps only the most recent refusals', async () => {

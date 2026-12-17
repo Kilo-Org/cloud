@@ -291,6 +291,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         confirmAppPage({
           appName: client.name,
           redirectUri: pending.redirectUri,
+          clientId: client.clientId,
           selected,
           confirmation: formBinding,
           signedInAs: session.primaryEmail ?? null,
@@ -714,7 +715,9 @@ function encodeCursor(cursor: ConsentCursor): string {
 /** GET /signin/apps lists the account's apps; POST withdraws one, from this page only. */
 export async function handleAppsPage(request: Request, deps: AppsPageDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
-    return messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    const response = messagePage('Apps with access', 'Use the apps page.', 405, UTS_APPS_PAGE_PATH);
+    response.headers.set('Allow', 'GET, POST');
+    return response;
   }
   const accountParam = paramsOf(new URL(request.url).searchParams).one('account');
   if (

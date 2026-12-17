@@ -1225,6 +1225,17 @@ function scopeLabel(scope: string): string {
   return label === undefined ? `<code>${escapeHtml(scope)}</code>` : escapeHtml(label);
 }
 
+/** The host of a Client ID Metadata Document URL client id; null for a pre-registered id. */
+function metadataDocumentHost(clientId: string): string | null {
+  if (isPreregisteredThirdPartyClientId(clientId)) return null;
+  try {
+    const { protocol, hostname } = new URL(clientId);
+    return protocol === 'https:' && hostname !== '' ? hostname : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Visible destination summary for RFC 8252 §8.6 disclosure without dumping raw callback noise. */
 function redirectTargetSummary(redirectUri: string): string {
   try {
@@ -1245,11 +1256,13 @@ function redirectTargetSummary(redirectUri: string): string {
  * `form-action` allows that redirect's origin (loopback) or scheme (private use).
  * `organizationName` names the organization when the caller already read it live; without one
  * the page falls back to the raw organization id. `allowDenial` shows the Deny button on flows
- * whose POST handles a denial.
+ * whose POST handles a denial. `clientId` names a third-party client; a Client ID Metadata
+ * Document URL shows its host beside the app name (CIMD section 10.6).
  */
 type ConfirmAppView = {
   appName: string;
   redirectUri: string;
+  clientId?: string;
   scopes?: readonly string[];
   selected?: { organizationId: string; binding: string } | undefined;
   confirmation?: string;
@@ -1264,6 +1277,7 @@ type ConfirmAppView = {
 export function confirmAppPage({
   appName,
   redirectUri,
+  clientId,
   scopes = [],
   selected,
   confirmation,
@@ -1292,10 +1306,13 @@ export function confirmAppPage({
     signedInAs === undefined || signedInAs === null
       ? ''
       : `<p>Signed in as <strong>${escapeHtml(signedInAs)}</strong></p>\n`;
+  const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
+  const registeredAt =
+    clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
   const response = page(
     'Continue to the app',
     'confirm-app',
-    `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>
+    `${signedIn}<p>Open ${escapeHtml(appName)} signed in as you? Only continue if you started this sign-in in the app yourself.</p>${registeredAt}
 <details><summary>Sign-in destination: <code>${escapeHtml(redirectTargetSummary(redirectUri))}</code></summary><p>The app receives the sign-in at <code>${escapeHtml(redirectUri)}</code>.</p></details>
 ${organization}${access}<form method="post"${formAction === undefined ? '' : ` action="${escapeHtml(formAction)}"`} id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}

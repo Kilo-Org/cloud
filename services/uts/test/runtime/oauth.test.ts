@@ -2067,6 +2067,20 @@ describe('introspection endpoint', () => {
     expect(grants.calls).toEqual([]);
   });
 
+  it('refuses an access token or a random token without a DPoP proof per RFC 7662 section 2.1', async () => {
+    const none = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
+    const jwt = ['eyJhbGciOiJFZERTQSJ9', 'eyJzdWIiOiJ4In0', 'c2ln'].join('.');
+    for (const token of [jwt, randomCredential()]) {
+      const response = await call(
+        formRequest('/introspect', { token, client_id: 'kilo-cli' }),
+        oauthDeps(none.access)
+      );
+      expect(response.status).toBe(400);
+      expect(await errorOf(response)).toBe('invalid_dpop_proof');
+    }
+    expect(none.calls).toEqual([]);
+  });
+
   it('answers inactive for an access token, a non-refresh token and an unknown first-party token', async () => {
     const none = fakeGrants({ introspect: async () => ({ outcome: 'inactive' }) });
     const key = await dpopKey();
@@ -2074,7 +2088,11 @@ describe('introspection endpoint', () => {
     expect(
       await (
         await call(
-          formRequest('/introspect', { token: jwt, client_id: 'kilo-cli' }),
+          formRequest(
+            '/introspect',
+            { token: jwt, client_id: 'kilo-cli' },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
           oauthDeps(none.access)
         )
       ).json()
@@ -2082,7 +2100,11 @@ describe('introspection endpoint', () => {
     expect(
       await (
         await call(
-          formRequest('/introspect', { token: randomCredential(), client_id: 'kilo-cli' }),
+          formRequest(
+            '/introspect',
+            { token: randomCredential(), client_id: 'kilo-cli' },
+            { DPoP: await dpopProof(key, INTROSPECT_URL) }
+          ),
           oauthDeps(none.access)
         )
       ).json()

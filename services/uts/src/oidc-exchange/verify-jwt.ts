@@ -50,6 +50,18 @@ export type VerifyOidcJwtOutcome =
   | { ok: true; jwt: VerifiedOidcJwt }
   | { ok: false; refreshable: boolean };
 
+/**
+ * What the verified JWT must carry. `requireIat` holds an OIDC ID Token (`subject_token_type`
+ * `urn:ietf:params:oauth:token-type:id_token`) to OIDC Core section 2, where `iat` is REQUIRED; a
+ * plain `urn:ietf:params:oauth:token-type:jwt` subject (RFC 7523) may omit it.
+ */
+export type ExpectedOidcJwt = {
+  issuer: string;
+  audience: string;
+  nowSeconds?: number;
+  requireIat?: boolean;
+};
+
 const REFRESHABLE_JOSE_ERROR_CODES = new Set([
   'ERR_JWKS_NO_MATCHING_KEY',
   'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
@@ -58,7 +70,7 @@ const REFRESHABLE_JOSE_ERROR_CODES = new Set([
 export async function verifyExternalOidcJwtDetailed(
   token: string,
   jwks: JwksDocument,
-  expected: { issuer: string; audience: string; nowSeconds?: number }
+  expected: ExpectedOidcJwt
 ): Promise<VerifyOidcJwtOutcome> {
   const normalizedExpectedIssuer = expected.issuer.replace(/\/+$/, '');
   const localJwks = createLocalJWKSet(jwks as unknown as JSONWebKeySet);
@@ -79,7 +91,8 @@ export async function verifyExternalOidcJwtDetailed(
       typeof payload.sub !== 'string' ||
       payload.sub.length === 0 ||
       typeof payload.exp !== 'number' ||
-      payload.aud === undefined
+      payload.aud === undefined ||
+      (expected.requireIat === true && typeof payload.iat !== 'number')
     ) {
       return { ok: false, refreshable: false };
     }
@@ -107,7 +120,7 @@ export async function verifyExternalOidcJwtDetailed(
 export async function verifyExternalOidcJwt(
   token: string,
   jwks: JwksDocument,
-  expected: { issuer: string; audience: string; nowSeconds?: number }
+  expected: ExpectedOidcJwt
 ): Promise<VerifiedOidcJwt | null> {
   const outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
   return outcome.ok ? outcome.jwt : null;

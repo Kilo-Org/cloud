@@ -665,7 +665,7 @@ describe('the bot-token mint', () => {
     });
     const missing = await handleBotTokenRequest(mintRequest(gatewayBody, null), routeDeps);
     expect(missing.status).toBe(401);
-    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
+    expect(missing.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
 
     const wrongScope = await handleBotTokenRequest(
       mintRequest(gatewayBody, await stsToken(WORKLOAD, UTS_AUTHORITY_SCOPE)),

@@ -3424,6 +3424,13 @@
       "when": 1797487595373,
       "tag": "0488_credit_transactions_refund_principal_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 489,
+      "version": "7",
+      "when": 1797488000000,
+      "tag": "0489_cloud_agent_pr_watch_activity_delivery_index",
+      "breakpoints": true
     }
   ]
 }

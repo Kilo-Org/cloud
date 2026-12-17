@@ -141,15 +141,16 @@ describe('UTS feed RPC caller admission', () => {
     }
   );
 
-  it('admits a legacy sender before and after the receiver key is provisioned', async () => {
+  it('enforces proofs whenever UTS_FEED_RPC_HMAC_KEY is configured and refuses omitted proofs', async () => {
     const ctx = callerContext();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-    expect(await new FeedReads(ctx, env).list(0, hash)).toEqual({ status: 'not_found' });
-    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('legacy_unauthenticated'));
-    expect(await new FeedReads(ctx, configuredEnv).list(0, hash)).toEqual({ status: 'not_found' });
+    expect(await new FeedReads(ctx, configuredEnv).list(0, hash, await proof(list))).toEqual({
+      status: 'not_found',
+    });
+    expect(await new FeedReads(ctx, configuredEnv).list(0, hash)).toEqual({ status: 'refused' });
     expect(warn).toHaveBeenCalledWith(
       JSON.stringify({
-        event: 'uts.feed_rpc.legacy_unauthenticated',
+        event: 'uts.feed_rpc.auth_refused',
         ...list,
         caller: CALLER,
         environment: config.environment,
@@ -158,9 +159,10 @@ describe('UTS feed RPC caller admission', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('admits an authenticated sender with a warning if the receiver is rolled back before key provisioning', async () => {
+  it('admits unconfigured non-production callers and warns if a proof is presented without a key', async () => {
     const ctx = callerContext();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    expect(await new FeedReads(ctx, env).list(0, hash)).toEqual({ status: 'not_found' });
     expect(await new FeedReads(ctx, env).list(0, hash, await proof(list))).toEqual({
       status: 'not_found',
     });
@@ -175,25 +177,11 @@ describe('UTS feed RPC caller admission', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('enforces proofs when UTS_FEED_RPC_AUTH_MODE is enforce and fails closed on missing key or invalid mode', async () => {
-    const ctx = callerContext();
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it('fails closed in production when UTS_FEED_RPC_HMAC_KEY is absent', async () => {
+    const ctx = callerContext('uts-feed');
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const enforcedEnv = { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: 'enforce' };
-    expect(await new FeedReads(ctx, enforcedEnv).list(0, hash, await proof(list))).toEqual({
-      status: 'not_found',
-    });
-    expect(await new FeedReads(ctx, enforcedEnv).list(0, hash)).toEqual({ status: 'refused' });
-    expect(warn).toHaveBeenCalledWith(
-      JSON.stringify({
-        event: 'uts.feed_rpc.auth_refused',
-        ...list,
-        caller: CALLER,
-        environment: config.environment,
-      })
-    );
     expect(
-      await new FeedReads(ctx, { ...env, UTS_FEED_RPC_AUTH_MODE: 'enforce' }).list(
+      await new FeedReads(ctx, { ...env, UTS_ENVIRONMENT: 'production' }).list(
         0,
         hash,
         await proof(list)
@@ -203,21 +191,9 @@ describe('UTS feed RPC caller admission', () => {
       JSON.stringify({
         event: 'uts.feed_rpc.key_missing',
         ...list,
-        caller: CALLER,
-        environment: config.environment,
+        caller: 'uts-feed',
+        environment: 'production',
       })
-    );
-    for (const badMode of ['', 'invalid']) {
-      expect(
-        await new FeedReads(ctx, { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: badMode }).list(
-          0,
-          hash,
-          await proof(list)
-        )
-      ).toEqual({ status: 'unavailable' });
-    }
-    expect(error).toHaveBeenCalledWith(
-      JSON.stringify({ event: 'uts.feed_rpc.misconfigured_mode' })
     );
     await waitOnExecutionContext(ctx);
   });

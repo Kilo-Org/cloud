@@ -64,7 +64,7 @@ export interface OwnershipMonitor {
 }
 
 export function flushDiagnosticsOnAbort(signal: AbortSignal, diagnostics: EgressDiagnostics) {
-  signal.addEventListener('abort', () => diagnostics.flush(), { once: true });
+  signal.addEventListener('abort', () => diagnostics.flushFinal(), { once: true });
 }
 
 export function createOwnershipMonitor(input: {

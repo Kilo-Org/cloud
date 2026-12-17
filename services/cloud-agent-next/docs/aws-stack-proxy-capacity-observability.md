@@ -40,6 +40,10 @@ records keep their existing `aws_stack_proxy_egress_failures` and
 
 ## Peak utilization and capacity
 
+Both queries are fleet-wide: Worker capacity records intentionally carry no stack, installation
+or instance identity, so each row aggregates every reporting stack with the same protocol and
+listener limit. Use the proxy journal on the stack you operate to inspect one stack.
+
 Use this query in `cloudflare-logpush` with the time range you want to inspect. It returns one
 row per listener per interval, including idle intervals with zeros.
 
@@ -52,7 +56,7 @@ row per listener per interval, including idle intervals with zeros.
 | extend r = parse_json(tostring(Logs.Message[0]))
 | where tostring(r.logTag) == 'aws_stack_proxy_listener_capacity'
 | project eventTime=coalesce(todatetime(r.time), unixtime_milliseconds_todatetime(tolong(Logs.TimestampMs))),
-    endedAt=todatetime(r.endedAt), protocol=tostring(r.protocol), limit=tolong(r.limit),
+    endedAt=todatetime(r.endedAt), protocol=tostring(r.protocol), listenerLimit=tolong(r["limit"]),
     activeSockets=tolong(r.activeSockets), peakSockets=tolong(r.peakSockets),
     peakUtilization=toreal(r.peakUtilization), rejected=tolong(r.rejected),
     sustainedHighUtilization=tobool(r.sustainedHighUtilization)
@@ -72,15 +76,23 @@ utilization across intervals:
 | where tostring(r.logTag) == 'aws_stack_proxy_listener_capacity'
 | summarize intervals=count(), maxPeakUtilization=max(toreal(r.peakUtilization)),
     maxPeakSockets=max(tolong(r.peakSockets)), maxActiveSockets=max(tolong(r.activeSockets)),
-    maxLimit=max(tolong(r.limit)), rejected=sum(tolong(r.rejected))
-    by protocol=tostring(r.protocol)
+    rejected=sum(tolong(r.rejected))
+    by protocol=tostring(r.protocol), listenerLimit=tolong(r["limit"])
 ```
 
-## Early warning before drops
+## Fleet-wide early warning before drops
 
 The proxy already applies the threshold to consecutive intervals and marks the capacity entry.
 Alert on the warning log tag so a high-utilization condition is visible before the listener cap
-starts rejecting connections.
+starts rejecting connections. This alert is fleet-wide: Worker records intentionally carry no
+stack, installation or instance identifier, so the summary aggregates every reporting stack with
+the same protocol and listener limit. It proves that at least one stack is under sustained
+pressure, not which stack.
+
+Freshness uses the proxy's `endedAt`, not Worker receipt time. Retained diagnostics can be
+replayed after reconnect, so `r.time` and Logpush `_time` record when the Worker logged the line,
+not when the proxy interval ended. Keep only intervals whose `endedAt` is inside the freshness
+window so a replayed warning does not alert as current.
 
 ```apl
 ['cloudflare-logpush']
@@ -90,16 +102,35 @@ starts rejecting connections.
 | mv-expand Logs
 | extend r = parse_json(tostring(Logs.Message[0]))
 | where tostring(r.logTag) == 'aws_stack_proxy_listener_capacity_warning'
-| summarize warnings=count(), lastSeen=max(coalesce(todatetime(r.time), unixtime_milliseconds_todatetime(tolong(Logs.TimestampMs)))),
+| extend endedAt = todatetime(r.endedAt)
+| where endedAt >= ago(15m)
+| summarize warnings=count(), lastEndedAt=max(endedAt),
     maxPeakUtilization=max(toreal(r.peakUtilization)), maxPeakSockets=max(tolong(r.peakSockets)),
-    maxActiveSockets=max(tolong(r.activeSockets)), limit=take_any(tolong(r.limit))
-    by protocol=tostring(r.protocol)
+    maxActiveSockets=max(tolong(r.activeSockets))
+    by protocol=tostring(r.protocol), listenerLimit=tolong(r["limit"])
 ```
 
-The warning is informational until `rejected` becomes nonzero. A rejection at the listener cap
-is still reported separately under `aws_stack_proxy_egress_failures` with
-`reason: listener_max_connections`; the `rejected` field mirrors the same events and is not a
-second count.
+Replace `15m` with the alert freshness window you use. Choose a window that covers at least a
+few diagnostics intervals so a delayed sample still alerts, while older replays are excluded. To
+check the filter, run the query with a fresh sample whose `endedAt` is inside the window and a
+replayed sample whose `endedAt` is before it; only the fresh sample must appear.
+
+Act on the warning before drops; do not wait for `rejected` to become nonzero. A returned row
+means at least one stack has reached the sustained utilization threshold. Confirm current
+pressure on the stack you operate by reading its proxy VM journal for
+`aws_stack_proxy_listener_capacity_warning` lines: the proxy repeats the event while sustained
+with the same bounded `protocol`, `limit`, `activeSockets`, `peakSockets`, `peakUtilization` and
+`rejected` fields. Compare `peakSockets` with `limit` and `activeSockets` with the current
+connections, then reduce connection use on that stack before the listener reaches its limit:
+stop or pace sandboxes that open many connections, finish or throttle catalog and Git work that
+holds sockets, and raise the listener limit through the normal release if the stack needs more
+capacity. The Worker logs cannot name the affected stack, so the local journal is the attribution
+surface.
+
+A rejection at the listener cap is still reported separately under
+`aws_stack_proxy_egress_failures` with `reason: listener_max_connections`; the `rejected` field
+mirrors the same events and is not a second count. This rejection summary is also fleet-wide by
+protocol.
 
 ```apl
 ['cloudflare-logpush']

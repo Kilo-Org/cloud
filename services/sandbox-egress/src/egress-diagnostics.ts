@@ -127,8 +127,10 @@ export type EgressDiagnostics = {
   /** Counts an accepted listener socket for the current interval's capacity. */
   connectionOpened(protocol: Protocol): void;
   connectionClosed(protocol: Protocol): void;
-  /** Emits the current interval once if it has counts or capacity; tests and shutdown use this. */
+  /** Emits the current interval once if it has counts or capacity; tests use this. */
   flush(): AwsStackProxyEgressDiagnostics | undefined;
+  /** Emits the final interval without advancing the sustained warning streak; abort uses this. */
+  flushFinal(): AwsStackProxyEgressDiagnostics | undefined;
   close(): void;
 };
 
@@ -138,6 +140,9 @@ export const noopEgressDiagnostics: EgressDiagnostics = {
   connectionOpened() {},
   connectionClosed() {},
   flush() {
+    return undefined;
+  },
+  flushFinal() {
     return undefined;
   },
   close() {},
@@ -155,7 +160,6 @@ export function createEgressDiagnostics(input: {
   const log = input.log ?? ((line: string) => console.warn(line));
   const counts = new Map<string, AwsStackProxyEgressCount>();
   const listeners = new Map<Protocol, ListenerState>();
-  const rejected = new Map<Protocol, number>();
   const highStreak = new Map<Protocol, number>();
   const warned = new Set<string>();
   let closed = false;
@@ -167,6 +171,14 @@ export function createEgressDiagnostics(input: {
       )
     );
     counts.clear();
+    const rejectedByProtocol = new Map<Protocol, number>();
+    for (const count of sortedCounts) {
+      if (count.reason !== 'listener_max_connections') continue;
+      rejectedByProtocol.set(
+        count.protocol,
+        Math.min(MAX_COUNT, (rejectedByProtocol.get(count.protocol) ?? 0) + count.count)
+      );
+    }
     const capacity: AwsStackProxyListenerCapacity[] = [];
     for (const protocol of PROTOCOLS) {
       const state = listeners.get(protocol);
@@ -182,12 +194,11 @@ export function createEgressDiagnostics(input: {
         activeSockets: state.active,
         peakSockets,
         peakUtilization: peakSockets / state.limit,
-        rejected: rejected.get(protocol) ?? 0,
+        rejected: rejectedByProtocol.get(protocol) ?? 0,
         sustainedHighUtilization: streak >= EGRESS_CAPACITY_WARNING_INTERVALS,
       });
       state.peak = state.active;
     }
-    rejected.clear();
     if (sortedCounts.length === 0 && capacity.length === 0) return undefined;
     const report: AwsStackProxyEgressDiagnostics = {
       intervalMs,
@@ -228,6 +239,11 @@ export function createEgressDiagnostics(input: {
     return flushInterval(true);
   }
 
+  function flushFinal() {
+    if (closed) return undefined;
+    return flushInterval(false);
+  }
+
   const timer = setInterval(() => {
     if (closed) return;
     flushInterval(true);
@@ -242,8 +258,6 @@ export function createEgressDiagnostics(input: {
       const existing = counts.get(key);
       if (existing) existing.count = Math.min(MAX_COUNT, existing.count + 1);
       else counts.set(key, { reason, destinationBucket, protocol, count: 1 });
-      if (reason === 'listener_max_connections')
-        rejected.set(protocol, (rejected.get(protocol) ?? 0) + 1);
       if (warned.has(key)) return;
       warned.add(key);
       log(
@@ -274,9 +288,10 @@ export function createEgressDiagnostics(input: {
       state.active -= 1;
     },
     flush,
+    flushFinal,
     close() {
       if (closed) return;
-      flushInterval(false);
+      flushFinal();
       closed = true;
       clearInterval(timer);
     },

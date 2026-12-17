@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { AwsStackProxyEgressDiagnostics } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  awsStackProxyMessageSchema,
+  type AwsStackProxyEgressDiagnostics,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import { EgressTransportError } from './destination.js';
 import {
   EGRESS_CAPACITY_WARNING_INTERVALS,
@@ -10,6 +13,7 @@ import {
   withDnsDiagnostics,
 } from './egress-diagnostics.js';
 import { createPublicResolver } from './resolver.js';
+import { flushDiagnosticsOnAbort } from './stack-proxy.js';
 
 function collector(now: () => number = () => Date.UTC(2026, 0, 1, 0, 0, 0)) {
   const logs: string[] = [];
@@ -352,5 +356,76 @@ describe('egress diagnostics', () => {
     expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
     c.diagnostics.close();
     expect(c.logs).toEqual([]);
+  });
+
+  it('keeps the final report on abort without advancing the warning streak', () => {
+    const controller = new AbortController();
+    const c = collector();
+    c.diagnostics.registerListener('https', 5);
+    for (let index = 0; index < 4; index += 1) c.diagnostics.connectionOpened('https');
+    expect(c.diagnostics.flush()?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    flushDiagnosticsOnAbort(controller.signal, c.diagnostics);
+    controller.abort();
+    expect(c.reports).toHaveLength(2);
+    expect(c.reports[1]?.capacity?.[0].sustainedHighUtilization).toBe(false);
+    expect(c.logs).toEqual([]);
+    c.diagnostics.close();
+  });
+
+  it('caps saturated listener rejections in one valid report for HTTP and TLS', () => {
+    const c = collector();
+    c.diagnostics.registerListener('http', 3);
+    c.diagnostics.registerListener('https', 3);
+    for (let index = 0; index < 1_000_001; index += 1) {
+      c.diagnostics.record('listener_max_connections', undefined, 'http');
+      c.diagnostics.record('listener_max_connections', undefined, 'https');
+    }
+    c.diagnostics.record('tls_client_hello_timeout', undefined, 'https');
+    const report = c.diagnostics.flush();
+    expect(report?.counts).toEqual([
+      {
+        reason: 'listener_max_connections',
+        destinationBucket: 'unknown',
+        protocol: 'http',
+        count: 1_000_000,
+      },
+      {
+        reason: 'listener_max_connections',
+        destinationBucket: 'unknown',
+        protocol: 'https',
+        count: 1_000_000,
+      },
+      {
+        reason: 'tls_client_hello_timeout',
+        destinationBucket: 'unknown',
+        protocol: 'https',
+        count: 1,
+      },
+    ]);
+    expect(report?.capacity).toEqual([
+      {
+        protocol: 'http',
+        limit: 3,
+        activeSockets: 0,
+        peakSockets: 0,
+        peakUtilization: 0,
+        rejected: 1_000_000,
+        sustainedHighUtilization: false,
+      },
+      {
+        protocol: 'https',
+        limit: 3,
+        activeSockets: 0,
+        peakSockets: 0,
+        peakUtilization: 0,
+        rejected: 1_000_000,
+        sustainedHighUtilization: false,
+      },
+    ]);
+    expect(
+      awsStackProxyMessageSchema.safeParse({ type: 'egress_diagnostics', diagnostics: report })
+        .success
+    ).toBe(true);
+    c.diagnostics.close();
   });
 });

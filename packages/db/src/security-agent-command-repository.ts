@@ -249,7 +249,9 @@ export async function listActiveSecurityAgentCommandsForOwner(
   return db
     .select()
     .from(security_agent_commands)
-    .where(and(ownerWhere(owner), inArray(security_agent_commands.status, ['accepted', 'running'])))
+    .where(
+      and(ownerWhere(owner), sql`${security_agent_commands.status} IN ('accepted', 'running')`)
+    )
     .orderBy(desc(security_agent_commands.created_at))
     .limit(limit);
 }
@@ -302,7 +304,7 @@ export async function deleteRetainedSecurityAgentCommands(
   terminalBefore: Date,
   limit = DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT
 ): Promise<number> {
-  if (!Number.isFinite(limit) || limit <= 0) return 0;
+  if (!Number.isSafeInteger(limit) || limit <= 0) return 0;
 
   const result = await db.delete(security_agent_commands).where(sql`
     ${security_agent_commands.id} IN (

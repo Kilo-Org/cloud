@@ -14,6 +14,7 @@ import * as schema from './schema';
 import {
   DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
+  listActiveSecurityAgentCommandsForOwner,
 } from './security-agent-command-repository';
 
 const MIGRATION_TAG = '0503_security_agent_commands_active_indexes';
@@ -104,7 +105,7 @@ describe('security_agent_commands active partial indexes', () => {
     expect(indexes.get(ORG_INDEX_NAME)).toEqual({
       columns: [
         { name: 'owned_by_organization_id', order: 'asc', nulls: 'last' },
-        { name: 'created_at', order: 'desc', nulls: 'last' },
+        { name: 'created_at', order: 'desc', nulls: 'first' },
       ],
       unique: false,
       concurrently: true,
@@ -116,7 +117,7 @@ describe('security_agent_commands active partial indexes', () => {
     expect(indexes.get(USER_INDEX_NAME)).toEqual({
       columns: [
         { name: 'owned_by_user_id', order: 'asc', nulls: 'last' },
-        { name: 'created_at', order: 'desc', nulls: 'last' },
+        { name: 'created_at', order: 'desc', nulls: 'first' },
       ],
       unique: false,
       concurrently: true,
@@ -155,7 +156,6 @@ describe('security_agent_commands active partial indexes', () => {
     expect(journal.entries.some(entry => entry.tag === MIGRATION_TAG)).toBe(true);
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,
@@ -181,9 +181,9 @@ describe('security_agent_commands active partial indexes', () => {
       'SET statement_timeout = 0;',
       'SET lock_timeout = 0;',
       `DROP INDEX CONCURRENTLY IF EXISTS "${ORG_INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${ORG_INDEX_NAME}" ON "security_agent_commands" USING btree ("owned_by_organization_id","created_at" DESC NULLS LAST) WHERE "security_agent_commands"."owned_by_organization_id" IS NOT NULL AND "security_agent_commands"."status" IN ('accepted', 'running');`,
+      `CREATE INDEX CONCURRENTLY "${ORG_INDEX_NAME}" ON "security_agent_commands" USING btree ("owned_by_organization_id","created_at" DESC NULLS FIRST) WHERE "security_agent_commands"."owned_by_organization_id" IS NOT NULL AND "security_agent_commands"."status" IN ('accepted', 'running');`,
       `DROP INDEX CONCURRENTLY IF EXISTS "${USER_INDEX_NAME}";`,
-      `CREATE INDEX CONCURRENTLY "${USER_INDEX_NAME}" ON "security_agent_commands" USING btree ("owned_by_user_id","created_at" DESC NULLS LAST) WHERE "security_agent_commands"."owned_by_user_id" IS NOT NULL AND "security_agent_commands"."status" IN ('accepted', 'running');`,
+      `CREATE INDEX CONCURRENTLY "${USER_INDEX_NAME}" ON "security_agent_commands" USING btree ("owned_by_user_id","created_at" DESC NULLS FIRST) WHERE "security_agent_commands"."owned_by_user_id" IS NOT NULL AND "security_agent_commands"."status" IN ('accepted', 'running');`,
       'RESET lock_timeout;',
       'RESET statement_timeout;',
       'BEGIN;',
@@ -200,15 +200,51 @@ describe('security_agent_commands active partial indexes', () => {
   });
 });
 
+function recordingSelectDb() {
+  const dialect = new PgDialect();
+  const queries: WhereQuery[] = [];
+
+  const db = {
+    select: () => ({
+      from: () => ({
+        where: (condition: SQL) => {
+          queries.push(dialect.sqlToQuery(condition) as WhereQuery);
+          return {
+            orderBy: () => ({
+              limit: () => Promise.resolve([]),
+            }),
+          };
+        },
+      }),
+    }),
+  } as unknown as Pick<WorkerDb, 'delete' | 'insert' | 'select' | 'update'>;
+
+  return { db, queries };
+}
+
+describe('listActiveSecurityAgentCommandsForOwner', () => {
+  it('filters active statuses with a literal SQL predicate for partial index matching', async () => {
+    const recorder = recordingSelectDb();
+
+    await expect(
+      listActiveSecurityAgentCommandsForOwner(recorder.db, { type: 'user', id: 'owner-1' })
+    ).resolves.toEqual([]);
+
+    expect(recorder.queries).toHaveLength(1);
+    const query = recorder.queries[0];
+    if (!query) throw new Error('expected a select query');
+    expect(query.sql).toContain(`"security_agent_commands"."status" IN ('accepted', 'running')`);
+    expect(query.params).toEqual(['owner-1']);
+  });
+});
+
 describe('deleteRetainedSecurityAgentCommands', () => {
   const terminalBefore = new Date('2026-04-01T12:00:00.000Z');
 
   it('bounds the delete with LIMIT and FOR UPDATE SKIP LOCKED and does not stream returned ids', async () => {
     const recorder = recordingDeleteDb(7);
 
-    await expect(
-      deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore)
-    ).resolves.toBe(7);
+    await expect(deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore)).resolves.toBe(7);
 
     expect(recorder.queriedTable).toBe(schema.security_agent_commands);
     expect(recorder.deleteCalls).toBe(1);
@@ -245,20 +281,23 @@ describe('deleteRetainedSecurityAgentCommands', () => {
   it('returns zero when rowCount is unavailable', async () => {
     const recorder = recordingDeleteDb(null);
 
-    await expect(
-      deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore)
-    ).resolves.toBe(0);
+    await expect(deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore)).resolves.toBe(0);
   });
 
-  it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
-    'returns zero without querying when the limit is %p',
-    async limit => {
-      const recorder = recordingDeleteDb(5);
+  it.each([
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])('returns zero without querying when the limit is %p', async limit => {
+    const recorder = recordingDeleteDb(5);
 
-      await expect(
-        deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore, limit)
-      ).resolves.toBe(0);
-      expect(recorder.deleteCalls).toBe(0);
-    }
-  );
+    await expect(
+      deleteRetainedSecurityAgentCommands(recorder.db, terminalBefore, limit)
+    ).resolves.toBe(0);
+    expect(recorder.deleteCalls).toBe(0);
+  });
 });

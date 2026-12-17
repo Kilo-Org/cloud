@@ -13601,6 +13601,31 @@ export const device_session_realtime_closes = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    // Claiming due pending rows orders by the coalesced due time before
+    // creation order, without reading terminal or in-flight rows.
+    index('IDX_device_session_realtime_closes_pending_due')
+      .on(
+        sql`coalesce(${table.next_attempt_at}, '-infinity'::timestamptz)`,
+        table.created_at,
+        table.id
+      )
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    // Stale-claim reclaim scans active sending rows by claim time.
+    index('IDX_device_session_realtime_closes_sending_claimed_at')
+      .on(table.claimed_at)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
+    // Terminal purge reads delivered and failed rows past retention in
+    // timestamp order without touching active rows.
+    index('IDX_device_session_realtime_closes_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_device_session_realtime_closes_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
     check(
       'device_session_realtime_closes_receiver_check',
       sql`${table.receiver} IN ('session-ingest', 'event-service')`

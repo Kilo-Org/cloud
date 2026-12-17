@@ -505,6 +505,9 @@ export const buildDomAriaSnapshotFunction = ({
     th: 'columnheader', tr: 'row', ul: 'list'
   };
   var INPUT_ROLES = { button: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', reset: 'button', search: 'searchbox', submit: 'button' };
+  var ownRole = function (roles, key) {
+    return Object.prototype.hasOwnProperty.call(roles, key) ? roles[key] : '';
+  };
   var lines = [];
   var refs = [];
   var nextRef = refStart;
@@ -523,9 +526,9 @@ export const buildDomAriaSnapshotFunction = ({
     var tag = element.tagName.toLowerCase();
     if (tag === 'input') {
       var type = (element.getAttribute('type') || 'text').toLowerCase();
-      return INPUT_ROLES[type] || 'textbox';
+      return ownRole(INPUT_ROLES, type) || 'textbox';
     }
-    return ROLE_BY_TAG[tag] || '';
+    return ownRole(ROLE_BY_TAG, tag);
   };
   var textOf = function (element) { return collapse(element.textContent); };
   var labelOf = function (element) {
@@ -562,9 +565,13 @@ export const buildDomAriaSnapshotFunction = ({
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
-    while (node !== null && node.nodeType === 1 && node.parentElement !== null) {
+    while (node !== null && node.nodeType === 1) {
       var tag = node.tagName.toLowerCase();
       var parent = node.parentElement;
+      if (parent === null) {
+        parts.unshift(tag);
+        break;
+      }
       var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
       var position = siblings.indexOf(node) + 1;
       parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
@@ -601,14 +608,14 @@ export const buildDomAriaSnapshotFunction = ({
     var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
     var ref = interactive ? refFor(element) : undefined;
     var attributes = attributesOf(element);
-    var box = '';
-    if (withBoxes) {
-      var rect = element.getBoundingClientRect();
-      box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
-    }
-    var children = Array.prototype.filter.call(element.children, visible);
+    var children = element.children;
     var linesBefore = lines.length;
     if (role !== '' && (name !== '' || interactive)) {
+      var box = '';
+      if (withBoxes) {
+        var rect = element.getBoundingClientRect();
+        box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+      }
       ${printedLine}
     } else if (role === '' && name !== '' && children.length === 0) {
       ${textLeafLine}

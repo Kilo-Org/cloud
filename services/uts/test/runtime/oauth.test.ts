@@ -2333,10 +2333,11 @@ describe('token endpoint: refused grants', () => {
     }
   });
 
-  it('writes a denied row per client in one minute, so no client suppresses another', async () => {
+  it('isolates first-party clients while third-party URLs share one denied row', async () => {
     const recorder = refusalRecorder();
     const grants = fakeGrants({
       exchangeCode: async () => ({ outcome: 'invalid_grant', feedEntries: [] }),
+      refreshFirstParty: async () => ({ outcome: 'invalid_grant' }),
     });
     const otherClient = 'https://other.example.com/oauth/metadata.json';
     for (const clientId of [THIRD_PARTY, otherClient, THIRD_PARTY]) {
@@ -2352,9 +2353,29 @@ describe('token endpoint: refused grants', () => {
       );
       expect(refused.status).toBe(400);
     }
+    for (const clientId of ['kilo-cli', KILO_MOBILE_CLIENT_ID, 'kilo-cli']) {
+      const key = await dpopKey();
+      const refused = await call(
+        formRequest(
+          '/token',
+          {
+            grant_type: 'refresh_token',
+            refresh_token: firstPartyRefreshToken(crypto.randomUUID(), randomCredential()),
+            client_id: clientId,
+          },
+          { DPoP: await dpopProof(key) }
+        ),
+        oauthDeps(grants.access, { refusals: recorder.refusals })
+      );
+      expect(refused.status).toBe(400);
+    }
     await recorder.settled();
-    // One row for each client; the first client's repeat in the same minute adds none.
-    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY, otherClient]);
+    // Rotating third-party URLs share one window; each first-party client keeps its own.
+    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([
+      THIRD_PARTY,
+      'kilo-cli',
+      KILO_MOBILE_CLIENT_ID,
+    ]);
   });
 
   it('keeps the refusal slot for DB-backed 4xx answers, not for polling or success', () => {

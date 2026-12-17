@@ -128,6 +128,7 @@ export async function syncCredentialReset(
       await auditReset(tx, input, operationId, {
         removedMethods: 0,
         removedPasskeys: 0,
+        mailboxKept: false,
         mailboxAdded: false,
         recoveryRequired: false,
       });
@@ -147,7 +148,8 @@ export async function syncCredentialReset(
   );
   const managed = account.importedAt !== null;
   const conflicts = await mailboxConflicts(tx, subject, mailbox);
-  // The reset keeps or adds the mailbox method only for the account's own, unclaimed address.
+  // The reset keeps or adds the mailbox method only for the account's own, unclaimed address;
+  // otherwise it leaves the account no method at all, not even one for the mailbox Web named.
   const mailboxKept =
     managed &&
     account.primaryEmail === mailbox &&
@@ -179,7 +181,9 @@ export async function syncCredentialReset(
           .where(
             and(
               eq(m.accountId, subject),
-              sql`NOT (${m.provider} = 'email' AND ${m.providerSubject} = ${mailbox})`
+              mailboxKept
+                ? sql`NOT (${m.provider} = 'email' AND ${m.providerSubject} = ${mailbox})`
+                : undefined
             )
           )
       ).rowCount ?? 0;
@@ -198,6 +202,7 @@ export async function syncCredentialReset(
   const eventId = await auditReset(tx, input, operationId, {
     removedMethods,
     removedPasskeys,
+    mailboxKept,
     mailboxAdded,
     recoveryRequired,
   });
@@ -232,6 +237,7 @@ function auditReset(
   attributes: {
     removedMethods: number;
     removedPasskeys: number;
+    mailboxKept: boolean;
     mailboxAdded: boolean;
     recoveryRequired: boolean;
   }

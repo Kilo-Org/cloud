@@ -210,6 +210,7 @@ describe('a credential reset of an imported account', () => {
         sourceVersion: 101,
         removedMethods: 1,
         removedPasskeys: 1,
+        mailboxKept: true,
         mailboxAdded: false,
         recoveryRequired: false,
       },
@@ -315,6 +316,33 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
     });
   });
 
+  it('removes the method of a Web mailbox that is not the account primary address, leaving none', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: primary } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    const mailbox = `web-${primary}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [subject, mailbox, mailbox]
+    );
+    await insertBrowserSession(owner, subject);
+
+    expect(await reset(subject, mailbox, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ removedMethods: 3, mailboxKept: false, recoveryRequired: true }),
+    ]);
+  });
+
   it('quarantines an account whose mailbox method another account owns', async () => {
     const base = account();
     const { app_user_id: subject, primary_email: email } = base;
@@ -350,7 +378,7 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
     });
   });
 
-  it('quarantines an account with a pending mailbox move and keeps its mailbox method', async () => {
+  it('quarantines an account with a pending mailbox move, leaving it no method', async () => {
     const first = account();
     const { app_user_id: subject, primary_email: email } = first;
     expect(await copy(first)).toMatchObject({ outcome: 'imported' });
@@ -366,7 +394,7 @@ describe('a credential reset that cannot leave a usable mailbox', () => {
       error: 'credential_recovery_required',
     });
     expect(await signIn(subject)).toEqual({
-      methods: mailboxOnly(email),
+      methods: [],
       passkeys: 0,
       sessions: 0,
       account: quarantined,

@@ -8,7 +8,7 @@ import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mc
 import { loadRemoteMcpStore, updateRemoteMcpStore } from '../../src/shared/remote-mcp-storage';
 import { remoteMcpStoreAtom } from './agent-chat-atoms';
 import { ErrorNotice } from './error-notice';
-import { connectAndPersistRemoteMcpServer } from './remote-mcp-client';
+import { connectAndPersistRemoteMcpServer, invalidateRemoteMcpSession } from './remote-mcp-client';
 import {
   applyUpsert,
   buildDraftFromForm,
@@ -530,6 +530,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
     if (outcome.status === 'superseded') {
       return;
     }
+    invalidateRemoteMcpSession(serverId);
     setStore(outcome.result);
   };
 

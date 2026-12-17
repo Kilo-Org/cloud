@@ -1,5 +1,6 @@
-/* eslint-disable max-classes-per-file */
-import { describe, expect, it, vi } from 'vitest';
+/* eslint-disable max-classes-per-file, vitest/no-hooks -- pool reset and mock reset must run before every test */
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteMcpServer } from '../../src/shared/remote-mcp';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
 
@@ -53,14 +54,18 @@ vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => {
       this.url = url;
     }
   }
-  return {
-    StreamableHTTPClientTransport,
-    StreamableHTTPError: class StreamableHTTPError extends Error {},
-  };
+  class MockStreamableHTTPError extends Error {
+    readonly code: number | undefined;
+    constructor(code: number | undefined, message: string) {
+      super(message);
+      this.code = code;
+    }
+  }
+  return { StreamableHTTPClientTransport, StreamableHTTPError: MockStreamableHTTPError };
 });
 
 // eslint-disable-next-line import/first
-import { callRemoteMcpTool } from './remote-mcp-client';
+import { callRemoteMcpTool, clearRemoteMcpSessionPool } from './remote-mcp-client';
 
 // eslint-disable-next-line promise/prefer-await-to-then, @typescript-eslint/no-unsafe-type-assertion
 const noopFetch = (() => Promise.resolve(new Response('{}'))) as unknown as typeof fetch;
@@ -90,6 +95,60 @@ const route: RemoteMcpToolRoute = {
 const server = baseServer();
 
 describe('remote MCP tool call', () => {
+  beforeEach(() => {
+    clearRemoteMcpSessionPool();
+    mocks.connect.mockReset();
+    mocks.callTool.mockReset();
+    mocks.close.mockReset();
+  });
+
+  it('reuses an idle session across serial calls including isError results', async () => {
+    const firstResult = { content: [{ text: 'first', type: 'text' }], isError: false };
+    const secondResult = { content: [{ text: 'second', type: 'text' }], isError: true };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(firstResult);
+    mocks.callTool.mockResolvedValueOnce(secondResult);
+
+    const first = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server,
+    });
+    const second = await callRemoteMcpTool({
+      arguments: {},
+      fetch: noopFetch,
+      route,
+      server,
+    });
+
+    expect(first).toStrictEqual(firstResult);
+    expect(second).toStrictEqual(secondResult);
+    // eslint-disable-next-line vitest/prefer-called-once -- explicit call count documents the connect count.
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    expect(mocks.close).not.toHaveBeenCalled();
+  });
+
+  it('reconnects and retries once when a pooled session answers HTTP 404', async () => {
+    const staleResult = { content: [{ text: 'after retry', type: 'text' }], isError: false };
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce({
+      content: [{ text: 'cached', type: 'text' }],
+      isError: false,
+    });
+    mocks.callTool.mockRejectedValueOnce(new StreamableHTTPError(404, 'Session not found'));
+    mocks.connect.mockResolvedValueOnce();
+    mocks.callTool.mockResolvedValueOnce(staleResult);
+
+    await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+    const retried = await callRemoteMcpTool({ arguments: {}, fetch: noopFetch, route, server });
+
+    expect(retried).toStrictEqual(staleResult);
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
+    // eslint-disable-next-line vitest/prefer-called-once
+    expect(mocks.close).toHaveBeenCalledTimes(1);
+  });
+
   it('returns SDK result as-is on success', async () => {
     const sdkResult = {
       content: [{ text: '{"temp": 72}', type: 'text' }],

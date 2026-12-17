@@ -9,6 +9,7 @@ import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/types.js';
+import { accountScopeGeneration } from '../../src/shared/account-scope';
 import { describeFetchError } from '../../src/shared/agent-turn-error';
 import type {
   RemoteMcpAuth,
@@ -131,6 +132,224 @@ const makeClient = (): Client =>
     { jsonSchemaValidator: permissiveJsonSchemaValidator }
   );
 
+const MAX_IDLE_SESSIONS = 8;
+const SESSION_IDLE_TTL_MS = 60_000;
+
+interface SessionKey {
+  readonly accountGeneration: number;
+  readonly auth: string;
+  readonly fetch: FetchLike;
+  readonly serverId: string;
+  readonly storageArea: RemoteMcpStorageArea | undefined;
+  readonly url: string;
+}
+
+interface IdleSession {
+  readonly client: Client;
+  readonly key: SessionKey;
+  lastUsedAt: number;
+  lastUsedSeq: number;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+interface InvalidationToken {
+  readonly global: number;
+  readonly server: number;
+}
+
+const idleSessions = new Map<string, IdleSession>();
+const serverEpochs = new Map<string, number>();
+let poolEpoch = 0;
+let poolAccountGeneration = accountScopeGeneration();
+let useCounter = 0;
+
+const clearIdleTimer = (entry: IdleSession): void => {
+  if (entry.timer !== undefined) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+};
+
+/*
+ * Teardown must never mask a tool result or break pool eviction. Real clients
+ * return a promise, while test doubles and alternate transports may return
+ * undefined or throw synchronously.
+ */
+const closeClientSafely = async (client: Client): Promise<void> => {
+  try {
+    await client.close();
+  } catch {
+    // Closing an already-broken session is best effort.
+  }
+};
+
+const removeIdleSession = (serverId: string, close: boolean): void => {
+  const entry = idleSessions.get(serverId);
+  if (entry === undefined) {
+    return;
+  }
+  idleSessions.delete(serverId);
+  clearIdleTimer(entry);
+  if (close) {
+    void closeClientSafely(entry.client);
+  }
+};
+
+const bumpPoolEpoch = (): void => {
+  poolEpoch += 1;
+};
+
+const syncAccountScope = (): void => {
+  const generation = accountScopeGeneration();
+  if (generation === poolAccountGeneration) {
+    return;
+  }
+  poolAccountGeneration = generation;
+  bumpPoolEpoch();
+  for (const serverId of idleSessions.keys()) {
+    removeIdleSession(serverId, true);
+  }
+};
+
+const purgeExpiredIdleSessions = (now: number): void => {
+  for (const [serverId, entry] of idleSessions) {
+    if (now - entry.lastUsedAt >= SESSION_IDLE_TTL_MS) {
+      removeIdleSession(serverId, true);
+    }
+  }
+};
+
+export const invalidateRemoteMcpSession = (serverId: string): void => {
+  syncAccountScope();
+  serverEpochs.set(serverId, (serverEpochs.get(serverId) ?? 0) + 1);
+  removeIdleSession(serverId, true);
+};
+
+export const clearRemoteMcpSessionPool = (): void => {
+  bumpPoolEpoch();
+  poolAccountGeneration = accountScopeGeneration();
+  for (const serverId of idleSessions.keys()) {
+    removeIdleSession(serverId, true);
+  }
+};
+
+const authFingerprint = (auth: RemoteMcpAuth): string => {
+  switch (auth.type) {
+    case 'bearer': {
+      return `bearer:${auth.token ?? ''}`;
+    }
+    case 'header': {
+      return `header:${auth.headerName}:${auth.headerValue ?? ''}`;
+    }
+    case 'oauth': {
+      return `oauth:${JSON.stringify(auth.oauth ?? null)}`;
+    }
+    case 'none': {
+      return 'none';
+    }
+  }
+};
+
+const makeSessionKey = (
+  server: RemoteMcpServer,
+  fetchFn: FetchLike,
+  storageArea: RemoteMcpStorageArea | undefined
+): SessionKey => ({
+  accountGeneration: accountScopeGeneration(),
+  auth: authFingerprint(server.auth),
+  fetch: fetchFn,
+  serverId: server.id,
+  storageArea,
+  url: server.url,
+});
+
+const matchesSessionKey = (entry: IdleSession, key: SessionKey): boolean =>
+  entry.key.accountGeneration === key.accountGeneration &&
+  entry.key.auth === key.auth &&
+  entry.key.fetch === key.fetch &&
+  entry.key.serverId === key.serverId &&
+  entry.key.storageArea === key.storageArea &&
+  entry.key.url === key.url;
+
+const invalidationToken = (serverId: string): InvalidationToken => ({
+  global: poolEpoch,
+  server: serverEpochs.get(serverId) ?? 0,
+});
+
+const isTokenCurrent = (serverId: string, key: SessionKey, token: InvalidationToken): boolean =>
+  token.global === poolEpoch &&
+  token.server === (serverEpochs.get(serverId) ?? 0) &&
+  key.accountGeneration === accountScopeGeneration();
+
+const checkoutIdleSession = (key: SessionKey): Client | undefined => {
+  syncAccountScope();
+  purgeExpiredIdleSessions(Date.now());
+  const entry = idleSessions.get(key.serverId);
+  if (entry === undefined) {
+    return undefined;
+  }
+  if (!matchesSessionKey(entry, key)) {
+    removeIdleSession(key.serverId, true);
+    return undefined;
+  }
+  idleSessions.delete(key.serverId);
+  clearIdleTimer(entry);
+  delete entry.client.onclose;
+  return entry.client;
+};
+
+const unrefTimer = (timer: ReturnType<typeof setTimeout>): void => {
+  // Browser timers are numeric with no unref hook; Node timers expose one.
+  timer.unref?.();
+};
+
+const scheduleIdleExpiry = (serverId: string, entry: IdleSession): void => {
+  entry.timer = setTimeout(() => {
+    if (idleSessions.get(serverId) === entry) {
+      removeIdleSession(serverId, true);
+    }
+  }, SESSION_IDLE_TTL_MS);
+  unrefTimer(entry.timer);
+};
+
+const releaseIdleSession = (client: Client, key: SessionKey, token: InvalidationToken): void => {
+  syncAccountScope();
+  if (!isTokenCurrent(key.serverId, key, token)) {
+    void closeClientSafely(client);
+    return;
+  }
+  removeIdleSession(key.serverId, true);
+  while (idleSessions.size >= MAX_IDLE_SESSIONS) {
+    let oldestId: string | undefined = undefined;
+    let oldestSeq = Number.POSITIVE_INFINITY;
+    for (const [serverId, entry] of idleSessions) {
+      if (entry.lastUsedSeq < oldestSeq) {
+        oldestId = serverId;
+        oldestSeq = entry.lastUsedSeq;
+      }
+    }
+    if (oldestId === undefined) {
+      break;
+    }
+    removeIdleSession(oldestId, true);
+  }
+  const entry: IdleSession = {
+    client,
+    key,
+    lastUsedAt: Date.now(),
+    lastUsedSeq: (useCounter += 1),
+    timer: undefined,
+  };
+  idleSessions.set(key.serverId, entry);
+  // eslint-disable-next-line unicorn/prefer-add-event-listener -- the MCP Client exposes onclose as a callback property, not an EventTarget.
+  client.onclose = () => {
+    if (idleSessions.get(key.serverId) === entry) {
+      removeIdleSession(key.serverId, true);
+    }
+  };
+  scheduleIdleExpiry(key.serverId, entry);
+};
+
 /*
  * A fresh transport per connect attempt: the SDK's connect() starts it, and a
  * started transport cannot be reused for the post-auth reconnect.
@@ -157,6 +376,7 @@ export const connectRemoteMcpServer = async ({
   readonly signal?: AbortSignal;
   readonly storageArea?: RemoteMcpStorageArea;
 }): Promise<RemoteMcpServer> => {
+  invalidateRemoteMcpSession(server.id);
   const authProvider = makeAuthProvider(server, storageArea);
   const client = makeClient();
 
@@ -299,6 +519,38 @@ const persistNeedsAuth = async (
   });
 };
 
+const isAuthFailure = (error: unknown): boolean =>
+  error instanceof UnauthorizedError ||
+  (error instanceof StreamableHTTPError && error.code === 401);
+
+const shouldReconnectOnStaleSession = (error: unknown, combined: AbortSignal): boolean =>
+  error instanceof StreamableHTTPError &&
+  error.code === 404 &&
+  !combined.aborted &&
+  !isAuthFailure(error);
+
+const connectToolClient = async ({
+  client,
+  server,
+  fetchFn,
+  storageArea,
+  combined,
+}: {
+  readonly client: Client;
+  readonly server: RemoteMcpServer;
+  readonly fetchFn: FetchLike;
+  readonly storageArea: RemoteMcpStorageArea | undefined;
+  readonly combined: AbortSignal;
+}): Promise<void> => {
+  const authProvider = makeAuthProvider(server, storageArea);
+  const transport = makeTransport(
+    server,
+    fetchFn,
+    authProvider === undefined ? undefined : withoutInteractiveSignIn(authProvider)
+  );
+  await client.connect(asTransport(transport), { signal: combined });
+};
+
 export const callRemoteMcpTool = async ({
   arguments: args,
   fetch: fetchFn,
@@ -315,27 +567,49 @@ export const callRemoteMcpTool = async ({
   readonly storageArea?: RemoteMcpStorageArea;
 }): Promise<CallToolResult> => {
   const combined = combineSignal(signal, CONNECT_TIMEOUT_MS);
-  const client = makeClient();
-  const authProvider = makeAuthProvider(server, storageArea);
-  const transport = makeTransport(
-    server,
-    fetchFn,
-    authProvider === undefined ? undefined : withoutInteractiveSignIn(authProvider)
-  );
+  syncAccountScope();
+  const key = makeSessionKey(server, fetchFn, storageArea);
+  const token = invalidationToken(server.id);
+  let client = checkoutIdleSession(key);
+  let reused = client !== undefined;
 
   try {
-    await client.connect(asTransport(transport), { signal: combined });
-    const result = await client.callTool(
-      { arguments: args, name: route.remoteToolName },
-      CallToolResultSchema,
-      { signal: combined }
-    );
+    if (client === undefined) {
+      client = makeClient();
+      await connectToolClient({ client, combined, fetchFn, server, storageArea });
+    }
+
+    let result: unknown = undefined;
+    try {
+      result = await client.callTool(
+        { arguments: args, name: route.remoteToolName },
+        CallToolResultSchema,
+        { signal: combined }
+      );
+    } catch (error) {
+      if (!reused || !shouldReconnectOnStaleSession(error, combined)) {
+        throw error;
+      }
+      await closeClientSafely(client);
+      client = makeClient();
+      reused = false;
+      await connectToolClient({ client, combined, fetchFn, server, storageArea });
+      result = await client.callTool(
+        { arguments: args, name: route.remoteToolName },
+        CallToolResultSchema,
+        { signal: combined }
+      );
+    }
+
     /*
      * The callTool overload statically returns the modern result unioned with the
      * legacy { toolResult } shape. Re-parse with the schema to collapse that to a
      * typed CallToolResult so callers never hand-inspect an unknown.
      */
-    return CallToolResultSchema.parse(result);
+    const parsed = CallToolResultSchema.parse(result);
+    releaseIdleSession(client, key, token);
+    client = undefined;
+    return parsed;
   } catch (error) {
     const described = describeConnectFailure(error);
     if (described.needsAuth) {
@@ -348,6 +622,8 @@ export const callRemoteMcpTool = async ({
       isError: true,
     };
   } finally {
-    await client.close();
+    if (client !== undefined) {
+      await closeClientSafely(client);
+    }
   }
 };

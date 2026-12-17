@@ -117,6 +117,53 @@ describe('gitOperationError provenance', () => {
     }
   );
 
+  it('keeps an HTTP 400 RPC rejection in the other class', () => {
+    const error = gitOperationError(
+      gitResult('error: RPC failed; HTTP 400 curl 22 The requested URL returned error: 400'),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailureEvidence).toMatchObject({
+      matcher: 'unmatched',
+      errorClass: 'other',
+      httpStatus: 400,
+    });
+  });
+
+  it('keeps a permission failure on a path containing a TLS phrase as local_worktree', () => {
+    const error = gitOperationError(
+      gitResult('error: unable to create file docs/ssl certificate.md: Permission denied', 1),
+      'checkout',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailureEvidence).toMatchObject({
+      matcher: 'unmatched',
+      operation: 'checkout',
+      errorClass: 'local_worktree',
+    });
+  });
+
+  it('ignores class words inside a quoted path', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: pathspec 'docs/connection refused.md' did not match any file(s) known to git",
+        1
+      ),
+      'checkout',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailureEvidence).toMatchObject({ errorClass: 'other' });
+  });
+
   it('reports the remote HTTP status of an unmatched 4xx refusal', () => {
     const error = gitOperationError(
       gitResult(

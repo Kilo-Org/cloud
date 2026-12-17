@@ -53,29 +53,29 @@ const GIT_FAILURE_PATTERNS = [
 
 type GitFailurePatternSubtype = (typeof GIT_FAILURE_PATTERNS)[number]['subtype'];
 
-// Bounded remote, transport and local refusal text for the unmatched branch.
-// Patterns stay line-scoped and specific so ordinary words in a message do not
-// become a class.
+// Bounded remote, local, TLS and transport refusal reasons for the unmatched
+// branch. Quoted paths and URLs are removed before matching, and diagnostic
+// phrases are anchored so a word in a file name does not choose a class.
 const GIT_FAILURE_ERROR_CLASS_PATTERNS = [
   {
     errorClass: 'repository_not_found',
     pattern:
-      /repository[^\n]{0,200}not found|repository[^\n]{0,200}does not exist|the requested url returned error:\s*(?:401|403|404)\b/i,
-  },
-  {
-    errorClass: 'tls_or_handshake',
-    pattern:
-      /ssl certificate|ssl_error|ssl routines|ssl connect error|ssl_connect|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|self-signed certificate|certificate has expired|gnutls_handshake|schannel|tls handshake|handshake failed/i,
-  },
-  {
-    errorClass: 'transport',
-    pattern:
-      /rpc failed|curl \d+\b|empty reply from server|transfer closed|connection (?:was )?(?:reset|closed|aborted)|connection refused|could not resolve proxy|proxy connect aborted|recv failure|send failure|operation timed out|network is unreachable|no route to host|temporary failure in name resolution/i,
+      /(?:^|[\n:])\s*(?:repository[^\n]{0,200}not found|repository[^\n]{0,200}does not exist|permission denied \(publickey\))|the requested url returned error:\s*(?:401|403|404)\b/i,
   },
   {
     errorClass: 'local_worktree',
     pattern:
-      /permission denied|operation not permitted|read-only file system|index\.lock|cannot lock ref|unable to create [^\n]{0,120}\.lock|destination path [^\n]{0,200}already exists|already exists and is not an empty directory|could not create work tree|not a git repository/i,
+      /(?:^|[\n:])\s*(?:permission denied(?! \(publickey\))|operation not permitted|read-only file system|index\.lock)|cannot lock ref|unable to create [^\n]{0,120}: file exists|destination path [^\n]{0,200}already exists|already exists and is not an empty directory|could not create work tree|not a git repository/i,
+  },
+  {
+    errorClass: 'tls_or_handshake',
+    pattern:
+      /(?:^|[\n:])\s*(?:\(\d+\)\s*)?(?:ssl certificate problem|ssl_error|ssl routines|ssl connect error|ssl_connect returned|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|certificate has expired|gnutls_handshake|schannel:|(?:tls|ssl) handshake (?:failed|error))/i,
+  },
+  {
+    errorClass: 'transport',
+    pattern:
+      /(?:^|[\n:])\s*(?:empty reply from server|transfer closed with outstanding read data|connection (?:was )?(?:reset|closed|aborted)|connection refused|could not resolve proxy|proxy connect aborted|operation timed out|network is unreachable|no route to host|temporary failure in name resolution|http\/2 stream [^\n]{0,80}was not closed cleanly)|(?:recv|send) failure:/i,
   },
 ] as const satisfies ReadonlyArray<{
   errorClass: Exclude<ControlPlaneGitFailureClass, 'other'>;
@@ -83,9 +83,10 @@ const GIT_FAILURE_ERROR_CLASS_PATTERNS = [
 }>;
 
 function gitFailureErrorClass(output: string): ControlPlaneGitFailureClass {
+  const diagnosticText = output.replace(/'[^'\n]*'|"[^"\n]*"/g, "''");
   return (
-    GIT_FAILURE_ERROR_CLASS_PATTERNS.find(entry => entry.pattern.test(output))?.errorClass ??
-    'other'
+    GIT_FAILURE_ERROR_CLASS_PATTERNS.find(entry => entry.pattern.test(diagnosticText))
+      ?.errorClass ?? 'other'
   );
 }
 

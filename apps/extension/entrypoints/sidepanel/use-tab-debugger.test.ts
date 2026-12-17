@@ -1,4 +1,4 @@
-/* eslint-disable id-length, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-called-once, vitest/prefer-import-in-mock -- module-state mocks mirror the extension browser event surfaces; hooks install fake timers per case; prefer-called-once conflicts with prefer-called-times */
+/* eslint-disable id-length, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/prefer-called-once, vitest/prefer-import-in-mock -- module-state mocks mirror the extension browser event surfaces; hooks install fake timers per case; prefer-called-once conflicts with prefer-called-times */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -207,6 +207,29 @@ describe('useTabDebugger hook', () => {
     unmount();
   });
 
+  it('ignores status-only tab updates', async () => {
+    vi.useFakeTimers();
+
+    const { unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    fixture.events.onUpdated.emit(1, { status: 'loading' });
+    fixture.events.onUpdated.emit(1, { status: 'complete' });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(fixture.query).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('ignores cosmetic tab updates', async () => {
     vi.useFakeTimers();
 
@@ -231,6 +254,109 @@ describe('useTabDebugger hook', () => {
 
     expect(fixture.sendMessage).not.toHaveBeenCalled();
     expect(fixture.query).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('does not fetch or register listeners while disabled', async () => {
+    vi.useFakeTimers();
+
+    const { result, unmount } = renderHook(() => useTabDebugger({ enabled: false }), {
+      wrapper: createWrapper(),
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual([]);
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(fixture.query).not.toHaveBeenCalled();
+    for (const event of Object.values(fixture.events)) {
+      expect(event.listeners.size).toBe(0);
+    }
+    unmount();
+  });
+
+  it('fetches and registers listeners when re-enabled', async () => {
+    vi.useFakeTimers();
+
+    const { result, rerender, unmount } = renderHook(({ enabled }) => useTabDebugger({ enabled }), {
+      initialProps: { enabled: false },
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
+    expect(fixture.query).toHaveBeenCalledTimes(1);
+    for (const event of Object.values(fixture.events)) {
+      expect(event.listeners.size).toBe(1);
+    }
+    unmount();
+  });
+
+  it('removes listeners and cancels pending debounce when disabled', async () => {
+    vi.useFakeTimers();
+
+    const { rerender, unmount } = renderHook(({ enabled }) => useTabDebugger({ enabled }), {
+      initialProps: { enabled: true },
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+    fixture.events.onCreated.emit(2);
+    rerender({ enabled: false });
+
+    for (const event of Object.values(fixture.events)) {
+      expect(event.listeners.size).toBe(0);
+    }
+
+    fixture.events.onUpdated.emit(1, { url: 'https://one.test/changed' });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(fixture.query).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  it('refreshes stale tab state after being re-enabled', async () => {
+    vi.useFakeTimers();
+
+    const { rerender, unmount } = renderHook(({ enabled }) => useTabDebugger({ enabled }), {
+      initialProps: { enabled: true },
+      wrapper: createWrapper(),
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(1);
+    expect(fixture.query).toHaveBeenCalledTimes(1);
     unmount();
   });
 

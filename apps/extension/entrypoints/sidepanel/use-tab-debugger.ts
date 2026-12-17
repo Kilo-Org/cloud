@@ -51,16 +51,17 @@ export const getActiveTabId = async (tabsApi: TabsQueryApi): Promise<number | un
 };
 
 const TAB_EVENTS_DEBOUNCE_MS = 100;
+const EMPTY_INSPECTABLE_TABS: InspectableTab[] = [];
 
 let rememberedSelectedTabId: number | null = null;
 
-export const useTabDebugger = () => {
+export const useTabDebugger = ({
+  enabled = true,
+}: { readonly enabled?: boolean | undefined } = {}) => {
   const queryClient = useQueryClient();
-  const [inspectableTabs, setInspectableTabs] = useState<InspectableTab[]>([]);
-  const [selectedTabId, setSelectedTabId] = useState<number | undefined>(
-    rememberedSelectedTabId ?? undefined
-  );
+  const selectedTabIdRef = useRef<number | undefined>(rememberedSelectedTabId ?? undefined);
   const hasLoadedTabsRef = useRef(false);
+  const [, setSelectionVersion] = useState(0);
   const {
     data,
     error: tabsError,
@@ -68,6 +69,7 @@ export const useTabDebugger = () => {
     isLoading,
     refetch,
   } = useQuery({
+    enabled,
     queryFn: async () => {
       const [response, activeTabId] = await Promise.all([
         sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
@@ -88,6 +90,10 @@ export const useTabDebugger = () => {
   });
 
   useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
     const tabsApi = browser.tabs;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -105,16 +111,11 @@ export const useTabDebugger = () => {
     const handleUpdated = (
       _tabId: number,
       changeInfo: {
-        readonly status?: string | undefined;
         readonly title?: string | undefined;
         readonly url?: string | undefined;
       }
     ) => {
-      if (
-        changeInfo.url !== undefined ||
-        changeInfo.title !== undefined ||
-        changeInfo.status !== undefined
-      ) {
+      if (changeInfo.url !== undefined || changeInfo.title !== undefined) {
         invalidateTabs();
       }
     };
@@ -140,35 +141,35 @@ export const useTabDebugger = () => {
       tabsApi?.onDetached?.removeListener(invalidateTabs);
       tabsApi?.onUpdated?.removeListener(handleUpdated);
     };
-  }, [queryClient]);
+  }, [enabled, queryClient]);
 
   const tabs = data?.tabs;
   const activeTabId = data?.activeTabId;
+  const nextState = deriveInspectableTabState({
+    currentSelectedTabId: selectedTabIdRef.current,
+    hasLoadedTabs: hasLoadedTabsRef.current,
+    isError,
+    tabs,
+  });
+
+  if (nextState !== undefined) {
+    const { hasLoadedTabs: nextHasLoadedTabs, selectedTabId: nextSelectedTabId } = nextState;
+
+    hasLoadedTabsRef.current = nextHasLoadedTabs;
+    selectedTabIdRef.current = nextSelectedTabId;
+  }
+
+  const nextRememberedSelectedTabId = nextState?.rememberedSelectedTabId;
 
   useEffect(() => {
-    const nextState = deriveInspectableTabState({
-      currentSelectedTabId: selectedTabId,
-      hasLoadedTabs: hasLoadedTabsRef.current,
-      isError,
-      tabs,
-    });
-
-    if (nextState === undefined) {
-      return;
+    if (nextRememberedSelectedTabId !== undefined) {
+      rememberedSelectedTabId = nextRememberedSelectedTabId;
     }
+  }, [nextRememberedSelectedTabId]);
 
-    const {
-      hasLoadedTabs,
-      inspectableTabs: nextInspectableTabs,
-      rememberedSelectedTabId: nextRememberedSelectedTabId,
-      selectedTabId: nextSelectedTabId,
-    } = nextState;
-
-    hasLoadedTabsRef.current = hasLoadedTabs;
-    rememberedSelectedTabId = nextRememberedSelectedTabId;
-    setInspectableTabs(nextInspectableTabs);
-    setSelectedTabId(nextSelectedTabId);
-  }, [isError, selectedTabId, tabs]);
+  const inspectableTabs = nextState?.inspectableTabs ?? EMPTY_INSPECTABLE_TABS;
+  const selectedTabId =
+    nextState === undefined ? selectedTabIdRef.current : nextState.selectedTabId;
 
   const loadInspectableTabs = useCallback(
     async (_options: { readonly showLoading?: boolean } = {}): Promise<void> => {
@@ -182,14 +183,16 @@ export const useTabDebugger = () => {
 
   const selectTab = useCallback((tabId: number): void => {
     rememberedSelectedTabId = tabId;
-    setSelectedTabId(tabId);
+    selectedTabIdRef.current = tabId;
+    setSelectionVersion(version => version + 1);
   }, []);
 
   const selectDefaultTab = useCallback((): void => {
     const nextTabId = inspectableTabs[0]?.id;
 
     rememberedSelectedTabId = nextTabId ?? null;
-    setSelectedTabId(nextTabId);
+    selectedTabIdRef.current = nextTabId;
+    setSelectionVersion(version => version + 1);
   }, [inspectableTabs]);
 
   return {

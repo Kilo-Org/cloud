@@ -318,7 +318,9 @@ export const AgentChatPanel = ({
   const [pendingCreateDefaultConversationId, setPendingCreateDefaultConversationId] = useState<
     string | undefined
   >();
-  const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger();
+  const { activeTabId, inspectableTabs, isLoadingTabs, tabDebuggerError } = useTabDebugger({
+    enabled: isVisible || runningConversationIds.length > 0,
+  });
   const inspectableTabsRef = useRef(inspectableTabs);
   const isCreateDefaultInFlightRef = useRef(false);
   const { modelLoadError, modelOptions, refetchModels } = useGatewayModels({

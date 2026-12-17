@@ -368,7 +368,6 @@ async function getGatewayUtsAccount(
   }
 }
 
-
 async function authorizePresentedBearer(
   bearer: Exclude<GatewayBearer, typeof LEGACY>,
   headers: Headers

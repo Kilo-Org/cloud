@@ -22,7 +22,6 @@ on:
           - cleanup-stale-membership-removals
           - health-check
           - backfill-workos-display-names
-          - backfill-org-bot-keys
 
       mode:
         description: 'dry-run (read-only lane) or apply (write lane)'

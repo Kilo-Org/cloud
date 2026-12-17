@@ -338,7 +338,11 @@ describe('External OIDC JWT verification (ES256)', () => {
       await verifyExternalOidcJwtDetailed(
         expiredJwt,
         { keys: [publicJwk] },
-        { issuer: 'https://issuer.example.com', audience: 'https://uts.kiloapps.io', nowSeconds: now }
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
       )
     ).toEqual({ ok: false, refreshable: false });
 
@@ -356,7 +360,11 @@ describe('External OIDC JWT verification (ES256)', () => {
       await verifyExternalOidcJwtDetailed(
         wrongAudJwt,
         { keys: [publicJwk] },
-        { issuer: 'https://issuer.example.com', audience: 'https://uts.kiloapps.io', nowSeconds: now }
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
       )
     ).toEqual({ ok: false, refreshable: false });
 
@@ -374,7 +382,11 @@ describe('External OIDC JWT verification (ES256)', () => {
       await verifyExternalOidcJwtDetailed(
         unknownKidJwt,
         { keys: [publicJwk] },
-        { issuer: 'https://issuer.example.com', audience: 'https://uts.kiloapps.io', nowSeconds: now }
+        {
+          issuer: 'https://issuer.example.com',
+          audience: 'https://uts.kiloapps.io',
+          nowSeconds: now,
+        }
       )
     ).toEqual({ ok: false, refreshable: true });
   });

@@ -53,10 +53,7 @@ export async function exchangeWorkloadOidcToken(params: {
   utsIssuer: string;
   request: WorkloadOidcExchangeRequest;
   signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: (
-    orgId: string,
-    botUserId: string
-  ) => Promise<ServiceAccountActiveStatus>;
+  isServiceAccountActive: (orgId: string, botUserId: string) => Promise<ServiceAccountActiveStatus>;
   fetchImpl?: typeof fetch;
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
   const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =

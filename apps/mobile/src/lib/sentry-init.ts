@@ -125,9 +125,8 @@ export function initSentry(optionalConsented: boolean, extras?: SentryInitExtras
 
     integrations: defaults => [
       // Drop the default HermesProfiling instance the RN SDK merges in
-      // whenever `profilesSampleRate` is a number (0 included) — the declined
-      // branch must not consume its once-only setupOnce slot, and the
-      // consented branch registers its own uniquely named instance.
+      // whenever `profilesSampleRate` is a number (0 included) so profiling
+      // stays disabled across both consent branches.
       // Drop TurboModuleContext too: it sets a scope context and two
       // `turbo_module.*` tags at the start and end of every RNSentry call, and
       // the native SDK writes the scope to disk on each change (MetricKit

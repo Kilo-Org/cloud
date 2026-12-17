@@ -1027,7 +1027,7 @@ describe('device approval on the issuer host', () => {
     expect(link.getAttribute('rel')).toBe('noopener noreferrer');
     await page.click('device-approve');
     expect(page.element('status').textContent).toContain(
-      'Remove one you no longer use, then try again in about 20 minutes.'
+      'Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.'
     );
     expect(link.getAttribute('href')).toBe(manage);
     expect(link.hidden).toBe(false);

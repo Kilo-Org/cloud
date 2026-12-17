@@ -383,7 +383,7 @@ const SCRIPT = `'use strict';
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
     grant_limit:
-      'This account has too many active sign-ins and apps. Remove one you no longer use, then try again in about 20 minutes.',
+      'This account has too many active sign-ins and apps. Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',

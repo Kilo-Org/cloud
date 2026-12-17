@@ -18,6 +18,7 @@ export type InternalReadProxySecretName =
   | 'IRP_R2_ACCESS_KEY_ID'
   | 'IRP_R2_SECRET_ACCESS_KEY'
   | 'IRP_CF_AE_READ_TOKEN'
+  | 'IRP_PYLON_READ_TOKEN'
   | 'IRP_DO_RPC_HMAC_KEY'
   | 'IRP_DO_RPC_HMAC_KEY_PREVIOUS';
 

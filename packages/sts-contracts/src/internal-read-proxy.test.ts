@@ -406,7 +406,7 @@ describe('internal-read-proxy contracts', () => {
     expect(isValidInternalReadProxyStreamRest('query:0')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:3')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:4')).toBe(false);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon']) {
       expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
     }
     expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(false);
@@ -529,7 +529,7 @@ describe('internal-read-proxy contracts', () => {
         })
       )
     ).toBe(true);
-    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine', 'pylon']) {
       expect(
         isInternalReadProxyAuditEvent(
           eventWith('ai.kilo.internal_read_proxy.token.issued', {

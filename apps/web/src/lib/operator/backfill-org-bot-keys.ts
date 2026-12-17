@@ -1,18 +1,13 @@
 import 'server-only';
 
-import { randomBytes, randomUUID } from 'node:crypto';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  kilocode_users,
-  organization_memberships,
-  organization_service_accounts,
-  organizations,
-} from '@kilocode/db/schema';
+import { organization_service_accounts, organizations } from '@kilocode/db/schema';
 import { UTS_AUTHORITY_SCOPE, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-token';
+import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { OperatorBatchContext, OperatorBatchResult } from '@/lib/operator/operator-route';
+import { createOrganizationServiceAccount } from '@/lib/service-accounts/service-account-service';
 
 const DEFAULT_SA_NAME = 'Default Service Account';
 const DEFAULT_SA_DESCRIPTION =
@@ -121,67 +116,44 @@ export async function runBackfillOrgBotKeysBatch(
       continue;
     }
 
-    const resolution = await db.transaction(async tx => {
-      const lockKey = `org_service_accounts:${entry.orgId.toLowerCase()}`;
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`);
-      const [org] = await tx
-        .select({ id: organizations.id })
-        .from(organizations)
-        .where(and(eq(organizations.id, entry.orgId), isNull(organizations.deleted_at)))
-        .for('share')
-        .limit(1);
-      if (!org) {
-        return { kind: 'deleted_org' as const };
-      }
-      const [existing] = await tx
-        .select({ kiloUserId: organization_service_accounts.kilo_user_id })
-        .from(organization_service_accounts)
-        .where(
-          and(
-            eq(organization_service_accounts.organization_id, entry.orgId),
-            eq(organization_service_accounts.name, DEFAULT_SA_NAME),
-            eq(organization_service_accounts.status, 'active'),
-            isNull(organization_service_accounts.deleted_at)
-          )
-        )
-        .orderBy(asc(organization_service_accounts.created_at))
-        .limit(1);
-      if (existing) {
-        return { kind: 'reused' as const, botUserId: existing.kiloUserId };
-      }
-      const saId = randomUUID();
-      const botUserId = `bot-sa-${saId}`;
-      const pepper = randomBytes(32).toString('hex');
-      await tx.insert(kilocode_users).values({
-        id: botUserId,
-        google_user_email: `sa-${saId}@kilocode.internal`,
-        google_user_name: DEFAULT_SA_NAME,
-        google_user_image_url: '',
-        stripe_customer_id: `bot_stripe_${botUserId}`,
-        api_token_pepper: pepper,
-        is_bot: true,
-      });
-      await tx.insert(organization_memberships).values({
-        organization_id: entry.orgId,
-        kilo_user_id: botUserId,
-        role: 'member',
-      });
-      await tx.insert(organization_service_accounts).values({
-        id: saId,
-        organization_id: entry.orgId,
-        kilo_user_id: botUserId,
-        name: DEFAULT_SA_NAME,
-        description: DEFAULT_SA_DESCRIPTION,
-        status: 'active',
-        created_by_user_id: null,
-      });
-      return { kind: 'created' as const, botUserId };
-    });
-
-    if (resolution.kind === 'deleted_org') {
+    const [org] = await db
+      .select({ id: organizations.id })
+      .from(organizations)
+      .where(and(eq(organizations.id, entry.orgId), isNull(organizations.deleted_at)))
+      .limit(1);
+    if (!org) {
       counts.skipped_deleted_orgs += 1;
       continue;
     }
+
+    const [existing] = await db
+      .select({ kiloUserId: organization_service_accounts.kilo_user_id })
+      .from(organization_service_accounts)
+      .where(
+        and(
+          eq(organization_service_accounts.organization_id, entry.orgId),
+          eq(organization_service_accounts.name, DEFAULT_SA_NAME),
+          eq(organization_service_accounts.status, 'active'),
+          isNull(organization_service_accounts.deleted_at)
+        )
+      )
+      .orderBy(asc(organization_service_accounts.created_at))
+      .limit(1);
+
+    const resolution = existing
+      ? { kind: 'reused' as const, botUserId: existing.kiloUserId }
+      : {
+          kind: 'created' as const,
+          botUserId: (
+            await createOrganizationServiceAccount({
+              organizationId: entry.orgId,
+              name: DEFAULT_SA_NAME,
+              description: DEFAULT_SA_DESCRIPTION,
+              createdByUserId: null,
+            })
+          ).kiloUserId,
+        };
+
     if (resolution.kind === 'created') {
       counts.service_accounts_created += 1;
     } else {

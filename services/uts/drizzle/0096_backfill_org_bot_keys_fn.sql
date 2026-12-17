@@ -8,6 +8,7 @@ AS $$
   SELECT k.org_id, count(*)::integer AS key_count
   FROM uts.org_bot_keys k
   WHERE k.bot_user_id IS NULL
+    AND k.status IN ('active', 'kept')
     AND (p_after IS NULL OR k.org_id > p_after)
   GROUP BY k.org_id
   ORDER BY k.org_id ASC
@@ -33,7 +34,8 @@ BEGIN
   UPDATE uts.org_bot_keys
   SET bot_user_id = p_bot_user_id
   WHERE org_id = p_org_id
-    AND bot_user_id IS NULL;
+    AND bot_user_id IS NULL
+    AND status IN ('active', 'kept');
   GET DIAGNOSTICS v_updated = ROW_COUNT;
   RETURN v_updated;
 END;

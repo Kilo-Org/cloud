@@ -1,7 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { UTS_AUTHORITY_SCOPE } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { writeAuditEvent } from '../audit/write';
 import { type WaitUntil, withIdentityStore } from '../db/client';
+import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -43,7 +45,9 @@ const BindRowSchema = z.object({
 
 export function identityStoreBackfillBotKeys(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  environment: string,
+  orgs: OrgsDirectory
 ): BackfillBotKeysStore {
   return {
     listUnboundOrgs: (afterOrgId, limit) =>
@@ -58,15 +62,40 @@ export function identityStoreBackfillBotKeys(
           });
         })
       ),
-    bindOrg: (orgId, botUserId) =>
-      withIdentityStore(connectionString, context, store =>
-        store.drizzle(async db => {
-          const result = await db.execute(
+    bindOrg: async (orgId, botUserId) => {
+      const membership = await orgMembershipOf(orgs, botUserId, orgId);
+      if (membership.kind === 'unavailable') {
+        throw new Error('orgs_directory_unavailable');
+      }
+      if (membership.kind !== 'ok') {
+        throw new Error('service_account_not_in_org');
+      }
+      return withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
+          const result = await tx.execute(
             sql`SELECT uts.bind_org_bot_keys_service_account(${orgId}::uuid, ${botUserId}::text) AS updated`
           );
-          return result.rows[0] === undefined ? 0 : BindRowSchema.parse(result.rows[0]).updated;
+          const updated =
+            result.rows[0] === undefined ? 0 : BindRowSchema.parse(result.rows[0]).updated;
+          if (updated > 0) {
+            await writeAuditEvent(tx, {
+              environment,
+              type: 'ai.kilo.uts.bot_key.backfilled',
+              classUid: 3001,
+              activityId: 3,
+              outcome: 'success',
+              actor: { kind: 'service', id: 'web' },
+              attributes: {
+                org: orgId,
+                botUserId,
+                updatedCount: updated,
+              },
+            });
+          }
+          return updated;
         })
-      ),
+      );
+    },
   };
 }
 

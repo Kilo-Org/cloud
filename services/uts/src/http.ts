@@ -1084,7 +1084,12 @@ async function handleMintRequest(
       request,
       mintOf().serviceTokens,
       binding.kind === 'ready'
-        ? identityStoreBackfillBotKeys(binding.connectionString, ctx)
+        ? identityStoreBackfillBotKeys(
+            binding.connectionString,
+            ctx,
+            config.environment,
+            mintOf().orgs
+          )
         : null
     );
   }

@@ -4010,7 +4010,7 @@ describe('sandbox v1 workspace SCM admission', () => {
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
     );
     const refused = kind === 'aws-ec2' ? expect.objectContaining({ ok: false }) : null;
-    return { stub, wrapper, alias, admit, admitted, refused };
+    return { stub, provider, allocationId, wrapper, alias, admit, admitted, refused };
   }
 
   async function changeGrant(
@@ -4390,6 +4390,41 @@ describe('sandbox v1 workspace SCM admission', () => {
       expect(renewed).not.toHaveProperty('scm');
       await expect(admit(legacy)).resolves.toEqual(refused);
       await expect(admit(alias)).resolves.toEqual(admitted);
+    });
+
+    it('restarts a chat with the workspace alias after a wrapper restart', async () => {
+      const sandbox = await readySandbox(kind);
+      const sessionId = await readyChat(sandbox, () => {});
+      sandbox.wrapper.close();
+      const { wrapper } = await connect(sandbox.provider);
+      await wrapper.hello({
+        wrapperId: 'wr_scm_restarted',
+        allocationId: sandbox.allocationId,
+        sandboxV1: true,
+      });
+      const frames: string[] = [];
+      let frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      while (frame !== null && frame.type !== 'session.prepare') {
+        frames.push(frame.type);
+        if (frame.type === 'sandbox.prepare')
+          wrapper.send({
+            type: 'sandbox.result',
+            requestId: frame.requestId,
+            ok: true,
+            result: { outcome: 'blank', setupExecuted: false },
+          });
+        frame = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      }
+      if (frame?.type !== 'session.prepare')
+        throw new Error(
+          `Expected a chat preparation after ${frames.join(',')}: ${JSON.stringify(
+            (await sandbox.stub.status({ sessionId })).view
+          )}`
+        );
+      const current = await readGrant(sandbox.stub);
+      expect(frame.spec.git?.token).toBe(current?.scm.alias);
+      expect(frame.credentials?.git?.token).toBe(current?.scm.alias);
+      expect((await sandbox.stub.status({ sessionId })).view.state).toBe('preparing');
     });
 
     it('fails a chat at its renewal when the workspace grant is gone', async () => {

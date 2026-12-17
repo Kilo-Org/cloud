@@ -173,10 +173,11 @@ environment or profile pass through as given.
    transient reason MUST keep the grant and retry with backoff.
 5. The Sandbox DO MUST revoke the grant when the workspace is deleted, when its
    compute stops, when a preparation fails, and when the allocation is
-   replaced. A wake MUST issue a new grant with new aliases. An allocation
-   that connects to a ready workspace without a preparation, such as a
-   replacement that restores the retained disk, MUST get a new grant before
-   chats bind to it again.
+   replaced. A wake MUST issue a new grant with new aliases. When an
+   allocation connects to a ready workspace that clones repositories and no
+   usable grant serves it, such as a replacement that restores the retained
+   disk without a preparation, the Sandbox DO MUST issue a grant before chats
+   bind to it again.
 6. A chat MUST use the workspace grant for repository access and MUST NOT mint
    its own repository authority. A chat on a workspace that clones
    repositories MUST fail at once with `repository_access_failed` when the
@@ -381,7 +382,7 @@ allocation:
   gets the workspace aliases and mints no repository authority. A chat fails
   at once when the workspace has no grant it can use.
 - *Repository credentials* rule 5: an allocation that connects to a ready
-  workspace without a preparation gets a new grant before chats bind to it.
+  workspace with no usable grant gets one before chats bind to it.
 
 ### 2026-12-17 -- Repository authorization at create
 

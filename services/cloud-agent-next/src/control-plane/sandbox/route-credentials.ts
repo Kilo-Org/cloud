@@ -623,7 +623,8 @@ async function renewRouteGrant(
   const outcome = await reissueRouteGrant(platform, storage, db, cred, owners, route, state);
   if (outcome === 'released') return { kind: 'released' };
   if (outcome === 'unavailable') {
-    // Only a new workspace preparation issues another workspace grant, so no retry can help.
+    // Only a preparation or a new wrapper connection issues another workspace grant, so no retry
+    // can help.
     cred.renewalRetries.delete(scopeId);
     await onRouteFailed(
       owners.routes.context(state),

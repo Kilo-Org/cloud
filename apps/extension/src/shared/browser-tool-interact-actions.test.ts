@@ -1118,6 +1118,189 @@ describe('browser_fill_form', () => {
     }
   });
 
+  it('toggles an unchecked checkbox directly on the resolved node and releases it before clicking', async () => {
+    const node = attachedField();
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(JSON.stringify(commands)).not.toContain('data-kilo-tool-target');
+    const resolve = commands.findIndex(command => command.method === 'DOM.resolveNode');
+    const read = commands.findIndex(command => command.method === 'Runtime.callFunctionOn');
+    const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
+    const click = commands.findIndex(command => command.method === 'Input.dispatchMouseEvent');
+    expect(commands[resolve]?.params).toEqual({ backendNodeId: 1 });
+    expect(String(commands[read]?.params?.['functionDeclaration'])).toContain('this.checked');
+    expect(release).toBeGreaterThan(read);
+    expect(click).toBeGreaterThan(release);
+  });
+
+  it('does not click a checkbox that is already in the desired state but still releases its remote object', async () => {
+    const node = attachedField();
+
+    (node as HTMLInputElement).checked = true;
+    const { commands, session } = createFakeSession({ node, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reads and toggles a radio selector target by nodeId without evaluating the page helper', async () => {
+    const node = attachedField();
+
+    node.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { commands, session } = createFakeSession({
+      node,
+      targets: { '#choice': selector(5, '#choice') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Choice', target: '#choice', type: 'radio', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nChoice: ok — set to true',
+    });
+    expect(commands).toContainEqual({ method: 'DOM.resolveNode', params: { nodeId: 5 } });
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
+  });
+
+  it('fails a detached checkbox ref with the stale ref error, releases it, and continues to later fields', async () => {
+    const detached = document.createElement('input');
+    const { commands, session } = createFakeSession({
+      node: detached,
+      pageHelper: { ok: true, result: true },
+      targets: { '#email': selector(6, '#email'), e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Gone', target: 'e1', type: 'checkbox', value: 'true' },
+          { name: 'Email', target: '#email', type: 'textbox', value: 'a@b.c' },
+        ],
+      },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Gone: failed');
+      expect(result.error).toContain('stale or unknown');
+      expectFreshSnapshotHint(result.error);
+      expect(result.error).toContain('Email: ok');
+    }
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('fails a detached checkbox selector with the detached-element hint and no click', async () => {
+    const detached = document.createElement('input');
+    const { commands, session } = createFakeSession({
+      node: detached,
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Agree: failed');
+      expect(result.error).toContain('no longer in the page');
+      expectFreshSnapshotHint(result.error);
+      expect(result.error).not.toContain('stale or unknown');
+    }
+    expect(mouseEvents(commands)).toHaveLength(0);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('fails an unresolvable checkbox selector with the detached-element hint', async () => {
+    const { session } = createFakeSession({
+      resolveNodeError: 'Could not find node with given id',
+      targets: { '#agree': selector(5, '#agree') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: '#agree', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Agree: failed');
+      expect(result.error).toContain('no longer in the page');
+      expectFreshSnapshotHint(result.error);
+    }
+  });
+
+  it('toggles a checkbox inside a shadow root without tagging or page-helper evaluation', async () => {
+    const host = document.createElement('div');
+    const part = document.createElement('input');
+    document.body.append(host);
+    host.attachShadow({ mode: 'closed' }).append(part);
+    const { commands, session } = createFakeSession({ node: part, targets: { e1: ref(1) } });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Agree', target: 'e1', type: 'checkbox', value: 'true' }] },
+      session
+    );
+
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nAgree: ok — set to true',
+    });
+    expect(part.dataset['kiloToolTarget']).toBeUndefined();
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(mouseEvents(commands).map(event => event['type'])).toEqual([
+      'mousePressed',
+      'mouseReleased',
+    ]);
+  });
+
   it('reports a ref inside a shadow root at once instead of waiting for a selector it cannot reach', async () => {
     const host = document.createElement('div');
     const part = document.createElement('input');

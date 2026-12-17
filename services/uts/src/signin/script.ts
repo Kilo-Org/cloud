@@ -1520,6 +1520,8 @@ const SCRIPT = `'use strict';
       for (const element of controls) element.disabled = disabled;
     };
     const orgSelect = document.getElementById('consent-organization');
+    const saFieldset = document.getElementById('consent-service-account-fieldset');
+    const saSelect = document.getElementById('consent-service-account');
     const allowButton = document.getElementById('consent-allow');
     const signInAgain = document.getElementById('consent-sign-in-again');
     const stepUpNotice = document.getElementById('consent-step-up-notice');
@@ -1530,11 +1532,39 @@ const SCRIPT = `'use strict';
     const initialNeedsStepUp =
       allowButton?.hasAttribute('data-step-up') || (signInAgain !== null && !signInAgain.hidden);
     const unavailable = document.getElementById('passkey-unavailable');
+    const syncServiceAccounts = () => {
+      if (saFieldset === null || saSelect === null) return;
+      const selectedOrg = orgSelect !== null ? orgSelect.value : '';
+      if (selectedOrg === '' || selectedOrg === 'personal') {
+        saFieldset.hidden = true;
+        saSelect.value = '';
+        return;
+      }
+      let hasMatchingGroup = false;
+      for (const group of saSelect.querySelectorAll('optgroup[data-org-id]')) {
+        const matches = group.getAttribute('data-org-id') === selectedOrg;
+        group.hidden = !matches;
+        group.disabled = !matches;
+        if (matches) hasMatchingGroup = true;
+      }
+      saFieldset.hidden = !hasMatchingGroup;
+      const chosenOption = saSelect.selectedOptions?.[0] ?? null;
+      const chosenGroup = chosenOption?.parentElement;
+      if (
+        !hasMatchingGroup ||
+        (chosenGroup?.tagName === 'OPTGROUP' &&
+          chosenGroup.getAttribute('data-org-id') !== selectedOrg)
+      ) {
+        saSelect.value = '';
+      }
+    };
     const syncStepUp = () => {
       if (allowButton === null) return;
+      const serviceAccountSelected = saSelect !== null && saSelect.value !== '';
       const needed = orgSelect === null
         ? initialNeedsStepUp
-        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true;
+        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true ||
+          (serviceAccountSelected && saSelect.hasAttribute('data-session-stale'));
       const available = !noPasskey && !passkeysUnavailable;
       const armed = needed && available;
       if (armed) {
@@ -1553,9 +1583,15 @@ const SCRIPT = `'use strict';
     };
     syncConsentStepUp = syncStepUp;
     if (orgSelect !== null) orgSelect.addEventListener('change', () => {
+      syncServiceAccounts();
       syncStepUp();
       if (noPasskey) status('');
     });
+    if (saSelect !== null) saSelect.addEventListener('change', () => {
+      syncStepUp();
+      if (noPasskey) status('');
+    });
+    syncServiceAccounts();
     syncStepUp();
     const release = (sync = true) => {
       allowing = false;
@@ -1564,6 +1600,7 @@ const SCRIPT = `'use strict';
       consentForm.removeAttribute('aria-busy');
       enable(false);
       if (orgSelect !== null) orgSelect.disabled = false;
+      if (saSelect !== null) saSelect.disabled = false;
       if (sync) syncStepUp();
     };
     onRestore(() => release());
@@ -1592,6 +1629,7 @@ const SCRIPT = `'use strict';
       consentForm.addEventListener('invalid', invalid, true);
       const selectedOrg = orgSelect !== null ? orgSelect.value : null;
       if (orgSelect !== null) orgSelect.disabled = true;
+      if (saSelect !== null) saSelect.disabled = true;
       try {
         status('Confirm with your passkey.');
         // The step-up belongs to the session this page showed: another tab's cookie never

@@ -163,10 +163,14 @@ export type ThirdPartyStore = {
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
    * error so the page shows its try-again state.
    */
-  consentOrganizations(
-    accountId: string,
-    clientId: string
-  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
+  consentOrganizations(accountId: string, clientId: string): Promise<
+    {
+      id: string;
+      name: string;
+      lastConsented: boolean;
+      serviceAccounts?: readonly { kiloUserId: string; name: string }[];
+    }[]
+  >;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
   /**
@@ -518,6 +522,9 @@ export function identityStoreThirdParty(
         id: organization.id,
         name: organization.name,
         lastConsented: organization.id === lastOrganization,
+        ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0
+          ? { serviceAccounts: organization.serviceAccounts }
+          : {}),
       }));
     },
 

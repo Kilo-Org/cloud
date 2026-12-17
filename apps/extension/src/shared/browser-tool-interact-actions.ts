@@ -1,6 +1,5 @@
-/* eslint-disable id-length, max-lines -- CDP mouse commands name their coordinates `x` and `y`; one module owns the eight interaction tools and the shared CDP and page-helper plumbing keeps their shapes consistent. */
+/* eslint-disable id-length, max-lines -- CDP mouse commands name their coordinates `x` and `y`; one module owns the eight interaction tools and the shared CDP plumbing keeps their shapes consistent. */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
 import {
   ambiguousSelectorError,
   dropPathsSchema,
@@ -57,11 +56,6 @@ export const isInteractBrowserToolName = (name: string): boolean =>
 
 const ok = (message: string): EvalTabResult => ({ ok: true, value: message });
 const fail = (error: string): EvalTabResult => ({ error, ok: false });
-
-/** Values the page-helper scripts return to this module. */
-type PageHelperValue = boolean | string | readonly string[] | null;
-const pageHelperValueSchema = z.union([z.boolean(), z.string(), z.array(z.string()), z.null()]);
-const okValue = (value: PageHelperValue): EvalTabResult => ({ ok: true, value });
 
 const invalidArguments = (tool: string, error: string): EvalTabResult =>
   fail(`${tool}: invalid arguments. ${error}`);
@@ -443,22 +437,7 @@ const pressKeyChord = async (
   return { ok: true };
 };
 
-const TARGET_ATTRIBUTE = 'data-kilo-tool-target';
-let targetTagCounter = 0;
-
-interface PageHelperTarget {
-  readonly cleanup?: () => Promise<void>;
-  readonly selector: string;
-}
-
-type PageHelperTargetResult =
-  | { readonly ok: true; readonly target: PageHelperTarget }
-  | { readonly ok: false; readonly error: string };
-
 const nodeObjectSchema = z.object({ object: z.object({ objectId: z.string().optional() }) });
-const callFunctionResponseSchema = z.object({
-  result: z.object({ value: z.unknown().optional() }),
-});
 
 const releaseRemoteObject = async (
   session: BrowserToolInteractSession,
@@ -471,102 +450,6 @@ const releaseRemoteObject = async (
   }
 };
 
-/**
- * Tags the node only while it is still attached to the document. A node removed
- * without a navigation keeps its backend id and still resolves to a remote
- * object, so only the node's own `isConnected` tells a live ref from a stale one;
- * tagging a detached node would leave the page helper waiting for a selector it
- * can never find. A node inside a shadow root (the month, day and year parts of
- * a date input are one) is out of reach of the page helper's document query, so
- * it is reported instead of tagged.
- *
- * The tag is read back: a page that overrides `Element.prototype.setAttribute`
- * to throw, or to do nothing, would otherwise leave a live ref reported as stale.
- */
-const TAG_CONNECTED_NODE_FUNCTION =
-  "function (name, value) { try { if (this.isConnected !== true) { return 'detached'; } if (this.getRootNode() instanceof ShadowRoot) { return 'shadow'; } this.setAttribute(name, value); return this.getAttribute(name) === value ? 'tagged' : 'threw'; } catch (error) { return 'threw'; } }";
-const UNTAG_NODE_FUNCTION =
-  "function (name) { try { this.removeAttribute(name); } catch (error) { return 'threw'; } return 'untagged'; }";
-const SHADOW_PART_ERROR =
-  'This ref points inside a control’s built-in parts (such as the month, day and year of a date input), which this tool cannot fill one by one. Target the control itself with a CSS selector; a date input takes one YYYY-MM-DD value.';
-const TAGGING_UNAVAILABLE_ERROR =
-  'The page would not let this tool mark the element, so nothing was run. Target the element with a unique CSS selector instead.';
-
-/** What a failed tag outcome means to the caller; `detached` and no value at all are a ref this session cannot see. */
-const tagRefusalError = (outcome: unknown): string => {
-  if (outcome === 'shadow') {
-    return SHADOW_PART_ERROR;
-  }
-
-  // A page that overrode the setter, or dropped the tag, is a live ref this tool cannot mark.
-  return outcome === 'threw' ? TAGGING_UNAVAILABLE_ERROR : STALE_REF_ERROR;
-};
-
-/**
- * Resolves a snapshot ref to a live CSS selector by tagging the node. Selector
- * targets are used as-is. Either way the DOM-side lookup and the mutation are
- * performed by the page-helper layer (`page.waitFor`/`page.__q`/`page.fill`),
- * not by a second resolver in this module.
- *
- * A ref reaches its node through its backend id and a remote object, never a
- * frontend node id: `DOM.pushNodesByBackendIdsToFrontend` refuses until the
- * session has requested the document, which a snapshot never does.
- */
-const toPageHelperTarget = async (
-  session: BrowserToolInteractSession,
-  target: BrowserToolUniqueTarget
-): Promise<PageHelperTargetResult> => {
-  if (target.kind === 'selector') {
-    return { ok: true, target: { selector: target.selector } };
-  }
-
-  const resolved = nodeObjectSchema.safeParse(
-    await sendOrUndefined(session, 'DOM.resolveNode', { backendNodeId: target.backendNodeId })
-  );
-  const objectId = resolved.success ? resolved.data.object.objectId : undefined;
-
-  if (objectId === undefined) {
-    return { error: STALE_REF_ERROR, ok: false };
-  }
-
-  targetTagCounter += 1;
-  const value = `kilo-${String(targetTagCounter)}`;
-  const tagged = callFunctionResponseSchema.safeParse(
-    await sendOrUndefined(session, 'Runtime.callFunctionOn', {
-      arguments: [{ value: TARGET_ATTRIBUTE }, { value }],
-      functionDeclaration: TAG_CONNECTED_NODE_FUNCTION,
-      objectId,
-      returnByValue: true,
-    })
-  );
-
-  const outcome = tagged.success ? tagged.data.result.value : undefined;
-
-  if (outcome !== 'tagged') {
-    await releaseRemoteObject(session, objectId);
-
-    // `detached` and no value at all mean the ref is gone; a page that refused the tag is a different failure,
-    // And telling the caller its live ref is stale would send it looking for a snapshot that changes nothing.
-    return { error: tagRefusalError(outcome), ok: false };
-  }
-
-  return {
-    ok: true,
-    target: {
-      cleanup: async () => {
-        // The node may be gone after a navigation; a stale attribute is harmless.
-        await sendOrUndefined(session, 'Runtime.callFunctionOn', {
-          arguments: [{ value: TARGET_ATTRIBUTE }],
-          functionDeclaration: UNTAG_NODE_FUNCTION,
-          objectId,
-        });
-        await releaseRemoteObject(session, objectId);
-      },
-      selector: `[${TARGET_ATTRIBUTE}="${value}"]`,
-    },
-  };
-};
-
 const evaluateResponseSchema = z.object({
   exceptionDetails: z
     .object({
@@ -577,90 +460,162 @@ const evaluateResponseSchema = z.object({
   result: z.object({ value: z.unknown().optional() }).optional(),
 });
 
-const pageHelperEnvelopeSchema = z.object({
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
+const SHADOW_PART_ERROR =
+  'This ref points inside a control’s built-in parts (such as the month, day and year of a date input), which this tool cannot fill one by one. Target the control itself with a CSS selector; a date input takes one YYYY-MM-DD value.';
 
-const doneEnvelopeSchema = z.object({ done: z.literal(true), result: z.unknown().optional() });
+/** A detached ref and a detached selector resolve to the same snapshot advice, with the selector's own wording. */
+const detachedTargetError = (target: BrowserToolUniqueTarget): string =>
+  target.kind === 'ref'
+    ? STALE_REF_ERROR
+    : `The element is no longer in the page. ${FRESH_SNAPSHOT_HINT}`;
 
-/**
- * Runs a body script through the workflow page-helper layer and unwraps its
- * `{ done: true, result }` return value. `script` uses only the injected `page`
- * object (`waitFor`, `__q`, `fill`, `click`), so the helpers stay the single
- * DOM-side element resolver.
- */
-const runPageHelperScript = async (
+const resolveNodeObjectId = async (
   session: BrowserToolInteractSession,
-  script: string
-): Promise<EvalTabResult> => {
-  const code = buildWorkflowPageCode(script, {}, false, {});
-  const response = await session.send('Runtime.evaluate', {
-    awaitPromise: true,
-    expression: `(async () => {${code}\n})()`,
-    returnByValue: true,
-  });
-  const parsed = evaluateResponseSchema.safeParse(response);
+  target: BrowserToolUniqueTarget
+): Promise<string | undefined> => {
+  const resolved = nodeObjectSchema.safeParse(
+    await sendOrUndefined(session, 'DOM.resolveNode', nodeParams(target))
+  );
 
-  if (!parsed.success) {
-    return fail('The page helper returned an unexpected response.');
-  }
-
-  const exception = parsed.data.exceptionDetails;
-
-  if (exception !== undefined) {
-    return fail(exception.exception?.description ?? exception.text ?? 'The page helper threw.');
-  }
-
-  const envelope = pageHelperEnvelopeSchema.safeParse(parsed.data.result?.value);
-
-  if (!envelope.success) {
-    return fail('The page helper returned an unexpected result.');
-  }
-
-  if (!envelope.data.ok) {
-    return fail(envelope.data.error ?? 'The page helper failed.');
-  }
-
-  const done = doneEnvelopeSchema.safeParse(envelope.data.value);
-
-  if (!done.success) {
-    return fail('The page helper did not complete its action.');
-  }
-
-  const resultValue = pageHelperValueSchema.safeParse(done.data.result);
-
-  return okValue(resultValue.success ? resultValue.data : null);
+  return resolved.success ? resolved.data.object.objectId : undefined;
 };
 
-const buildSelectOptionScript = (selector: string, values: readonly string[]): string => `
-await page.waitFor(${JSON.stringify(selector)});
-const el = page.__q(${JSON.stringify(selector)});
-if (!(el instanceof HTMLSelectElement)) {
-  throw new Error('The target element is not a <select> element.');
-}
-const wanted = ${JSON.stringify(values)};
-const norm = (value) => String(value ?? '').replace(/\\s+/gu, ' ').trim().toLowerCase();
-const options = Array.from(el.options);
-const findOption = (value) =>
-  options.find((option) => norm(option.value) === norm(value) || norm(option.textContent) === norm(value));
-const unmatched = wanted.filter((value) => findOption(value) === undefined);
-if (unmatched.length > 0) {
-  const labels = options.map((option) => (option.textContent ?? '').trim()).filter(Boolean);
-  throw new Error(
-    'No option matches ' + unmatched.map((value) => '"' + value + '"').join(', ') +
-    '. Available options: ' + labels.join(', ').slice(0, 300)
+type NodeCallResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: string };
+
+/**
+ * Runs a static page-side function directly on the node a target resolves to.
+ * The resolved remote object is always released, whether the function succeeds
+ * or the node turns out to be detached. No DOM attribute is written and no
+ * full-document selector scan is needed, so each field is one round-trip.
+ */
+const callOnTargetNode = async (
+  session: BrowserToolInteractSession,
+  target: BrowserToolUniqueTarget,
+  operation: { readonly args?: readonly unknown[]; readonly declaration: string }
+): Promise<NodeCallResult> => {
+  const { args = [], declaration } = operation;
+  const objectId = await resolveNodeObjectId(session, target);
+
+  if (objectId === undefined) {
+    return { error: detachedTargetError(target), ok: false };
+  }
+
+  try {
+    const raw = await sendOrUndefined(session, 'Runtime.callFunctionOn', {
+      arguments: args.map(value => ({ value })),
+      functionDeclaration: declaration,
+      objectId,
+      returnByValue: true,
+    });
+
+    if (raw === undefined) {
+      return { error: detachedTargetError(target), ok: false };
+    }
+
+    const response = evaluateResponseSchema.safeParse(raw);
+
+    if (!response.success) {
+      return { error: 'The page returned an unexpected response.', ok: false };
+    }
+
+    const exception = response.data.exceptionDetails;
+
+    if (exception !== undefined) {
+      return {
+        error: exception.exception?.description ?? exception.text ?? 'The page threw.',
+        ok: false,
+      };
+    }
+
+    return { ok: true, value: response.data.result?.value };
+  } finally {
+    await releaseRemoteObject(session, objectId);
+  }
+};
+
+const READ_CHECKED_FUNCTION = `function () {
+  if (this.isConnected !== true) { return { status: 'detached' }; }
+  if (this.getRootNode() instanceof ShadowRoot) { return { status: 'shadow' }; }
+  return { checked: Boolean(this.checked), status: 'checked' };
+}`;
+
+const FILL_FIELD_FUNCTION = `function (value) {
+  if (this.isConnected !== true) { return { status: 'detached' }; }
+  if (this.getRootNode() instanceof ShadowRoot) { return { status: 'shadow' }; }
+  const norm = (candidate) => String(candidate ?? '').replace(/\\s+/gu, ' ').trim().toLowerCase();
+  try {
+    if (this instanceof HTMLSelectElement) {
+      const option = Array.from(this.options).find(
+        (candidate) => norm(candidate.value) === norm(value) || norm(candidate.textContent) === norm(value)
+      );
+      if (option === undefined) {
+        const labels = Array.from(this.options).slice(0, 20).map((candidate) => (candidate.textContent ?? '').trim()).filter(Boolean);
+        return { message: 'No option matches "' + value + '". Options: ' + labels.join(', ').slice(0, 300), status: 'error' };
+      }
+      this.value = option.value;
+    } else if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) {
+      const proto = this instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) { setter.call(this, value); } else { this.value = value; }
+    } else if (this.isContentEditable) {
+      this.textContent = value;
+    } else {
+      return { message: 'The matched element is not a fillable input. Target the inner input element, or use page.clickText to open it first.', status: 'error' };
+    }
+    this.dispatchEvent(new Event('input', { bubbles: true }));
+    this.dispatchEvent(new Event('change', { bubbles: true }));
+    return { status: 'done' };
+  } catch (error) {
+    return { message: error instanceof Error ? error.message : String(error), status: 'error' };
+  }
+}`;
+
+const SELECT_OPTION_FUNCTION = `function (values) {
+  if (this.isConnected !== true) { return { status: 'detached' }; }
+  if (this.getRootNode() instanceof ShadowRoot) { return { status: 'shadow' }; }
+  if (!(this instanceof HTMLSelectElement)) {
+    return { message: 'The target element is not a <select> element.', status: 'error' };
+  }
+  const norm = (candidate) => String(candidate ?? '').replace(/\\s+/gu, ' ').trim().toLowerCase();
+  const options = Array.from(this.options);
+  const findOption = (value) => options.find(
+    (option) => norm(option.value) === norm(value) || norm(option.textContent) === norm(value)
   );
-}
-const matched = wanted.map((value) => findOption(value));
-for (const option of options) {
-  option.selected = matched.includes(option);
-}
-el.dispatchEvent(new Event('input', { bubbles: true }));
-el.dispatchEvent(new Event('change', { bubbles: true }));
-return { done: true, result: ${JSON.stringify(values)} };
-`;
+  const unmatched = values.filter((value) => findOption(value) === undefined);
+  if (unmatched.length > 0) {
+    const labels = options.map((option) => (option.textContent ?? '').trim()).filter(Boolean);
+    return {
+      message: 'No option matches ' + unmatched.map((value) => '"' + value + '"').join(', ') +
+        '. Available options: ' + labels.join(', ').slice(0, 300),
+      status: 'error',
+    };
+  }
+  const matched = values.map((value) => findOption(value));
+  for (const option of options) {
+    option.selected = matched.includes(option);
+  }
+  this.dispatchEvent(new Event('input', { bubbles: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  return { status: 'done' };
+}`;
+
+const nodeActionResultSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('detached') }),
+  z.object({ status: z.literal('shadow') }),
+  z.object({ message: z.string(), status: z.literal('error') }),
+  z.object({ status: z.literal('done') }),
+]);
+
+const checkedStateSchema = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('detached') }),
+  z.object({ status: z.literal('shadow') }),
+  z.object({ checked: z.boolean(), status: z.literal('checked') }),
+]);
+
+const nodeGuardError = (status: 'detached' | 'shadow', target: BrowserToolUniqueTarget): string =>
+  status === 'shadow' ? SHADOW_PART_ERROR : detachedTargetError(target);
 
 const clickArgsSchema = z.object({
   button: z.enum(['left', 'right', 'middle']).optional(),
@@ -1148,8 +1103,6 @@ const formFieldSchema = z.object({
 
 const fillFormArgsSchema = z.object({ fields: z.array(formFieldSchema).min(1) });
 
-const readCheckedSchema = z.boolean();
-
 interface FieldOutcome {
   readonly detail: string;
   readonly name: string;
@@ -1166,66 +1119,82 @@ const fillField = async (
     return { detail: resolved.error, name: field.name, ok: false };
   }
 
+  const { target } = resolved;
+
   if (field.type === 'checkbox' || field.type === 'radio') {
-    const helper = await toPageHelperTarget(session, resolved.target);
+    const state = await callOnTargetNode(session, target, {
+      declaration: READ_CHECKED_FUNCTION,
+    });
 
-    if (!helper.ok) {
-      return { detail: helper.error, name: field.name, ok: false };
+    if (!state.ok) {
+      return { detail: state.error, name: field.name, ok: false };
     }
 
-    try {
-      const checkedResult = await runPageHelperScript(
-        session,
-        `await page.waitFor(${JSON.stringify(helper.target.selector)});\nreturn { done: true, result: Boolean(page.__q(${JSON.stringify(helper.target.selector)}).checked) };`
-      );
+    const parsedState = checkedStateSchema.safeParse(state.value);
 
-      if (!checkedResult.ok) {
-        return { detail: checkedResult.error, name: field.name, ok: false };
-      }
-
-      const checked = readCheckedSchema.parse(checkedResult.value);
-      const desired = field.value === 'true';
-
-      if (checked !== desired) {
-        const centre = await resolveCentre(session, resolved.target);
-
-        if (!centre.ok) {
-          return { detail: centre.error, name: field.name, ok: false };
-        }
-
-        await dispatchClick(session, {
-          button: 'left',
-          centreX: centre.centreX,
-          centreY: centre.centreY,
-          clickCount: 1,
-          modifiers: 0,
-        });
-      }
-
-      return { detail: `set to ${field.value}`, name: field.name, ok: true };
-    } finally {
-      await helper.target.cleanup?.();
+    if (!parsedState.success) {
+      return { detail: 'The page returned an unexpected result.', name: field.name, ok: false };
     }
+
+    const checkedState = parsedState.data;
+
+    if (checkedState.status !== 'checked') {
+      return {
+        detail: nodeGuardError(checkedState.status, target),
+        name: field.name,
+        ok: false,
+      };
+    }
+
+    if (checkedState.checked !== (field.value === 'true')) {
+      const centre = await resolveCentre(session, target);
+
+      if (!centre.ok) {
+        return { detail: centre.error, name: field.name, ok: false };
+      }
+
+      await dispatchClick(session, {
+        button: 'left',
+        centreX: centre.centreX,
+        centreY: centre.centreY,
+        clickCount: 1,
+        modifiers: 0,
+      });
+    }
+
+    return { detail: `set to ${field.value}`, name: field.name, ok: true };
   }
 
-  const helper = await toPageHelperTarget(session, resolved.target);
+  const result = await callOnTargetNode(session, target, {
+    args: [field.value],
+    declaration: FILL_FIELD_FUNCTION,
+  });
 
-  if (!helper.ok) {
-    return { detail: helper.error, name: field.name, ok: false };
+  if (!result.ok) {
+    return { detail: result.error, name: field.name, ok: false };
   }
 
-  try {
-    const result = await runPageHelperScript(
-      session,
-      `await page.waitFor(${JSON.stringify(helper.target.selector)});\nawait page.fill(${JSON.stringify(helper.target.selector)}, ${JSON.stringify(field.value)});\nreturn { done: true, result: true };`
-    );
+  const parsedResult = nodeActionResultSchema.safeParse(result.value);
 
-    return result.ok
-      ? { detail: `filled with "${field.value}"`, name: field.name, ok: true }
-      : { detail: result.error, name: field.name, ok: false };
-  } finally {
-    await helper.target.cleanup?.();
+  if (!parsedResult.success) {
+    return { detail: 'The page returned an unexpected result.', name: field.name, ok: false };
   }
+
+  const outcome = parsedResult.data;
+
+  if (outcome.status === 'detached' || outcome.status === 'shadow') {
+    return {
+      detail: nodeGuardError(outcome.status, target),
+      name: field.name,
+      ok: false,
+    };
+  }
+
+  if (outcome.status === 'error') {
+    return { detail: outcome.message, name: field.name, ok: false };
+  }
+
+  return { detail: `filled with "${field.value}"`, name: field.name, ok: true };
 };
 
 const handleFillForm = async (
@@ -1279,30 +1248,35 @@ const handleSelectOption = async (
     return fail(resolved.error);
   }
 
-  const helper = await toPageHelperTarget(session, resolved.target);
+  const { target } = resolved;
+  const call = await callOnTargetNode(session, target, {
+    args: [parsed.data.values],
+    declaration: SELECT_OPTION_FUNCTION,
+  });
 
-  if (!helper.ok) {
-    return fail(helper.error);
+  if (!call.ok) {
+    return fail(call.error);
   }
 
-  try {
-    const result = await runPageHelperScript(
-      session,
-      buildSelectOptionScript(helper.target.selector, parsed.data.values)
-    );
+  const parsedResult = nodeActionResultSchema.safeParse(call.value);
 
-    if (!result.ok) {
-      return result;
-    }
-
-    const label = parsed.data.element ?? parsed.data.target;
-
-    return ok(
-      `Selected ${parsed.data.values.map(value => `"${value}"`).join(', ')} in "${label}".`
-    );
-  } finally {
-    await helper.target.cleanup?.();
+  if (!parsedResult.success) {
+    return fail('The page returned an unexpected result.');
   }
+
+  const outcome = parsedResult.data;
+
+  if (outcome.status === 'detached' || outcome.status === 'shadow') {
+    return fail(nodeGuardError(outcome.status, target));
+  }
+
+  if (outcome.status === 'error') {
+    return fail(outcome.message);
+  }
+
+  const label = parsed.data.element ?? parsed.data.target;
+
+  return ok(`Selected ${parsed.data.values.map(value => `"${value}"`).join(', ')} in "${label}".`);
 };
 
 const pressKeyArgsSchema = z.object({ key: z.string().min(1) });

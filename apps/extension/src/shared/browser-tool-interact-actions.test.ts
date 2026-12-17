@@ -44,6 +44,7 @@ const createFakeSession = ({
   boxModelError,
   boxes = {},
   node = attachedField(),
+  nodes = {},
   pageHelper,
   resolveNodeError,
   targets = {},
@@ -53,12 +54,15 @@ const createFakeSession = ({
   boxes?: Record<number, number[]>;
   /** The node `DOM.resolveNode` hands back; `Runtime.callFunctionOn` runs on it. */
   node?: Element;
+  /** Per-target nodes keyed by the backend or frontend node id `DOM.resolveNode` receives. */
+  nodes?: Record<string, Element>;
   pageHelper?: FakePageHelperEnvelope | ((expression: string) => FakePageHelperEnvelope);
   /** A CDP rejection while resolving the ref's node to a remote object. */
   resolveNodeError?: string;
   targets?: Record<string, BrowserToolResolvedTarget>;
 } = {}): { commands: RecordedCommand[]; session: BrowserToolInteractSession } => {
   const commands: RecordedCommand[] = [];
+  let functionTarget = node;
 
   const session: BrowserToolInteractSession = {
     resolveTarget: async (target: string) => targets[target],
@@ -90,13 +94,16 @@ const createFakeSession = ({
           throw new Error(resolveNodeError);
         }
 
+        const key = String(params?.['backendNodeId'] ?? params?.['nodeId']);
+        functionTarget = nodes[key] ?? node;
+
         return { object: { objectId: 'kilo-node-object' } };
       }
 
       if (method === 'Runtime.callFunctionOn') {
         const args = (params?.['arguments'] as readonly { value: unknown }[] | undefined) ?? [];
         const value = callOnNode(
-          node,
+          functionTarget,
           String(params?.['functionDeclaration'] ?? ''),
           args.map(arg => arg.value)
         );
@@ -867,10 +874,31 @@ describe('browser_press_key', () => {
   });
 });
 
+const attachSelect = (html: string): HTMLSelectElement => {
+  const select = document.createElement('select');
+  select.innerHTML = html;
+  document.body.append(select);
+
+  return select;
+};
+
 describe('browser_select_option', () => {
-  it('selects a value through the page-helper layer', async () => {
+  it('selects a value directly on the resolved node and dispatches bubbling events', async () => {
+    const select = attachSelect(
+      '<option value="tea">Tea</option><option value="coffee">Coffee</option>'
+    );
+    const setAttributeCalls: string[] = [];
+    const originalSetAttribute = select.setAttribute.bind(select);
+
+    select.setAttribute = (name, value) => {
+      setAttributeCalls.push(name);
+      originalSetAttribute(name, value);
+    };
+    const events: string[] = [];
+    select.addEventListener('input', () => events.push('input'));
+    select.addEventListener('change', () => events.push('change'));
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: ['Tea'] },
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
@@ -880,18 +908,66 @@ describe('browser_select_option', () => {
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "#drink".' });
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('page.waitFor');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('#drink');
+    expect({
+      events,
+      result,
+      setAttributeCalls,
+      tag: select.dataset['kiloToolTarget'],
+      value: select.value,
+    }).toEqual({
+      events: ['input', 'change'],
+      result: { ok: true, value: 'Selected "Tea" in "#drink".' },
+      setAttributeCalls: [],
+      tag: undefined,
+      value: 'tea',
+    });
+    expect({
+      callArgs: commands[1]?.params?.['arguments'],
+      callReturnByValue: commands[1]?.params?.['returnByValue'],
+      methods: commands.map(command => command.method),
+      releaseParams: commands[2]?.params,
+      resolveParams: commands[0]?.params,
+    }).toEqual({
+      callArgs: [{ value: ['Tea'] }],
+      callReturnByValue: true,
+      methods: ['DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject'],
+      releaseParams: { objectId: 'kilo-node-object' },
+      resolveParams: { nodeId: 5 },
+    });
   });
 
-  it('surfaces the real options when nothing matches', async () => {
+  it('supports multi-select and normalized option matching', async () => {
+    const select = attachSelect(
+      '<option value="tea">Tea</option><option value="coffee">Coffee</option><option value="water">Water</option>'
+    );
+    select.multiple = true;
     const { session } = createFakeSession({
-      pageHelper: {
-        error: 'No option matches "Cola". Available options: Tea, Coffee',
-        ok: false,
-      },
+      nodes: { '5': select },
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['  TEA ', 'Coffee'] },
+      session
+    );
+
+    expect(result.ok).toBe(true);
+    expect(
+      [...select.options].filter(option => option.selected).map(option => option.value)
+    ).toEqual(['tea', 'coffee']);
+  });
+
+  it('surfaces the real options when nothing matches without mutating selection', async () => {
+    const select = attachSelect(
+      '<option value="tea">Tea</option><option value="coffee">Coffee</option>'
+    );
+    select.value = 'coffee';
+    const events: string[] = [];
+    select.addEventListener('input', () => events.push('input'));
+    select.addEventListener('change', () => events.push('change'));
+    const { commands, session } = createFakeSession({
+      nodes: { '5': select },
       targets: { '#drink': selector(5, '#drink') },
     });
 
@@ -903,13 +979,24 @@ describe('browser_select_option', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
+      expect(result.error).toContain('No option matches "Cola"');
       expect(result.error).toContain('Available options: Tea, Coffee');
     }
+    expect(select.value).toBe('coffee');
+    expect(events).toEqual([]);
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
   });
 
   it('selects through a snapshot ref in a session that never requested the document', async () => {
+    const select = attachSelect(
+      '<option value="tea">Tea</option><option value="coffee">Coffee</option>'
+    );
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: ['Tea'] },
+      nodes: { '70': select },
       targets: { e70: ref(70) },
     });
 
@@ -919,13 +1006,19 @@ describe('browser_select_option', () => {
       session
     );
 
-    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "Drink".' });
-    expect(commands).toContainEqual({
-      method: 'DOM.resolveNode',
-      params: { backendNodeId: 70 },
+    expect({
+      hasEvaluate: commands.some(command => command.method === 'Runtime.evaluate'),
+      methods: commands.map(command => command.method),
+      resolveParams: commands[0]?.params,
+      result,
+      tag: select.dataset['kiloToolTarget'],
+    }).toEqual({
+      hasEvaluate: false,
+      methods: ['DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject'],
+      resolveParams: { backendNodeId: 70 },
+      result: { ok: true, value: 'Selected "Tea" in "Drink".' },
+      tag: undefined,
     });
-    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
-    expect(String(evaluations[0]?.params?.['expression'])).toContain('data-kilo-tool-target');
   });
 
   it('reports a stale ref when the ref node is detached from the document', async () => {
@@ -946,10 +1039,39 @@ describe('browser_select_option', () => {
       expectFreshSnapshotHint(result.error);
     }
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
+  });
+
+  it('reports a detached selector target with the fresh snapshot hint', async () => {
+    const { commands, session } = createFakeSession({
+      node: document.createElement('select'),
+      targets: { '#drink': selector(5, '#drink') },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: '#drink', values: ['Tea'] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('The element is no longer in the page.');
+      expectFreshSnapshotHint(result.error);
+    }
+    expect(commands.map(command => command.method)).toEqual([
+      'DOM.resolveNode',
+      'Runtime.callFunctionOn',
+      'Runtime.releaseObject',
+    ]);
+    expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
   });
 
   it('reports a stale ref when the node cannot be resolved to a remote object', async () => {
-    const { session } = createFakeSession({
+    const { commands, session } = createFakeSession({
       resolveNodeError: 'Could not find node with given id',
       targets: { e70: ref(70) },
     });
@@ -965,14 +1087,38 @@ describe('browser_select_option', () => {
       expect(result.error).toContain('stale or unknown');
       expectFreshSnapshotHint(result.error);
     }
+    expect(commands.map(command => command.method)).toEqual(['DOM.resolveNode']);
+  });
+
+  it('succeeds on a page that overrides setAttribute to throw', async () => {
+    const select = attachSelect('<option value="tea">Tea</option>');
+    select.setAttribute = () => {
+      throw new Error('setAttribute is disabled');
+    };
+    const { session } = createFakeSession({
+      nodes: { '70': select },
+      targets: { e70: ref(70) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_select_option',
+      { target: 'e70', values: ['Tea'] },
+      session
+    );
+
+    expect(result).toEqual({ ok: true, value: 'Selected "Tea" in "e70".' });
+    expect(select.value).toBe('tea');
   });
 });
 
 describe('browser_fill_form', () => {
-  it('reports a per-field outcome for each descriptor', async () => {
+  it('reports a per-field outcome and runs fields sequentially with exact CDP calls', async () => {
+    const input = document.createElement('input');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    document.body.append(input, checkbox);
     const { commands, session } = createFakeSession({
-      pageHelper: expression =>
-        expression.includes('.checked') ? { ok: true, result: false } : { ok: true, result: true },
+      nodes: { '1': input, '2': checkbox },
       targets: { e1: ref(1), e2: ref(2) },
     });
 
@@ -987,17 +1133,57 @@ describe('browser_fill_form', () => {
       session
     );
 
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.value).toContain('Email: ok');
-      expect(result.value).toContain('Agree: ok');
-    }
-    expect(commands.some(command => command.method === 'Input.dispatchMouseEvent')).toBe(true);
+    expect({
+      hasEvaluate: commands.some(command => command.method === 'Runtime.evaluate'),
+      inputValue: input.value,
+      methods: commands.map(command => command.method),
+      ok: result.ok,
+      tags: [input.dataset['kiloToolTarget'], checkbox.dataset['kiloToolTarget']],
+      text: result.ok ? result.value : result.error,
+    }).toEqual({
+      hasEvaluate: false,
+      inputValue: 'a@b.c',
+      methods: [
+        'DOM.resolveNode',
+        'Runtime.callFunctionOn',
+        'Runtime.releaseObject',
+        'DOM.resolveNode',
+        'Runtime.callFunctionOn',
+        'Runtime.releaseObject',
+        'DOM.scrollIntoViewIfNeeded',
+        'DOM.getBoxModel',
+        'Input.dispatchMouseEvent',
+        'Input.dispatchMouseEvent',
+      ],
+      ok: true,
+      tags: [undefined, undefined],
+      text: 'Filled 2 field(s).\nEmail: ok — filled with "a@b.c"\nAgree: ok — set to true',
+    });
   });
 
-  it('fills a snapshot ref, then untags the node and releases its remote object', async () => {
+  it('fills a snapshot ref directly, bubbles events, and releases its remote object', async () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    const setAttributeCalls: string[] = [];
+    const originalSetAttribute = input.setAttribute.bind(input);
+
+    input.setAttribute = (name, value) => {
+      setAttributeCalls.push(name);
+      originalSetAttribute(name, value);
+    };
+    const events: string[] = [];
+    document.addEventListener('input', event => {
+      if (event.target === input) {
+        events.push('input');
+      }
+    });
+    document.addEventListener('change', event => {
+      if (event.target === input) {
+        events.push('change');
+      }
+    });
     const { commands, session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      nodes: { '1': input },
       targets: { e1: ref(1) },
     });
 
@@ -1007,26 +1193,119 @@ describe('browser_fill_form', () => {
       session
     );
 
-    expect(result).toEqual({
-      ok: true,
-      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+    expect({
+      args: commands[1]?.params?.['arguments'],
+      events,
+      hasEvaluate: commands.some(command => command.method === 'Runtime.evaluate'),
+      methods: commands.map(command => command.method),
+      releaseParams: commands[2]?.params,
+      resolveParams: commands[0]?.params,
+      result,
+      setAttributeCalls,
+      value: input.value,
+    }).toEqual({
+      args: [{ value: 'a@b.c' }],
+      events: ['input', 'change'],
+      hasEvaluate: false,
+      methods: ['DOM.resolveNode', 'Runtime.callFunctionOn', 'Runtime.releaseObject'],
+      releaseParams: { objectId: 'kilo-node-object' },
+      resolveParams: { backendNodeId: 1 },
+      result: {
+        ok: true,
+        value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+      },
+      setAttributeCalls: [],
+      value: 'a@b.c',
     });
-    const fill = commands.findIndex(command => command.method === 'Runtime.evaluate');
-    const untag = commands.findIndex(
-      command =>
-        command.method === 'Runtime.callFunctionOn' &&
-        String(command.params?.['functionDeclaration']).includes('removeAttribute')
+  });
+
+  it('writes textarea and contenteditable fields with the same fill semantics', async () => {
+    const textarea = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    // JSDOM does not implement the `isContentEditable` getter.
+    Object.defineProperty(editable, 'isContentEditable', { configurable: true, value: true });
+    document.body.append(textarea, editable);
+    const { session } = createFakeSession({
+      nodes: { '1': textarea, '2': editable },
+      targets: { e1: ref(1), e2: ref(2) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      {
+        fields: [
+          { name: 'Notes', target: 'e1', type: 'textbox', value: 'hello' },
+          { name: 'Rich', target: 'e2', type: 'textbox', value: 'world' },
+        ],
+      },
+      session
     );
-    const release = commands.findIndex(command => command.method === 'Runtime.releaseObject');
-    expect(fill).toBeGreaterThanOrEqual(0);
-    expect(untag).toBeGreaterThan(fill);
-    expect(release).toBeGreaterThan(untag);
-    expect(commands[release]?.params).toEqual({ objectId: 'kilo-node-object' });
+
+    expect(result.ok).toBe(true);
+    expect(textarea.value).toBe('hello');
+    expect(editable.textContent).toBe('world');
+  });
+
+  it('matches select options by normalized value or label and reports available labels', async () => {
+    const select = attachSelect(
+      '<option value="one">First Choice</option><option value="two">Second Choice</option>'
+    );
+    const { session } = createFakeSession({
+      nodes: { '1': select },
+      targets: { e1: ref(1) },
+    });
+
+    const matched = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Pick', target: 'e1', type: 'combobox', value: '  FIRST   choice ' }] },
+      session
+    );
+    expect(matched.ok).toBe(true);
+    expect(select.value).toBe('one');
+
+    const unmatched = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Pick', target: 'e1', type: 'combobox', value: 'Third' }] },
+      session
+    );
+    expect(unmatched.ok).toBe(false);
+    if (!unmatched.ok) {
+      expect(unmatched.error).toContain('No option matches "Third"');
+      expect(unmatched.error).toContain('Options: First Choice, Second Choice');
+    }
+  });
+
+  it('rejects a non-fillable target with a clear error', async () => {
+    const div = document.createElement('div');
+    document.body.append(div);
+    const { commands, session } = createFakeSession({
+      nodes: { '1': div },
+      targets: { e1: ref(1) },
+    });
+
+    const result = await runInteractBrowserTool(
+      'browser_fill_form',
+      { fields: [{ name: 'Box', target: 'e1', type: 'textbox', value: 'x' }] },
+      session
+    );
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('Box: failed');
+      expect(result.error).toContain('not a fillable input');
+    }
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
   });
 
   it('reports every field while failing when one field cannot resolve', async () => {
+    const input = document.createElement('input');
+    document.body.append(input);
     const { session } = createFakeSession({
-      pageHelper: { ok: true, result: true },
+      nodes: { '1': input },
       targets: { e1: ref(1) },
     });
 
@@ -1048,7 +1327,7 @@ describe('browser_fill_form', () => {
     }
   });
 
-  it('reports a detached ref as a field failure before running the page helper', async () => {
+  it('reports a detached ref as a field failure and still releases its remote object', async () => {
     const { commands, session } = createFakeSession({
       node: document.createElement('input'),
       targets: { e1: ref(1) },
@@ -1072,50 +1351,28 @@ describe('browser_fill_form', () => {
     });
   });
 
-  it('reports a page that refuses the tag instead of calling the live ref stale', async () => {
-    const node = attachedField();
-    // A page can replace the setter its own tree uses; the ref is live, so a snapshot would change nothing.
-    const original = node.setAttribute.bind(node);
-
-    node.setAttribute = () => {
+  it('reports a page that overrides setAttribute without marking the live ref stale', async () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    input.setAttribute = () => {
       throw new Error('setAttribute is disabled');
     };
-    const { session } = createFakeSession({ node, targets: { e70: ref(70) } });
+    const { session } = createFakeSession({
+      nodes: { '70': input },
+      targets: { e70: ref(70) },
+    });
 
     const result = await runInteractBrowserTool(
-      'browser_select_option',
-      { target: 'e70', values: ['Tea'] },
+      'browser_fill_form',
+      { fields: [{ name: 'Email', target: 'e70', type: 'textbox', value: 'a@b.c' }] },
       session
     );
 
-    node.setAttribute = original;
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('would not let this tool mark the element');
-      expect(result.error).toContain('CSS selector');
-      // The ref is live: the stale hint would send the model after a snapshot that cannot help.
-      expect(result.error).not.toContain('stale or unknown');
-    }
-  });
-
-  it('reports a page whose setAttribute silently does nothing instead of calling the live ref stale', async () => {
-    const node = attachedField();
-
-    // No throw, no attribute: the read-back is what tells this apart from a tag that landed.
-    node.setAttribute = () => {};
-    const { session } = createFakeSession({ node, targets: { e70: ref(70) } });
-
-    const result = await runInteractBrowserTool(
-      'browser_select_option',
-      { target: 'e70', values: ['Tea'] },
-      session
-    );
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error).toContain('would not let this tool mark the element');
-      expect(result.error).not.toContain('stale or unknown');
-    }
+    expect(result).toEqual({
+      ok: true,
+      value: 'Filled 1 field(s).\nEmail: ok — filled with "a@b.c"',
+    });
+    expect(input.value).toBe('a@b.c');
   });
 
   it('reports a ref inside a shadow root at once instead of waiting for a selector it cannot reach', async () => {
@@ -1138,5 +1395,9 @@ describe('browser_fill_form', () => {
     }
     expect(part.dataset['kiloToolTarget']).toBeUndefined();
     expect(commands.some(command => command.method === 'Runtime.evaluate')).toBe(false);
+    expect(commands).toContainEqual({
+      method: 'Runtime.releaseObject',
+      params: { objectId: 'kilo-node-object' },
+    });
   });
 });

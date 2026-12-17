@@ -28,7 +28,7 @@ import { feedEntriesOfTransaction, verifiedFeedEntries } from '../revocation/sto
 import {
   absentAccountLacksReplacement,
   absentAccountSsoReplacementNeeded,
-  tombstoneRevokes,
+  tombstoneRevocationCutoff,
 } from './account-import';
 import { recordImportReceipts } from './account-import-receipts';
 import { lockSsoDomain, lockSubject } from './authority-locks';
@@ -676,7 +676,7 @@ export async function reconcileWebAccount(
     if (result.outcome === 'refused') return conflict;
   }
   if (!account) {
-    const cutoff = tombstones.find(row => tombstoneRevokes(row.operation))?.createdAt;
+    const cutoff = tombstoneRevocationCutoff(tombstones);
     await tx.execute(sql`
       INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version,
         email_version, credential_import_version, imported_at, revoked_before)

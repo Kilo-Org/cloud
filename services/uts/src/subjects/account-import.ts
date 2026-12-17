@@ -79,11 +79,20 @@ export function absentAccountSsoReplacementNeeded(
 }
 
 /**
- * Whether a tombstone records a revocation, whose time an account imported later must keep as its
- * revocation cutoff: a revoke, or a credential reset that found no account.
+ * The revocation cutoff an account imported after its tombstones must keep: the time of the latest
+ * revoke or credential reset that found no account, whatever version each one carried.
  */
-export function tombstoneRevokes(operation: string): boolean {
-  return operation === 'revoke' || operation === 'credential_reset_sync';
+export function tombstoneRevocationCutoff(
+  tombstones: readonly { operation: string; createdAt: string }[]
+): string | null {
+  return tombstones.reduce<string | null>(
+    (latest, row) =>
+      (row.operation === 'revoke' || row.operation === 'credential_reset_sync') &&
+      (latest === null || row.createdAt > latest)
+        ? row.createdAt
+        : latest,
+    null
+  );
 }
 
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
@@ -302,13 +311,7 @@ async function coreImport(
   );
   const blocked = request.status === 'blocked' || blockedBy?.reason === 'access_block';
   const status = blocked ? 'blocked' : 'active';
-  const cutoff = tombstones.reduce<string | null>(
-    (latest, row) =>
-      tombstoneRevokes(row.operation) && (latest === null || row.createdAt > latest)
-        ? row.createdAt
-        : latest,
-    null
-  );
+  const cutoff = tombstoneRevocationCutoff(tombstones);
   await tx.execute(sql`
     INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version, email_version, imported_at, revoked_before, credential_import_version)
     VALUES (${subject}, ${email}, ${status}, ${blocked ? sql`coalesce(${blockedBy?.reason === 'access_block' ? blockedBy.createdAt : null}::timestamptz, now())` : null},

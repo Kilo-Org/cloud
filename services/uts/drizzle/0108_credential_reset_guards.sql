@@ -45,8 +45,9 @@ $$;
 --> statement-breakpoint
 
 -- A reset deletes every passkey and every method, with its receipt, its subject revocation and its
--- audit in the same transaction. When its audit says it keeps the mailbox method, it may not
--- delete the `email` method of the account's primary address that its receipt names.
+-- audit in the same transaction. It may delete the `email` method of the account's primary address
+-- only when its audit says it does not keep the mailbox or its receipt names another mailbox; an
+-- audit or a receipt that says nothing fails closed.
 CREATE OR REPLACE FUNCTION uts.guard_authority_credential_delete() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -92,9 +93,9 @@ BEGIN
     WHERE receipt.target = OLD.account_id AND receipt.operation = 'credential_reset_sync'
       AND receipt.created_at = now()
       AND NOT (removed_mailbox IS NOT NULL
-        AND (event.event #>> '{data,attributes,mailboxKept}') IS NOT DISTINCT FROM 'true'
-        AND receipt.credential_target_ref
-          IS NOT DISTINCT FROM sha256(convert_to('identity:email:' || removed_mailbox, 'UTF8'))
+        AND coalesce(event.event #>> '{data,attributes,mailboxKept}', 'true') = 'true'
+        AND (receipt.credential_target_ref IS NULL OR receipt.credential_target_ref
+          = sha256(convert_to('identity:email:' || removed_mailbox, 'UTF8')))
         AND EXISTS (SELECT 1 FROM uts.accounts AS account
           WHERE account.id = OLD.account_id AND account.primary_email = removed_mailbox))
   ) THEN

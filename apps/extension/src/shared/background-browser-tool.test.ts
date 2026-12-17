@@ -5,8 +5,10 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   TAB_NOT_INSPECTABLE_ERROR,
+  WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
 import type {
+  BrowserScriptingApi,
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
@@ -196,6 +198,30 @@ const modalTextOf = (response: unknown): string => {
 };
 
 describe('background browser tool branch', () => {
+  it('forwards the tab origin when handling WebMCP discovery', async () => {
+    const tabs = new Map([[41, { id: 41, title: 'Example', url: 'https://example.com/page' }]]);
+    const { api: tabsApi } = createFakeTabsApi(tabs);
+    const scriptingApi: BrowserScriptingApi = {
+      executeScript: async () => [{ documentId: 'doc-1', result: [] }],
+    };
+
+    const response = await handleTabDebuggerRequest({
+      debuggerApi: undefined,
+      request: { tabId: 41, type: WEB_MCP_DISCOVER_MESSAGE },
+      scriptingApi,
+      tabsApi,
+    });
+
+    expect(response).toMatchObject({
+      ok: true,
+      result: {
+        ok: true,
+        value: { documentId: 'doc-1', tabOrigin: 'https://example.com', tools: [] },
+      },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+  });
+
   it('tells a safe-mode message the dialog is the user’s to answer, naming no tool it cannot call', async () => {
     // The page opens a dialog while the tool runs; its frame carries the origin the answer is judged by.
     const { api: debuggerApi } = createFakeDebuggerApi({ opensDialogOn: 'Runtime.evaluate' });

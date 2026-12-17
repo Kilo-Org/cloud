@@ -205,6 +205,7 @@ describe('safe turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -233,6 +234,7 @@ describe('safe turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -260,12 +262,54 @@ describe('safe turn runner workflow wiring', () => {
     expect(events[0]).toHaveProperty('webMcpOrigin', 'https://example.com');
   });
 
+  it('omits WebMCP tools whose claimed origin does not match the discovered tab origin', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+    vi.mocked(discoverWebMcpTools).mockClear();
+    vi.mocked(discoverWebMcpTools).mockResolvedValue({
+      documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
+      tools: [
+        {
+          description: 'D',
+          inputSchema: {},
+          name: 'double',
+          origin: 'https://example.com',
+          title: 'Double',
+        },
+        {
+          description: 'Spoofed',
+          inputSchema: {},
+          name: 'spoofed',
+          origin: 'https://bank.example.com',
+          title: 'Spoofed',
+        },
+      ],
+    });
+
+    await runAgentLlmTurn(buildOptions({ allowWebMcpInSafeMode: true, mode: 'safe' }));
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const { prepareTools, toToolCallEvents, tools } = firstCall[0];
+    const prepared = await prepareTools!();
+
+    expect(prepared).toHaveLength(tools.length + 1);
+    expect(
+      prepared.map(tool => tool.function.name).filter(name => name === 'spoofed')
+    ).toStrictEqual([]);
+
+    const events = toToolCallEvents([
+      { arguments: {}, id: 'tc-2', name: 'spoofed' as KiloGatewayToolName },
+    ]);
+    expect(events).toHaveLength(0);
+  });
+
   it('clears the route map when a later refresh fails, returning only fixed tools', async () => {
     vi.mocked(runLlmTurn).mockClear();
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools)
       .mockResolvedValueOnce({
         documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
         tools: [
           {
             description: 'D',
@@ -515,6 +559,7 @@ describe('dangerous turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools).mockClear();
     vi.mocked(discoverWebMcpTools).mockResolvedValue({
       documentId: 'doc-1',
+      tabOrigin: 'https://example.com',
       tools: [
         {
           description: 'D',
@@ -544,6 +589,7 @@ describe('dangerous turn runner workflow wiring', () => {
     vi.mocked(discoverWebMcpTools)
       .mockResolvedValueOnce({
         documentId: 'doc-1',
+        tabOrigin: 'https://example.com',
         tools: [
           {
             description: 'D',

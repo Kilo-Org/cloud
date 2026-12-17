@@ -169,6 +169,11 @@ const pageIdentitySchema = z.object({
 const fail = (error: string): EvalTabResult => ({ error, ok: false });
 const done = (value: unknown): EvalTabResult => ({ ok: true, value });
 
+const normalizeString = (value: unknown): string => {
+  const result = stringSchema.safeParse(value);
+  return result.success ? result.data : '';
+};
+
 const getStringArgument = (args: Record<string, unknown>, name: string): string | undefined => {
   const parsed = stringSchema.safeParse(args[name]);
 
@@ -805,24 +810,6 @@ const runWebMcpCall = async (
     return fail('WebMCP discovery returned an invalid result.');
   }
 
-  const { routes } = buildWebMcpToolDefinitions({
-    documentId: discovery.documentId,
-    tabId: options.tabId,
-    tools: discovery.tools,
-  });
-  const route = routes.get(name);
-
-  if (route === undefined) {
-    return fail(`WebMCP tool "${name}" is not available. List the page's WebMCP tools first.`);
-  }
-
-  // Discovery and execution run in the tab's top-level document, so a tool that names no origin is not one this call can safely bind to a page.
-  if (route.origin === '') {
-    return fail(
-      `WebMCP tool "${name}" does not name the origin it belongs to, so the call was refused.`
-    );
-  }
-
   // The route came from a listing this call made, so a descriptor registered since is judged here too: the page controls the descriptor, and execution happens in the tab's own document.
   const getTab = options.tabsApi?.get?.bind(options.tabsApi);
   let tab: BrowserTabInfo | undefined = undefined;
@@ -836,17 +823,38 @@ const runWebMcpCall = async (
   }
 
   const tabOrigin = toBrowserOrigin(tab?.url);
+  const { routes } = buildWebMcpToolDefinitions({
+    documentId: discovery.documentId,
+    tabId: options.tabId,
+    tabOrigin,
+    tools: discovery.tools,
+  });
+  const route = routes.get(name);
 
-  if (tabOrigin === undefined) {
-    return fail(
-      `WebMCP tool "${name}" reports origin ${route.origin}, but the tab's own origin cannot be read, so the call was refused.`
-    );
-  }
+  if (route === undefined) {
+    const claimedTool = discovery.tools.find(tool => normalizeString(tool.name) === name);
+    const claimedOrigin = normalizeString(claimedTool?.origin);
 
-  if (tabOrigin !== route.origin) {
-    return fail(
-      `WebMCP tool "${name}" reports origin ${route.origin} but runs in the tab's own document (${tabOrigin}), so the call was refused.`
-    );
+    // Discovery and execution run in the tab's top-level document, so a tool that names no origin is not one this call can safely bind to a page.
+    if (claimedTool !== undefined && claimedOrigin.trim() === '') {
+      return fail(
+        `WebMCP tool "${name}" does not name the origin it belongs to, so the call was refused.`
+      );
+    }
+
+    if (claimedTool !== undefined && tabOrigin === undefined) {
+      return fail(
+        `WebMCP tool "${name}" reports origin ${claimedOrigin}, but the tab's own origin cannot be read, so the call was refused.`
+      );
+    }
+
+    if (claimedTool !== undefined && tabOrigin !== claimedOrigin) {
+      return fail(
+        `WebMCP tool "${name}" reports origin ${claimedOrigin} but runs in the tab's own document (${tabOrigin}), so the call was refused.`
+      );
+    }
+
+    return fail(`WebMCP tool "${name}" is not available. List the page's WebMCP tools first.`);
   }
 
   const result = await options.webMcpExecute(

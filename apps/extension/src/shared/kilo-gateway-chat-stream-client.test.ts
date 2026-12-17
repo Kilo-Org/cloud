@@ -25,6 +25,7 @@ const gatewayTool = (name: KiloGatewayToolName): KiloGatewayToolDefinition => ({
 const searchPageTools = buildWebMcpToolDefinitions({
   documentId: 'doc-1',
   tabId: 1,
+  tabOrigin: 'https://example.com',
   tools: [
     {
       description: 'Search the page',

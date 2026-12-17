@@ -1255,6 +1255,35 @@ describe('browser-tool-page-actions', () => {
       expect(execute).not.toHaveBeenCalled();
     });
 
+    it('treats a whitespace-only descriptor origin as an unnamed origin', async () => {
+      const blankOrigin = {
+        description: 'Does a thing',
+        inputSchema: { properties: {}, type: 'object' },
+        name: 'do_thing',
+        origin: '   ',
+        title: 'Do thing',
+      } satisfies WebMcpToolDescriptor;
+      const discover = vi.fn(async () => ({
+        documentId: 'document-1',
+        tools: [blankOrigin],
+      }));
+      const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);
+
+      const result = await runPageBrowserTool(
+        'kilo_browser_webmcp_call',
+        { name: 'do_thing' },
+        undefined,
+        { tabId: 1, webMcpDiscover: discover, webMcpExecute: execute }
+      );
+
+      expect(result).toStrictEqual({
+        error:
+          'WebMCP tool "do_thing" does not name the origin it belongs to, so the call was refused.',
+        ok: false,
+      });
+      expect(execute).not.toHaveBeenCalled();
+    });
+
     it('refuses a WebMCP call whose tool names another origin than the tab’s', async () => {
       const discover = vi.fn(async () => discovery);
       const execute = vi.fn(async () => ({ ok: true, value: 'never' }) as EvalTabResult);

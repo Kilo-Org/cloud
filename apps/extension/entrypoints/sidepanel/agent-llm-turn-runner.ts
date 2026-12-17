@@ -174,6 +174,7 @@ export const runAgentLlmTurn = ({
       } = buildWebMcpToolDefinitions({
         documentId: discovery.documentId,
         tabId: selectedTabId,
+        tabOrigin: discovery.tabOrigin,
         tools: discovery.tools,
       });
       webMcpRoutes = routes;

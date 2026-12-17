@@ -715,6 +715,70 @@ describe('tab debugger helpers', () => {
     ).resolves.toStrictEqual({ ok: true, value: { documentId: '', tools: [] } });
   });
 
+  it('reports the verified tab origin when it is stable across discovery', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, title: 'Example', url: 'https://example.com/page' }),
+      query: async () => [],
+    };
+
+    await expect(
+      discoverWebMcpToolsInTab({
+        scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+        tabId: 7,
+        tabsApi,
+      })
+    ).resolves.toMatchObject({ ok: true, value: { tabOrigin: 'https://example.com' } });
+  });
+
+  it('omits the tab origin when the tab navigates during discovery', async () => {
+    setModelContext({
+      getTools: () =>
+        resolved([
+          {
+            description: 'Double',
+            inputSchema: '{}',
+            name: 'double',
+            origin: 'https://example.com',
+            title: 'Double',
+          },
+        ]),
+    });
+    let reads = 0;
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => {
+        reads += 1;
+        return {
+          id: tabId,
+          title: 'Navigation',
+          url: reads === 1 ? 'https://example.com/page' : 'https://bank.example.com/account',
+        };
+      },
+      query: async () => [],
+    };
+
+    const result = await discoverWebMcpToolsInTab({
+      scriptingApi: createWebMcpScriptingApi({ documentId: 'doc-1' }),
+      tabId: 7,
+      tabsApi,
+    });
+
+    expect(reads).toBe(2);
+    expect(result).toMatchObject({ ok: true, value: { documentId: 'doc-1' } });
+    expect(result.ok && result.value).not.toHaveProperty('tabOrigin');
+  });
+
   it('copies only name, title, description, origin, and inputSchema from each tool', async () => {
     setModelContext({
       getTools: () =>

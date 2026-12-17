@@ -140,6 +140,22 @@ function relink(body: WorkosRelinkRequest, store: SubjectStore = app) {
   return store.syncWorkosRelink({ ...caller, request: body });
 }
 
+const statusOperation = (
+  subject: string,
+  operation: 'revoke' | 'unblock',
+  reason: 'access_block' | 'access_unblock',
+  sourceVersion: number
+) =>
+  app.applyOperation({
+    ...caller,
+    operationId: randomUUID(),
+    subject,
+    operation,
+    reason,
+    actor,
+    sourceVersion,
+  });
+
 /** What the account can sign in with, and which of its sessions still work. */
 async function signIn(subject: string) {
   const { rows: methods } = await owner.query<{
@@ -359,6 +375,68 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
       account: active,
     });
     expect(await cutoffOf(subject)).toBe(cutoff);
+  });
+
+  it('removes the methods after a newer block reached UTS first, so the unblock restores only the WorkOS method', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    // Web's drain sends an access block ahead of every older effect of the subject, a pending
+    // relink included.
+    expect(await statusOperation(subject, 'revoke', 'access_block', 102)).toMatchObject({
+      outcome: 'applied',
+    });
+    const body = relinkBody(subject, email, connection, 101);
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: { status: 'blocked', recovery: false },
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [subject]
+    );
+    expect(await statusOperation(subject, 'unblock', 'access_unblock', 103)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+
+  it('removes the methods when only the account email version is newer than the relink', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(
+      await app.syncPrimaryEmail({
+        ...caller,
+        actor,
+        operationId: randomUUID(),
+        subject,
+        primaryEmail: email,
+        sourceVersion: 102,
+      })
+    ).toMatchObject({ outcome: 'already_applied' });
+    const body = relinkBody(subject, email, connection, 101);
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
   });
 
   it('changes nothing when the account is newer than the relink', async () => {

@@ -123,8 +123,6 @@ export async function syncWorkosRelink(
   const [account] = await tx
     .select({
       primaryEmail: a.primaryEmail,
-      statusVersion: a.statusVersion,
-      emailVersion: a.emailVersion,
       importVersion: a.credentialImportVersion,
       importedAt: a.importedAt,
       recovery: a.credentialRecoveryRequired,
@@ -168,9 +166,9 @@ export async function syncWorkosRelink(
     return result;
   }
 
-  const stale = [account.statusVersion, account.emailVersion, account.importVersion ?? '0'].some(
-    current => BigInt(current) > BigInt(version)
-  );
+  // Only a newer copy of the account's methods supersedes the relink. A block, unblock or mailbox
+  // effect carries no methods, and Web sends an access block ahead of an older pending relink.
+  const stale = account.importVersion !== null && BigInt(account.importVersion) > BigInt(version);
   const managed = account.importedAt !== null;
   const conflicts = await mailboxConflicts(tx, subject, email);
   const holders = await tx

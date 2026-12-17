@@ -1768,9 +1768,11 @@ address with no mailbox move pending, and no other account holds the identity; o
 removed too and the account is quarantined (`409 refused credential_recovery_required`). Every
 session and user credential is revoked only when the relink removed something. An account already
 in recovery stays quarantined; an account Web never copied keeps its methods and is quarantined; an
-account UTS does not hold gets a tombstone. A relink older than the account's status, email or copy
-version changes nothing and answers `already_applied`. A failed read of the connection, where it
-decides the outcome, answers `503` and writes nothing.
+account UTS does not hold gets a tombstone. A relink older than the account's copy version changes
+nothing and answers `already_applied`. A newer status or email version does not make it stale: a
+block, unblock or mailbox effect carries no methods, and Web's drain sends an access block ahead of
+an older relink still waiting to be delivered. A failed read of the connection, where it decides
+the outcome, answers `503` and writes nothing.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

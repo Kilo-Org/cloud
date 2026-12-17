@@ -87,7 +87,7 @@ export const interceptWait = (
 
   if (reading.documents.some(document => !reading.answeredIds.has(document.requestId))) {
     // The bound runs from the settle's own entry, never from this poll: a call that keeps seeing its Document
-    // unanswered must still settle inside {@link INTERCEPT_WAIT_MS}, or the page hangs behind a pause nobody answers.
+    // Unanswered must still settle inside {@link INTERCEPT_WAIT_MS}, or the page hangs behind a pause nobody answers.
     // The interceptor stays armed after this call settles, so a later response is still failed and queued.
     const deadline = state.kind === 'owed' ? state.deadline : reading.now + INTERCEPT_WAIT_MS;
 

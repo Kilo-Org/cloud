@@ -45,6 +45,7 @@ import type {
   BrowserTabInfo,
   BrowserTabsApi,
   ChromeDebuggerApi,
+  ChromeDebuggerDetachListener,
   ChromeDebuggerEventListener,
   EvalTabResult,
 } from './tab-debugger';
@@ -52,6 +53,14 @@ import type {
 const TAB_ID = 7;
 const MAIN_ORIGIN = 'https://app.example.com';
 const FRAME_ORIGIN = 'https://pay.example.com';
+
+const waitMs = (milliseconds: number): Promise<void> => {
+  const { promise, resolve } = Promise.withResolvers<void>();
+
+  setTimeout(resolve, milliseconds);
+
+  return promise;
+};
 
 const agent = (sessionHandle = 'session-1'): BrowserCaller => ({
   controllerId: 'controller-1',
@@ -115,6 +124,7 @@ interface FakeCdp {
   readonly downloadsDenied: () => number;
   readonly downloadsRestored: () => number;
   readonly emit: (method: string, params: Record<string, unknown>) => void;
+  readonly emitDetach: (reason?: string) => void;
   /** One event from a child (out-of-process frame) session, the way chrome.debugger reports it. */
   readonly emitFrom: (method: string, params: Record<string, unknown>, sessionId: string) => void;
   /** One event on a named tab, for a call that drives a tab the call itself opened. */
@@ -177,6 +187,7 @@ const createFakeCdp = (): FakeCdp => {
     url: string | undefined;
   }[] = [];
   const eventListeners: ChromeDebuggerEventListener[] = [];
+  const detachListeners: ChromeDebuggerDetachListener[] = [];
   let denied = 0;
   let restored = 0;
   let mainUrl = `${MAIN_ORIGIN}/dashboard`;
@@ -313,7 +324,18 @@ const createFakeCdp = (): FakeCdp => {
     attach: async () => {},
     detach: async () => {},
     getTargets: async () => [],
-    onDetach: { addListener: () => {}, removeListener: () => {} },
+    onDetach: {
+      addListener: listener => {
+        detachListeners.push(listener);
+      },
+      removeListener: listener => {
+        const index = detachListeners.indexOf(listener);
+
+        if (index !== -1) {
+          detachListeners.splice(index, 1);
+        }
+      },
+    },
     onEvent: {
       addListener: listener => {
         eventListeners.push(listener);
@@ -360,6 +382,11 @@ const createFakeCdp = (): FakeCdp => {
     emit: (method, params) => {
       for (const listener of eventListeners) {
         listener({ tabId: TAB_ID }, method, params);
+      }
+    },
+    emitDetach: reason => {
+      for (const listener of detachListeners) {
+        listener({ tabId: TAB_ID }, reason);
       }
     },
     emitFrom: (method, params, sessionId) => {
@@ -2141,9 +2168,7 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.disable');
 
     // A rendered response arriving while the interceptor stays armed between calls must never hang the page.
-    await new Promise(resolve => {
-      setTimeout(resolve, INTERCEPT_POLL_MS + 20);
-    });
+    await waitMs(INTERCEPT_POLL_MS + 20);
 
     cdp.emit('Fetch.requestPaused', {
       documentURL: `${MAIN_ORIGIN}/late.pdf`,
@@ -2262,9 +2287,7 @@ describe('agent browser calls', () => {
     expect(cdp.commands()).not.toContain('Fetch.disable');
 
     // A deferred navigation starts after INTERCEPT_POLL_MS, with the tool call already answered.
-    await new Promise(resolve => {
-      setTimeout(resolve, INTERCEPT_POLL_MS + 20);
-    });
+    await waitMs(INTERCEPT_POLL_MS + 20);
 
     cdp.emit('Fetch.requestPaused', {
       documentURL: `${MAIN_ORIGIN}/report.txt`,
@@ -2305,6 +2328,60 @@ describe('agent browser calls', () => {
     expect(next.kind === 'needs_permission' && !next.result.ok ? next.result.error : '').toContain(
       'report.txt'
     );
+  });
+
+  it('reports an intercepted stop only on the tab where it happened', async () => {
+    const otherTab = TAB_ID + 6;
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    await runtime.shareActiveTab({ sessionHandle: 'session-1', tabId: otherTab });
+    const clickOn = (tabId: number) =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId,
+        toolName: 'browser_click',
+      });
+
+    await expect(clickOn(TAB_ID)).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    await expect(clickOn(otherTab)).resolves.toMatchObject({
+      kind: 'result',
+      result: { ok: true },
+    });
+
+    // A response paused on the first tab after its call settled waits for that tab's next call.
+    cdp.emitOn(TAB_ID, 'Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/tab-one.txt`,
+      requestId: 'tab-one-stop',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="tab-one.txt"' },
+        { name: 'Content-Type', value: 'text/plain' },
+      ],
+      responseStatusCode: 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.failRequest')
+          .map(command => command.params?.['requestId'])
+      ).toContain('tab-one-stop');
+    });
+
+    // A call on another tab is not refused for a stop that happened on the first tab.
+    await expect(clickOn(otherTab)).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+
+    const refused = await clickOn(TAB_ID);
+
+    expect(refused).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+    });
+    expect(
+      refused.kind === 'needs_permission' && !refused.result.ok ? refused.result.error : ''
+    ).toContain('tab-one.txt');
   });
 
   it('keeps the Document interceptor armed across a read-only call in the same session', async () => {
@@ -2456,12 +2533,11 @@ describe('agent browser calls', () => {
 
     await failStarted.promise;
     let returned = false;
-    void call.then(() => {
+    void (async (): Promise<void> => {
+      await call;
       returned = true;
-    });
-    await new Promise(resolve => {
-      setTimeout(resolve, 20);
-    });
+    })();
+    await waitMs(20);
 
     // The Document was marked answered before Fetch.failRequest resolved: the call must still wait for the command.
     expect(returned).toBe(false);
@@ -2473,7 +2549,21 @@ describe('agent browser calls', () => {
   });
 
   it('serializes a new session arm after the previous session disarm finishes', async () => {
-    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const innerLeases = createTabLeaseRegistry({});
+    const secondAcquireReached = Promise.withResolvers<void>();
+    const releaseSecondAcquire = Promise.withResolvers<void>();
+    const leases: TabLeaseRegistry = {
+      ...innerLeases,
+      acquire: async (tabId, caller, options) => {
+        if (caller.kind === 'agent' && caller.sessionHandle === 'session-2') {
+          secondAcquireReached.resolve();
+          await releaseSecondAcquire.promise;
+        }
+
+        return innerLeases.acquire(tabId, caller, options);
+      },
+    };
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false, leases });
     const click = (caller: BrowserCaller) =>
       runtime.runTool({
         agent: { authorized: [readGrant, actGrant] },
@@ -2510,23 +2600,69 @@ describe('agent browser calls', () => {
 
     const next = click(agent('session-2'));
     try {
-      await new Promise(resolve => {
-        setTimeout(resolve, 20);
-      });
+      // Wait for the next call to reach the lease, then let it run through its microtasks to the queued
+      // Reconcile/arm while Fetch.disable is still blocked. A macrotask runs only after those microtasks drain,
+      // So the assertion below is not racing the call's admission.
+      await secondAcquireReached.promise;
+      releaseSecondAcquire.resolve();
+      await waitMs(0);
 
       // The next session cannot send Fetch.enable while the previous session's Fetch.disable is still in flight.
       expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(1);
     } finally {
+      releaseSecondAcquire.resolve();
       releaseDisable.resolve();
     }
 
     await expect(next).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
     const commands = cdp.commands();
     const disableIndex = commands.indexOf('Fetch.disable');
-    const lastEnableIndex = commands.findLastIndex(command => command === 'Fetch.enable');
+    const lastEnableIndex = commands.lastIndexOf('Fetch.enable');
 
     expect(disableIndex).toBeGreaterThanOrEqual(0);
     expect(lastEnableIndex).toBeGreaterThan(disableIndex);
+    expect(commands.filter(command => command === 'Fetch.enable')).toHaveLength(2);
+  });
+
+  it('re-arms the interceptor after the debugger detaches and reattaches', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const click = () =>
+      runtime.runTool({
+        agent: { authorized: [readGrant, actGrant] },
+        arguments: { target: '#pay' },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_click',
+      });
+
+    await expect(click()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+    expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(1);
+
+    // The user cancels the debugger (or opens DevTools): the session attaches again on the next call, but attach
+    // Enables only its base domains, so the cached Fetch interceptor must be re-armed on the new attachment.
+    cdp.emitDetach('canceled_by_user');
+    await expect(click()).resolves.toMatchObject({ kind: 'result', result: { ok: true } });
+
+    expect(cdp.sent().filter(command => command.method === 'Fetch.enable')).toHaveLength(2);
+
+    cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/after-reattach.txt`,
+      requestId: 'reattach-1',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="after-reattach.txt"' },
+        { name: 'Content-Type', value: 'text/plain' },
+      ],
+      responseStatusCode: 200,
+    });
+
+    await vi.waitFor(() => {
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.failRequest')
+          .map(command => command.params?.['requestId'])
+      ).toContain('reattach-1');
+    });
   });
 
   it('disarms the interceptor on session close and panel takeover', async () => {
@@ -6770,7 +6906,7 @@ describe('agent browser calls', () => {
     expect(downloads.cancelled).toStrictEqual([]);
 
     // The user grants the optional permission while the worker keeps running: the next call uses it and
-    // releases the now-superseded Fetch interceptor.
+    // Releases the now-superseded Fetch interceptor.
     holder.api = downloads.api;
     emitting = true;
     await click();

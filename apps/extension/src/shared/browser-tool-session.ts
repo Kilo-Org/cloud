@@ -553,6 +553,11 @@ export interface BrowserToolSession {
   readonly getToolUnavailableError: (tool: string) => string | undefined;
   /** Every download the session has seen, oldest first. */
   readonly downloads: () => readonly BrowserToolDownload[];
+  /**
+   * Changes whenever the tab's debugger attachment is established or lost, so an armed CDP domain can tell
+   * that an earlier attachment's state no longer applies.
+   */
+  readonly attachmentGeneration: () => number;
   readonly isAttached: () => boolean;
   /** Every request the session has seen, including earlier documents. */
   readonly networkRequests: () => BrowserNetworkRequest[];
@@ -1582,6 +1587,8 @@ export const createBrowserToolSession = ({
   let attachPromise: Promise<void> | undefined = undefined;
   // Bumped by every Debugger.detach for this tab, so an attach in flight can tell that the debugger it just acquired is gone.
   let detachCount = 0;
+  // Changes on every attach and browser detach, so a cached CDP domain (Fetch interception) is re-armed on a new attachment.
+  let attachmentGeneration = 0;
   let documentNodeId: number | undefined = undefined;
   let dialog: BrowserToolDialog | undefined = undefined;
   // Calls racing their page action against a dialog: the action that opened one is not answered until it is closed.
@@ -2123,6 +2130,7 @@ export const createBrowserToolSession = ({
     }
 
     detachCount += 1;
+    attachmentGeneration += 1;
     attached = false;
     focusEmulated = false;
     clearState();
@@ -2203,6 +2211,7 @@ export const createBrowserToolSession = ({
       }
 
       attached = true;
+      attachmentGeneration += 1;
 
       return;
     }
@@ -2256,6 +2265,7 @@ export const createBrowserToolSession = ({
     }
 
     attached = true;
+    attachmentGeneration += 1;
   };
 
   const attach = async (): Promise<void> => {
@@ -3930,6 +3940,7 @@ export const createBrowserToolSession = ({
 
     return {
       attach,
+      attachmentGeneration: () => attachmentGeneration,
       backend,
       ...isolatedProbeMember,
       bindCaller: nextKey => createCallerView(nextKey, callerRefs(nextKey), guard),
@@ -3996,6 +4007,7 @@ export const createBrowserToolSession = ({
 
   return {
     attach,
+    attachmentGeneration: () => attachmentGeneration,
     backend,
     ...isolatedProbeMember,
     bindCaller: (callerKey, guard) => createCallerView(callerKey, callerRefs(callerKey), guard),

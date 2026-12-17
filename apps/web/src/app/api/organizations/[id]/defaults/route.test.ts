@@ -514,6 +514,57 @@ describe('GET /api/organizations/[id]/defaults', () => {
     expect(mockedGetProviderSlugsForModel).not.toHaveBeenCalled();
   });
 
+  test('does not skip a model variant when its normalized sibling is denied earlier', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Variant Fallback Org', user.id);
+
+    mockedGetModelIdToProviderSlugsIndex.mockResolvedValue(
+      new Map([['example-provider/variant-model', new Set<string>()]])
+    );
+    mockedGetProviderSlugsForModels.mockImplementation(async modelIds =>
+      new Map(
+        modelIds.map(modelId => [
+          modelId,
+          modelId === 'example-provider/variant-model'
+            ? new Set<string>()
+            : new Set(['openai']),
+        ])
+      )
+    );
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+      data: [makeOpenRouterModel('example-provider/variant-model:free')],
+    });
+    mockedGetAuthorizedOrgContext.mockResolvedValue({
+      success: true,
+      data: {
+        user: { ...user, role: 'owner' },
+        access: { kind: 'member', role: 'owner' },
+        organization: {
+          ...organization,
+          plan: 'enterprise' as const,
+          settings: {
+            model_deny_list: [PRIMARY_DEFAULT_MODEL],
+          },
+        },
+      },
+    });
+
+    const response = await GET(new NextRequest('https://example.com'), {
+      params: Promise.resolve({ id: organization.id }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({
+      defaultModel: 'example-provider/variant-model:free',
+    });
+    expect(mockedGetProviderSlugsForModels).toHaveBeenCalledWith([
+      'example-provider/variant-model',
+    ]);
+    expect(mockedGetProviderSlugsForModels).toHaveBeenCalledWith([
+      'example-provider/variant-model:free',
+    ]);
+  });
+
   test('does not batch provider lookups when candidates are decided without provider resolution', async () => {
     const user = await insertTestUser();
     const organization = await createOrganization('Denied Before Lookup Org', user.id);

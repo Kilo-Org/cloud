@@ -3,7 +3,6 @@ import { getAuthorizedOrgContextOrSupport } from '@/lib/organizations/organizati
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { NextRequest } from 'next/server';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   getModelIdToProviderSlugsIndex,
@@ -105,9 +104,10 @@ export async function GET(
   const findFirstAllowedModel = async (modelIds: readonly string[]) => {
     const candidates: string[] = [];
     for (const modelId of modelIds) {
-      const normalizedModelId = normalizeModelId(modelId);
-      if (evaluatedFallbackModelIds.has(normalizedModelId)) continue;
-      evaluatedFallbackModelIds.add(normalizedModelId);
+      // Keyed by the exact id: provider routing differs between variants such
+      // as `x/y` and `x/y:free`, so a denied variant must not suppress its sibling.
+      if (evaluatedFallbackModelIds.has(modelId)) continue;
+      evaluatedFallbackModelIds.add(modelId);
       candidates.push(modelId);
     }
     if (candidates.length === 0) {

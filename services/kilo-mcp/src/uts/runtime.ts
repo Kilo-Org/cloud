@@ -138,9 +138,13 @@ export async function readUtsRequest(
   return await runWithFeedAuthWaitUntil(feedAuth, waitUntil, async () => {
     const result = await reader.read(bearer, request, env, waitUntil);
     if (result.kind === 'refused') return result.response;
-    return (
-      reader.forwardedAuth(result.props, env, waitUntil) ?? new Response(null, { status: 503 })
-    );
+    const forwarded = reader.forwardedAuth(result.props, env, waitUntil);
+    if (forwarded === null) return new Response(null, { status: 503 });
+    return {
+      ...forwarded,
+      kiloApiAuthorization: target =>
+        runWithFeedAuthWaitUntil(feedAuth, waitUntil, () => forwarded.kiloApiAuthorization(target)),
+    };
   });
 }
 

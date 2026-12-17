@@ -84,7 +84,7 @@ describe('claude billing connections owner indexes', () => {
       unique: true,
       concurrently: true,
       where: {
-        sql: "\"claude_billing_connections\".\"organization_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+        sql: '"claude_billing_connections"."organization_id" IS NULL AND "claude_billing_connections"."status" <> \'removed\'',
         params: [],
       },
     });
@@ -93,7 +93,7 @@ describe('claude billing connections owner indexes', () => {
       unique: true,
       concurrently: true,
       where: {
-        sql: "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+        sql: '"claude_billing_connections"."organization_id" IS NOT NULL AND "claude_billing_connections"."status" <> \'removed\'',
         params: [],
       },
     });
@@ -102,7 +102,7 @@ describe('claude billing connections owner indexes', () => {
       unique: true,
       concurrently: true,
       where: {
-        sql: "\"claude_billing_connections\".\"organization_id\" IS NOT NULL AND \"claude_billing_connections\".\"kilo_user_id\" IS NULL AND \"claude_billing_connections\".\"status\" <> 'removed'",
+        sql: '"claude_billing_connections"."organization_id" IS NOT NULL AND "claude_billing_connections"."kilo_user_id" IS NULL AND "claude_billing_connections"."status" <> \'removed\'',
         params: [],
       },
     });
@@ -231,9 +231,7 @@ describe('claude billing connections owner indexes', () => {
       'packages/web-shared/src/lib/ai-gateway/claude-billing/store.ts'
     );
     expect(storeSource).toContain('eq(kiloUserId, owner.kiloUserId), isNull(organizationId)');
-    expect(storeSource).toContain(
-      'eq(organizationId, owner.organizationId), isNull(kiloUserId)'
-    );
+    expect(storeSource).toContain('eq(organizationId, owner.organizationId), isNull(kiloUserId)');
     expect(storeSource).toContain('where(eq(claude_billing_connections.kilo_user_id, userId))');
 
     const deleteSource = readRepoFile('apps/web/src/lib/claude-billing/delete.ts');

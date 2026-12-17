@@ -33,8 +33,11 @@ export type PatRow = {
   expiresAt: Date;
 };
 
-/** One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails. */
-export type PatLookupStore = (hash: Uint8Array) => Promise<PatRow | null>;
+/**
+ * One lookup by the raw SHA-256; throws `IdentityStoreError` when the identity store fails.
+ * `deadlineMs`, when given, is the caller's remaining lookup budget.
+ */
+export type PatLookupStore = (hash: Uint8Array, deadlineMs?: number) => Promise<PatRow | null>;
 
 export type BotKeyRow = {
   botKeyId: string;
@@ -46,7 +49,10 @@ export type BotKeyRow = {
 };
 
 /** One bot key lookup by the raw SHA-256; throws `IdentityStoreError` on a store failure. */
-export type BotKeyLookupStore = (hash: Uint8Array) => Promise<BotKeyRow | null>;
+export type BotKeyLookupStore = (
+  hash: Uint8Array,
+  deadlineMs?: number
+) => Promise<BotKeyRow | null>;
 
 /**
  * A lookup that has not answered after this long answers `unavailable`, connecting included.
@@ -120,28 +126,43 @@ export function patStoreBinding(env: Pick<Env, 'IDENTITY_STORE_PAT'>): PatStoreB
     : { kind: 'ready', connectionString: env.IDENTITY_STORE_PAT.connectionString };
 }
 
+/** Connection and deadline options for one lookup, bounded by the lookup deadline. */
+function lookupStoreOptions(deadlineMs?: number) {
+  const deadline = Math.min(deadlineMs ?? PAT_LOOKUP_DEADLINE_MS, PAT_LOOKUP_DEADLINE_MS);
+  return {
+    connectionTimeoutMillis: deadline,
+    connectDeadlineMillis: deadline,
+    operationDeadlineMillis: deadline,
+  };
+}
+
 /** Each lookup opens one connection through the PAT config and closes it in the background. */
 export function identityStorePatLookup(
   connectionString: string,
   context: WaitUntil,
   target?: PatLookupTarget
 ): PatLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupPat(store, hash, target);
-      return row === null
-        ? null
-        : {
-            patId: row.pat_id,
-            accountId: row.account_id,
-            audience: row.audience,
-            scope: row.scope,
-            scopes: row.scopes,
-            orgId: row.org_id,
-            ssoOrg: row.sso_organization_id,
-            expiresAt: row.expires_at,
-          };
-    });
+  return (hash, deadlineMs) =>
+    withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const row = await lookupPat(store, hash, target);
+        return row === null
+          ? null
+          : {
+              patId: row.pat_id,
+              accountId: row.account_id,
+              audience: row.audience,
+              scope: row.scope,
+              scopes: row.scopes,
+              orgId: row.org_id,
+              ssoOrg: row.sso_organization_id,
+              expiresAt: row.expires_at,
+            };
+      },
+      lookupStoreOptions(deadlineMs)
+    );
 }
 
 /**
@@ -155,7 +176,7 @@ export function identityStorePatLookup(
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
   hash: string,
-  store: (hash: Uint8Array) => Promise<Row | null>,
+  store: (hash: Uint8Array, deadlineMs?: number) => Promise<Row | null>,
   inFlightCap: number,
   limiter: LookupLimiter,
   now: number,
@@ -220,7 +241,7 @@ async function lookupHash<Row>(
         if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
       }
     }
-    const remainingMs = callerDeadline - currentTime();
+    const remainingMs = Math.min(callerDeadline - currentTime(), PAT_LOOKUP_DEADLINE_MS);
     if (remainingMs <= 0) {
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
@@ -230,7 +251,7 @@ async function lookupHash<Row>(
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
     const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
     try {
-      const pending = store(hashOfHex(hash));
+      const pending = store(hashOfHex(hash), remainingMs);
       const answer = await Promise.race([pending, deadline.promise]);
       if (answer === TIMED_OUT) {
         held = true;
@@ -337,18 +358,23 @@ export function identityStoreBotKeyLookup(
   context: WaitUntil,
   target?: PatLookupTarget
 ): BotKeyLookupStore {
-  return hash =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await lookupBotKey(store, hash, target);
-      return row === null
-        ? null
-        : {
-            botKeyId: row.bot_key_id,
-            orgId: row.org_id,
-            ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
-            audience: row.audience,
-            scope: row.scope,
-            validUntil: row.valid_until,
-          };
-    });
+  return (hash, deadlineMs) =>
+    withIdentityStore(
+      connectionString,
+      context,
+      async store => {
+        const row = await lookupBotKey(store, hash, target);
+        return row === null
+          ? null
+          : {
+              botKeyId: row.bot_key_id,
+              orgId: row.org_id,
+              ...(row.bot_user_id ? { botUserId: row.bot_user_id } : {}),
+              audience: row.audience,
+              scope: row.scope,
+              validUntil: row.valid_until,
+            };
+      },
+      lookupStoreOptions(deadlineMs)
+    );
 }

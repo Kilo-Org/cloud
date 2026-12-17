@@ -284,11 +284,22 @@ const CONNECT_DEADLINE_MS = 5000;
  */
 export const OPERATION_DEADLINE_MS = 15_000;
 
+function deadlineError(): IdentityStoreError {
+  return new IdentityStoreError('retryable', {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: 'ETIMEDOUT',
+  });
+}
+
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
  * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
  * not finish within `connectDeadlineMillis` (5 s) fails as retryable, whatever the socket does;
  * a caller that must not wait that long also passes `connectionTimeoutMillis`.
+ * `operationDeadlineMillis` bounds connect and work together from the start of this call; a
+ * non-positive deadline fails immediately without opening a client.
  */
 export async function withIdentityStore<Result>(
   connectionString: string,
@@ -305,45 +316,36 @@ export async function withIdentityStore<Result>(
     operationDeadlineMillis = OPERATION_DEADLINE_MS,
     ...clientOptions
   } = options;
+  if (connectDeadlineMillis <= 0 || operationDeadlineMillis <= 0) throw deadlineError();
   const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
   // An idle client can lose its backend between statements (e.g. the transaction timeout).
   // pg rejects the next query; do not emit its unsanitized connection error separately.
   client.on('error', () => undefined);
-  const timedOut = Promise.withResolvers<never>();
-  const deadline = setTimeout(
-    () =>
-      timedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
-    connectDeadlineMillis
-  );
-  try {
-    await Promise.race([client.connect(), timedOut.promise]);
-  } catch (error) {
-    context.waitUntil(client.end().catch(() => undefined));
-    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
-  } finally {
-    clearTimeout(deadline);
-  }
+  let expired = false;
   const operationTimedOut = Promise.withResolvers<never>();
-  const operationDeadline = setTimeout(
-    () =>
-      operationTimedOut.reject(
-        new IdentityStoreError('retryable', {
-          sqlState: undefined,
-          constraint: undefined,
-          table: undefined,
-          systemCode: 'ETIMEDOUT',
-        })
-      ),
-    operationDeadlineMillis
-  );
+  const operationDeadline = setTimeout(() => {
+    expired = true;
+    operationTimedOut.reject(deadlineError());
+  }, operationDeadlineMillis);
+  // Reuse the operation timer as the connect bound when it is already the tighter deadline.
+  let connectDeadlinePromise: Promise<never> | undefined;
+  let connectTimer: ReturnType<typeof setTimeout> | undefined;
+  if (connectDeadlineMillis < operationDeadlineMillis) {
+    const connectTimedOut = Promise.withResolvers<never>();
+    connectDeadlinePromise = connectTimedOut.promise;
+    connectTimer = setTimeout(() => connectTimedOut.reject(deadlineError()), connectDeadlineMillis);
+  }
+  const connectDeadline = connectDeadlinePromise ?? operationTimedOut.promise;
   try {
+    try {
+      await Promise.race([client.connect(), connectDeadline]);
+    } catch (error) {
+      throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
+    } finally {
+      if (connectTimer !== undefined) clearTimeout(connectTimer);
+    }
+    // A connect that resolved on the deadline tick must not start work after it expired.
+    if (expired) throw deadlineError();
     return await Promise.race([work(new IdentityStore(client)), operationTimedOut.promise]);
   } finally {
     clearTimeout(operationDeadline);

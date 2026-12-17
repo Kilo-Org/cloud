@@ -50,8 +50,17 @@ function nextDayIso(dateStr: string): string {
 }
 
 function projectNameOf(tags: Record<string, unknown> | null | undefined): string {
-  const raw = tags?.ProjectName ?? tags?.projectName ?? tags?.ProjectId ?? tags?.projectId;
-  return typeof raw === 'string' && raw.length > 0 ? redactSensitive(raw) : 'team';
+  for (const candidate of [
+    tags?.ProjectName,
+    tags?.projectName,
+    tags?.ProjectId,
+    tags?.projectId,
+  ]) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return redactSensitive(candidate.trim());
+    }
+  }
+  return 'team';
 }
 
 function parseAndAggregateFocusJsonl(text: string): BillingVercelChargeRow[] | null {

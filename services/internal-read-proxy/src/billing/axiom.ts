@@ -104,7 +104,22 @@ export async function executeAxiomIngestBilling(args: {
     }
     let parsedJson: unknown;
     try {
-      parsedJson = JSON.parse(DECODER.decode(read.bytes));
+      parsedJson = JSON.parse(
+        DECODER.decode(read.bytes),
+        (_key, value: unknown, context?: { source?: string }) => {
+          const source = context?.source;
+          if (
+            typeof value === 'number' &&
+            source !== undefined &&
+            (!Number.isFinite(value) ||
+              ((value > Number.MAX_SAFE_INTEGER || value < Number.MIN_SAFE_INTEGER) &&
+                /^-?\d+$/.test(source)))
+          ) {
+            return source;
+          }
+          return value;
+        }
+      );
     } catch {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }

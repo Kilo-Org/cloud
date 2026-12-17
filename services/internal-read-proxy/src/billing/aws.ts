@@ -23,8 +23,48 @@ const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
 
 const AWS_CE_CACHE_TTL_MS = 60 * 60 * 1000;
-const AWS_CE_CACHE_MAX_ENTRIES = 64;
-const awsCeResultCache = new Map<string, { expiresAtMs: number; output: RouteExecutionOutput }>();
+const AWS_CE_CACHE_MAX_ENTRIES = 16;
+const AWS_CE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+const awsCeResultCache = new Map<
+  string,
+  { expiresAtMs: number; byteLength: number; output: RouteExecutionOutput }
+>();
+let awsCeCacheBytes = 0;
+
+function pruneAwsCeCache(nowMs: number): void {
+  for (const [key, entry] of awsCeResultCache) {
+    if (entry.expiresAtMs <= nowMs) {
+      awsCeResultCache.delete(key);
+      awsCeCacheBytes = Math.max(0, awsCeCacheBytes - entry.byteLength);
+    }
+  }
+}
+
+function storeAwsCeCache(key: string, output: RouteExecutionOutput, nowMs: number): void {
+  const byteLength = output.encodedBody.byteLength;
+  if (byteLength > AWS_CE_CACHE_MAX_BYTES) return;
+  pruneAwsCeCache(nowMs);
+  const existing = awsCeResultCache.get(key);
+  if (existing !== undefined) {
+    awsCeResultCache.delete(key);
+    awsCeCacheBytes = Math.max(0, awsCeCacheBytes - existing.byteLength);
+  }
+  while (
+    awsCeResultCache.size >= AWS_CE_CACHE_MAX_ENTRIES ||
+    awsCeCacheBytes + byteLength > AWS_CE_CACHE_MAX_BYTES
+  ) {
+    const oldest = awsCeResultCache.entries().next().value;
+    if (oldest === undefined) break;
+    awsCeResultCache.delete(oldest[0]);
+    awsCeCacheBytes = Math.max(0, awsCeCacheBytes - oldest[1].byteLength);
+  }
+  awsCeResultCache.set(key, {
+    expiresAtMs: nowMs + AWS_CE_CACHE_TTL_MS,
+    byteLength,
+    output,
+  });
+  awsCeCacheBytes += byteLength;
+}
 
 let cachedCeSigner: { accessKeyId: string; secretAccessKey: string; client: AwsClient } | undefined;
 
@@ -109,8 +149,12 @@ export async function executeAwsCostExplorer(args: {
   const startedAtMs = Date.now();
   const cacheKey = `${args.body.startDate}:${args.body.endDate}:${args.body.granularity}:${args.body.groupBy}`;
   const cached = awsCeResultCache.get(cacheKey);
-  if (cached !== undefined && cached.expiresAtMs > startedAtMs) {
-    return cached.output;
+  if (cached !== undefined) {
+    if (cached.expiresAtMs > startedAtMs) {
+      return cached.output;
+    }
+    awsCeResultCache.delete(cacheKey);
+    awsCeCacheBytes = Math.max(0, awsCeCacheBytes - cached.byteLength);
   }
   const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
@@ -219,14 +263,7 @@ export async function executeAwsCostExplorer(args: {
     };
     const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
     if (output.status === 'ok') {
-      if (awsCeResultCache.size >= AWS_CE_CACHE_MAX_ENTRIES) {
-        const oldest = awsCeResultCache.keys().next().value;
-        if (oldest !== undefined) awsCeResultCache.delete(oldest);
-      }
-      awsCeResultCache.set(cacheKey, {
-        expiresAtMs: Date.now() + AWS_CE_CACHE_TTL_MS,
-        output,
-      });
+      storeAwsCeCache(cacheKey, output, Date.now());
     }
     return output;
   });

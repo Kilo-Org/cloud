@@ -167,6 +167,8 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
         currency: 'USD',
       },
     ]);
+    expect(json.effectiveStartDate).toBe('2026-11-07');
+    expect(json.effectiveEndDate).toBe('2026-12-07');
     expect(verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       expect.objectContaining({ scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope }),
@@ -255,7 +257,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
         SkuId: 'fluid_gb_hr',
         RegionId: 'iad1',
         ChargeCategory: 'Usage',
-        Tags: { ProjectName: 'kilocode-app' },
+        Tags: { ProjectName: '', ProjectId: 'kilocode-app' },
       }),
     ].join('\n');
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -416,7 +418,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     ]);
 
     // Verify audit events pass strict audit-relay allowlist validation.
-    let validatedAuditCount = 0;
+    let axiomIngestAuditCount = 0;
     const sources = [
       tokenLedgerStub(testEnv, CONFIG, 'billing'),
       ...([0, 1, 2, 3] as const).map(shard => auditShardStub(testEnv, CONFIG, shard)),
@@ -430,10 +432,12 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       });
       for (const event of events) {
         expect(isInternalReadProxyAuditEvent(event)).toBe(true);
-        validatedAuditCount += 1;
+        if ('operation' in event && event.operation === 'axiom.ingest') {
+          axiomIngestAuditCount += 1;
+        }
       }
     }
-    expect(validatedAuditCount).toBeGreaterThan(0);
+    expect(axiomIngestAuditCount).toBeGreaterThan(0);
   });
 
   it('filters Sentry stats_v2 strictly to allowlisted Kilo projects and refuses non-kwf-scanner workloads', async () => {

@@ -78,7 +78,7 @@ const BillableEnvelopeSchema = z.object({
     .optional(),
 });
 
-const BILLABLE_MIN_CYCLE_DAYS = 28;
+const BILLABLE_MIN_CYCLE_DAYS = 31;
 const BILLABLE_CYCLE_WIDEN_DAYS = 30;
 
 function billableWindowFor(startDate: string, endDate: string): { from: string; to: string } {
@@ -89,7 +89,8 @@ function billableWindowFor(startDate: string, endDate: string): { from: string; 
     return { from: startDate, to: endDate };
   }
   // Cloudflare's billable-usage endpoint returns empty when the window misses the monthly
-  // billing-cycle anchor day; widen short windows back to 31 days so the anchor day is included.
+  // billing-cycle anchor day; widen sub-31-day windows back to 31 days and surface the
+  // effectiveStartDate/effectiveEndDate on the response so callers know the exact window queried.
   const widenedFrom = new Date(endMs - BILLABLE_CYCLE_WIDEN_DAYS * 24 * 60 * 60 * 1000)
     .toISOString()
     .slice(0, 10);
@@ -467,6 +468,8 @@ export async function executeCloudflareBilling(args: {
       const result: InternalReadProxyBillingCloudflareUsageResult = {
         status: 'ok',
         kind: 'billable',
+        effectiveStartDate: billableWindow?.from,
+        effectiveEndDate: billableWindow?.to,
         rows,
         rowCount: rows.length,
         truncated,

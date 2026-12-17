@@ -195,6 +195,8 @@ export const InternalReadProxyBillingCloudflareUsageResultSchema = z
     z.strictObject({
       ...BillingOkBase,
       kind: InternalReadProxyBillingCloudflareKindSchema,
+      effectiveStartDate: IsoDateSchema.optional(),
+      effectiveEndDate: IsoDateSchema.optional(),
       rows: z.array(BillingCloudflareRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
     }),
     InternalReadProxyServiceErrorSchema,

@@ -877,8 +877,7 @@ it('preserves an installation root while excluding one repository and allows onl
 it('completes an exact retirement after its account deletion is acknowledged, then drains an unrelated root', async () => {
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
-    UTS_WEB_AUTHORITY_SCRUB: 'on',
-    UTS_WEB_AUTHORITY_OUTBOX: 'on',
+    UTS_BROWSER_SESSIONS: 'on',
   });
   const user = await insertTestUser();
   const integrationId = randomUUID();

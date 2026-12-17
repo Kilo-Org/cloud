@@ -199,14 +199,8 @@ describe('ensureInternalBotUser', () => {
   }, 30_000);
 
   it('queues only retired bot revocations without copying the bots', async () => {
-    const saved = {
-      copy: process.env.UTS_BROWSER_SESSIONS,
-      outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
-      scrub: process.env.UTS_WEB_AUTHORITY_SCRUB,
-    };
+    const saved = { copy: process.env.UTS_BROWSER_SESSIONS };
     process.env.UTS_BROWSER_SESSIONS = 'on';
-    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-    delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     try {
       const retiredBotId = `bot-internal-ret-${randomUUID().slice(0, 8)}`;
       const ordinaryBotId = `bot-internal-ord-${randomUUID().slice(0, 8)}`;
@@ -265,10 +259,6 @@ describe('ensureInternalBotUser', () => {
     } finally {
       if (saved.copy === undefined) delete process.env.UTS_BROWSER_SESSIONS;
       else process.env.UTS_BROWSER_SESSIONS = saved.copy;
-      if (saved.outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = saved.outbox;
-      if (saved.scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = saved.scrub;
     }
   });
 

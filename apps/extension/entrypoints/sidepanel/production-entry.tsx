@@ -2,7 +2,6 @@ import { storage } from '#imports';
 import { useCallback, useEffect, useState } from 'react';
 import type { JSX } from 'react';
 import { LEGACY_ACCOUNT_FENCE_KEY, RETIRED_AUTH_STORAGE_KEY } from '@/src/shared/account-storage';
-import { readSession } from '@/src/shared/uts-session-store';
 import type { UtsTarget } from '@/src/shared/uts-target';
 import { Shell, ShellHeader } from './auth-shell';
 import { UtsApp } from './uts-app';
@@ -22,34 +21,30 @@ const retryButtonClassName =
 export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX.Element {
   const [entry, setEntry] = useState<Entry>({ kind: 'checking' });
 
-  const evaluate = useCallback(
-    async (active: { current: boolean }): Promise<void> => {
-      /*
-       * The device-code credential of an older build is removed, never read. Its unkeyed stores
-       * belong to an account UTS cannot name, so admission must clear them rather than adopt them.
-       */
-      const retired = await Promise.resolve(
-        storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY)
-      ).then(
-        value => value,
-        () => 'unreadable' as const
-      );
-      if (retired === 'unreadable') {
+  const evaluate = useCallback(async (active: { current: boolean }): Promise<void> => {
+    /*
+     * The device-code credential of an older build is removed, never read. Its unkeyed stores
+     * belong to an account UTS cannot name, so admission must clear them rather than adopt them.
+     */
+    const retired = await Promise.resolve(storage.getItem<unknown>(RETIRED_AUTH_STORAGE_KEY)).then(
+      value => value,
+      () => 'unreadable' as const
+    );
+    if (retired === 'unreadable') {
+      if (active.current) {
+        setEntry({ kind: 'unreadable' });
+      }
+      return;
+    }
+    if (retired !== null && retired !== undefined) {
+      try {
+        await Promise.resolve(storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true));
+      } catch {
+        /* Without a durable fence the old account cannot be told apart: refuse to admit. */
         if (active.current) {
           setEntry({ kind: 'unreadable' });
         }
         return;
-      }
-      if (retired !== null && retired !== undefined) {
-        try {
-          await Promise.resolve(storage.setItem(LEGACY_ACCOUNT_FENCE_KEY, true));
-        } catch {
-          /* Without a durable fence the old account cannot be told apart: refuse to admit. */
-          if (active.current) {
-            setEntry({ kind: 'unreadable' });
-          }
-          return;
-        }
       }
       try {
         await Promise.resolve(storage.removeItem(RETIRED_AUTH_STORAGE_KEY));
@@ -59,16 +54,11 @@ export function ProductionEntry({ target }: { readonly target: UtsTarget }): JSX
         }
         return;
       }
-      const session = await readSession(target.environment).then(
-        (stored): boolean | 'unreadable' => stored !== undefined,
-        (): 'unreadable' => 'unreadable'
-      );
-      if (active.current) {
-        setEntry(session === 'unreadable' ? { kind: 'unreadable' } : { kind: 'next' });
-      }
-    },
-    [target.environment]
-  );
+    }
+    if (active.current) {
+      setEntry({ kind: 'next' });
+    }
+  }, []);
 
   useEffect(() => {
     const active = { current: true };

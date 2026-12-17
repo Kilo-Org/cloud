@@ -8,11 +8,12 @@ import { ProductionEntry } from './production-entry';
 
 const state = vi.hoisted(() => ({
   failRead: false,
+  failRemove: false,
   failWrite: false,
+  ops: [] as string[],
   removed: [] as string[],
   retired: undefined as unknown,
-  session: undefined as unknown,
-  sessionError: undefined as Error | undefined,
+  sessionReads: 0,
   written: {} as Record<string, unknown>,
 }));
 
@@ -25,12 +26,17 @@ vi.mock('#imports', () => ({
       return state.retired;
     },
     removeItem: async (key: string) => {
+      state.ops.push(`remove:${key}`);
       state.removed.push(key);
+      if (state.failRemove) {
+        throw new Error('storage unavailable');
+      }
     },
     setItem: async (key: string, value: unknown) => {
       if (state.failWrite) {
         throw new Error('storage unavailable');
       }
+      state.ops.push(`set:${key}`);
       state.written[key] = value;
     },
   },
@@ -38,10 +44,8 @@ vi.mock('#imports', () => ({
 
 vi.mock('@/src/shared/uts-session-store', () => ({
   readSession: async () => {
-    if (state.sessionError !== undefined) {
-      throw state.sessionError;
-    }
-    return state.session;
+    state.sessionReads += 1;
+    throw new Error('unexpected readSession');
   },
 }));
 
@@ -56,21 +60,34 @@ vi.mock('./uts-app', () => ({
 
 beforeEach(() => {
   state.failRead = false;
+  state.failRemove = false;
   state.failWrite = false;
+  state.ops = [];
   state.removed = [];
   state.retired = undefined;
-  state.session = undefined;
-  state.sessionError = undefined;
+  state.sessionReads = 0;
   state.written = {};
 });
 
 describe('side-panel entry', () => {
-  it('mounts the UTS panel and removes the retired device-code credential', async () => {
+  it('mounts the UTS panel without writing storage when no retired credential exists', async () => {
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('UTS panel')).toBeTruthy();
-    expect(state.removed).toStrictEqual(['local:kiloAuth']);
+    expect(state.removed).toStrictEqual([]);
     expect(state.written).toStrictEqual({});
+    expect(state.sessionReads).toBe(0);
+  });
+
+  it('mounts the UTS panel without writing storage when the retired credential is null', async () => {
+    state.retired = null;
+
+    render(<ProductionEntry target={UTS_TARGETS.production} />);
+
+    expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(state.removed).toStrictEqual([]);
+    expect(state.written).toStrictEqual({});
+    expect(state.sessionReads).toBe(0);
   });
 
   it('fences an older device-code account before removing its credential', async () => {
@@ -81,6 +98,7 @@ describe('side-panel entry', () => {
     expect(await screen.findByText('UTS panel')).toBeTruthy();
     expect(state.written).toStrictEqual({ 'local:kiloLegacyAccountFence': true });
     expect(state.removed).toStrictEqual(['local:kiloAuth']);
+    expect(state.ops).toStrictEqual(['set:local:kiloLegacyAccountFence', 'remove:local:kiloAuth']);
   });
 
   it('refuses to admit when the legacy credential cannot be read', async () => {
@@ -89,6 +107,8 @@ describe('side-panel entry', () => {
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('Session unavailable')).toBeTruthy();
+    expect(screen.queryByText('UTS panel')).toBeNull();
+    expect(state.written).toStrictEqual({});
     expect(state.removed).toStrictEqual([]);
   });
 
@@ -99,26 +119,22 @@ describe('side-panel entry', () => {
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('Session unavailable')).toBeTruthy();
+    expect(screen.queryByText('UTS panel')).toBeNull();
     expect(state.removed).toStrictEqual([]);
   });
 
-  it('mounts the UTS panel for a stored grant', async () => {
-    state.session = { kind: 'revoking', refreshToken: 'refresh-token' };
-
-    render(<ProductionEntry target={UTS_TARGETS.production} />);
-
-    expect(await screen.findByText('UTS panel')).toBeTruthy();
-  });
-
-  it('shows a retryable error for an unreadable UTS store', async () => {
-    state.sessionError = new Error('IndexedDB is unavailable');
+  it('shows a retryable error when the legacy credential cannot be removed', async () => {
+    state.retired = { token: 'token-1' };
+    state.failRemove = true;
 
     render(<ProductionEntry target={UTS_TARGETS.production} />);
 
     expect(await screen.findByText('Session unavailable')).toBeTruthy();
+    expect(state.written).toStrictEqual({ 'local:kiloLegacyAccountFence': true });
     expect(screen.queryByText('UTS panel')).toBeNull();
-    state.sessionError = undefined;
+    state.failRemove = false;
     fireEvent.click(screen.getByText('Retry'));
     expect(await screen.findByText('UTS panel')).toBeTruthy();
+    expect(state.removed).toStrictEqual(['local:kiloAuth', 'local:kiloAuth']);
   });
 });

@@ -238,6 +238,47 @@ export async function createOidcTrustPolicy(
   return toStoredPolicy(inserted);
 }
 
+/** A policy's `last_used_at` is display metadata; touch it at most once an hour per policy. */
+export const OIDC_POLICY_TOUCH_INTERVAL_MS = 60 * 60 * 1000;
+
+/** The most policy ids one isolate remembers before evicting the oldest entry. */
+export const OIDC_POLICY_TOUCH_MEMORY = 4_096;
+
+const OIDC_POLICY_TOUCHES = new Map<string, number>();
+
+export function isOidcPolicyTouchDue(
+  lastUsedAt: string | null | undefined,
+  nowMs: number
+): boolean {
+  if (!lastUsedAt) return true;
+  const usedAt = Date.parse(lastUsedAt);
+  if (Number.isNaN(usedAt)) return true;
+  return nowMs - usedAt >= OIDC_POLICY_TOUCH_INTERVAL_MS;
+}
+
+function rememberOidcPolicyTouch(policyId: string, nowMs: number): void {
+  OIDC_POLICY_TOUCHES.delete(policyId);
+  if (OIDC_POLICY_TOUCHES.size >= OIDC_POLICY_TOUCH_MEMORY) {
+    const oldest = OIDC_POLICY_TOUCHES.keys().next().value;
+    if (oldest !== undefined) OIDC_POLICY_TOUCHES.delete(oldest);
+  }
+  OIDC_POLICY_TOUCHES.set(policyId, nowMs);
+}
+
+function invalidateOidcPolicyTouch(policyId: string): void {
+  OIDC_POLICY_TOUCHES.delete(policyId);
+}
+
+async function isOidcPolicyActive(store: IdentityStore, policyId: string): Promise<boolean> {
+  const rows = await store.drizzle(db =>
+    db
+      .select({ id: oidcTrustPolicies.id })
+      .from(oidcTrustPolicies)
+      .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
+  );
+  return rows.length > 0;
+}
+
 export async function revokeOidcTrustPolicy(
   store: IdentityStore,
   orgId: string,
@@ -261,19 +302,56 @@ export async function revokeOidcTrustPolicy(
       )
       .returning({ id: oidcTrustPolicies.id })
   );
+  if (updated.length > 0) invalidateOidcPolicyTouch(policyId);
   return updated.length > 0;
 }
 
 export async function touchOidcPolicyLastUsed(
   store: IdentityStore,
-  policyId: string
+  policyId: string,
+  lastUsedAt?: string | null
 ): Promise<boolean> {
-  const updated = await store.drizzle(db =>
-    db
-      .update(oidcTrustPolicies)
-      .set({ lastUsedAt: new Date().toISOString() })
-      .where(and(eq(oidcTrustPolicies.id, policyId), eq(oidcTrustPolicies.status, 'active')))
-      .returning({ id: oidcTrustPolicies.id })
-  );
-  return updated.length > 0;
+  const nowMs = Date.now();
+  const lastTouched = OIDC_POLICY_TOUCHES.get(policyId);
+  const recentlyTouched =
+    lastTouched !== undefined && nowMs - lastTouched < OIDC_POLICY_TOUCH_INTERVAL_MS;
+
+  if (recentlyTouched || !isOidcPolicyTouchDue(lastUsedAt, nowMs)) {
+    const active = await isOidcPolicyActive(store, policyId);
+    if (!active) {
+      invalidateOidcPolicyTouch(policyId);
+      return false;
+    }
+    if (!recentlyTouched) {
+      const usedAt = lastUsedAt ? Date.parse(lastUsedAt) : Number.NaN;
+      rememberOidcPolicyTouch(policyId, Number.isNaN(usedAt) ? nowMs : Math.min(usedAt, nowMs));
+    }
+    return true;
+  }
+
+  rememberOidcPolicyTouch(policyId, nowMs);
+  try {
+    const updated = await store.drizzle(db =>
+      db
+        .update(oidcTrustPolicies)
+        .set({ lastUsedAt: sql`now()` })
+        .where(
+          and(
+            eq(oidcTrustPolicies.id, policyId),
+            eq(oidcTrustPolicies.status, 'active'),
+            sql`(${oidcTrustPolicies.lastUsedAt} is null
+                 or ${oidcTrustPolicies.lastUsedAt} < now() - interval '1 hour')`
+          )
+        )
+        .returning({ id: oidcTrustPolicies.id })
+    );
+    if (updated.length > 0) return true;
+    const active = await isOidcPolicyActive(store, policyId);
+    if (active) return true;
+    invalidateOidcPolicyTouch(policyId);
+    return false;
+  } catch (error) {
+    invalidateOidcPolicyTouch(policyId);
+    throw error;
+  }
 }

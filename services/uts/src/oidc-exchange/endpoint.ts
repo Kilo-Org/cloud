@@ -195,7 +195,11 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
-  const stillActive = await touchOidcPolicyLastUsed(store, matchedPolicy.id);
+  const stillActive = await touchOidcPolicyLastUsed(
+    store,
+    matchedPolicy.id,
+    matchedPolicy.lastUsedAt
+  );
   if (!stillActive) {
     return {
       ok: false,

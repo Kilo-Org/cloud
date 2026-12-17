@@ -1,9 +1,20 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IdentityStore } from '../../src/db/client';
+import {
+  OIDC_POLICY_TOUCH_INTERVAL_MS,
+  OIDC_POLICY_TOUCH_MEMORY,
+  isOidcPolicyTouchDue,
+  revokeOidcTrustPolicy,
+  touchOidcPolicyLastUsed,
+} from '../../src/oidc-exchange/store';
 import {
   isValidOidcSubjectPattern,
   matchOidcExtraClaims,
   matchOidcSubject,
 } from '../../src/oidc-exchange/match';
+import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
 import {
   clearOidcJwksCache,
   fetchIssuerJwks,
@@ -300,5 +311,366 @@ describe('External OIDC JWT verification (ES256)', () => {
     expect(verified).not.toBeNull();
     expect(verified?.header.alg).toBe('ES384');
     expect(verified?.payload.sub).toBe('worker-prod');
+  });
+});
+
+const BASE_TIME = Date.parse('2026-12-17T12:00:00.000Z');
+let policyCounter = 0;
+function uniquePolicyId(): string {
+  policyCounter += 1;
+  return `00000000-0000-4000-8000-${String(policyCounter).padStart(12, '0')}`;
+}
+
+type CompiledUpdate = { sql: string; params: unknown[]; setSql: string };
+type FakeResult = Record<string, unknown>[] | Promise<Record<string, unknown>[]>;
+
+function createFakeStore() {
+  const dialect = new PgDialect();
+  const updates: CompiledUpdate[] = [];
+  const selects: CompiledUpdate[] = [];
+  const fake = {
+    updates,
+    selects,
+    updateResult: (() => [{ id: 'policy' }]) as () => FakeResult,
+    selectResult: ((_sql?: string) => [{ id: 'policy' }]) as (sql?: string) => FakeResult,
+    store: undefined as unknown as IdentityStore,
+  };
+
+  const runUpdate = async (setValues: Record<string, unknown>, condition: SQL) => {
+    const compiledWhere = dialect.sqlToQuery(condition);
+    const setValue = setValues.lastUsedAt;
+    const setSql =
+      setValue !== null && typeof setValue === 'object'
+        ? dialect.sqlToQuery(setValue as SQL).sql
+        : String(setValue);
+    updates.push({ sql: compiledWhere.sql, params: compiledWhere.params, setSql });
+    return fake.updateResult();
+  };
+
+  const runSelect = async (condition: SQL) => {
+    const compiled = dialect.sqlToQuery(condition);
+    selects.push({ sql: compiled.sql, params: compiled.params, setSql: '' });
+    return fake.selectResult(compiled.sql);
+  };
+
+  const db = {
+    update(_table: unknown) {
+      let setValues: Record<string, unknown> = {};
+      let condition: SQL | undefined;
+      const builder = {
+        set(values: Record<string, unknown>) {
+          setValues = values;
+          return builder;
+        },
+        where(where: SQL) {
+          condition = where;
+          return builder;
+        },
+        returning() {
+          return runUpdate(setValues, condition as SQL);
+        },
+      };
+      return builder;
+    },
+    select(_fields: unknown) {
+      let condition: SQL | undefined;
+      const builder = {
+        from(_table: unknown) {
+          return builder;
+        },
+        where(where: SQL) {
+          condition = where;
+          return builder;
+        },
+        then(
+          onFulfilled?: (value: Record<string, unknown>[]) => unknown,
+          onRejected?: (reason: unknown) => unknown
+        ) {
+          return runSelect(condition as SQL).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    },
+  };
+
+  fake.store = {
+    drizzle: async <Result>(work: (client: typeof db) => PromiseLike<Result>) => work(db),
+    transaction: async <Result>(work: (client: typeof db) => PromiseLike<Result>) => work(db),
+  } as unknown as IdentityStore;
+  return fake;
+}
+
+describe('OIDC trust policy last_used_at throttling', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    clearOidcJwksCache();
+  });
+
+  it('updates last_used_at with a conditional one-hour SQL predicate on first use', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.selects).toHaveLength(0);
+    const update = fake.updates[0];
+    expect(update.sql.toLowerCase()).toContain("interval '1 hour'");
+    expect(update.sql.toLowerCase()).toContain('is null');
+    expect(update.sql).toContain('last_used_at');
+    expect(update.sql).toContain('status');
+    expect(update.setSql).toContain('now()');
+  });
+
+  it('skips the UPDATE within the hour and re-verifies active status with a SELECT', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.selects).toHaveLength(1);
+    expect(fake.selects[0].sql).toContain('status');
+  });
+
+  it('skips the UPDATE when the caller supplies a recent lastUsedAt', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    fake.updateResult = () => [];
+    const policyId = uniquePolicyId();
+
+    await expect(
+      touchOidcPolicyLastUsed(fake.store, policyId, new Date(BASE_TIME).toISOString())
+    ).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(0);
+    expect(fake.selects).toHaveLength(1);
+  });
+
+  it('updates when the supplied lastUsedAt is stale or unparseable', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const staleId = uniquePolicyId();
+    const malformedId = uniquePolicyId();
+
+    await expect(
+      touchOidcPolicyLastUsed(
+        fake.store,
+        staleId,
+        new Date(BASE_TIME - OIDC_POLICY_TOUCH_INTERVAL_MS - 1).toISOString()
+      )
+    ).resolves.toBe(true);
+    await expect(touchOidcPolicyLastUsed(fake.store, malformedId, 'not-a-timestamp')).resolves.toBe(
+      true
+    );
+
+    expect(fake.updates).toHaveLength(2);
+    expect(fake.selects).toHaveLength(0);
+    expect(isOidcPolicyTouchDue(null, BASE_TIME)).toBe(true);
+    expect(isOidcPolicyTouchDue(new Date(BASE_TIME - 1_000).toISOString(), BASE_TIME)).toBe(false);
+  });
+
+  it('updates again once an hour has elapsed since the cached touch', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+    nowSpy.mockReturnValue(BASE_TIME + OIDC_POLICY_TOUCH_INTERVAL_MS + 1);
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(2);
+    expect(fake.selects).toHaveLength(0);
+  });
+
+  it('does not extend the throttle window when the supplied lastUsedAt is mid-window', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+    const usedAt = new Date(
+      BASE_TIME - OIDC_POLICY_TOUCH_INTERVAL_MS + 5 * 60 * 1000
+    ).toISOString();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId, usedAt)).resolves.toBe(true);
+    expect(fake.updates).toHaveLength(0);
+    expect(fake.selects).toHaveLength(1);
+
+    nowSpy.mockReturnValue(BASE_TIME + 6 * 60 * 1000);
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId, usedAt)).resolves.toBe(true);
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.selects).toHaveLength(1);
+  });
+
+  it('returns false when an uncached conditional UPDATE affects zero rows for a revoked policy', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    fake.updateResult = () => [];
+    fake.selectResult = () => [];
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(false);
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.selects).toHaveLength(1);
+  });
+
+  it('falls back to a SELECT when the conditional UPDATE affects zero rows', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    fake.updateResult = () => [];
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(1);
+    expect(fake.selects).toHaveLength(1);
+    expect(fake.selects[0].sql).toContain('status');
+  });
+
+  it('returns false on revocation and invalidates the cached touch', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    fake.updateResult = () => [];
+    fake.selectResult = () => [];
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(false);
+    expect(fake.updates).toHaveLength(1);
+
+    fake.updateResult = () => [{ id: policyId }];
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+    expect(fake.updates).toHaveLength(2);
+  });
+
+  it('invalidates the cache when revokeOidcTrustPolicy succeeds', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+    await expect(revokeOidcTrustPolicy(fake.store, 'org-1', policyId, 'user-1')).resolves.toBe(
+      true
+    );
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+
+    expect(fake.updates).toHaveLength(3);
+    expect(fake.selects).toHaveLength(0);
+  });
+
+  it('bounds its memory and evicts the oldest entry', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const ids = Array.from({ length: OIDC_POLICY_TOUCH_MEMORY + 1 }, () => uniquePolicyId());
+
+    for (const id of ids) {
+      await expect(touchOidcPolicyLastUsed(fake.store, id)).resolves.toBe(true);
+    }
+    expect(fake.updates).toHaveLength(OIDC_POLICY_TOUCH_MEMORY + 1);
+
+    await expect(touchOidcPolicyLastUsed(fake.store, ids[0])).resolves.toBe(true);
+    expect(fake.updates).toHaveLength(OIDC_POLICY_TOUCH_MEMORY + 2);
+  });
+
+  it('rolls back the cache reservation when the UPDATE fails', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(BASE_TIME);
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+    fake.updateResult = () => {
+      throw new Error('database unavailable');
+    };
+
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).rejects.toThrow(
+      'database unavailable'
+    );
+
+    fake.updateResult = () => [{ id: policyId }];
+    await expect(touchOidcPolicyLastUsed(fake.store, policyId)).resolves.toBe(true);
+    expect(fake.updates).toHaveLength(2);
+  });
+
+  it('uses the matched policy lastUsedAt in exchangeWorkloadOidcToken and rejects revoked policies', async () => {
+    const fake = createFakeStore();
+    const policyId = uniquePolicyId();
+    const issuer = `https://issuer-${policyId}.example.com`;
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = `kid-${policyId}`;
+    publicJwk.use = 'sig';
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const header = { alg: 'ES256', kid: publicJwk.kid, typ: 'JWT' };
+    const payload = {
+      iss: issuer,
+      sub: 'repo:acme/app:ref:refs/heads/main',
+      aud: 'https://uts.kiloapps.io',
+      iat: nowSeconds,
+      exp: nowSeconds + 300,
+    };
+    const signingInput = `${jsonToBase64Url(header)}.${jsonToBase64Url(payload)}`;
+    const sigBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const subjectToken = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+
+    const policyRow = {
+      id: policyId,
+      orgId: 'org-1',
+      botUserId: 'bot-sa-1',
+      name: 'test policy',
+      issuer,
+      audience: null,
+      subjectPattern: 'repo:acme/*',
+      extraClaims: {},
+      maxTtlSeconds: 300,
+      status: 'active',
+      createdBy: 'user-1',
+      createdAt: new Date(BASE_TIME).toISOString(),
+      lastUsedAt: new Date().toISOString(),
+      revokedAt: null,
+    };
+    fake.selectResult = () => [policyRow];
+
+    const fetcher = (async (url: string | URL | Request) => {
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks.json` }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 });
+    }) as typeof fetch;
+
+    const params = {
+      store: fake.store,
+      utsIssuer: 'https://uts.kiloapps.io',
+      request: {
+        subjectToken,
+        subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
+        serviceAccountId: 'bot-sa-1',
+      },
+      signInferenceToken: async () => 'inference-token',
+      isServiceAccountActive: async () => true,
+      fetchImpl: fetcher,
+    };
+
+    const result = await exchangeWorkloadOidcToken(params);
+    expect(result.ok).toBe(true);
+    expect(fake.updates).toHaveLength(0);
+    expect(fake.selects).toHaveLength(2);
+
+    fake.selectResult = sql => (sql?.includes('bot_user_id') ? [policyRow] : []);
+    const revoked = await exchangeWorkloadOidcToken(params);
+    expect(revoked).toMatchObject({
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'OIDC trust policy is no longer active',
+    });
   });
 });

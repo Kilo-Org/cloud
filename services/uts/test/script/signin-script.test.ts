@@ -1031,10 +1031,10 @@ describe('passkey signals (WebAuthn Level 3)', () => {
   });
 
   it('signals nothing for an account without a passkey', async () => {
-    const page = await load(
-      passkeysPage(RP_ID, null, { name: EMAIL, users: [], accepted: true }),
-      { capabilities: {}, signals: 'record' }
-    );
+    const page = await load(passkeysPage(RP_ID, null, { name: EMAIL, users: [], accepted: true }), {
+      capabilities: {},
+      signals: 'record',
+    });
     expect(page.signals).toEqual([]);
   });
 
@@ -1044,7 +1044,10 @@ describe('passkey signals (WebAuthn Level 3)', () => {
       signals: 'record',
       create: attestationCredential,
       values: { 'passkey-name': 'Laptop' },
-      replies: { '/signin/passkey/options': [OPTIONS_REPLY], '/signin/passkey/verify': [REGISTERED] },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REGISTERED],
+      },
     });
     await page.submitForm('passkey-register-form', 'passkey-register');
     expect(page.element('status').textContent).toBe('Passkey added.');

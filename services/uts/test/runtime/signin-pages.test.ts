@@ -1621,7 +1621,11 @@ describe('lazy import refusal', () => {
       expect(mirrored).toContain('data-user-ids="dXNlcg"');
       expect(mirrored).not.toContain('Y3JlZDE');
       expect(
-        await passkeysPage(RP_ID, null, { name: 'a@example.test', users: [], accepted: true }).text()
+        await passkeysPage(RP_ID, null, {
+          name: 'a@example.test',
+          users: [],
+          accepted: true,
+        }).text()
       ).not.toContain('passkey-signal');
     });
 

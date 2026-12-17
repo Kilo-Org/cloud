@@ -219,6 +219,8 @@ export const OAUTH_ERROR_CODES = [
   'invalid_scope',
   'invalid_target',
   'invalid_dpop_proof',
+  /** RFC 9449 section 8: send the proof again with the `DPoP-Nonce` the answer carries. */
+  'use_dpop_nonce',
   'access_denied',
   'server_error',
   'temporarily_unavailable',

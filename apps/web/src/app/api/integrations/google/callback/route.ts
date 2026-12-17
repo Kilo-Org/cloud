@@ -98,7 +98,9 @@ function oauthSentryContext(searchParams: URLSearchParams): {
  */
 export async function GET(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+    const { user, authFailedResponse, signedOrganizationId } = await getUserFromAuth({
+      adminOnly: false,
+    });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
@@ -130,6 +132,17 @@ export async function GET(request: NextRequest) {
       });
 
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
+    }
+
+    if (
+      signedOrganizationId !== undefined &&
+      (verifiedState.owner.type !== 'org' ||
+        verifiedState.owner.id.toLowerCase() !== signedOrganizationId.toLowerCase())
+    ) {
+      return NextResponse.json(
+        { error: 'org_mismatch' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      );
     }
 
     if (verifiedState.owner.type === 'org') {

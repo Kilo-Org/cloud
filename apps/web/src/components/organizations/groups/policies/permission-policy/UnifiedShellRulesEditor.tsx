@@ -6,6 +6,7 @@ import {
   permissionActions,
   type PermissionPatternRow,
 } from './PermissionPatternRulesTable';
+import { PermissionSectionCard } from './PermissionSectionCard';
 import {
   getDisplayedV2Shell,
   getV2PermissionScope,
@@ -78,17 +79,12 @@ export function UnifiedShellRulesEditor({
   }
 
   return (
-    <section aria-label="Shell commands" className="grid min-w-0 gap-4 py-4">
-      <div className="grid gap-1">
-        <h3 className="type-body font-medium">Shell commands</h3>
-        <p className="type-label text-muted-foreground">
-          One ordered command list applies to every enabled shell. The last matching rule wins.
-        </p>
-      </div>
-
-      <div className="grid gap-2">
-        <h4 className="type-label font-medium">Enabled shells</h4>
-        <PermissionTable name="Enabled shells">
+    <PermissionSectionCard
+      title="Shell commands"
+      description="One ordered command list applies to every enabled shell. The last matching rule wins."
+    >
+      <div>
+        <PermissionTable name="Enabled shells" embedded>
           {v2ShellIdentifiers.map(identifier => {
             const enabled = displayedShell.allowed_shells.includes(identifier);
             return (
@@ -107,12 +103,20 @@ export function UnifiedShellRulesEditor({
         </PermissionTable>
       </div>
 
-      <div className="grid gap-1">
-        <div className="flex items-center justify-between gap-3">
-          <h4 className="type-label font-medium">Command rules</h4>
-          <span className="type-label text-muted-foreground tabular-nums">
-            {displayedShell.rules.length}/100 in {permissionScopeLabels[filter]}
-          </span>
+      <div className="grid">
+        <div className="grid gap-1 border-y px-4 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <h4 className="type-body font-medium">Command rules</h4>
+            {displayedShell.rules.length > 80 && (
+              <span className="type-label text-muted-foreground tabular-nums">
+                {displayedShell.rules.length}/100 rules
+              </span>
+            )}
+          </div>
+          <p className="type-label text-muted-foreground">
+            Commands that match no rule use All commands. Reset restores the fallback to Ask without
+            changing command rules or enabled shells.
+          </p>
         </div>
         <PermissionPatternRulesTable
           name="Shell commands"
@@ -123,6 +127,7 @@ export function UnifiedShellRulesEditor({
           addScope={filter}
           matchesRule={matchesRule}
           disabled={disabled}
+          embedded
           onOrderChange={setPatternOrder}
           onChange={setRules}
           onMoveScope={moveRule}
@@ -142,16 +147,12 @@ export function UnifiedShellRulesEditor({
             resetTooltip={`Reset fallback to Ask in ${permissionScopeLabels[filter]}`}
           />
         </PermissionPatternRulesTable>
-        <p className="type-label text-muted-foreground px-2">
-          Commands that match no rule use All commands. Reset restores the fallback to Ask without
-          changing command rules or enabled shells.
-        </p>
         {moveError && (
-          <p role="alert" className="type-label text-status-destructive px-2">
+          <p role="alert" className="type-label text-status-destructive px-4 pb-4">
             {moveError}
           </p>
         )}
       </div>
-    </section>
+    </PermissionSectionCard>
   );
 }

@@ -293,7 +293,7 @@ export function DefaultRuleRow<T extends Action>({
   resetTooltip?: string;
 }) {
   return (
-    <TableRow className="bg-muted/20 hover:bg-muted/20">
+    <TableRow className="bg-muted/20">
       <th
         scope="row"
         colSpan={2}
@@ -346,9 +346,23 @@ export function DefaultRuleRow<T extends Action>({
   );
 }
 
-export function PermissionTable({ name, children }: { name: string; children: ReactNode }) {
+export function PermissionTable({
+  name,
+  children,
+  embedded = false,
+  bottomBorder = false,
+}: {
+  name: string;
+  children: ReactNode;
+  embedded?: boolean;
+  bottomBorder?: boolean;
+}) {
   return (
-    <div className="border-border rounded-md border">
+    <div
+      className={
+        embedded ? cn(bottomBorder && 'border-border border-b') : 'border-border rounded-md border'
+      }
+    >
       <Table
         aria-label={`${name} rules`}
         className="table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border"
@@ -438,6 +452,7 @@ export function PermissionPatternRulesTable({
   disabled,
   addDisabled,
   addScope = filter,
+  embedded = false,
 }: {
   name: string;
   noun: 'path' | 'command';
@@ -454,6 +469,7 @@ export function PermissionPatternRulesTable({
   disabled: boolean;
   addDisabled?: boolean;
   addScope?: PermissionScope;
+  embedded?: boolean;
 }) {
   const inputToFocus = useRef<Rule | null>(null);
   const add = useRef<HTMLButtonElement>(null);
@@ -568,8 +584,8 @@ export function PermissionPatternRulesTable({
   }
 
   return (
-    <div className="mt-2 grid min-w-0 gap-1">
-      <PermissionTable name={name}>
+    <div className={cn('grid min-w-0', embedded ? 'gap-0' : 'mt-2 gap-1')}>
+      <PermissionTable name={name} embedded={embedded} bottomBorder={embedded && !matchesRule}>
         {children}
         {scopedRows.map(({ row: slot, position }, index) => {
           const row = previewRows?.get(position) ?? slot;
@@ -584,7 +600,7 @@ export function PermissionPatternRulesTable({
               data-rule-position={position}
               className={cn('group/rule', dragPreview?.drag.row.rule === rule && 'opacity-0')}
             >
-              <TableCell className="has-[input:focus]:outline-ring relative p-0 has-[input:focus]:z-10 has-[input:focus]:outline">
+              <TableCell className="relative p-0 has-[input:focus]:z-10 has-[input:focus]:ring-1 has-[input:focus]:ring-ring has-[input:focus]:ring-inset">
                 {canReorder && (
                   <Button
                     type="button"
@@ -728,18 +744,16 @@ export function PermissionPatternRulesTable({
       <span aria-live="polite" className="sr-only">
         {reorderStatus}
       </span>
-      {scopedRows.length > 1 && (
-        <p className="type-label text-muted-foreground px-2">
-          Within each OS scope, the last matching rule wins.
-        </p>
-      )}
       {!matchesRule && (
         <Button
           ref={add}
           type="button"
-          variant="outline"
+          variant="ghost"
           size="sm"
-          className="mt-1 justify-self-start pointer-coarse:h-11"
+          className={cn(
+            'justify-self-start hover:bg-surface-hover pointer-coarse:h-11',
+            embedded ? 'm-2' : 'mt-1'
+          )}
           disabled={disabled || addDisabled || rulesFor(addScope).length >= 100}
           onClick={() => {
             const rule: Rule = { pattern: '', action: 'ask' };

@@ -11,6 +11,7 @@ import {
   permissionActions,
   type PermissionPatternRow,
 } from './PermissionPatternRulesTable';
+import { PermissionSectionCard } from './PermissionSectionCard';
 import { UnifiedShellRulesEditor } from './UnifiedShellRulesEditor';
 import {
   getV2PermissionScope,
@@ -206,11 +207,11 @@ export function PermissionRulesEditor({
       return null;
     }
     return (
-      <section key={tool.key} aria-label={tool.label} className="py-4">
-        <div className="grid gap-1">
-          <h3 className="type-body font-medium">{tool.label}</h3>
-          <p className="type-label text-muted-foreground">{tool.description}</p>
-        </div>
+      <PermissionSectionCard
+        key={tool.key}
+        title={tool.label}
+        description={`${tool.description} Within each OS scope, the last matching rule wins.`}
+      >
         <PermissionPatternRulesTable
           name={tool.label}
           noun={tool.noun}
@@ -220,6 +221,7 @@ export function PermissionRulesEditor({
           addScope={filter}
           matchesRule={matchesRule}
           disabled={disabled}
+          embedded
           onOrderChange={order => setPatternOrder(current => ({ ...current, [tool.key]: order }))}
           onChange={(scope, rules) => updateToolRules(scope, tool.key, rules)}
           onMoveScope={(row, destination, index) => moveToolRule(tool.key, row, destination, index)}
@@ -242,7 +244,7 @@ export function PermissionRulesEditor({
             );
           })}
         </PermissionPatternRulesTable>
-      </section>
+      </PermissionSectionCard>
     );
   }
 
@@ -323,7 +325,7 @@ export function PermissionRulesEditor({
             id={`${id}-search`}
             type="search"
             className="h-8 pl-8 pointer-coarse:h-11"
-            placeholder="Tool, pattern, or action"
+            placeholder="Search by tool, pattern, or action"
             value={search}
             onChange={event => setSearch(event.target.value)}
           />
@@ -342,11 +344,6 @@ export function PermissionRulesEditor({
             }}
           />
         </div>
-        <p className="type-label text-muted-foreground col-span-full">
-          {filter === 'all'
-            ? 'Showing rules for every OS. Use a pattern’s OS icon to change where it applies.'
-            : `Showing ${permissionScopeLabels[filter]} patterns and common defaults. Choose All OS to see all patterns or add one.`}
-        </p>
         {moveError && (
           <p role="alert" className="type-label text-status-destructive col-span-full">
             {moveError}
@@ -361,47 +358,49 @@ export function PermissionRulesEditor({
           filter={filter}
           disabled={disabled}
           matchesRule={shellRuleMatches}
-          onMoveOutsideFilter={() => searchInput.current?.focus({ preventScroll: true })}
+          onMoveOutsideFilter={() =>
+            requestAnimationFrame(() => searchInput.current?.focus({ preventScroll: true }))
+          }
           onChange={onChange}
         />
       )}
       {patternSections.slice(1)}
 
       {toolDefaults.some(Boolean) && (
-        <section className="grid gap-2" aria-labelledby={`${id}-tools`}>
-          <h3 id={`${id}-tools`} className="type-body font-medium">
-            Tools
-          </h3>
-          <PermissionTable name="Tool permissions">{toolDefaults}</PermissionTable>
-        </section>
+        <PermissionSectionCard
+          title="Tools"
+          description="Control access to built-in tools without pattern-specific rules."
+        >
+          <PermissionTable name="Tool permissions" embedded>
+            {toolDefaults}
+          </PermissionTable>
+        </PermissionSectionCard>
       )}
 
       {showUnrestricted && (
-        <section className="flex items-center justify-between gap-4 py-4">
-          <div className="grid min-w-0 gap-1">
-            <Label htmlFor={`${id}-unrestricted`} className="type-body font-medium">
-              Unrestricted mode
+        <PermissionSectionCard
+          title="Unrestricted mode"
+          description={`Allow members to use unrestricted mode.${common.unrestricted_mode === undefined ? ' No default is set in this policy.' : ''}`}
+        >
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <Label htmlFor={`${id}-unrestricted`} className="type-label font-medium">
+              Allow unrestricted mode
             </Label>
-            <p id={`${id}-unrestricted-description`} className="type-label text-muted-foreground">
-              Allow members to use unrestricted mode.
-              {common.unrestricted_mode === undefined && ' No default is set in this policy.'}
-            </p>
+            <Switch
+              id={`${id}-unrestricted`}
+              checked={common.unrestricted_mode === 'allow'}
+              disabled={disabled}
+              onCheckedChange={checked =>
+                onChange(
+                  setV2PermissionScope(document, 'all', {
+                    ...common,
+                    unrestricted_mode: checked ? 'allow' : 'deny',
+                  })
+                )
+              }
+            />
           </div>
-          <Switch
-            id={`${id}-unrestricted`}
-            aria-describedby={`${id}-unrestricted-description`}
-            checked={common.unrestricted_mode === 'allow'}
-            disabled={disabled}
-            onCheckedChange={checked =>
-              onChange(
-                setV2PermissionScope(document, 'all', {
-                  ...common,
-                  unrestricted_mode: checked ? 'allow' : 'deny',
-                })
-              )
-            }
-          />
-        </section>
+        </PermissionSectionCard>
       )}
 
       {query &&

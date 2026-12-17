@@ -5,6 +5,10 @@ import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
+import {
+  NamedMemberPermissionPolicyV2Schema,
+  NamedPolicyV2DocumentSchema,
+} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 import type { PermissionPolicyExecutionOs } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -48,7 +52,13 @@ const policyNames = {
   shared: 'Shared group policy',
 } as const;
 
-const defaultAgentPermissions = {};
+const defaultAgentPermissions = {
+  shell: {
+    allowed_shells: ['bash', 'powershell', 'zsh'],
+    fallback: 'ask',
+    rules: [],
+  },
+};
 
 const browserDocument = {
   tools: { browser_open: 'ask' },
@@ -542,13 +552,15 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         'aria-selected',
         'true'
       );
-      await expect(canceledEditor.getByText(/Showing defaults for All OS/)).toBeVisible();
       await expect(
         canceledEditor.getByRole('table', { name: 'Shell commands rules', exact: true })
       ).toBeVisible();
       await expect(button(canceledEditor, 'Add command')).toBeVisible();
       for (const shell of ['Bash', 'PowerShell', 'zsh']) {
-        await expect(canceledEditor.getByRole('switch', { name: shell })).toBeChecked();
+        await expect(button(canceledEditor, `Allow ${shell} shell`)).toHaveAttribute(
+          'aria-pressed',
+          'true'
+        );
       }
       await expect(
         button(canceledEditor, 'Ask default for shell commands in All OS')
@@ -587,7 +599,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           exact: true,
         })
       ).toHaveCount(0);
-      await expect(canceledOsFilter).toBeFocused();
+      await expect(canceledEditor.getByRole('searchbox', { name: 'Search rules' })).toBeFocused();
       await canceledEditor.getByLabel('Name', { exact: true }).fill(canceledName);
       await button(canceledEditor, 'Cancel').click();
       await expect(activeDrawer(page)).toHaveCount(0);
@@ -628,9 +640,18 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await currentJson.fill(JSON.stringify(initialDocument, null, 2));
       const currentRules = currentEditor.getByRole('tab', { name: 'Rules', exact: true });
       await currentRules.click();
-      await expect(currentEditor.getByRole('switch', { name: 'Bash' })).toBeChecked();
-      await expect(currentEditor.getByRole('switch', { name: 'PowerShell' })).not.toBeChecked();
-      await expect(currentEditor.getByRole('switch', { name: 'zsh' })).toBeChecked();
+      await expect(button(currentEditor, 'Allow Bash shell')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(button(currentEditor, 'Deny PowerShell shell')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+      await expect(button(currentEditor, 'Allow zsh shell')).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
       await expect(
         button(currentEditor, 'Deny default for shell commands in All OS')
       ).toHaveAttribute('aria-pressed', 'true');
@@ -638,8 +659,47 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       expect(JSON.parse(await currentJson.inputValue())).toEqual(initialDocument);
       await currentRules.click();
 
-      await currentEditor.getByRole('switch', { name: 'PowerShell' }).click();
-      await currentEditor.getByRole('switch', { name: 'zsh' }).click();
+      const searchRules = currentEditor.getByRole('searchbox', { name: 'Search rules' });
+      await searchRules.fill('External Directory');
+      await expect(currentEditor.getByText('External Directory', { exact: true })).toBeVisible();
+      await expect(currentEditor.getByText('Shell commands', { exact: true })).toHaveCount(0);
+      await searchRules.clear();
+
+      await button(currentEditor, 'Ask default for External Directory').click();
+      const externalDirectory = currentEditor.getByRole('table', {
+        name: 'External Directory rules',
+      });
+      await button(currentEditor, 'Add path').first().click();
+      await externalDirectory
+        .getByRole('textbox', { name: 'Pattern 1 for External Directory' })
+        .fill('/tmp/*');
+      await button(externalDirectory, 'Allow pattern 1 for External Directory').click();
+
+      await button(currentEditor, 'Deny default for Read').click();
+      const readRules = currentEditor.getByRole('table', { name: 'Read rules' });
+      await currentEditor
+        .getByRole('region', { name: 'Read' })
+        .getByRole('button', { name: 'Add path' })
+        .click();
+      await readRules.getByRole('textbox', { name: 'Pattern 1 for Read' }).fill('src/**/*.ts');
+      await button(readRules, 'Allow pattern 1 for Read').click();
+
+      await button(currentEditor, 'Ask default for Edit').click();
+      const editRules = currentEditor.getByRole('table', { name: 'Edit rules' });
+      await currentEditor
+        .getByRole('region', { name: 'Edit' })
+        .getByRole('button', { name: 'Add path' })
+        .click();
+      await editRules.getByRole('textbox', { name: 'Pattern 1 for Edit' }).fill('src/**');
+      await button(editRules, 'Deny pattern 1 for Edit').click();
+
+      await button(currentEditor, 'Allow default for glob').click();
+      await button(currentEditor, 'Deny default for grep').click();
+      await button(currentEditor, 'Ask default for task').click();
+      await currentEditor.getByRole('switch', { name: 'Allow unrestricted mode' }).click();
+
+      await button(currentEditor, 'Allow PowerShell shell').click();
+      await button(currentEditor, 'Deny zsh shell').click();
       await button(currentEditor, 'Ask default for shell commands in All OS').click();
       const shellTable = currentEditor.getByRole('table', {
         name: 'Shell commands rules',
@@ -655,9 +715,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         exact: true,
       });
       await secondCommand.fill('git *');
-      await button(shellTable, 'Reorder pattern 2 for Shell commands').dragTo(
-        shellTable.getByRole('row').nth(1)
-      );
+      await button(shellTable, 'Reorder pattern 2 for Shell commands').press('ArrowUp');
       await expect(firstCommand).toHaveValue('git *');
       await expect(secondCommand).toHaveValue('git status*');
       await button(shellTable, 'Reorder pattern 1 for Shell commands').press('ArrowDown');
@@ -666,12 +724,19 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
       await button(shellTable, 'Reorder pattern 2 for Shell commands').press('ArrowUp');
       await expect(firstCommand).toHaveValue('git *');
       await expect(secondCommand).toHaveValue('git status*');
+      await button(currentEditor, 'Deny default for shell commands in All OS').click();
+      await button(currentEditor, 'Reset default for shell commands in All OS').click();
+      await expect(
+        button(currentEditor, 'Ask default for shell commands in All OS')
+      ).toHaveAttribute('aria-pressed', 'true');
+      await expect(firstCommand).toHaveValue('git *');
+      await expect(secondCommand).toHaveValue('git status*');
 
       const operatingSystem = currentEditor.getByLabel('Operating system', { exact: true });
       await operatingSystem.click();
       await page.getByRole('option', { name: 'macOS', exact: true }).click();
       for (const shell of ['Bash', 'PowerShell', 'zsh']) {
-        await currentEditor.getByRole('switch', { name: shell }).click();
+        await button(currentEditor, `Deny ${shell} shell`).click();
       }
       await expect(shellTable).toBeVisible();
       await expect(button(currentEditor, 'Add command')).toBeVisible();
@@ -691,6 +756,25 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
 
       const expectedCurrentDocument = {
         ...initialDocument,
+        unrestricted_mode: 'allow',
+        tools: {
+          ...initialDocument.tools,
+          external_directory: {
+            fallback: 'ask',
+            rules: [{ pattern: '/tmp/*', action: 'allow' }],
+          },
+          read: {
+            fallback: 'deny',
+            rules: [{ pattern: 'src/**/*.ts', action: 'allow' }],
+          },
+          edit: {
+            fallback: 'ask',
+            rules: [{ pattern: 'src/**', action: 'deny' }],
+          },
+          glob: 'allow',
+          grep: 'deny',
+          task: 'ask',
+        },
         shell: {
           allowed_shells: ['bash', 'powershell'],
           fallback: 'ask',
@@ -723,6 +807,12 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         policy => policy.name === currentName
       );
       expect(current).toMatchObject({ schema_version: 2, document: expectedCurrentDocument });
+      expect(
+        NamedPolicyV2DocumentSchema.parse({
+          kind: 'agent_permissions',
+          document: current?.document,
+        }).document
+      ).toEqual(expectedCurrentDocument);
       expect(
         (await permissionFixture.readNamedPolicies()).find(
           policy => policy.name === clientConfigurationName
@@ -786,6 +876,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           {
             schema_version: 2,
             tools: expectedCurrentDocument.tools,
+            unrestricted_mode: expectedCurrentDocument.unrestricted_mode,
             shell: expectedCurrentDocument.shell,
             mcp_tools: expectedCurrentDocument.mcp_tools,
             custom_tools: expectedCurrentDocument.custom_tools,
@@ -808,6 +899,7 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
         const expectV2Response = async (response: Response, layers: unknown[]) => {
           const etag = expectPolicyResponseHeaders(response);
           const body = await response.json();
+          NamedMemberPermissionPolicyV2Schema.parse(body);
           expect(body).toMatchObject({
             schema_version: 2,
             organization_id: managed.id,

@@ -136,6 +136,8 @@ describe('ensureInternalBotUser', () => {
     expect(first.user).toMatchObject({
       is_bot: true,
       google_user_email: `${slug}-internal-bot@kilocode.internal`,
+      normalized_email: `${slug}-internal-bot@kilocode.internal`,
+      email_domain: 'kilocode.internal',
       auto_top_up_enabled: false,
       blocked_at: null,
     });
@@ -360,6 +362,10 @@ describe('ensureBotUserForOrg', () => {
     ]);
 
     expect(results.map(user => user.id)).toEqual([botId, botId]);
+    expect(results[0]).toMatchObject({
+      normalized_email: `code-review-bot-${org.id}@kilocode.internal`,
+      email_domain: 'kilocode.internal',
+    });
     const users = await db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)

@@ -70,7 +70,6 @@ const PENDING_DRAFT_KEY = 'kiloPendingAgentMemoryDraft';
 const AGENT_MEMORIES_KEY = 'kiloAgentMemories';
 const EMPTY_MEMORIES_MESSAGE =
   'No memories yet. Highlight text on any page, right-click, and choose Add to memory.';
-const CONFIRMATION_MESSAGE = 'Saved to memory';
 const workflowToolNames = [
   'search_workflows',
   'get_workflow',
@@ -2750,9 +2749,7 @@ const scenarios: FirefoxScenario[] = [
         await noteInput.clear();
         await noteInput.sendKeys('Ops note');
         await clickButtonByText(session.driver, 'Save memory');
-        await waitForText(session.driver, CONFIRMATION_MESSAGE);
-        await clickButtonByText(session.driver, 'Done');
-        await waitForTextGone(session.driver, CONFIRMATION_MESSAGE);
+        await waitForTextGone(session.driver, 'Save memory');
 
         const stored = await readFirefoxStorage(session.driver, [
           AGENT_MEMORIES_KEY,

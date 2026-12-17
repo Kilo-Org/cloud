@@ -33,7 +33,7 @@ import {
   RuntimeAuthorizationRevokedError,
   sealRuntimeAuthorization,
 } from '@kilocode/worker-utils/runtime-authorization';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { readCloudAgentNextSecret, secretReadFailure } from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { fetchSessionMetadata } from './metadata.js';
 import jwt from 'jsonwebtoken';
@@ -205,7 +205,15 @@ async function preflightChatRuntimeAuthorization(
   const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
   if (!metadata || metadata.identity.userId !== ctx.userId) return state.workspaceSessionId;
   const secret = await readCloudAgentNextSecret(ctx.env, 'NEXTAUTH_SECRET', ctx.executionCtx).catch(
-    () => null
+    (error: unknown) => {
+      if (secretReadFailure(error)?.retryable) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Authentication temporarily unavailable',
+        });
+      }
+      return null;
+    }
   );
   if (!secret)
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
@@ -244,6 +252,12 @@ async function preflightChatRuntimeAuthorization(
   if (result.status === 'denied') {
     logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'preflight', 'recovery_denied');
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Runtime authorization denied' });
+  }
+  if (result.status === 'unavailable') {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Authentication temporarily unavailable',
+    });
   }
   if (result.status === 'busy' || result.status === 'retry') {
     throw new TRPCError({

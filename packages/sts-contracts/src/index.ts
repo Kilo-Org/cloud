@@ -17,3 +17,4 @@ export * from './internal-read-proxy-analytics-engine';
 export * from './internal-read-proxy-axiom';
 export * from './internal-read-proxy-r2';
 export * from './internal-read-proxy-sentry';
+export * from './internal-read-proxy-pylon';

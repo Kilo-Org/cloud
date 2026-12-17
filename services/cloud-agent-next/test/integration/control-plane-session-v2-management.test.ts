@@ -984,6 +984,75 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
     });
   });
 
+  describe('runtime authorization RPCs on a NEXTAUTH_SECRET read failure', () => {
+    async function fixture() {
+      const sessionId = newSessionId();
+      const kiloId = kiloSessionId();
+      const sandboxId = await generateSandboxId(sessionId);
+      const stub = await registerSession({
+        sessionId,
+        sandboxId,
+        kiloSessionId: kiloId,
+        workspacePath: '/workspace',
+      });
+      return { sessionId, kiloId, sandboxId, stub };
+    }
+
+    async function setSecretReadFailure(
+      session: Awaited<ReturnType<typeof fixture>>,
+      reason: 'unavailable' | 'denied' | 'missing' | 'not_granted'
+    ) {
+      await runInDurableObject(session.stub, instance => {
+        Object.defineProperty(instance, 'env', {
+          value: {
+            ...instance.env,
+            NEXTAUTH_SECRET: {
+              get: async () => {
+                throw new SecretUnavailableError(reason);
+              },
+            },
+          },
+          configurable: true,
+          writable: true,
+        });
+      });
+    }
+
+    it('reports unavailable for commit signing on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.authorizeGitCommitSigning('handle')).resolves.toEqual({
+        type: 'denied',
+        reason: 'handle_invalid',
+        sandboxId: session.sandboxId,
+      });
+    });
+
+    it('reports unavailable for expired-authorization recovery on a retryable failure and denies a permanent one', async () => {
+      const session = await fixture();
+      const input = {
+        ownerId: USER_ID,
+        expectedOldId: 'authorization-1',
+        runtimeAuthorizationSeal: 'seal',
+        runtimeToken: 'runtime-token',
+      };
+      await setSecretReadFailure(session, 'unavailable');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      await setSecretReadFailure(session, 'denied');
+      await expect(session.stub.recoverExpiredRuntimeAuthorization(input)).resolves.toEqual({
+        status: 'denied',
+      });
+    });
+  });
+
   it('serves every stored per-destination token and refuses a caller without a destination', async () => {
     const secret = 'test-nextauth-secret';
     const sessionId = newSessionId();

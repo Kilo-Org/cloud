@@ -259,4 +259,30 @@ describe('useTabDebugger hook', () => {
     expect(fixture.sendMessage).not.toHaveBeenCalled();
     expect(fixture.query).not.toHaveBeenCalled();
   });
+
+  it('clears stale tabs and reports the error when a refetch fails', async () => {
+    vi.useFakeTimers();
+
+    const { result, unmount } = renderHook(() => useTabDebugger(), { wrapper: createWrapper() });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+    expect(result.current.tabDebuggerError).toBeUndefined();
+
+    fixture.sendMessage.mockRejectedValueOnce(new Error('tab lookup failed'));
+    fixture.events.onCreated.emit(2);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual([]);
+    expect(result.current.tabDebuggerError).toBe('tab lookup failed');
+    unmount();
+  });
 });

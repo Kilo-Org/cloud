@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react';
+/* eslint-disable max-lines -- permission and question blocking cards share one cohesive render path */
+import { useCallback, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import type {
   StandaloneQuestion,
@@ -162,32 +163,59 @@ const QuestionCard = ({
   const [selected, setSelected] = useState<Record<number, string>>({});
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const sendingRef = useRef(false);
+
+  const isSingleInstantQuestion =
+    question.questions.length === 1 && question.questions[0]?.multiple !== true;
 
   const allAnswered =
     question.questions.length > 0 &&
     question.questions.every((_unused, index) => selected[index] !== undefined);
 
-  const pick = useCallback((questionIndex: number, label: string) => {
-    setSelected(prev => ({ ...prev, [questionIndex]: label }));
-  }, []);
+  const sendAnswer = useCallback(
+    async (answers: string[][]) => {
+      if (sendingRef.current) {
+        return;
+      }
+      sendingRef.current = true;
+      setError(null);
+      setSending(true);
+      try {
+        await onAnswer(question.requestId, answers);
+        setSending(false);
+      } catch {
+        setError('Failed to submit answer. Please try again.');
+        setSending(false);
+      } finally {
+        sendingRef.current = false;
+      }
+    },
+    [onAnswer, question.requestId]
+  );
 
-  const submit = useCallback(async () => {
+  const pick = useCallback(
+    (questionIndex: number, label: string) => {
+      setSelected(prev => ({ ...prev, [questionIndex]: label }));
+      if (isSingleInstantQuestion) {
+        void sendAnswer([[label]]);
+      }
+    },
+    [isSingleInstantQuestion, sendAnswer]
+  );
+
+  const submit = useCallback(() => {
     if (!allAnswered) {
       return;
     }
-    setError(null);
-    setSending(true);
-    try {
-      const answers = question.questions.map((_unused, index) => [selected[index]!]);
-      await onAnswer(question.requestId, answers);
-      setSending(false);
-    } catch {
-      setError('Failed to submit answer. Please try again.');
-      setSending(false);
-    }
-  }, [allAnswered, question, selected, onAnswer]);
+    const answers = question.questions.map((_unused, index) => [selected[index]!]);
+    void sendAnswer(answers);
+  }, [allAnswered, question.questions, selected, sendAnswer]);
 
   const dismiss = useCallback(async () => {
+    if (sendingRef.current) {
+      return;
+    }
+    sendingRef.current = true;
     setError(null);
     setSending(true);
     try {
@@ -196,6 +224,8 @@ const QuestionCard = ({
     } catch {
       setError('Failed to dismiss. Please try again.');
       setSending(false);
+    } finally {
+      sendingRef.current = false;
     }
   }, [question.requestId, onReject]);
 
@@ -215,16 +245,16 @@ const QuestionCard = ({
         ))}
       </div>
       <div className="mt-3 flex gap-2">
-        <button
-          className="h-8 rounded-md border border-transparent bg-brand-primary px-3 type-label text-brand-primary-foreground transition hover:bg-brand-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle"
-          disabled={!allAnswered || sending}
-          onClick={() => {
-            void submit();
-          }}
-          type="button"
-        >
-          Answer
-        </button>
+        {isSingleInstantQuestion ? null : (
+          <button
+            className="h-8 rounded-md border border-transparent bg-brand-primary px-3 type-label text-brand-primary-foreground transition hover:bg-brand-primary-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle"
+            disabled={!allAnswered || sending}
+            onClick={submit}
+            type="button"
+          >
+            Answer
+          </button>
+        )}
         <button
           className="h-8 rounded-md border border-border bg-surface-overlay px-3 type-label text-foreground-on-secondary transition hover:bg-surface-hover outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring disabled:opacity-50"
           disabled={sending}

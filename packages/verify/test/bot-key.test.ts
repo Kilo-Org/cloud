@@ -308,13 +308,32 @@ describe('org bot key verification', () => {
     expect(failed).toBe(1);
   });
 
-  it('asks UTS again for a found key, so a removal there counts at once', async () => {
+  it('caches a found key across requests and refuses immediately when revoked via the feed', async () => {
     const botKeys = fakeBotKeys(() => ({ status: 'found', record: record() }));
     const h = await instance(botKeys);
     const key = createBotKeyString();
-    expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    for (let i = 0; i < PAT_LOOKUPS_PER_SECOND_PER_ADDRESS + 5; i++) {
+      expect(await verify(h, key)).toMatchObject({ ok: true, credential: 'bot_key' });
+    }
+    expect(botKeys.hashes).toHaveLength(1);
+
+    // Revocation feed overrides and evicts the positive cache immediately.
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set([KEY_ID]) };
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+      status: 401,
+      reason: 'bot_key_revoked',
+    });
+
+    // Once evicted, a subsequent lookup re-queries UTS instead of serving the stale cached record.
+    h.feed.headIssuedAt = Date.now() + 1_000;
+    h.feed.list = { ...h.feed.list, revokedPatIds: new Set() };
     botKeys.answer = () => ({ status: 'not_found' });
-    expect(await verify(h, key)).toMatchObject({ status: 401, reason: 'bot_key_not_found' });
+    expect(await verify(h, key, { feed: 'refresh' })).toMatchObject({
+      status: 401,
+      reason: 'bot_key_not_found',
+    });
     expect(botKeys.hashes).toHaveLength(2);
   });
 

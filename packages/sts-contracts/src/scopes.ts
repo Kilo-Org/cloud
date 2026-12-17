@@ -2,6 +2,7 @@ import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -1110,6 +1111,9 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  // Internal Read Proxy Pylon support-issue read (`internal-read-proxy:pylon.read`); granted
+  // ONLY to `kwf-scanner` in production (never to `web` or untrusted fixer VMs).
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

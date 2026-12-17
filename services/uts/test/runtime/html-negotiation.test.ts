@@ -141,18 +141,18 @@ describe('/authorize HTML negotiation', () => {
         { headers: { Accept: 'application/json, text/html;q=0.5' } }
       )
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({ error: 'invalid_client' });
   });
 
-  it('shows the unknown-client 401 as HTML for a browser navigation', async () => {
+  it('shows the unknown-client 400 as HTML for a browser navigation', async () => {
     const response = await authorize(
       authorizeRequest(
         { client_id: 'unknown-client', redirect_uri: 'https://example.com/cb' },
         { headers: { 'Sec-Fetch-Mode': 'navigate' } }
       )
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(response.headers.get('Location')).toBeNull();
     expect(await response.text()).toContain('Return to Kilo');
   });
@@ -219,7 +219,7 @@ describe('/authorize HTML negotiation', () => {
         reason: 'blocked',
       })
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(response.headers.get('Location')).toBeNull();
     expect(await response.text()).toContain('not recognized by Kilo');
   });

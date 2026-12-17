@@ -92,6 +92,26 @@ describe('applyUsagePricing', () => {
       expect(quotedZero).toMatchObject({ cost_mUsd: 0, market_cost: 7000 });
     });
 
+    test('direct BYOK keeps a reported inference charge even without a separate market cost', () => {
+      const usage = makeUsage({ cost_mUsd: 9000, nonInferenceCost_mUsd: 7000 });
+      const context = makeContext({ provider: 'direct-byok', user_byok: true, pricing });
+
+      expect(applyUsagePricing(usage, context)).toBeUndefined();
+      expect(usage).toMatchObject({ cost_mUsd: 0, market_cost: 9000 });
+    });
+
+    test('direct BYOK discards an estimate that overflows only after adding extras', () => {
+      const usage = makeUsage({ cost_mUsd: 1, nonInferenceCost_mUsd: 1, inputTokens: 1 });
+      const context = makeContext({
+        provider: 'direct-byok',
+        user_byok: true,
+        pricing: [{ start_context_length: 0, input: Number.MAX_SAFE_INTEGER, output: 0 }],
+      });
+
+      expect(applyUsagePricing(usage, context)).toBeUndefined();
+      expect(usage).toMatchObject({ cost_mUsd: 0, market_cost: 1 });
+    });
+
     test('bills the tier reached by the input tokens instead of the upstream cost', () => {
       const usage = makeUsage({
         cost_mUsd: 700,
@@ -123,7 +143,9 @@ describe('applyUsagePricing', () => {
         outputTokens: 10_000,
       });
 
-      applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }));
+      expect(
+        applyUsagePricing(usage, makeContext({ provider: 'custom', pricing }))
+      ).toBeUndefined();
 
       expect(usage.cost_mUsd).toBe(100_000 * 2 + 10_000 * 8 + 7000);
       expect(usage.market_cost).toBe(907_000);

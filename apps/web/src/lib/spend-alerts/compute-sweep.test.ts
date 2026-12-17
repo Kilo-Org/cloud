@@ -9,6 +9,7 @@ import {
   organizations,
   spend_alert_deliveries,
   spend_alert_hourly,
+  spend_alert_rule_state,
   spend_alert_rules,
   spend_alert_settings,
 } from '@kilocode/db/schema';
@@ -204,6 +205,97 @@ describe('compute spend alert PostgreSQL rollup', () => {
       expect(unrelated[0].cost_microdollars).toBe(1);
     }
   );
+
+  it('returns only enabled configured scopes as rollup candidates while maintaining buckets for all active scopes and clearing disabled firing rules', async () => {
+    const { user, skuId, now } = await fixture();
+    const unconfiguredUser = await insertTestUser();
+    const disabledUser = await insertTestUser();
+
+    const enabledScope = `user:${user.id}`;
+    const unconfiguredScope = `user:${unconfiguredUser.id}`;
+    const disabledScope = `user:${disabledUser.id}`;
+
+    const enabledSettingsId = crypto.randomUUID();
+    await db.insert(spend_alert_settings).values({
+      id: enabledSettingsId,
+      scope_key: enabledScope,
+      kilo_user_id: user.id,
+      enabled: true,
+    });
+    await db.insert(spend_alert_rules).values({
+      settings_id: enabledSettingsId,
+      kind: 'threshold',
+      threshold_microdollars: 5_000_000,
+      window_hours: 24,
+    });
+
+    const disabledSettingsId = crypto.randomUUID();
+    const disabledRuleId = crypto.randomUUID();
+    await db.insert(spend_alert_settings).values({
+      id: disabledSettingsId,
+      scope_key: disabledScope,
+      kilo_user_id: disabledUser.id,
+      enabled: false,
+    });
+    await db.insert(spend_alert_rules).values({
+      id: disabledRuleId,
+      settings_id: disabledSettingsId,
+      kind: 'threshold',
+      threshold_microdollars: 5_000_000,
+      window_hours: 24,
+    });
+    await db.insert(spend_alert_rule_state).values({
+      rule_id: disabledRuleId,
+      firing: true,
+      condition_started_at: now.toISOString(),
+      last_value_microdollars: 6_000_000,
+    });
+
+    const charge = (userId: string, amount: number) => ({
+      usage_source: 'compute-alert-test',
+      usage_source_id: crypto.randomUUID(),
+      user_id: userId,
+      cloud_billing_sku_id: skuId,
+      quantity: '1',
+      rate_cents_per_unit: '1',
+      amount_microdollars: amount,
+      created_at: now.toISOString(),
+    });
+    await db
+      .insert(compute_usage_charge)
+      .values([
+        charge(user.id, 1_000_000),
+        charge(unconfiguredUser.id, 2_000_000),
+        charge(disabledUser.id, 3_000_000),
+      ]);
+
+    const rollup = await sweepHourlyBuckets(db, { now });
+    expect(rollup.scopeKeys).toContain(enabledScope);
+    expect(rollup.scopeKeys).not.toContain(unconfiguredScope);
+    expect(rollup.scopeKeys).not.toContain(disabledScope);
+    expect(rollup.changedScopeKeys).toContain(enabledScope);
+    expect(rollup.changedScopeKeys).not.toContain(unconfiguredScope);
+    expect(rollup.changedScopeKeys).not.toContain(disabledScope);
+
+    const bucketCost = async (scopeKey: string): Promise<number | undefined> => {
+      const rows = await db
+        .select()
+        .from(spend_alert_hourly)
+        .where(eq(spend_alert_hourly.scope_key, scopeKey));
+      return rows[0]?.cost_microdollars;
+    };
+    expect(await bucketCost(enabledScope)).toBe(1_000_000);
+    expect(await bucketCost(unconfiguredScope)).toBe(2_000_000);
+    expect(await bucketCost(disabledScope)).toBe(3_000_000);
+
+    const store = createSpendAlertSweepStore(db);
+    await runSpendAlertSweep(db, { store }, { now });
+    const [state] = await db
+      .select()
+      .from(spend_alert_rule_state)
+      .where(eq(spend_alert_rule_state.rule_id, disabledRuleId));
+    expect(state.firing).toBe(false);
+  });
 
   it('includes historical compute in the anomaly baseline and fires once for a compute-only increase', async () => {
     const { user, skuId, now } = await fixture();

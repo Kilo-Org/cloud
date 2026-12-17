@@ -58,7 +58,7 @@ export type DpopCheck =
   | { status: 'invalid'; reason: string }
   | { status: 'valid'; proof: DpopProof };
 
-/** RFC 9449, section 4.3, item 9: compare without the query and the fragment. */
+/** RFC 9449, section 4.3, item 9: strip query and fragment from the target request URL. */
 function withoutQuery(url: string): string | null {
   let parsed: URL;
   try {
@@ -66,6 +66,19 @@ function withoutQuery(url: string): string | null {
   } catch {
     return null;
   }
+  return `${parsed.origin}${parsed.pathname}`;
+}
+
+/** RFC 9449, section 4.3, item 9: a proof's `htu` must carry no query or fragment. */
+function parseProofHtu(htu: string): string | null {
+  if (htu.includes('?') || htu.includes('#')) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(htu);
+  } catch {
+    return null;
+  }
+  if (parsed.search !== '' || parsed.hash !== '') return null;
   return `${parsed.origin}${parsed.pathname}`;
 }
 
@@ -104,7 +117,10 @@ export async function verifyDpopProof(
   }
 
   if (claims.htm !== method) return { status: 'invalid', reason: 'htm' };
-  if (withoutQuery(claims.htu) !== withoutQuery(url)) return { status: 'invalid', reason: 'htu' };
+  const targetUrl = withoutQuery(url);
+  if (targetUrl === null || parseProofHtu(claims.htu) !== targetUrl) {
+    return { status: 'invalid', reason: 'htu' };
+  }
   if (Math.abs(claims.iat - nowSeconds) > DPOP_IAT_WINDOW_SECONDS) {
     return { status: 'invalid', reason: 'iat' };
   }

@@ -131,6 +131,9 @@ async function idpResponse(
   session: BrowserSession | null
 ): Promise<Response | null> {
   const signedIn = session !== null;
+  const rawUrl = new URL(request.url);
+  // Keep the exact unmutated pathname + query so the POST URL matches what `idpConfirmationBinding` hashed.
+  const formAction = `${rawUrl.pathname}${rawUrl.search}`;
   if (request.method === 'POST') {
     if (!isSameOriginPost(request)) return null;
     const body = await readBoundedText(request.body, 256);
@@ -155,6 +158,7 @@ async function idpResponse(
         binding: fresh.binding,
         alternative: fresh.alternative,
         signedIn,
+        formAction,
       });
     }
     return idpSsoPage({
@@ -162,6 +166,7 @@ async function idpResponse(
       binding: choice.binding,
       alternative: choice.alternative,
       signedIn,
+      formAction,
     });
   }
   if (request.method !== 'GET') return null;
@@ -170,6 +175,7 @@ async function idpResponse(
     binding: choice.binding,
     alternative: choice.alternative,
     signedIn,
+    formAction,
   });
 }
 
@@ -238,7 +244,13 @@ async function cliOrgHandoff(
       status: 'interaction',
       response:
         preflight.kind === 'needs_sso'
-          ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+          ? cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName,
+              requested
+            )
           : confirmAppPage({
               appName: pending.client.name,
               redirectUri: pending.redirectUri,
@@ -247,6 +259,7 @@ async function cliOrgHandoff(
               signedInAs: session.primaryEmail ?? null,
               organizationName: preflight.organizationName,
               allowDenial: true,
+              formAction: requested,
             }),
     });
     if (!isSameOriginPost(request)) return review();
@@ -573,6 +586,10 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       selectedOrganizationId === undefined
         ? undefined
         : { organizationId: selectedOrganizationId, binding: confirmation };
+    // Build `formAction` from the unmutated `request.url` so percent-encoding stays identical to
+    // what `authorizationFormBinding(session.sessionId, request)` hashed.
+    const rawConfirmUrl = new URL(request.url);
+    const formAction = `${rawConfirmUrl.pathname}${rawConfirmUrl.search}`;
     const review = (): HandoffResult => ({
       status: 'interaction',
       response: confirmAppPage({
@@ -584,6 +601,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         organizationId: approval.orgId ?? undefined,
         signedInAs: session.primaryEmail ?? null,
         allowDenial: true,
+        formAction,
       }),
     });
     if (!isSameOriginPost(request)) return review();

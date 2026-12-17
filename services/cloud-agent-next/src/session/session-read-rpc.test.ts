@@ -27,6 +27,7 @@ const storageWriteReset = new Error(
 const storageDeleteAllReset = new Error(
   'Internal error in Durable Object storage deleteAll() caused object to be reset; reference = example'
 );
+const networkLost = new Error('Network connection lost.');
 
 function setup(...reads: Array<() => Promise<null>>) {
   const id = {};
@@ -66,6 +67,7 @@ describe('scoped session read', () => {
     [storageInternalReset, 'storage_internal_reset'],
     [storageWriteReset, 'storage_internal_reset'],
     [storageDeleteAllReset, 'storage_internal_reset'],
+    [networkLost, 'network_lost'],
   ] as const)('recovers with a fresh stub for the same object: %s', async (error, cfKind) => {
     const { read, get, id, idFromName, stubs } = setup(
       async () => {
@@ -98,6 +100,10 @@ describe('scoped session read', () => {
     Object.assign(new Error('unclassified reset'), { durableObjectReset: true, retryable: true }),
     Object.assign(new Error(internal.message), { remote: true, retryable: true }),
     Object.assign(new Error(internal.message), { overloaded: true, retryable: true }),
+    Object.assign(new Error(networkLost.message), { remote: true, retryable: true }),
+    Object.assign(new Error(networkLost.message), { overloaded: true, retryable: true }),
+    new Error('Network connection lost'),
+    new Error('Network connection lost. Retry later.'),
     Object.assign(new Error('Durable Object exceeded its CPU time limit and was reset.'), {
       retryable: true,
     }),
@@ -137,6 +143,7 @@ describe('scoped session read', () => {
   it.each([
     [internal, 'internal_error'],
     [storageStartupReset, 'storage_internal_reset'],
+    [networkLost, 'network_lost'],
   ] as const)(
     'returns a safe unavailable result after a second eligible error: %s',
     async (error, cfKind) => {

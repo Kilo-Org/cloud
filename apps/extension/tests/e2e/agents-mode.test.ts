@@ -302,12 +302,9 @@ test('Agents cloud session shows question card and can answer', async () => {
     await expect(sidePanel.getByText('Deployment target')).toBeVisible({ timeout: 10_000 });
     await expect(sidePanel.getByText('Which environment?')).toBeVisible();
 
-    // Pick an option
+    // A single-select, single-question prompt submits on option click and hides Answer.
+    await expect(sidePanel.getByRole('button', { name: 'Answer' })).toHaveCount(0);
     await sidePanel.getByRole('button', { name: /Staging/ }).click();
-    await expect(sidePanel.getByText('Selected: Staging')).toBeVisible();
-
-    // Answer
-    await sidePanel.getByRole('button', { name: 'Answer' }).click();
 
     // Prove answerQuestion mutation fired
     const answerCalls = () =>

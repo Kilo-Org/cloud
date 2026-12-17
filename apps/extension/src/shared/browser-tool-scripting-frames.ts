@@ -36,6 +36,8 @@ export interface ScriptingFrameRef extends ScriptingRef {
 export interface ScriptingSnapshotPart {
   readonly frames: readonly ScriptingFramePlaceholder[];
   readonly lines: readonly string[];
+  /** The executed document's normalized origin; a child frame's read carries it for the post-read check. */
+  readonly origin?: string | undefined;
   readonly refs: readonly ScriptingRef[];
 }
 
@@ -147,7 +149,14 @@ export const spliceScriptingFrames = async (
 
       const inner = await scope.readFrame(Number(child.id), remaining, timeoutMs);
 
-      if (inner === undefined) {
+      // The frame tree was probed before the snapshot ran: a child frame can navigate to another origin in between, so the executed document's origin must still match the probed, granted one.
+      if (
+        inner === undefined ||
+        inner.origin === undefined ||
+        inner.origin === '' ||
+        inner.origin !== child.origin ||
+        !readable(inner.origin)
+      ) {
         return [withheldLine(line, child.origin)];
       }
 

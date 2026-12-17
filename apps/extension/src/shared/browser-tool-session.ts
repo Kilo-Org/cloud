@@ -5,6 +5,7 @@ import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
   dropTargetSchema,
+  originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
@@ -910,6 +911,7 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
+  origin: location.origin,
   refs: aria.refs,
   title: document.title,
   url: location.href,
@@ -1400,7 +1402,9 @@ const browserToolSnapshotResultSchema = z.object({
     .default([]),
   lines: z.array(z.string()),
   nextRef: z.number(),
+  origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
+  url: z.string().optional(),
 });
 const browserToolWebMcpDiscoverySchema = z.object({
   documentId: z.string(),
@@ -2953,11 +2957,30 @@ export const createBrowserToolSession = ({
 
         const part = parsed?.success === true ? parsed.data : undefined;
 
-        if (part !== undefined) {
-          scriptingRefCount = part.nextRef;
+        if (part === undefined) {
+          return;
         }
 
-        return part;
+        // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
+        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
+        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+
+        if (
+          executedOrigin === undefined ||
+          executedOrigin === '' ||
+          !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
+        ) {
+          return;
+        }
+
+        scriptingRefCount = part.nextRef;
+
+        return {
+          frames: part.frames,
+          lines: part.lines,
+          origin: executedOrigin,
+          refs: part.refs,
+        };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,

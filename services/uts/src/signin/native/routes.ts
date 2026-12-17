@@ -51,6 +51,7 @@ import { emailHashes, newCode } from '../email/codes';
 import { sendSignInEmail } from '../email/delivery';
 import { mailAddress } from '../email/address';
 import { requestNetwork } from '../network';
+import { grantLimitDescription } from '../pages';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
 import type { SignInAccess } from '../store';
 import { recipientAllowed, type SignInConfig } from '../providers/config';
@@ -460,7 +461,7 @@ async function settledCode(
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
     if (outcome.outcome === 'grant_limit') {
-      return refusal('invalid_grant', 'too many grants; disconnect an existing sign-in and retry');
+      return refusal('invalid_grant', grantLimitDescription(deps.config.environment));
     }
     if (outcome.outcome !== 'issued') {
       return refusal(

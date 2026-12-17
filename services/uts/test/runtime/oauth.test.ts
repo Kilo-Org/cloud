@@ -72,6 +72,10 @@ import {
 import { deviceDeps, fakeSignIn, unexpectedDeviceClient } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
+/** The grant cap's description in the test environment: it names the Web Devices page. */
+const GRANT_LIMIT_DESCRIPTION =
+  'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and retry';
+
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
 const [PREREGISTERED] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
 const VERIFIER = randomCredential();
@@ -1279,9 +1283,7 @@ describe('authorization endpoint', () => {
     );
     const limitedLocation = redirectOf(limited);
     expect(limitedLocation.searchParams.get('error')).toBe('access_denied');
-    expect(limitedLocation.searchParams.get('error_description')).toBe(
-      'too many grants; disconnect an existing sign-in and retry'
-    );
+    expect(limitedLocation.searchParams.get('error_description')).toBe(GRANT_LIMIT_DESCRIPTION);
 
     const unavailable = await call(
       authorizeUrl(base),
@@ -2480,7 +2482,7 @@ describe('token endpoint: refused grants', () => {
     expect(refused.status).toBe(400);
     expect(await refused.json()).toEqual({
       error: 'access_denied',
-      error_description: 'too many grants; disconnect an existing sign-in and retry',
+      error_description: GRANT_LIMIT_DESCRIPTION,
     });
     await recorder.settled();
     expect(recorder.rows).toEqual([
@@ -2667,7 +2669,7 @@ describe('token endpoint: refused grants', () => {
       expect(refused.status).toBe(400);
       expect(await refused.json()).toEqual({
         error: 'access_denied',
-        error_description: 'too many grants; disconnect an existing sign-in and retry',
+        error_description: GRANT_LIMIT_DESCRIPTION,
       });
       await recorder.settled();
       expect(parse(errors)).toEqual([

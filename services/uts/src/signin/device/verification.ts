@@ -19,6 +19,7 @@ import { beginConnectionFlow, signInChoices } from '../flows';
 import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
 import {
+  appDevicesHref,
   deviceApprovalPage,
   deviceCodeEntryPage,
   deviceMessagePage,
@@ -894,8 +895,12 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       })
     );
     const status = DECISION_STATUS[outcome];
+    // The grant cap names the Web page where the user signs out a device to free a sign-in.
+    const manageUrl = outcome === 'grant_limit' ? appDevicesHref(deps.config.environment) : null;
     return jsonResponse(
-      status === 200 ? { outcome } : { error: outcome },
+      status === 200
+        ? { outcome }
+        : { error: outcome, ...(manageUrl === null ? {} : { manage_url: manageUrl }) },
       status,
       outcome === 'rate_limited' ? { 'Retry-After': '60' } : {}
     );

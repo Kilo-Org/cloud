@@ -74,7 +74,13 @@ import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
 import { uniqueCookie } from '../signin/cookies';
-import { appOriginOf, escapeHtml, ipv6LoopbackRedirectPage, page } from '../signin/pages';
+import {
+  appOriginOf,
+  escapeHtml,
+  grantLimitDescription,
+  ipv6LoopbackRedirectPage,
+  page,
+} from '../signin/pages';
 
 /**
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
@@ -1163,7 +1169,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome === 'grant_limit') {
-    return fail('access_denied', 'too many grants; disconnect an existing sign-in and retry');
+    return fail('access_denied', grantLimitDescription(deps.config.environment));
   }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'

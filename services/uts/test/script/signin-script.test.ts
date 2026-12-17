@@ -1010,6 +1010,22 @@ describe('device approval on the issuer host', () => {
     expect(page.element('device-deny').disabled).toBe(true);
   });
 
+  it('links the Devices page when approval hits the grant cap', async () => {
+    const manage = 'http://localhost:3000/account/sessions';
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'grant_limit', manage_url: manage } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Sign out of a device you no longer use, then approve again.'
+    );
+    expect(page.element('device-manage-devices').getAttribute('href')).toBe(manage);
+    expect(page.element('device-manage-devices').hidden).toBe(false);
+  });
+
   it('disables both buttons after an approval', async () => {
     const page = await load(approval('typed'), {
       capabilities: { relatedOrigins: true },

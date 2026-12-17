@@ -382,7 +382,8 @@ const SCRIPT = `'use strict';
     unknown_code: 'That code is unknown or has expired. Check the code on your device.',
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
-    grant_limit: 'Too many grants. Disconnect an existing sign-in and retry.',
+    grant_limit:
+      'This account has too many active sign-ins. Sign out of a device you no longer use, then approve again.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',
@@ -396,6 +397,7 @@ const SCRIPT = `'use strict';
     const code = typeof data.error === 'string' ? data.error : 'failed';
     const error = new Error(DECISION_ERRORS[code] || 'The decision did not go through.');
     error.settled = DECISION_SETTLED.includes(code);
+    if (typeof data.manage_url === 'string') error.manageUrl = data.manage_url;
     return error;
   };
 
@@ -853,6 +855,11 @@ const SCRIPT = `'use strict';
         showUnavailable();
       } else {
         status('That did not work: ' + passkeyMessage(error));
+        const manage = document.getElementById('device-manage-devices');
+        if (manage && error instanceof Error && typeof error.manageUrl === 'string') {
+          manage.setAttribute('href', error.manageUrl);
+          manage.hidden = false;
+        }
       }
       if (settled) deviceSettle();
       else {

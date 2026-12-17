@@ -128,6 +128,20 @@ export function appProfileHref(environment: Parameters<typeof resourceOriginOf>[
   return origin === null ? null : `${origin}/profile`;
 }
 
+/** The Web page that lists and signs out the account's devices, or null without an app origin. */
+export function appDevicesHref(environment: Parameters<typeof resourceOriginOf>[0]): string | null {
+  const origin = appOriginOf(environment);
+  return origin === null ? null : `${origin}/account/sessions`;
+}
+
+/** The OAuth `error_description` of the per-account grant cap: where to free a sign-in. */
+export function grantLimitDescription(environment: Parameters<typeof resourceOriginOf>[0]): string {
+  const href = appDevicesHref(environment);
+  return `too many active sign-ins; sign out of a device ${
+    href === null ? 'in your Kilo account settings' : `at ${href}`
+  } and retry`;
+}
+
 /**
  * What a page that runs a passkey ceremony adds: the relying-party id, for its `connect-src` and
  * for the script, and the notice the script shows in place of every `data-passkey` element when
@@ -1177,6 +1191,7 @@ ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`
 }
+<a class="button" id="device-manage-devices" hidden>Manage signed-in devices</a>
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>

@@ -7,6 +7,7 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
+import { IdentityStoreError } from '../db/errors';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -232,6 +233,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             checkedScopes,
             allowServiceAccount:
               pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE,
+            ...(submittedServiceAccountId ? { serviceAccountId: submittedServiceAccountId } : {}),
           })
         );
       } catch (error) {
@@ -425,7 +427,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         callerMembership = await orgMembershipOf(deps.orgs, session.accountId, orgId);
         if (callerMembership.kind === 'unavailable') {
           return failed(
-            new Error('orgs_unavailable'),
+            new IdentityStoreError('retryable', 'orgs_unavailable'),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }
@@ -439,7 +441,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         saMembership = await orgMembershipOf(deps.orgs, rawSa, orgId);
         if (saMembership.kind === 'unavailable') {
           return failed(
-            new Error('orgs_unavailable'),
+            new IdentityStoreError('retryable', 'orgs_unavailable'),
             orgField.status === 'present' ? submittedOrg : undefined
           );
         }
@@ -478,7 +480,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           serviceAccountId
         );
       case 'gate_required':
-        return await view('gate', orgId, ticked);
+        return await view('gate', orgId, ticked, undefined, serviceAccountId ?? undefined);
       case 'no_session': {
         const { pathname, search } = new URL(request.url);
         return interaction(

@@ -11,7 +11,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { NextResponse } from 'next/server';
 import { eq, isNotNull } from 'drizzle-orm';
-import type { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { GetAuthResponse, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type * as OrganizationSso from '@kilocode/worker-utils/organization-sso';
@@ -343,6 +343,67 @@ describe('getAuthorizedOrgContext', () => {
         const responseBody = await result.nextResponse.json();
         expect(responseBody.error).toBe('Organization not found');
       }
+    });
+
+    test('reuses resolvedAuth without authenticating again and still checks authorization', async () => {
+      const regularUser = await insertTestUser({ is_admin: false });
+      const resolvedAuth: GetAuthResponse = {
+        user: regularUser,
+        authFailedResponse: null,
+      };
+      let overrideCalls = 0;
+      const override: typeof getUserFromAuth = async () => {
+        overrideCalls += 1;
+        throw new Error('getUserFromAuth should not be called for resolved auth');
+      };
+
+      const refused = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        getUserFromAuthOverride: override,
+        resolvedAuth,
+      });
+      expect(refused.success).toBe(false);
+      if (!refused.success) expect(refused.nextResponse.status).toBe(404);
+      expect(overrideCalls).toBe(0);
+
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: regularUser.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      const admitted = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        getUserFromAuthOverride: override,
+        resolvedAuth,
+      });
+      expect(admitted.success).toBe(true);
+      if (admitted.success) expect(admitted.data.user.role).toBe('member');
+      expect(overrideCalls).toBe(0);
+    });
+
+    test('ignores resolvedAuth when a UTS scope is present', async () => {
+      const member = await insertTestUser();
+      const outsider = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+        invited_by: 'test-admin',
+      });
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+      const result = await getAuthorizedOrgContext(testOrganizationId, ['member'], {
+        resolvedAuth: { user: member, authFailedResponse: null },
+        requestHeaders: new Headers(),
+        uts: 'kilo-api:organizations.read',
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: outsider, authFailedResponse: null };
+        },
+      });
+
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.uts).toEqual({ scope: 'kilo-api:organizations.read' });
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.nextResponse.status).toBe(404);
     });
 
     test('should allow non-admin users with correct role when roles are specified', async () => {

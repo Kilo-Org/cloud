@@ -956,7 +956,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `INFISICAL_AUDIT_EXPORT_ENABLED` | `worker:audit-relay-local` | — | `false` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |
 | `INFISICAL_AUDIT_EXPORT_ENABLED_AUDIT_RELAY` | `worker:audit-relay` (`INFISICAL_AUDIT_EXPORT_ENABLED`) | — | `true` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_EXPORT_ENABLED`. |
 | `INFISICAL_AUDIT_URL` | `worker:audit-relay`, `worker:audit-relay-local` | — | `https://eu.infisical.com` | Cloudflare Worker Wrangler non-secret variable `INFISICAL_AUDIT_URL`. |
-| `INTERNAL_CREDENTIAL_ACCEPT` | `worker:kiloclaw` | — | `legacy-and-sts` | Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`. |
 | `JWKS_SNAPSHOT_KEY_VERSION` | `worker:sts` | — | `d133-20261201-v1` | Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_KEY_VERSION`. |
 | `JWKS_SNAPSHOT_PUBLIC_KEY` | `worker:sts` | — | `m20vha3SLAx_AW3SjzwVCKhX3oVX8a0SnVllDnibn4M` | Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_PUBLIC_KEY`. |
 | `KEY_PREFIX` | `worker:kilo-chat`, `worker:kilo-chat-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `KEY_PREFIX`. |

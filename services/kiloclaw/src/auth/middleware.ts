@@ -206,6 +206,8 @@ export const kiloclawServiceReceiver = createInternalServiceReceiver({
     PLATFORM_WEB_ROUTE,
   ],
   resourcePath: '/api/platform',
+  // Only local development reads the selector; any other WORKER_ENV, unset included, is STS-only.
+  production: env => env.WORKER_ENV !== 'development',
 });
 
 /**
@@ -313,13 +315,12 @@ export async function authMiddleware(c: Context<AppEnv>, next: Next) {
 /**
  * Internal API middleware for backend-to-backend routes (platform API).
  *
- * Dual-accept (expand phase): a request with `Authorization: Bearer <STS token>` on a mapped
- * route needs a scoped STS token from that route's workloads (wrong workload 403, bad token
- * 401, verifier/JWKS unavailable 503); one without it runs the legacy `x-internal-api-key`
- * check against INTERNAL_API_SECRET. Both arms log `observeInternalAuth`, so legacy traffic
- * must read zero before senders flip and the legacy arm is removed. Unmapped routes keep the
- * legacy check only. Applied INSTEAD of authMiddleware; users cannot call these routes even
- * with a valid JWT, and userId comes from the request body, not from a JWT.
+ * Unless `WORKER_ENV=development`, this admits only a scoped STS token from the route's
+ * workloads (wrong workload 403, bad token 401, verifier/JWKS unavailable 503) and refuses
+ * `x-internal-api-key`, including on unmapped routes. In local development the
+ * `INTERNAL_CREDENTIAL_ACCEPT` selector (default `legacy-only`) keeps the
+ * `x-internal-api-key` check against INTERNAL_API_SECRET. Applied INSTEAD of authMiddleware;
+ * users cannot call these routes even with a valid JWT, and userId comes from the request body.
  */
 export async function internalApiMiddleware(c: Context<AppEnv>, next: Next) {
   const pathname = new URL(c.req.url).pathname;
@@ -328,6 +329,7 @@ export async function internalApiMiddleware(c: Context<AppEnv>, next: Next) {
     route === null || route === PLATFORM_WEB_ROUTE ? 'platform_legacy' : route.label;
 
   const legacy = async (): Promise<Response | null> => {
+    if (c.env.WORKER_ENV !== 'development') return c.json({ error: 'Unauthorized' }, 401);
     const secret = c.env.INTERNAL_API_SECRET;
     if (!secret) {
       console.error('[auth] INTERNAL_API_SECRET not configured');

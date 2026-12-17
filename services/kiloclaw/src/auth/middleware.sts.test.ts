@@ -87,19 +87,20 @@ function testApp() {
 }
 
 /** A fresh resource origin per call, so the receiver builds a verifier with no cached key set. */
-function env() {
+function env(overrides: Record<string, string> = {}) {
   originSeq += 1;
   return {
     INTERNAL_API_SECRET: SECRET,
-    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    WORKER_ENV: 'production',
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: `https://claw-${originSeq}.test`,
+    ...overrides,
   } as never;
 }
 
 const ctx = { waitUntil: vi.fn() } as never;
 
-describe('internalApiMiddleware dual-accept (expand phase)', () => {
+describe('internalApiMiddleware STS admission', () => {
   it.each([
     ['GET', '/status?userId=u1'],
     ['POST', '/start'],
@@ -175,16 +176,32 @@ describe('internalApiMiddleware dual-accept (expand phase)', () => {
     await expect(res.json()).resolves.toEqual({ ok: true });
   });
 
-  it('still admits the legacy shared secret alone', async () => {
+  it.each([
+    ['a mapped', '/api/platform/status?userId=u1'],
+    ['an unmapped', '/api/platform/not-a-mapped-route'],
+  ])('refuses the legacy shared secret on %s route in production', async (_kind, path) => {
     const res = await testApp().request(
-      '/api/platform/status?userId=u1',
+      path,
       { headers: { 'x-internal-api-key': SECRET } },
-      env(),
+      env({ INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' }),
       ctx
     );
-    expect(res.status).toBe(200);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.status).toBe(401);
   });
+
+  it.each(['legacy-only', 'legacy-and-sts'])(
+    'admits the legacy shared secret outside production (%s)',
+    async mode => {
+      const res = await testApp().request(
+        '/api/platform/status?userId=u1',
+        { headers: { 'x-internal-api-key': SECRET } },
+        env({ WORKER_ENV: 'development', INTERNAL_CREDENTIAL_ACCEPT: mode }),
+        ctx
+      );
+      expect(res.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a scoped token from the wrong workload with 403', async () => {
     const res = await testApp().request(

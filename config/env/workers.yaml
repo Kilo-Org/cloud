@@ -507,11 +507,6 @@ vars:
     targets:
       - worker:audit-relay
       - worker:audit-relay-local
-  INTERNAL_CREDENTIAL_ACCEPT:
-    description: Cloudflare Worker Wrangler non-secret variable `INTERNAL_CREDENTIAL_ACCEPT`.
-    production: legacy-and-sts
-    targets:
-      - worker:kiloclaw
   JWKS_SNAPSHOT_KEY_VERSION:
     description: Cloudflare Worker Wrangler non-secret variable `JWKS_SNAPSHOT_KEY_VERSION`.
     production: d133-20261201-v1

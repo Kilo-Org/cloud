@@ -1,10 +1,15 @@
 import { gitLabReviewProjectSelected } from '@/lib/agent-config/db/agent-configs';
 import {
+  activeCanonicalGitHubInstallation,
+  reviewWorkflowGitHubConnection,
+} from '@/lib/integrations/db/predicates';
+import {
   buildGitLabPlatformRepositoryId,
   buildGitLabUrl,
   GitLabInstanceUrlError,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { parseSecurityAgentConfig } from '@/lib/security-agent/core/constants';
+import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   agent_configs,
   cloud_agent_code_review_attempts as attempts,
@@ -13,6 +18,8 @@ import {
   platform_integrations as integrations,
   kilocode_users,
   organization_memberships,
+  organization_service_accounts,
+  organizations,
   security_analysis_queue as queue,
   security_findings as findings,
 } from '@kilocode/db/schema';
@@ -49,18 +56,8 @@ type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
 function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
-    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
-  ) ? ${repositoryId}, false)`;
-}
-
-function activeGitHubInstallation() {
-  return and(
-    isNull(integrations.github_disconnected_at),
-    eq(installations.installation_id, integrations.platform_installation_id),
-    eq(installations.lifecycle_state, 'active'),
-    isNull(installations.auth_invalid_at),
-    isNull(installations.deleted_at)
-  );
+    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> (${root})
+  ) ? (${repositoryId}), false)`;
 }
 
 export async function activeFinding(
@@ -103,7 +100,14 @@ export async function activeFinding(
         eq(findings.id, findingId),
         input.org === null
           ? isNull(findings.owned_by_organization_id)
-          : eq(findings.owned_by_organization_id, input.org),
+          : and(
+              eq(findings.owned_by_organization_id, input.org),
+              sql`EXISTS (
+                SELECT 1 FROM ${organizations}
+                WHERE ${organizations.id} = ${findings.owned_by_organization_id}
+                  AND ${organizations.deleted_at} IS NULL
+              )`
+            ),
         runtime === undefined
           ? undefined
           : input.org === null
@@ -132,7 +136,11 @@ export async function activeFinding(
         eq(findings.status, 'open'),
         sql`${queue.owned_by_organization_id} IS NOT DISTINCT FROM ${findings.owned_by_organization_id}`,
         sql`${queue.owned_by_user_id} IS NOT DISTINCT FROM ${findings.owned_by_user_id}`,
-        activeGitHubInstallation(),
+        activeCanonicalGitHubInstallation(),
+        or(
+          eq(integrations.github_connection_role, 'workflow'),
+          organizationWorkflowGitHubConnectionSql()
+        ),
         sql`jsonb_typeof(${repositoryId}) = 'number' AND ${installations.repositories} @>
           jsonb_build_array(jsonb_build_object('id', ${repositoryId}, 'full_name', ${findings.repo_full_name}))`,
         sql`(${mode} IS NULL OR ${mode} = 'all' OR (${mode} = 'selected' AND
@@ -185,7 +193,7 @@ function reviewRepositoryAccess() {
     ),
     and(
       eq(integrations.platform, 'github'),
-      activeGitHubInstallation(),
+      reviewWorkflowGitHubConnection(),
       sql`${numericId} IS NOT NULL`,
       sql`(${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${numericId}))
         OR ${installations.repositories} @> jsonb_build_array(jsonb_build_object('id', ${id})))`,
@@ -253,10 +261,42 @@ export async function activeReview(
         isNull(attempts.retry_of_attempt_id),
         input.org === null
           ? isNull(reviews.owned_by_organization_id)
-          : eq(reviews.owned_by_organization_id, input.org),
+          : and(
+              eq(reviews.owned_by_organization_id, input.org),
+              sql`EXISTS (
+                SELECT 1 FROM ${organizations}
+                WHERE ${organizations.id} = ${reviews.owned_by_organization_id}
+                  AND ${organizations.deleted_at} IS NULL
+              )`
+            ),
         runtime && input.org === null
           ? eq(reviews.owned_by_user_id, runtime.source.subject)
-          : undefined,
+          : runtime && input.org !== null
+            ? and(
+                sql`EXISTS (
+                  SELECT 1 FROM ${organization_memberships}
+                  INNER JOIN ${kilocode_users}
+                    ON ${kilocode_users.id} = ${organization_memberships.kilo_user_id}
+                  WHERE ${organization_memberships.organization_id} = ${reviews.owned_by_organization_id}
+                    AND ${organization_memberships.kilo_user_id} = ${runtime.source.subject}
+                    AND ${kilocode_users.blocked_at} IS NULL
+                    AND ${kilocode_users.blocked_reason} IS NULL
+                )`,
+                sql`NOT EXISTS (
+                  SELECT 1 FROM ${organization_service_accounts}
+                  WHERE ${organization_service_accounts.organization_id} = ${reviews.owned_by_organization_id}
+                    AND ${organization_service_accounts.kilo_user_id} = ${runtime.source.subject}
+                    AND (
+                      ${organization_service_accounts.status} <> 'active'
+                      OR ${organization_service_accounts.deleted_at} IS NOT NULL
+                    )
+                )`,
+                sql`(
+                  ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' -> (${root}) IS NULL
+                  OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) = ${runtime.source.subject}
+                )`
+              )
+            : undefined,
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),
         integrationId === undefined ? undefined : eq(integrations.id, integrationId),

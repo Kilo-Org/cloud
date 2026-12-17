@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { BuildInactiveError } from './builder-errors.js';
-import { createAdmissionQueue, createBuildScm, type BuildScmCell } from './build-scm.js';
+import {
+  createAdmissionQueue,
+  createBuildScm,
+  type BuildScmCell,
+  type BuildScmTarget,
+} from './build-scm.js';
 import type { BuildScmGrant } from './scm-credentials.js';
 
 describe('build admission queue', () => {
@@ -111,5 +117,103 @@ describe('build repository authority', () => {
     scm.retire(build);
     scm.retire(build);
     expect(build.cell()).toBe('retired');
+  });
+});
+
+describe('build repository alias issuance', () => {
+  const environmentId = '11111111-1111-4111-8111-111111111111';
+  const now = 1_000_000;
+
+  function issuance(repositories: number) {
+    let calls = 0;
+    let inFlight = 0;
+    let peak = 0;
+    let active = true;
+    let release = () => {};
+    const held = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const hooks = { onCall: (_call: number) => {} };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: async () => {
+          calls += 1;
+          hooks.onCall(calls);
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await held;
+          inFlight -= 1;
+          return {
+            success: true as const,
+            capability: 'kgh2.synthetic-build',
+            source: 'installation' as const,
+            installationId: '123',
+            appType: 'standard' as const,
+          };
+        },
+      },
+    } as never;
+    let cell: BuildScmCell = 'pending';
+    const target: BuildScmTarget = {
+      issue: {
+        provider: 'cloudflare-containers',
+        owner: {
+          environmentId,
+          buildId: '22222222-2222-4222-8222-222222222222',
+          allocationId: '33333333-3333-4333-8333-333333333333',
+          sandboxId: builderCredentialScope(environmentId),
+          userId: 'user-1',
+        },
+        outboundContainerId: 'container-1',
+        members: Array.from({ length: repositories }, (_, index) => ({
+          identity: { platform: 'github' as const, repoFullName: `acme/repo-${index}` },
+          repoFullName: `acme/repo-${index}`,
+          leaf: `repo-${index}`,
+        })),
+        deadlineAt: now + 3_600_000,
+      },
+      assertActive: () => {
+        if (!active) throw new BuildInactiveError();
+      },
+      read: () => cell,
+      write: value => {
+        cell = value;
+      },
+    };
+    const scm = createBuildScm({ env, transaction: write => write(), now: () => now });
+    return {
+      input: () => scm.input(async () => target),
+      release,
+      hooks,
+      stop: () => {
+        active = false;
+      },
+      calls: () => calls,
+      peak: () => peak,
+    };
+  }
+
+  it('shares one issuance between overlapping input requests', async () => {
+    const h = issuance(20);
+    const first = h.input();
+    await vi.waitFor(() => expect(h.calls()).toBe(1));
+    const second = h.input();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    h.release();
+    const [a, b] = await Promise.all([first, second]);
+    expect(b).toEqual(a);
+    expect(h.calls()).toBe(20);
+    expect(h.peak()).toBeLessThanOrEqual(8);
+  });
+
+  it('starts no waiting broker call once the build stops', async () => {
+    const h = issuance(20);
+    h.hooks.onCall = call => {
+      if (call === 5) h.stop();
+    };
+    h.release();
+    await expect(h.input()).rejects.toBeInstanceOf(AggregateError);
+    // The launch repository and the first 8 additional ones had already started.
+    expect(h.calls()).toBe(9);
   });
 });

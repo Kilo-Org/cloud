@@ -132,6 +132,25 @@ export function createBuildScm(deps: {
   now(): number;
 }) {
   const queue = createAdmissionQueue();
+  const issuing = new Map<string, Promise<BuildScmGrant>>();
+  /** One issuance per build allocation; an overlapping input request joins it. */
+  function issue(target: BuildScmTarget): Promise<BuildScmGrant> {
+    const key = `${target.issue.owner.buildId}:${target.issue.owner.allocationId}`;
+    const running = issuing.get(key);
+    if (running) return running;
+    const started = issueBuildScmGrant({
+      env: deps.env,
+      ...target.issue,
+      now: deps.now(),
+      assertActive: () => target.assertActive(),
+    });
+    issuing.set(key, started);
+    const drop = () => {
+      issuing.delete(key);
+    };
+    started.then(drop, drop);
+    return started;
+  }
   return {
     /** Serializes the admissions of this Durable Object's builds. */
     serial: queue.serial,
@@ -143,11 +162,7 @@ export function createBuildScm(deps: {
       const target = await activate();
       let cell = target.read();
       if (cell === undefined || cell === 'pending') {
-        const issued = await issueBuildScmGrant({
-          env: deps.env,
-          ...target.issue,
-          now: deps.now(),
-        });
+        const issued = await issue(target);
         await activate();
         cell = deps.transaction(() => {
           target.assertActive();

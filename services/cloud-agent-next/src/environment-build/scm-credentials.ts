@@ -178,6 +178,8 @@ export async function issueBuildScmGrant(input: {
   members: readonly EnvironmentReferenceRepository[];
   now: number;
   deadlineAt: number;
+  /** Checked as each broker call starts, so a build that stops starts no waiting call. */
+  assertActive?: () => void;
 }): Promise<BuildScmGrant> {
   if (!input.members.length) throw new Error('Invalid build repositories');
   if (input.members.length > MAX_BUILD_REPOSITORIES)
@@ -188,9 +190,10 @@ export async function issueBuildScmGrant(input: {
   // The AWS stack proxy certificate covers the standard SCM hosts only.
   if (input.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
   const { outboundContainerId } = input;
-  const issue = limitConcurrency(BROKER_ISSUE_CONCURRENCY, (repository: BuildRepository) =>
-    refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now)
-  );
+  const issue = limitConcurrency(BROKER_ISSUE_CONCURRENCY, async (repository: BuildRepository) => {
+    input.assertActive?.();
+    return refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now);
+  });
   const [repository, ...additional] = repositories;
   if (!repository) throw new Error('Missing build repository');
   const scm = await issue(repository);

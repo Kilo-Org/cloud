@@ -6,13 +6,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const fixture = vi.hoisted(() => ({
   items: new Map<string, unknown>(),
+  requestPermission: vi.fn<(details: unknown) => Promise<boolean>>(),
   sendMessage: vi.fn<(message: unknown) => Promise<unknown>>(),
   watchers: new Set<() => void>(),
 }));
 
 vi.mock('#imports', () => ({
   browser: {
-    permissions: { request: () => Promise.resolve(true) },
+    permissions: { request: (details: unknown) => fixture.requestPermission(details) },
     runtime: { sendMessage: (message: unknown) => fixture.sendMessage(message) },
   },
   storage: {
@@ -68,6 +69,7 @@ const seedRunningAgent = () => {
 describe('local agents settings', () => {
   beforeEach(() => {
     fixture.items.clear();
+    fixture.requestPermission.mockReset().mockResolvedValue(true);
     fixture.sendMessage.mockReset();
   });
 
@@ -198,5 +200,83 @@ describe('local agents settings', () => {
       )
     ).toBeDefined();
     expect(view.queryByText('Kilo CLI not found. Run any Kilo CLI command once.')).toBeNull();
+  });
+
+  it('requests native messaging permission directly without toggling the switch', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+    const grant = await view.findByRole('button', { name: 'Grant permission' });
+
+    expect(
+      view.getByText(
+        'Native messaging is blocked. Grant the permission to let the Kilo CLI connect.'
+      )
+    ).toBeDefined();
+    expect(view.queryByText(/Turn the switch off and on/)).toBeNull();
+
+    fireEvent.click(grant);
+
+    expect(fixture.requestPermission).toHaveBeenCalledWith({
+      permissions: ['downloads', 'nativeMessaging'],
+    });
+    expect(fixture.requestPermission).toHaveBeenCalledTimes(1);
+    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(fixture.sendMessage).not.toHaveBeenCalled();
+    expect(view.queryByText("Couldn't save the setting. Try again.")).toBeNull();
+  });
+
+  it('keeps the switch on and shows no error when the direct permission request is denied', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'permission_denied' },
+          transport: 'native',
+        },
+      ],
+    });
+    fixture.requestPermission.mockRejectedValue(new Error('Permission denied'));
+    const view = render(<LocalAgentsSettings />);
+    const grant = await view.findByRole('button', { name: 'Grant permission' });
+
+    fireEvent.click(grant);
+
+    await vi.waitFor(() => {
+      expect(fixture.requestPermission).toHaveBeenCalledTimes(1);
+    });
+    expect(fixture.items.get('local:kiloLocalAgentSettings')).toStrictEqual({ enabled: true });
+    expect(
+      view.getByRole('switch', { name: 'Allow local agents' }).getAttribute('aria-checked')
+    ).toBe('true');
+    expect(view.queryByText("Couldn't save the setting. Try again.")).toBeNull();
+  });
+
+  it('hides the direct permission button for other empty states', async () => {
+    fixture.items.set('local:kiloLocalAgentSettings', { enabled: true });
+    fixture.items.set('session:kiloLocalAgentStatus', {
+      endpoints: [
+        {
+          endpointId: 'native',
+          state: { kind: 'host_missing', reason: 'not_installed' },
+          transport: 'native',
+        },
+      ],
+    });
+    const view = render(<LocalAgentsSettings />);
+
+    await expect(
+      view.findByText('Kilo CLI not found. Run any Kilo CLI command once.')
+    ).resolves.toBeDefined();
+    expect(view.queryByRole('button', { name: 'Grant permission' })).toBeNull();
   });
 });

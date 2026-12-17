@@ -34,7 +34,7 @@ const SWITCH_DESCRIPTION =
   'Let Kilo CLI agents control this browser. Everything stays on this machine.';
 const HOST_MISSING_HINT = 'Kilo CLI not found. Run any Kilo CLI command once.';
 const HOST_MISSING_PERMISSION_HINT =
-  'Native messaging is blocked. Turn the switch off and on, then allow the permission prompt.';
+  'Native messaging is blocked. Grant the permission to let the Kilo CLI connect.';
 const PAIRING_NOTICE_HINTS = {
   expired: 'Pairing link expired. Run pairing again.',
   invalid: 'The Kilo CLI sent an invalid pairing response. Update the Kilo CLI and the extension.',
@@ -48,6 +48,7 @@ const LOAD_ERROR_MESSAGE = "Couldn't load local agents. Try again.";
 const SAVE_ERROR_MESSAGE = "Couldn't save the setting. Try again.";
 const STOP_ALL_LABEL = 'Stop all';
 const DISCONNECT_LABEL = 'Disconnect';
+const GRANT_PERMISSION_LABEL = 'Grant permission';
 
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background';
@@ -209,7 +210,18 @@ export const LocalAgentsSettings = (): JSX.Element => {
       ) : null}
 
       {view.emptyState === 'host_missing_permission' ? (
-        <p className="type-body mt-2 text-foreground-muted">{HOST_MISSING_PERMISSION_HINT}</p>
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <p className="type-body text-foreground-muted">{HOST_MISSING_PERMISSION_HINT}</p>
+          <button
+            className={secondaryButtonClass}
+            onClick={() => {
+              void requestLocalAgentPermissions();
+            }}
+            type="button"
+          >
+            {GRANT_PERMISSION_LABEL}
+          </button>
+        </div>
       ) : null}
 
       {view.emptyState === 'waiting' ? (

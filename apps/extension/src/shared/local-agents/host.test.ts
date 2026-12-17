@@ -16,6 +16,7 @@ import type {
 import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { startLocalAgentsHost } from './host';
+import type { LocalAgentRuntimeApi } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
 
 const HUB_ID = '6f1c2d3e-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
@@ -117,6 +118,7 @@ const createHarness = () => {
       sender: unknown,
       sendResponse: (response: { ok: boolean }) => void
     ) => boolean | undefined;
+    permissionsAdded?: (added: { permissions?: string[] }) => void;
     tabUpdated?: (
       tabId: number,
       changeInfo: { url?: string },
@@ -160,7 +162,19 @@ const createHarness = () => {
       },
     },
   };
-  const runtime = {
+  const permissions = {
+    onAdded: {
+      addListener: (listener: (added: { permissions?: string[] }) => void) => {
+        listeners.permissionsAdded = listener;
+      },
+      removeListener: (listener: (added: { permissions?: string[] }) => void) => {
+        if (listeners.permissionsAdded === listener) {
+          delete listeners.permissionsAdded;
+        }
+      },
+    },
+  };
+  const runtime: LocalAgentRuntimeApi = {
     id: EXTENSION_ID,
     onMessage: {
       addListener: (
@@ -237,6 +251,7 @@ const createHarness = () => {
       });
     },
     now: () => clock.now,
+    permissions,
     storage,
     timers: {
       clearTimeout: (_handle: number) => {
@@ -256,6 +271,7 @@ const createHarness = () => {
     hostOptions,
     listeners,
     pairingResults,
+    permissions,
     removeTab,
     runtime,
     sockets,
@@ -269,6 +285,7 @@ const startHost = (harness: ReturnType<typeof createHarness>) =>
     ...harness.hostOptions,
     alarms: harness.alarms,
     commands: harness.commands,
+    permissions: harness.permissions,
     runtime: harness.runtime,
     tabs: harness.tabs,
   });
@@ -878,6 +895,57 @@ describe('local agents host over a loopback endpoint', () => {
         reason: 'permission_denied',
       });
     });
+    host.stop();
+  });
+
+  it('re-dials native messaging immediately when its permission is granted', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const connectNative = vi.fn((_hostName: string): never => {
+      throw new Error('Access to the specified native messaging host is forbidden.');
+    });
+    harness.runtime.connectNative = connectNative;
+    const host = startHost(harness);
+    await host.ready;
+
+    await vi.waitFor(() => {
+      expect(connectNative).toHaveBeenCalledTimes(1);
+    });
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+    const listener = harness.listeners.permissionsAdded;
+
+    listener?.({ permissions: ['downloads'] });
+    await flushTasks();
+    expect(connectNative).toHaveBeenCalledTimes(1);
+
+    listener?.({ permissions: ['nativeMessaging'] });
+    await vi.waitFor(() => {
+      expect(connectNative).toHaveBeenCalledTimes(2);
+    });
+    expect(socket.closed).toBe(0);
+
+    host.stop();
+    expect(harness.listeners.permissionsAdded).toBeUndefined();
+    listener?.({ permissions: ['nativeMessaging'] });
+    await flushTasks();
+    expect(connectNative).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not dial native messaging from a permission grant while local agents are off', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: false });
+    const connectNative = vi.fn((_hostName: string): never => {
+      throw new Error('Access to the specified native messaging host is forbidden.');
+    });
+    harness.runtime.connectNative = connectNative;
+    const host = startHost(harness);
+    await host.ready;
+
+    harness.listeners.permissionsAdded?.({ permissions: ['nativeMessaging'] });
+    await flushTasks();
+
+    expect(connectNative).not.toHaveBeenCalled();
     host.stop();
   });
 

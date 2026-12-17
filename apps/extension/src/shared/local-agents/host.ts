@@ -105,6 +105,13 @@ export type LocalAgentCommandsApi = {
   onCommand: { addListener(listener: (command: string) => void): void };
 };
 
+export type LocalAgentPermissionsApi = {
+  onAdded?: {
+    addListener: (listener: (added: { permissions?: string[] }) => void) => void;
+    removeListener?: (listener: (added: { permissions?: string[] }) => void) => void;
+  };
+};
+
 export type LocalAgentsHostApis = {
   alarms?: LocalAgentAlarmsApi;
   availability: LocalAgentApiAvailability;
@@ -115,6 +122,7 @@ export type LocalAgentsHostApis = {
   createSocket?: LoopbackSocketConnect;
   fetch?: LocalAgentFetch;
   now?: () => number;
+  permissions?: LocalAgentPermissionsApi;
   runtime?: LocalAgentRuntimeApi;
   storage: LocalAgentStorageArea;
   tabs?: LocalAgentTabsApi;
@@ -133,6 +141,7 @@ export type LocalAgentGlobalScope = {
   alarms?: LocalAgentAlarmsApi;
   commands?: LocalAgentCommandsApi;
   debugger?: unknown;
+  permissions?: LocalAgentPermissionsApi;
   runtime?: LocalAgentRuntimeApi;
   scripting?: unknown;
   tabGroups?: unknown;
@@ -224,6 +233,7 @@ export const readLocalAgentsHostApis = (): LocalAgentsHostApis => {
     userAgent: scope.navigator?.userAgent ?? '',
     ...(apis.alarms === undefined ? {} : { alarms: apis.alarms }),
     ...(apis.commands === undefined ? {} : { commands: apis.commands }),
+    ...(apis.permissions === undefined ? {} : { permissions: apis.permissions }),
     ...(apis.runtime === undefined ? {} : { runtime: apis.runtime }),
     ...(apis.tabs === undefined ? {} : { tabs: apis.tabs }),
     watch: storageWatch,
@@ -264,7 +274,8 @@ const statusOf = (
 export const startLocalAgentsHost = (
   options: LocalAgentsHostApis = readLocalAgentsHostApis()
 ): LocalAgentsHost => {
-  const { alarms, availability, commands, runtime, storage, tabs, userAgent, watch } = options;
+  const { alarms, availability, commands, permissions, runtime, storage, tabs, userAgent, watch } =
+    options;
   const now = options.now ?? (() => Date.now());
   const createId = options.createId ?? (() => crypto.randomUUID());
   const timers = options.timers ?? localAgentTimers;
@@ -547,7 +558,7 @@ export const startLocalAgentsHost = (
     }
 
     if (!connections.has(NATIVE_ENDPOINT_ID)) {
-      addConnection({ endpointId: NATIVE_ENDPOINT_ID, transport: 'native' }, hello).connect();
+      addConnection({ endpointId: NATIVE_ENDPOINT_ID, transport: 'native' }, hello);
     }
 
     for (const endpoint of endpoints) {
@@ -577,7 +588,7 @@ export const startLocalAgentsHost = (
             ws: endpoint.ws,
           },
           hello
-        ).connect();
+        );
       }
     }
 
@@ -846,6 +857,18 @@ export const startLocalAgentsHost = (
     if (command === STOP_ALL_LOCAL_AGENTS_COMMAND) {
       void stopAll();
     }
+  });
+
+  const onPermissionsAdded = (added: { permissions?: string[] }): void => {
+    if (added.permissions?.includes('nativeMessaging') !== true || !enabled || stopped) {
+      return;
+    }
+
+    void reconcile();
+  };
+  permissions?.onAdded?.addListener(onPermissionsAdded);
+  cleanup.push(() => {
+    permissions?.onAdded?.removeListener?.(onPermissionsAdded);
   });
 
   runtime?.onMessage?.addListener((message, sender, sendResponse) => {

@@ -15,7 +15,8 @@ import {
 } from '@/src/shared/agent-workflows';
 import {
   deleteAgentWorkflow,
-  loadAgentWorkflows,
+  loadAgentWorkflow,
+  loadAgentWorkflowMetadata,
   loadWorkflowSettings,
 } from '@/src/shared/agent-workflows-storage';
 import { runWorkflow } from '@/src/shared/agent-workflow-runner';
@@ -286,7 +287,7 @@ const executeSearchWorkflows = async (
     return { error: formatArgsError('search_workflows', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
+  const workflows = await loadAgentWorkflowMetadata(ctx.storage);
   const results = searchAgentWorkflows(workflows, ctx.selectedTabUrl, parsed.data.query);
 
   if (results.length === 0) {
@@ -325,8 +326,7 @@ const executeGetWorkflow = async (
     return { error: formatArgsError('get_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await loadAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -352,15 +352,10 @@ const executeSaveWorkflow = async (
     rawParsed.data.scopeOrigin
   );
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const existing =
-    rawParsed.data.workflowId === undefined
-      ? undefined
-      : workflows.find(item => item.id === rawParsed.data.workflowId);
-
-  // For a Create (no workflowId), check store fullness first.
+  let existingScript: string | undefined = undefined;
   if (rawParsed.data.workflowId === undefined) {
-    if (workflows.length >= MAX_WORKFLOW_COUNT) {
+    const metadata = await loadAgentWorkflowMetadata(ctx.storage);
+    if (metadata.length >= MAX_WORKFLOW_COUNT) {
       return {
         ok: true,
         value: {
@@ -376,20 +371,32 @@ const executeSaveWorkflow = async (
         ok: false,
       };
     }
-  } else if (existing === undefined) {
-    // For an Update, verify the workflow exists.
-    return {
-      error:
-        'Workflow not found — the workflowId does not match any saved workflow. Use search_workflows to find it, or omit workflowId to create a new workflow.',
-      ok: false,
-    };
+  } else if (rawParsed.data.script === undefined) {
+    const existing = await loadAgentWorkflow(ctx.storage, rawParsed.data.workflowId);
+    if (existing === undefined) {
+      return {
+        error:
+          'Workflow not found — the workflowId does not match any saved workflow. Use search_workflows to find it, or omit workflowId to create a new workflow.',
+        ok: false,
+      };
+    }
+    existingScript = existing.script;
+  } else {
+    const metadata = await loadAgentWorkflowMetadata(ctx.storage);
+    if (!metadata.some(item => item.id === rawParsed.data.workflowId)) {
+      return {
+        error:
+          'Workflow not found — the workflowId does not match any saved workflow. Use search_workflows to find it, or omit workflowId to create a new workflow.',
+        ok: false,
+      };
+    }
   }
 
   // An update may omit script to keep the stored version.
   const parsed = {
     data: {
       ...rawParsed.data,
-      script: rawParsed.data.script ?? existing?.script ?? '',
+      script: rawParsed.data.script ?? existingScript ?? '',
       ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
     },
   };
@@ -472,8 +479,7 @@ const executeRunWorkflow = async (
 
   const { workflowId, dryRun = false, input } = parsed.data;
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === workflowId);
+  const workflow = await loadAgentWorkflow(ctx.storage, workflowId);
 
   if (workflow === undefined) {
     return {
@@ -538,8 +544,7 @@ const executeDeleteWorkflow = async (
     return { error: formatArgsError('delete_workflow', parsed.error), ok: false };
   }
 
-  const workflows = await loadAgentWorkflows(ctx.storage);
-  const workflow = workflows.find(item => item.id === parsed.data.workflowId);
+  const workflow = await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   if (workflow === undefined) {
     return {
@@ -547,8 +552,6 @@ const executeDeleteWorkflow = async (
       ok: false,
     };
   }
-
-  await deleteAgentWorkflow(ctx.storage, parsed.data.workflowId);
 
   // Name the deleted workflow so the transcript and the model can report the change.
   return { ok: true, value: { deleted: true, name: workflow.name, workflowId: workflow.id } };

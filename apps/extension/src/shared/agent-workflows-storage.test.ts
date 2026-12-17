@@ -17,8 +17,11 @@ import {
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
   addAgentWorkflow,
+  agentWorkflowScriptStorageKey,
   clearPendingWorkflowDraft,
   deleteAgentWorkflow,
+  loadAgentWorkflow,
+  loadAgentWorkflowMetadata,
   loadAgentWorkflows,
   loadPendingWorkflowDraft,
   loadWorkflowSettings,
@@ -30,16 +33,27 @@ import {
 import type { AgentWorkflowsStorageArea } from './agent-workflows-storage';
 
 const createStorage = (): AgentWorkflowsStorageArea & {
+  ops: string[];
+  reads: string[];
   values: Map<string, unknown>;
 } => {
   const values = new Map<string, unknown>();
+  const reads: string[] = [];
+  const ops: string[] = [];
 
   return {
-    getItem: key => values.get(key),
+    getItem: key => {
+      reads.push(key);
+      return values.get(key);
+    },
+    ops,
+    reads,
     removeItem: key => {
+      ops.push(`remove:${key}`);
       values.delete(key);
     },
     setItem: (key, value) => {
+      ops.push(`set:${key}`);
       values.set(key, value);
     },
     values,
@@ -417,6 +431,105 @@ describe('agent workflows storage', () => {
     await saveWorkflowSettings(storage, { ...DEFAULT_WORKFLOW_SETTINGS });
     const reverted = await loadWorkflowSettings(storage);
     expect(reverted).toStrictEqual(DEFAULT_WORKFLOW_SETTINGS);
+  });
+
+  it('splits workflow metadata from per-workflow script storage', async () => {
+    const storage = createStorage();
+    const saved = await baseCreate(storage, { script: 'return 42;' });
+
+    const index = storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY) as Record<string, unknown>[];
+    expect(index).toHaveLength(1);
+    expect(index[0]?.['id']).toBe(saved.id);
+    expect(Object.hasOwn(index[0] ?? {}, 'script')).toBe(false);
+    expect(storage.values.get(agentWorkflowScriptStorageKey(saved.id))).toBe('return 42;');
+    expect(storage.ops.slice(-2)).toStrictEqual([
+      `set:${agentWorkflowScriptStorageKey(saved.id)}`,
+      `set:${AGENT_WORKFLOWS_STORAGE_KEY}`,
+    ]);
+
+    await expect(loadAgentWorkflow(storage, saved.id)).resolves.toStrictEqual(saved);
+  });
+
+  it('reads legacy inline scripts, prefers per-workflow keys, and migrates on write', async () => {
+    const storage = createStorage();
+    const legacy: AgentWorkflow = {
+      ...baseInput,
+      approvedScriptHash: undefined,
+      createdAt: 1,
+      id: 'legacy',
+      script: 'return "legacy";',
+      updatedAt: 1,
+    };
+    storage.values.set(AGENT_WORKFLOWS_STORAGE_KEY, [legacy]);
+
+    storage.reads.length = 0;
+    await expect(loadAgentWorkflowMetadata(storage)).resolves.toStrictEqual([
+      expect.objectContaining({ id: 'legacy' }),
+    ]);
+    expect(storage.reads).toStrictEqual([AGENT_WORKFLOWS_STORAGE_KEY]);
+    await expect(loadAgentWorkflow(storage, legacy.id)).resolves.toStrictEqual(legacy);
+
+    storage.values.set(agentWorkflowScriptStorageKey(legacy.id), 'return "newer";');
+    await expect(loadAgentWorkflow(storage, legacy.id)).resolves.toMatchObject({
+      script: 'return "newer";',
+    });
+    storage.values.set(agentWorkflowScriptStorageKey(legacy.id), undefined);
+
+    const added = await baseCreate(storage, { name: 'Added' });
+    expect(storage.values.get(agentWorkflowScriptStorageKey(legacy.id))).toBe('return "legacy";');
+    const index = storage.values.get(AGENT_WORKFLOWS_STORAGE_KEY) as Record<string, unknown>[];
+    expect(index.map(entry => entry['id'])).toStrictEqual([legacy.id, added.id]);
+    expect(index.every(entry => !Object.hasOwn(entry, 'script'))).toBe(true);
+    await expect(loadAgentWorkflow(storage, legacy.id)).resolves.toStrictEqual(legacy);
+  });
+
+  it('loadAgentWorkflow reads only the metadata index and the matching script key', async () => {
+    const storage = createStorage();
+    const first = await baseCreate(storage, { name: 'First', script: 'return 1;' });
+    await baseCreate(storage, { name: 'Second', script: 'return 2;' });
+
+    storage.reads.length = 0;
+    const loaded = await loadAgentWorkflow(storage, first.id);
+    expect(loaded).toStrictEqual(first);
+    expect(storage.reads).toStrictEqual([
+      AGENT_WORKFLOWS_STORAGE_KEY,
+      agentWorkflowScriptStorageKey(first.id),
+    ]);
+  });
+
+  it('deleteAgentWorkflow returns metadata, removes the script key, and skips missing writes', async () => {
+    const storage = createStorage();
+    const saved = await baseCreate(storage, { name: 'Doomed' });
+
+    storage.reads.length = 0;
+    storage.ops.length = 0;
+    const deleted = await deleteAgentWorkflow(storage, saved.id);
+    expect(deleted).toMatchObject({ id: saved.id, name: 'Doomed' });
+    expect(deleted).not.toHaveProperty('script');
+    expect(storage.reads).toStrictEqual([AGENT_WORKFLOWS_STORAGE_KEY]);
+    expect(storage.ops).toStrictEqual([
+      `set:${AGENT_WORKFLOWS_STORAGE_KEY}`,
+      `remove:${agentWorkflowScriptStorageKey(saved.id)}`,
+    ]);
+    expect(storage.values.get(agentWorkflowScriptStorageKey(saved.id))).toBeUndefined();
+
+    storage.reads.length = 0;
+    storage.ops.length = 0;
+    await expect(deleteAgentWorkflow(storage, 'missing')).resolves.toBeUndefined();
+    expect(storage.reads).toStrictEqual([AGENT_WORKFLOWS_STORAGE_KEY]);
+    expect(storage.ops).toStrictEqual([]);
+  });
+
+  it('drops entries whose per-workflow script exceeds the length limit', async () => {
+    const storage = createStorage();
+    const saved = await baseCreate(storage);
+    storage.values.set(
+      agentWorkflowScriptStorageKey(saved.id),
+      's'.repeat(MAX_WORKFLOW_SCRIPT_LENGTH + 1)
+    );
+
+    await expect(loadAgentWorkflows(storage)).resolves.toStrictEqual([]);
+    await expect(loadAgentWorkflow(storage, saved.id)).resolves.toBeUndefined();
   });
 });
 

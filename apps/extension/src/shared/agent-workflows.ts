@@ -40,6 +40,8 @@ export interface AgentWorkflow {
   updatedAt: number;
 }
 
+export type AgentWorkflowMetadata = Omit<AgentWorkflow, 'script'>;
+
 export type AgentWorkflowInput = Omit<
   AgentWorkflow,
   'id' | 'createdAt' | 'updatedAt' | 'approvedScriptHash'
@@ -102,6 +104,21 @@ export const agentWorkflowInputSchema = z
     scopeOrigin: z.string(),
     script: z.string().max(MAX_WORKFLOW_SCRIPT_LENGTH),
     startUrl: z.string().optional(),
+  })
+  .strip();
+
+export const agentWorkflowMetadataSchema = z
+  .object({
+    approvedScriptHash: z.string().optional(),
+    createdAt: z.number(),
+    description: z.string().max(MAX_WORKFLOW_DESCRIPTION_LENGTH),
+    id: z.string().min(1),
+    name: z.string().max(MAX_WORKFLOW_NAME_LENGTH),
+    params: workflowParamsSchema.optional(),
+    pathPrefix: z.string().optional(),
+    scopeOrigin: z.string(),
+    startUrl: z.string().optional(),
+    updatedAt: z.number(),
   })
   .strip();
 
@@ -198,10 +215,10 @@ const formatWorkflowScope = (workflow: Pick<AgentWorkflow, 'scopeOrigin' | 'path
  * In-scope matches rank first. Capped at WORKFLOW_SEARCH_RESULT_COUNT.
  */
 export const searchAgentWorkflows = (
-  workflows: readonly AgentWorkflow[],
+  workflows: readonly AgentWorkflowMetadata[],
   currentUrl: string,
   query?: string
-): AgentWorkflow[] => {
+): AgentWorkflowMetadata[] => {
   const trimmedQuery = (query ?? '').trim();
 
   if (trimmedQuery.length === 0) {
@@ -238,7 +255,7 @@ export const searchAgentWorkflows = (
  * Returns undefined when no workflow matches.
  */
 export const formatAgentWorkflowIndex = (
-  workflows: readonly AgentWorkflow[],
+  workflows: readonly AgentWorkflowMetadata[],
   currentUrl: string
 ): string | undefined => {
   const inScope = workflows.filter(workflow => matchesWorkflowScope(workflow, currentUrl));

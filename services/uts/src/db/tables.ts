@@ -877,11 +877,17 @@ export const thirdPartyGrantFamilies = uts.table(
     /** The WorkOS organization the SSO sign-in behind this grant proved; not the selected one. */
     ssoOrganizationId: text('sso_organization_id'),
     serviceAccountId: text('service_account_id'),
+    /** The RFC 9396 details the user approved with the code (`UtsAuthorizationDetailsSchema`). */
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
     check(
       'third_party_grant_families_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
+    ),
+    check(
+      'third_party_grant_families_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
     ),
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
@@ -1411,8 +1417,14 @@ export const authorizationCodes = uts.table(
     selectedSsoActivation: uuid('selected_sso_activation'),
     serviceAccountId: text('service_account_id'),
     nonce: text('nonce'),
+    /** The RFC 9396 details of a third-party request (`UtsAuthorizationDetailsSchema`). */
+    authorizationDetails: jsonb('authorization_details'),
   },
   table => [
+    check(
+      'authorization_codes_authorization_details_check',
+      sql`((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))`
+    ),
     check(
       'authorization_codes_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`

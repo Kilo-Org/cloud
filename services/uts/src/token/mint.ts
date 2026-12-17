@@ -83,6 +83,10 @@ export function accessTokenClaims(
           }
         : {}),
       ...(minted.decisionBinding === undefined ? {} : { decision_binding: minted.decisionBinding }),
+      // RFC 9396 section 9.1: only a grant authorized with details carries the claim.
+      ...(minted.authorizationDetails === undefined
+        ? {}
+        : { authorization_details: minted.authorizationDetails }),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,
@@ -235,7 +239,8 @@ export function idTokenSignerAccess(
 /**
  * The token response for the signed tokens (`TokenResponseSchema`). `refresh` is the new refresh
  * credential when the call created a grant or rotated a third-party token. `idToken` is the OIDC
- * ID Token of an authorization code exchange that chose an OIDC scope.
+ * ID Token of an authorization code exchange that chose an OIDC scope. Every token of one mint
+ * carries the grant's `authorization_details`, which the response returns once (RFC 9396 section 7).
  */
 export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
@@ -260,6 +265,9 @@ export function tokenResponseBody(
     scope: first.scope,
     issued_tokens: issued,
     ...(idToken === undefined ? {} : { id_token: idToken }),
+    ...(claims[0].authorization_details === undefined
+      ? {}
+      : { authorization_details: claims[0].authorization_details }),
     ...(refresh === null
       ? {}
       : {

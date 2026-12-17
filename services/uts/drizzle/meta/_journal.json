@@ -764,6 +764,20 @@
       "when": 1797518600011,
       "tag": "0108_credential_reset_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797550205019,
+      "tag": "0109_authorization_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797550223120,
+      "tag": "0110_authorization_details_access",
+      "breakpoints": true
     }
   ]
 }

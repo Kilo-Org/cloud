@@ -1602,6 +1602,8 @@ export type ConsentView = {
   clientId: string;
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
+  /** One sentence per RFC 9396 authorization detail the request carries; absent without any. */
+  authorizationDetails?: readonly string[];
   orgId: string | null;
   picker?: OrganizationPicker | undefined;
   redirectUri: string;
@@ -1726,6 +1728,12 @@ export function consentPage(view: ConsentView): Response {
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
+  const requestedDetails =
+    view.authorizationDetails === undefined
+      ? ''
+      : `\n<dt>Details requested</dt><dd><ul id="consent-authorization-details">${view.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join('')}</ul></dd>`;
   const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
     requiresStepUp && view.signInAgainHref !== undefined
       ? `
@@ -1794,7 +1802,7 @@ ${allowAction}
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 ${thirdPartyClientDetails(view.clientId)}${org}
-<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
+<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}${requestedDetails}
 </dl>
 <form method="post"${view.formAction === undefined ? '' : ` action="${escapeHtml(view.formAction)}"`} id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${formBody}

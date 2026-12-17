@@ -22,6 +22,7 @@ import {
   type SignerKeysBinding,
   type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
+import { FEED_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
@@ -31,7 +32,9 @@ import { resetIsolate } from '../../src/jwks';
 import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
+  FEED_HEAD_HEDGE_DELAY_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
+  FEED_HEAD_TIMEOUT_MS,
   FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
   getHeldList,
@@ -332,12 +335,122 @@ describe('head', () => {
     expect(retried.calls).toEqual(['head 1']);
   });
 
-  it('gives feed 0 one second, then reads feed 1', async () => {
-    const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
-    const started = Date.now();
-    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
-    expect(Date.now() - started).toBeGreaterThanOrEqual(900);
-    expect(Date.now() - started).toBeLessThan(3000);
+  it('cancels the hedge timer when feed 0 answers before the hedge delay', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const reads = feedReads([okHead('head-0-fast'), okHead('head-1-unused')]);
+      const ctx = createExecutionContext();
+      expect(await serveHead(reads.binding, config, ctx)).toMatchObject({
+        status: 'ok',
+        head: named('head-0-fast'),
+      });
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
+      await waitOnExecutionContext(ctx);
+      expect(reads.calls).toEqual(['head 0']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('hedges to feed 1 after a short delay while feed 0 still stalls', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(reads.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS - 1);
+      expect(reads.calls).toEqual(['head 0']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
+      expect(reads.calls).toEqual(['head 0', 'head 1']);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not hedge into a feed object still inside its 30-second failure skip', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const initial = feedReads([failing, okHead('head-1', Math.floor(Date.now() / 1000))]);
+      expect(await head(initial.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+      await caches.default.delete(feedCacheKey(config, 'head'));
+      // Advance past the 5 s L1 head TTL while feed 0 is still inside its 30 s failure skip.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const slowReply = Promise.withResolvers<unknown>();
+      const slowHealthy = feedReads([failing, () => slowReply.promise]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(slowHealthy.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + 100);
+      expect(slowHealthy.calls).toEqual(['head 1']);
+      slowReply.resolve(await okHead('head-1-slow', Math.floor(Date.now() / 1000))());
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1-slow') });
+      expect(slowHealthy.calls).toEqual(['head 1']);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('still falls back to a skipped feed object when the healthy object times out', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const initial = feedReads([failing, okHead('head-1', Math.floor(Date.now() / 1000))]);
+      expect(await head(initial.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+      await caches.default.delete(feedCacheKey(config, 'head'));
+      // Advance past the 5 s L1 head TTL while feed 0 is still inside its 30 s failure skip.
+      await vi.advanceTimersByTimeAsync(6_000);
+      const fallback = feedReads([
+        () => okHead('head-0-recovered', Math.floor(Date.now() / 1000))(),
+        () => new Promise(() => undefined),
+      ]);
+      const ctx = createExecutionContext();
+      const pending = serveHead(fallback.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-0-recovered') });
+      expect(fallback.calls).toEqual(['head 1', 'head 0']);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a stalled skipped-object fallback to keep the 500 ms response margin', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const initial = feedReads([failing, okHead('head-1', Math.floor(Date.now() / 1000))]);
+      expect(await head(initial.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+      await caches.default.delete(feedCacheKey(config, 'head'));
+      await vi.advanceTimersByTimeAsync(6_000);
+      const bothStall = feedReads([
+        () => new Promise(() => undefined),
+        () => new Promise(() => undefined),
+      ]);
+      const ctx = createExecutionContext();
+      const startedAt = Date.now();
+      const pending = serveHead(bothStall.binding, config, ctx);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await pending).toMatchObject({ status: 'unavailable' });
+      expect(Date.now() - startedAt).toBe(2_000);
+      expect(bothStall.calls).toEqual(['head 1', 'head 0']);
+      await waitOnExecutionContext(ctx);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the hedged head failover inside the verifier stage budget', () => {
+    // The verifier gives a whole head fetch FEED_FETCH_TIMEOUT_MS (packages/verify).
+    expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(
+      FEED_FETCH_TIMEOUT_MS
+    );
   });
 
   it('skips a failed object for 30 seconds, unless every object failed', async () => {
@@ -2195,7 +2308,7 @@ describe('shard timeout logging', () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
@@ -2214,7 +2327,7 @@ describe('shard timeout logging', () => {
       const stalled = () => new Promise(() => undefined);
       const reads = feedReads([stalled, stalled]);
       const pending = head(reads.binding);
-      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS * 2);
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
       expect(await pending).toEqual({ status: 'unavailable' });
       expect(warn).not.toHaveBeenCalled();
       expect(error).toHaveBeenCalledWith(

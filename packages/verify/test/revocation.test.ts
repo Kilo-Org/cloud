@@ -237,10 +237,11 @@ describe('heads and lists that do not count', () => {
     expect(await pending).toMatchObject(unavailable);
   });
 
-  it('outlasts the feed Worker fail-over, so a head after the first object’s 1 s still counts', async () => {
-    // The feed Worker reads its second object when the first misses 1 s; a 1 s verifier budget
-    // would turn that normal fail-over into 503. Advance the fake clock past 1 s before resolving
-    // the stubbed head fetch to prove the 2.5 s fetch deadline stays open.
+  it('outlasts the feed Worker fail-over, so a head after the first object’s timeout counts', async () => {
+    // The feed Worker hedges to its second head object after 0.3 s with 1.4 s per object (1.7 s)
+    // and caps sequential fallback onto a skipped object at 2.0 s; a shorter verifier budget would
+    // turn that normal fail-over into 503. Advance the fake clock past 2.0 s before resolving the
+    // stubbed head fetch to prove the 2.5 s fetch deadline stays open.
     const entered = Promise.withResolvers<void>();
     const gate = Promise.withResolvers<void>();
     const head = h.feed.source.head.bind(h.feed.source);
@@ -251,7 +252,7 @@ describe('heads and lists that do not count', () => {
     });
     const pending = verify();
     await entered.promise;
-    advance(1_100);
+    advance(2_100);
     gate.resolve();
     expect(await pending).toMatchObject({ ok: true });
   });

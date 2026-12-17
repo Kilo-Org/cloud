@@ -155,8 +155,13 @@ const MAX_ADMISSION_CHALLENGE_CHARS = 128;
 const MAX_ADMISSION_KEY_ID_CHARS = 256;
 const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
-/** A compact JWE has five base64url segments; a real verdict is far longer than this floor. */
-const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/;
+/**
+ * A Play Integrity token is either a classic compact JWE (five base64url
+ * segments) or an opaque Standard Integrity token. Both are non-empty
+ * base64url segments joined by single dots; a real verdict is far longer
+ * than this floor.
+ */
+const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
 export type AdmissionClassification =
@@ -249,8 +254,8 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
     return { ok: false, reason: 'payload_missing' };
   }
 
-  // An Android proof is a Play Integrity verdict: a five-segment base64url
-  // compact JWE. Anything else cannot decode, so it is refused here instead
+  // An Android proof is a Play Integrity token: dot-joined base64url
+  // segments. Anything else cannot decode, so it is refused here instead
   // of spending a Play Integrity decode (a quota'd provider call) on it. The
   // non-production sentinel keeps its exact spelling; the gate below still
   // only honors it outside production.

@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { webhook_event_signatures } from '@kilocode/db/schema';
 import { sql } from 'drizzle-orm';
 import {
   dropExpiredWebhookEventPartitions,
   isTransientPartitionError,
+  listWebhookEventPartitions,
   PARTITION_DAYS_AHEAD,
   provisionWebhookEventPartitions,
   pruneExpiredWebhookEventSignatures,
@@ -17,6 +18,21 @@ import {
 // lets the real-clock drop pass remove them without touching the current days
 // other suites insert into.
 const DAY_MS = 24 * 60 * 60 * 1_000;
+
+function sqlText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(sqlText).join('');
+  if (value && typeof value === 'object') {
+    const record = value as { queryChunks?: unknown; value?: unknown };
+    if (record.queryChunks) return sqlText(record.queryChunks);
+    if (record.value) return sqlText(record.value);
+  }
+  return '';
+}
+
+function catalogScans(spy: { mock: { calls: unknown[][] } }): number {
+  return spy.mock.calls.filter(([statement]) => sqlText(statement).includes('pg_inherits')).length;
+}
 
 function daysFrom(start: Date, count: number): string[] {
   return Array.from({ length: count }, (_, offset) =>
@@ -131,6 +147,51 @@ describe('provisionWebhookEventPartitions', () => {
       await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_07_03`);
     }
   });
+
+  test('reuses a supplied snapshot without scanning and re-scans after a 42P07 race', async () => {
+    const now = new Date('2020-06-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const snapshot = await listWebhookEventPartitions(db);
+    const window = daysFrom(new Date('2020-06-01T00:00:00.000Z'), PARTITION_DAYS_AHEAD + 1);
+    const staleSnapshot = snapshot.filter(partition => !window.includes(partition.name));
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      await expect(provisionWebhookEventPartitions(db, now, snapshot)).resolves.toEqual({
+        created: [],
+        errors: [],
+        missingSoon: [],
+      });
+      expect(catalogScans(execute)).toBe(0);
+
+      await expect(provisionWebhookEventPartitions(db, now, staleSnapshot)).resolves.toEqual({
+        created: [],
+        errors: [],
+        missingSoon: [],
+      });
+      expect(catalogScans(execute)).toBe(1);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
+  test('re-scans after an error despite a supplied snapshot', async () => {
+    const now = new Date('2020-07-01T10:00:00.000Z');
+    await db.execute(sql`CREATE TABLE public.webhook_events_v2_2020_07_03 (id int)`);
+    try {
+      const snapshot = await listWebhookEventPartitions(db);
+      const execute = jest.spyOn(db, 'execute');
+      try {
+        const result = await provisionWebhookEventPartitions(db, now, snapshot);
+
+        expect(result.errors.map(error => error.name)).toEqual(['webhook_events_v2_2020_07_03']);
+        expect(catalogScans(execute)).toBe(1);
+      } finally {
+        execute.mockRestore();
+      }
+    } finally {
+      await db.execute(sql`DROP TABLE IF EXISTS public.webhook_events_v2_2020_07_03`);
+    }
+  });
 });
 
 describe('dropExpiredWebhookEventPartitions', () => {
@@ -215,6 +276,32 @@ describe('dropExpiredWebhookEventPartitions', () => {
     await expect(tableExists(target)).resolves.toBe(false);
   });
 
+  test('does not mutate a supplied snapshot when ordering partitions by retention state', async () => {
+    const now = new Date('2020-05-01T10:00:00.000Z');
+    await provisionWebhookEventPartitions(db, now);
+    const attached = await listWebhookEventPartitions(db);
+    const snapshot = [
+      ...attached,
+      { name: 'webhook_events_v2_2020_04_15', state: 'detached' as const },
+    ];
+    const input = snapshot.map(partition => ({ ...partition }));
+    const execute = jest.spyOn(db, 'execute');
+    try {
+      const result = await dropExpiredWebhookEventPartitions(
+        db,
+        new Date('2020-06-15T00:00:00.000Z'),
+        snapshot
+      );
+
+      expect(result.errors).toEqual([]);
+      expect(result.dropped).toContain('webhook_events_v2_2020_04_15');
+      expect(snapshot).toEqual(input);
+      expect(catalogScans(execute)).toBe(0);
+    } finally {
+      execute.mockRestore();
+    }
+  });
+
   test('drops an expired partition that an earlier run detached but did not drop', async () => {
     await provisionWebhookEventPartitions(db, new Date('2020-08-01T10:00:00.000Z'));
     const target = 'webhook_events_v2_2020_08_01';
@@ -267,7 +354,18 @@ describe('pruneExpiredWebhookEventSignatures', () => {
       }))
     );
 
-    const result = await pruneExpiredWebhookEventSignatures(db, now);
+    const execute = jest.spyOn(db, 'execute');
+    let result: Awaited<ReturnType<typeof pruneExpiredWebhookEventSignatures>>;
+    try {
+      result = await pruneExpiredWebhookEventSignatures(db, now);
+      const statements = execute.mock.calls
+        .map(([statement]) => sqlText(statement))
+        .filter(text => text.includes('DELETE FROM webhook_event_signatures'));
+      expect(statements).toHaveLength(1);
+      expect(statements[0]).not.toMatch(/RETURNING/i);
+    } finally {
+      execute.mockRestore();
+    }
 
     expect(result).toEqual({ deletedCount: 1, hasMore: false });
     const remaining = await db

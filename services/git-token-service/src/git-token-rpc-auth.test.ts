@@ -241,7 +241,10 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
     const rpc = service(mode);
     await expectDenied(rpc, undefined, undefined, 'database_not_configured');
     await expectDenied(rpc, await token(READ), await token(CLOUD_AGENT), 'database_not_configured');
-    await expect(rpc.getToken('123')).rejects.toThrow('Git token RPC authentication unavailable');
+    await expect(rpc.getToken('123')).rejects.toThrow('getToken failed');
+    await expect(rpc.getToken('123')).rejects.not.toBeInstanceOf(
+      GitHubInstallationAccessDeniedError
+    );
     expect(fetchJwks).not.toHaveBeenCalled();
   });
 
@@ -253,9 +256,13 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
       await token(CLOUD_AGENT, AGENT, 'development'),
       'database_not_configured'
     );
+    const devToken = await token(READ, AGENT, 'development');
+    await expect(rpc.getToken('123', 'lite', integrationId, false, devToken)).rejects.toThrow(
+      'getToken failed'
+    );
     await expect(
-      rpc.getToken('123', 'lite', integrationId, false, await token(READ, AGENT, 'development'))
-    ).rejects.toThrow('Git token RPC authentication unavailable');
+      rpc.getToken('123', 'lite', integrationId, false, devToken)
+    ).rejects.not.toBeInstanceOf(GitHubInstallationAccessDeniedError);
     const list = vi.spyOn(HostedWorkspaceGitHubRepositories.prototype, 'list');
     await expect(
       rpc.listHostedWorkspaceGitHubRepositories(

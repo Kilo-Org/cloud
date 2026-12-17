@@ -642,6 +642,13 @@ describe('passkey registration', () => {
     const registered = await register(hash);
     expect(registered.outcome).toBe('registered');
     if (registered.outcome !== 'registered') throw new Error('expected a passkey');
+    // The page signals this list to the browser's passkey provider (WebAuthn Level 3).
+    expect(registered.accepted).toEqual([
+      {
+        userId: Buffer.from(result.registration.userHandle).toString('base64url'),
+        credentialIds: [credentialId.toString('base64url')],
+      },
+    ]);
     expect(await register(hash)).toEqual({ outcome: 'challenge_used' });
 
     const stored = await owner.query<{ user_handle: Buffer; gate_pass_id: string; rp_id: string }>(
@@ -692,6 +699,54 @@ describe('passkey registration', () => {
       next.result.passkeys.map(item => Buffer.from(item.credentialId).equals(credentialId))
     ).toEqual([true]);
     expect(await register(next.hash)).toEqual({ outcome: 'already_registered' });
+  });
+
+  it('reads the passkey page signal by user handle, accepted only where UTS manages the account', async () => {
+    const accountId = await insertAccount(owner);
+    const first = await storedPasskey(accountId);
+    const second = await storedPasskey(accountId);
+    const other = await storedPasskey(accountId);
+    const elsewhere = await storedPasskey(accountId);
+    // `first` and `second` share a user handle; `first` is the oldest; `elsewhere` belongs to
+    // another relying party and so to none of this one's signals.
+    await owner.query(
+      `UPDATE uts.passkey_credentials SET user_handle = $2, added_at = now() - interval '1 day'
+       WHERE id = $1`,
+      [first.id, first.userHandle]
+    );
+    await owner.query('UPDATE uts.passkey_credentials SET user_handle = $2 WHERE id = $1', [
+      second.id,
+      first.userHandle,
+    ]);
+    await owner.query(
+      `UPDATE uts.passkey_credentials SET rp_id = 'app.example.com' WHERE id = $1`,
+      [elsewhere.id]
+    );
+    const email = (
+      await owner.query<{ primary_email: string }>(
+        'SELECT primary_email FROM uts.accounts WHERE id = $1',
+        [accountId]
+      )
+    ).rows[0].primary_email;
+    const id = (bytes: Buffer) => bytes.toString('base64url');
+    const users = [
+      {
+        userId: id(first.userHandle),
+        credentialIds: [id(first.credentialId), id(second.credentialId)],
+      },
+      { userId: id(other.userHandle), credentialIds: [id(other.credentialId)] },
+    ];
+    expect(await signIn.readPasskeySignal(accountId, RP_ID)).toEqual({
+      name: email,
+      users: expect.arrayContaining(users),
+      accepted: true,
+    });
+    expect((await signIn.readPasskeySignal(accountId, RP_ID))?.users).toHaveLength(2);
+
+    // Web manages an imported account: its list here is a mirror and is never sent as accepted.
+    await owner.query('UPDATE uts.accounts SET imported_at = now() WHERE id = $1', [accountId]);
+    expect(await signIn.readPasskeySignal(accountId, RP_ID)).toMatchObject({ accepted: false });
+    expect(await signIn.readPasskeySignal(randomUUID(), RP_ID)).toBeNull();
   });
 
   it('takes no challenge of another session, and stops at 20 passkeys', async () => {

@@ -1484,7 +1484,9 @@ describe('lazy import refusal', () => {
       'google'
     );
     expect(google.status).toBe(409);
-    expect(await google.text()).toContain('already exists');
+    const googleHtml = await google.text();
+    expect(googleHtml).toContain('The sign-in was refused.');
+    expect(googleHtml).not.toContain('An account with this email address already exists.');
   });
 
   describe('styled surfaces and next steps', () => {
@@ -1603,6 +1605,32 @@ describe('lazy import refusal', () => {
       expect(fresh).toContain('<input type="hidden" name="return_to" value="/device">');
     });
 
+    it('names credential ids for the passkey signal only where UTS manages the account', async () => {
+      const users = [{ userId: 'dXNlcg', credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }];
+      const owned = await passkeysPage(RP_ID, null, {
+        name: 'a&b@example.test',
+        users,
+        accepted: true,
+      }).text();
+      expect(owned).toContain(
+        '<div id="passkey-signal" data-name="a&amp;b@example.test" data-user-ids="dXNlcg" data-accepted="dXNlcg:Y3JlZDE,Y3JlZDI" hidden></div>'
+      );
+      const mirrored = await passkeysPage(RP_ID, null, {
+        name: 'a@example.test',
+        users,
+        accepted: false,
+      }).text();
+      expect(mirrored).toContain('data-user-ids="dXNlcg"');
+      expect(mirrored).not.toContain('Y3JlZDE');
+      expect(
+        await passkeysPage(RP_ID, null, {
+          name: 'a@example.test',
+          users: [],
+          accepted: true,
+        }).text()
+      ).not.toContain('passkey-signal');
+    });
+
     it('wraps the passkey name and register button in a form', async () => {
       const html = await passkeysPage(RP_ID).text();
       expect(html).toContain('<form method="post" id="passkey-register-form">');
@@ -1653,5 +1681,85 @@ describe('lazy import refusal', () => {
       expect(html).toContain('organization <strong>Anaconda</strong>');
       expect(html).not.toContain(orgId);
     });
+  });
+});
+
+describe('device approval page cross-device safeguards (RFC 10027)', () => {
+  it('warns against approving a relayed code on every approval page', async () => {
+    for (const source of ['link', 'typed'] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        source,
+        'Kilo',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false
+      ).text();
+      expect(html).toContain('id="device-phishing-warning"');
+      expect(html).toContain('Never approve a code someone sent you or asked you to enter');
+    }
+  });
+
+  it('flags a requester country that differs from the approving browser', async () => {
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Kilo',
+      { ...device, country: 'RU' },
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      'DE'
+    ).text();
+    expect(html).toContain('id="device-location-mismatch"');
+    expect(html).toContain('requested from RU, but you are in DE');
+  });
+
+  it('shows no mismatch when the countries match or either is unknown', async () => {
+    for (const [requester, approver] of [
+      ['DE', 'DE'],
+      [null, 'DE'],
+      ['DE', null],
+    ] as const) {
+      const html = await deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        { ...device, country: requester },
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        approver
+      ).text();
+      expect(html).not.toContain('device-location-mismatch');
+    }
+  });
+
+  it('never auto-approves a link code: it shows the code and waits for a passkey-gated press', async () => {
+    const response = deviceApprovalPage(
+      'ABCD-EFGH',
+      'link',
+      'Kilo',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false
+    );
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Referrer-Policy')).toBe('same-origin');
+    const html = await response.text();
+    expect(html).toMatch(/<dd id="device-user-code"[^>]*>ABCD-EFGH<\/dd>/);
+    expect(html).toContain(
+      '<button type="button" id="device-approve" data-passkey>Approve</button>'
+    );
+    expect(html).not.toMatch(/<form[^>]*action="\/device\/decision"/);
+    expect(html).not.toContain('http-equiv="refresh"');
   });
 });

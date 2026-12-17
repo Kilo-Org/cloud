@@ -197,7 +197,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                     : await store.exactConsentedOrganizations(
                         session.accountId,
                         client.clientId,
-                        pending.scopes
+                        pending.scopes,
+                        pending.resources
                       );
                 return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
               })
@@ -307,6 +308,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           clientId: client.clientId,
           orgId: pending.orgHint,
           scopes: pending.scopes,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
           ...(selected !== undefined && {
             selectedOrganizationBrowser: {
               sessionId: session.sessionId,
@@ -604,6 +606,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           orgId,
           scopes: pending.scopes,
           serviceAccountId,
+          ...(pending.resources !== undefined && { resources: pending.resources }),
         })
       );
     } catch (error) {

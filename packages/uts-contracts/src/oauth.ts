@@ -287,13 +287,15 @@ export type TokenResponse = z.infer<typeof TokenResponseSchema>;
 /**
  * An introspection response (RFC 7662, section 2.2). UTS introspects the refresh credentials it
  * issues; an access token is a JWT that every service verifies locally (design 5.4), so it, like
- * any unknown, expired, revoked or foreign token, answers `{ active: false }`.
+ * any unknown, expired, revoked or foreign token, answers `{ active: false }`. RFC 7662 section 2.2
+ * makes `token_type` optional; UTS keeps emitting `'refresh_token'` so existing CLI binaries that
+ * still require it keep parsing the response.
  */
 export const IntrospectionResponseSchema = z.discriminatedUnion('active', [
   z.strictObject({ active: z.literal(false) }),
   z.strictObject({
     active: z.literal(true),
-    token_type: z.literal('refresh_token'),
+    token_type: z.literal('refresh_token').optional(),
     client_id: z.string().min(1),
     sub: z.string().min(1),
     scope: z.string().min(1),

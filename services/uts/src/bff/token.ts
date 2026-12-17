@@ -203,7 +203,7 @@ export async function handleWebClientToken(
     const auth = await authenticateWebClient(
       params,
       keys,
-      tokenEndpointUrl(deps.config),
+      { issuer: deps.config.endpoints.issuer, endpointUrl: tokenEndpointUrl(deps.config) },
       Math.floor(deps.now() / 1000)
     );
     if (auth.status === 'absent') return null;

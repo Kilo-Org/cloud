@@ -50036,6 +50036,17 @@
     ],
     "searchBlob": "user.removeAutoTopUpPaymentMethod Remove the saved payment method for auto top-up and turn auto top-up off. user removeautotopuppaymentmethod"
   },
+  "user.removeAvatar": {
+    "path": "user.removeAvatar",
+    "kind": "mutation",
+    "summary": "Remove the signed-in user's custom profile avatar and clear their profile picture URL.",
+    "inputSchema": {},
+    "tags": [
+      "user",
+      "removeavatar"
+    ],
+    "searchBlob": "user.removeAvatar Remove the signed-in user's custom profile avatar and clear their profile picture URL. user removeavatar"
+  },
   "user.renamePasskey": {
     "path": "user.renamePasskey",
     "kind": "mutation",
@@ -50625,6 +50636,31 @@
       "github_url"
     ],
     "searchBlob": "user.updateProfile Update the user's profile links, such as LinkedIn and GitHub. user updateprofile display_name linkedin_url github_url display_name linkedin_url github_url"
+  },
+  "user.uploadAvatar": {
+    "path": "user.uploadAvatar",
+    "kind": "mutation",
+    "summary": "Upload a base64-encoded PNG, JPEG, or WebP image as the signed-in user's custom profile avatar.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "data_base64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000
+        }
+      },
+      "required": [
+        "data_base64"
+      ]
+    },
+    "tags": [
+      "user",
+      "uploadavatar",
+      "data_base64"
+    ],
+    "searchBlob": "user.uploadAvatar Upload a base64-encoded PNG, JPEG, or WebP image as the signed-in user's custom profile avatar. user uploadavatar data_base64 data_base64"
   },
   "user.verifyDiscordGuildMembership": {
     "path": "user.verifyDiscordGuildMembership",

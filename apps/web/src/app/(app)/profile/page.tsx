@@ -89,6 +89,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
               name={user.google_user_name}
               email={user.google_user_email}
               imageUrl={user.google_user_image_url}
+              hasCustomAvatar={user.avatar_edited_at !== null}
               linkedinUrl={user.linkedin_url ?? null}
               githubUrl={user.github_url ?? null}
               githubOAuthDisplayName={githubOAuthDisplayName}

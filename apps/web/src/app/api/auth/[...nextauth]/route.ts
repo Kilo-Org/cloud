@@ -259,7 +259,8 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
 async function handlerInner(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> },
-  isScoped: () => Promise<boolean>
+  isScoped: () => Promise<boolean>,
+  browserAuthority: () => Promise<BrowserAuthorityRead>
 ) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
@@ -350,8 +351,13 @@ async function handlerInner(
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
   // A magic link (or support recovery link) finishes on NextAuth's email credentials callback,
   // inside an `issue` attempt on the browser's own authority, as the credentials provider requires.
+  // A browser whose binding ended (signed out) signs in afresh like an unbound one; a browser still
+  // holding a session keeps its reauthentication, so a link never switches its account.
   const magicLink =
-    !scoped && action === 'callback' && provider === 'email' && request.method === 'POST';
+    action === 'callback' &&
+    provider === 'email' &&
+    request.method === 'POST' &&
+    (!scoped || (await browserAuthority()).kind === 'ended');
   if (!scoped && !link && !magicLink && action === 'callback') {
     return browserProblemResponse({
       status: 400,
@@ -469,7 +475,7 @@ async function handleRequest(
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  const answer = response ?? (await handlerInner(request, context, isScoped));
+  const answer = response ?? (await handlerInner(request, context, isScoped, browserAuthority));
   if (nextauth[0] === 'callback') {
     const needsXfo = !answer.headers.has('x-frame-options');
     const needsRp = !answer.headers.has('referrer-policy');

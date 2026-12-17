@@ -452,6 +452,33 @@ describe('GET /api/auth/[...nextauth]', () => {
   });
 
   test.each([
+    ['ended', 'issue'],
+    ['current', 'reauth'],
+  ] as const)(
+    'a magic link POST from a browser whose binding is %s runs a %s attempt',
+    async (kind, mode) => {
+      mockReadBrowserAuthority.mockResolvedValue({ kind });
+      mockWithLegacyBrowserAttempt.mockImplementationOnce(async () =>
+        Response.json({ url: 'https://app.kilo.ai/profile' })
+      );
+      const response = await POST(
+        new NextRequest('https://app.kilo.ai/api/auth/callback/email', {
+          method: 'POST',
+          headers: {
+            origin: 'https://app.kilo.ai',
+            cookie: 'kilo-web-authority-fixture=value; __Host-kilo-web-binding-fixture=value',
+          },
+          body: new URLSearchParams({ token: 'fixture-token', callbackUrl: '/profile' }),
+        }),
+        context(['callback', 'email'])
+      );
+      expect(response.status).toBe(200);
+      expect(mockWithLegacyBrowserAttempt).toHaveBeenCalledTimes(1);
+      expect(mockWithLegacyBrowserAttempt.mock.calls[0]?.[3]).toBe(mode);
+    }
+  );
+
+  test.each([
     ['GET', 'error'],
     ['POST', '_log'],
   ] as const)('a scoped browser reaches NextAuth %s /%s', async (method, action) => {

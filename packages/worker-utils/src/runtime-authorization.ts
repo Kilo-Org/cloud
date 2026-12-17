@@ -371,6 +371,7 @@ export async function createRuntimeAuthorization(
     authorizationUser === null ||
     isBlocked(user) ||
     isBlocked(authorizationUser) ||
+    (admission.factoryGrantId !== undefined && user.isBot) ||
     user.apiTokenPepper !== claims.apiTokenPepper ||
     authorizationUser.apiTokenPepper !== admission.authorizationPepper ||
     (user.id !== authorizationUser.id && (admission.source !== 'automation' || !user.isBot))

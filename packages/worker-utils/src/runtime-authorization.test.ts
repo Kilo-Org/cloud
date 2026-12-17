@@ -57,6 +57,7 @@ function adapters(): RuntimeAuthorizationAdapters {
 async function admission(
   options: {
     userId?: string;
+    authorizationUserId?: string;
     source?: 'user' | 'automation';
     audience?: string | string[];
     expiresInSeconds?: number;
@@ -67,6 +68,7 @@ async function admission(
 ) {
   const source = options.source ?? 'user';
   const userId = options.userId ?? 'user';
+  const authorizationUserId = options.authorizationUserId ?? 'user';
   return signModernKiloToken({
     userId,
     pepper: principals.get(userId)?.apiTokenPepper ?? null,
@@ -91,8 +93,8 @@ async function admission(
       runtimeAdmission: {
         source,
         factoryGrantId: options.factoryGrantId,
-        authorizationUserId: 'user',
-        authorizationPepper: 'user-pepper',
+        authorizationUserId,
+        authorizationPepper: principals.get(authorizationUserId)?.apiTokenPepper ?? null,
       },
     },
   });
@@ -140,7 +142,12 @@ describe('runtime authorization', () => {
   it('binds Factory runtime authority to the consenting user, never a bot or interactive admission', async () => {
     const factoryGrantId = crypto.randomUUID();
     const create = async (source: 'user' | 'automation', userId: string) => {
-      const { token } = await admission({ factoryGrantId, source, userId });
+      const { token } = await admission({
+        factoryGrantId,
+        source,
+        userId,
+        authorizationUserId: userId,
+      });
       return createRuntimeAuthorization({ ...commonInput, token });
     };
     await expect(create('automation', 'user')).resolves.toMatchObject({

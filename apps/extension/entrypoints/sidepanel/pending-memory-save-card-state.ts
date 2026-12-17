@@ -10,8 +10,7 @@ export type SaveCardView =
   | { kind: 'loadError' }
   | { kind: 'full' }
   | { kind: 'saveError'; message: string }
-  | { kind: 'draft' }
-  | { kind: 'confirmation' };
+  | { kind: 'draft' };
 
 export type SaveErrorClassification = 'full' | 'retryable';
 
@@ -63,7 +62,6 @@ export const deriveSaveCardState = ({
   loadError,
   memories,
   pendingDraft,
-  savedConfirmation,
   saveError,
   fullOutcome,
 }: {
@@ -71,7 +69,6 @@ export const deriveSaveCardState = ({
   loadError: boolean;
   memories: readonly AgentMemory[];
   pendingDraft: PendingAgentMemoryDraft | undefined;
-  savedConfirmation: boolean;
   saveError: string | undefined;
   fullOutcome: boolean;
 }): SaveCardView => {
@@ -79,7 +76,7 @@ export const deriveSaveCardState = ({
     return { kind: 'hidden' };
   }
 
-  if (pendingDraft === undefined && !savedConfirmation) {
+  if (pendingDraft === undefined) {
     return { kind: 'hidden' };
   }
 
@@ -95,13 +92,9 @@ export const deriveSaveCardState = ({
     return { kind: 'full' };
   }
 
-  if (pendingDraft !== undefined && saveError !== undefined) {
+  if (saveError !== undefined) {
     return { kind: 'saveError', message: saveError };
   }
 
-  if (pendingDraft !== undefined) {
-    return { kind: 'draft' };
-  }
-
-  return { kind: 'confirmation' };
+  return { kind: 'draft' };
 };

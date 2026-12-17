@@ -1044,9 +1044,21 @@ export const AgentsNewSession = ({
               </>
             ) : null}
             {blockedReason === 'no-repos' ? 'No repositories available on this account.' : null}
-            {blockedReason === 'repos-unavailable'
-              ? 'Repositories did not load. Open the repository picker and retry.'
-              : null}
+            {blockedReason === 'repos-unavailable' ? (
+              <>
+                Repositories did not load.{' '}
+                <button
+                  className="type-label text-link hover:text-link-hover underline underline-offset-4 disabled:cursor-not-allowed disabled:opacity-50"
+                  disabled={isRepoRefetching}
+                  onClick={() => {
+                    void refetchRepos();
+                  }}
+                  type="button"
+                >
+                  {isRepoRefetching ? 'Retrying...' : 'Retry'}
+                </button>
+              </>
+            ) : null}
             {blockedReason === 'no-models' ? 'No models available. Retry above.' : null}
             {blockedReason === 'pick-repo' ? 'Choose a repository to start.' : null}
           </p>

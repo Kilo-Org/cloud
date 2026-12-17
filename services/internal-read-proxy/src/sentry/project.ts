@@ -205,7 +205,11 @@ function stripPrivateKeyBlocks(value: string): string {
   return chunks.join('');
 }
 
-function projectText(value: string): string {
+/**
+ * Scrubs PEM private keys, credential headers, key/value secrets, credentials, emails, and IPs
+ * from upstream free text; shared by every upstream projection that forwards free text.
+ */
+export function projectText(value: string): string {
   const scrubbed = scrubSentryHeaders(stripPrivateKeyBlocks(value));
   const first = redactSensitive(scrubbed);
   const quoted = redactQuotedSecrets(first);

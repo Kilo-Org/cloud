@@ -12,6 +12,7 @@ import {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
@@ -75,7 +76,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'db' | 'sentry' | 'posthog';
+  service: 'axiom' | 'db' | 'pylon' | 'sentry' | 'posthog';
   scope: string;
   workloads: readonly string[];
 }>;
@@ -134,6 +135,19 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       service: 'posthog',
       scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
       workloads: KWF_POSTHOG_WORKLOADS,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesSearch,
+      INTERNAL_READ_PROXY_PATHS.pylonIssuesMessages,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'pylon',
+      scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope,
+      workloads: KWF_SCANNER_ONLY,
     },
   ]),
 ]);

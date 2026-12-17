@@ -26,6 +26,7 @@ export {
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
@@ -43,6 +44,7 @@ export const INTERNAL_READ_PROXY_KNOWN_SERVICES = [
   'r2',
   'analytics-engine',
   'posthog',
+  'pylon',
 ] as const;
 export type InternalReadProxyKnownService = (typeof INTERNAL_READ_PROXY_KNOWN_SERVICES)[number];
 export const InternalReadProxyKnownServiceSchema = z.enum(INTERNAL_READ_PROXY_KNOWN_SERVICES);
@@ -55,6 +57,7 @@ export const INTERNAL_READ_PROXY_SERVICES = [
   'r2',
   'analytics-engine',
   'posthog',
+  'pylon',
 ] as const satisfies readonly InternalReadProxyKnownService[];
 export type InternalReadProxyService = (typeof INTERNAL_READ_PROXY_SERVICES)[number];
 export const InternalReadProxyServiceSchema = z.enum(INTERNAL_READ_PROXY_SERVICES);
@@ -74,6 +77,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
   r2: 'Cloudflare R2 (Objects)',
   'analytics-engine': 'Analytics Engine (SQL)',
   posthog: 'PostHog (Feature Flags)',
+  pylon: 'Pylon (Support Issues)',
 };
 
 /** The read-only operations each service exposes; audit events must name one of its own. */
@@ -90,6 +94,7 @@ export const INTERNAL_READ_PROXY_OPERATIONS = {
     'flags.dependents',
     'flags.scheduled_changes',
   ],
+  pylon: ['issues.search', 'issues.messages'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
 export type InternalReadProxyOperation<
   S extends InternalReadProxyKnownService = InternalReadProxyKnownService,
@@ -143,6 +148,8 @@ export const INTERNAL_READ_PROXY_PATHS = {
   posthogFlagsStatus: '/v1/posthog/flags/status',
   posthogFlagsDependents: '/v1/posthog/flags/dependents',
   posthogFlagsScheduledChanges: '/v1/posthog/flags/scheduled-changes',
+  pylonIssuesSearch: '/v1/pylon/issues/search',
+  pylonIssuesMessages: '/v1/pylon/issues/messages',
 } as const;
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
@@ -593,6 +600,11 @@ function upstreamServiceBranches<Shape extends z.ZodRawShape>(shape: Shape) {
       ...shape,
       service: z.literal('posthog'),
       operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.posthog),
+    }),
+    z.strictObject({
+      ...shape,
+      service: z.literal('pylon'),
+      operation: z.enum(INTERNAL_READ_PROXY_OPERATIONS.pylon),
     }),
   ] as const;
 }

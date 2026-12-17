@@ -23,12 +23,16 @@ const OIDC_TIMEOUT_MS = 30_000;
 const MAX_COUNT_KEYS = 64;
 const MAX_TRACKED_CURSORS = 50_000;
 const COUNT_KEY_RE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const SAFE_REMOTE_ERROR_RE = /^[a-z][a-z0-9_]{0,63}$/;
+const MAX_ERROR_BODY_BYTES = 2048;
 
 export class HttpOperatorError extends Error {
-  constructor(code, detail) {
+  constructor(code, detail, { httpStatus = null, remoteError = null } = {}) {
     super(detail ? `${code}: ${detail}` : code);
     this.name = 'HttpOperatorError';
     this.code = code;
+    this.httpStatus = httpStatus;
+    this.remoteError = remoteError;
   }
 }
 
@@ -171,6 +175,41 @@ export function parseHttpLoopCli(argv) {
   };
 }
 
+async function readSafeRemoteErrorCode(res) {
+  const contentType = res.headers.get('content-type') ?? '';
+  if (!contentType.toLowerCase().includes('application/json') || !res.body) {
+    await res.body?.cancel().catch(() => {});
+    return null;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (parsed && typeof parsed.error === 'string' && SAFE_REMOTE_ERROR_RE.test(parsed.error)) {
+      return parsed.error;
+    }
+  } catch {
+    // Non-JSON or malformed body; ignore.
+  }
+  return null;
+}
+
 async function fetchJson(url, init, fetchErrorCode, parseErrorCode, context) {
   let res;
   try {
@@ -180,8 +219,12 @@ async function fetchJson(url, init, fetchErrorCode, parseErrorCode, context) {
     throw new HttpOperatorError(fetchErrorCode, `${name} (${context})`);
   }
   if (!res.ok) {
-    await res.body?.cancel().catch(() => {});
-    throw new HttpOperatorError(fetchErrorCode, `HTTP ${res.status} (${context})`);
+    const remoteError = await readSafeRemoteErrorCode(res);
+    const suffix = remoteError ? `, ${remoteError}` : '';
+    throw new HttpOperatorError(fetchErrorCode, `HTTP ${res.status}${suffix} (${context})`, {
+      httpStatus: res.status,
+      remoteError,
+    });
   }
   try {
     return await res.json();
@@ -435,16 +478,26 @@ export function writeSummaryJson(summaryFile, summary) {
 export function writeSummary(summaryFile, summary, env = process.env) {
   writeSummaryJson(summaryFile, summary);
   if (env.GITHUB_STEP_SUMMARY) {
-    const md = [
+    const lines = [
       `### Production Operator Run (${escapeMarkdown(summary.op)})`,
       `- **Status:** ${escapeMarkdown(summary.status)}`,
       `- **Mode / Lane:** ${escapeMarkdown(summary.mode)} / ${escapeMarkdown(summary.lane)}`,
       `- **Reason:** ${escapeMarkdown(summary.reason ?? '')}`,
       `- **Batches:** ${summary.batches}`,
       `- **Counts:** \`${JSON.stringify(summary.counts)}\``,
-      '',
-    ].join('\n');
-    appendFileSync(env.GITHUB_STEP_SUMMARY, md, 'utf8');
+    ];
+    if (summary.errorCode) {
+      const detail = [
+        summary.errorCode,
+        summary.httpStatus ? `HTTP ${summary.httpStatus}` : null,
+        summary.remoteError ?? null,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      lines.push(`- **Error:** ${escapeMarkdown(detail)}`);
+    }
+    lines.push('');
+    appendFileSync(env.GITHUB_STEP_SUMMARY, lines.join('\n'), 'utf8');
   }
 }
 
@@ -495,6 +548,8 @@ async function main() {
     writeSummary(config.summaryFile, summary);
   } catch (error) {
     const code = error instanceof HttpOperatorError ? error.code : 'unexpected_error';
+    const httpStatus = error instanceof HttpOperatorError ? error.httpStatus : null;
+    const remoteError = error instanceof HttpOperatorError ? error.remoteError : null;
     writeSummary(config.summaryFile, {
       status: 'failed',
       op: config.op,
@@ -502,11 +557,16 @@ async function main() {
       lane: config.lane,
       reason: config.reason,
       errorCode: code,
+      ...(httpStatus !== null ? { httpStatus } : {}),
+      ...(remoteError !== null ? { remoteError } : {}),
       batches: progress.batches,
       lastCursor: progress.lastCursor,
       counts: progress.counts,
     });
-    process.stderr.write(`prod-operator-http: failed (${sanitize(code)})\n`);
+    const detail = [code, httpStatus !== null ? `HTTP ${httpStatus}` : null, remoteError]
+      .filter(Boolean)
+      .join(', ');
+    process.stderr.write(`prod-operator-http: failed (${sanitize(detail)})\n`);
     process.exit(1);
   }
 }

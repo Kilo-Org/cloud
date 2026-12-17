@@ -125,6 +125,13 @@ async function gatewayServesModel(provider: Provider, requestedModel: string) {
   }
 }
 
+function isLikelySubscription(route: ProviderRoute): boolean {
+  return (
+    route.provider.type === OPENAI_CHATGPT_PROVIDER_ID ||
+    route.userByok?.some(key => key.providerId === 'opencode-go') === true
+  );
+}
+
 /** Sends one route's attempt and mutates the request with provider-specific transforms. */
 export async function sendUpstreamAttempt({
   providerContext,
@@ -239,9 +246,14 @@ export async function sendUpstreamAttempt({
   // A new inference provider may not be able to decrypt earlier turns. Only a
   // confirmed rejection before any output or usage permits a same-route retry.
   const encrypted = hasEncryptedReasoning(request);
+  const subscriptionFailover = !!hasFailoverRoute && isLikelySubscription(providerContext);
   let probe =
     encrypted || hasFailoverRoute || tracksNotices
-      ? readAdmissionError(request, result.response, signal, encrypted ? 'retry' : undefined)
+      ? readAdmissionError(request, result.response, {
+          signal,
+          subscriptionFailover,
+          encryptedReasoning: encrypted ? 'retry' : undefined,
+        })
       : undefined;
   if (encrypted && (await probe)?.code === INVALID_ENCRYPTED_CONTENT) {
     const durationBudgetMs = Math.floor(upstreamDurationBudgetMs - (performance.now() - startedAt));
@@ -261,12 +273,11 @@ export async function sendUpstreamAttempt({
       if (result.type === 'error') return { type: 'error', response: result.response };
       probe =
         hasFailoverRoute || tracksNotices
-          ? readAdmissionError(
-              request,
-              result.response,
+          ? readAdmissionError(request, result.response, {
               signal,
-              tracksNotices ? 'notice' : undefined
-            )
+              subscriptionFailover,
+              encryptedReasoning: tracksNotices ? 'notice' : undefined,
+            })
           : undefined;
     }
   }

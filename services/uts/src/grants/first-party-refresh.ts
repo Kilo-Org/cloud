@@ -4,7 +4,6 @@ import {
   KILO_API_UTS_SCOPES,
   KILO_CLI_CLIENT_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
@@ -35,7 +34,6 @@ import {
   consumeProof,
   FIRST_PARTY_REFRESH_LIFETIMES,
   readFirstPartyRefresh,
-  readThirdPartyRefresh,
   selectTokenScopes,
 } from './refresh-queries';
 import type {
@@ -44,7 +42,6 @@ import type {
   IntrospectInput,
   IntrospectResult,
 } from './store';
-import { familyOrgAuthorityIsCurrent, selectedOrgMcpGrantIsCurrent } from './third-party-refresh';
 
 const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
 
@@ -360,47 +357,6 @@ export async function introspectRefresh(
   authority: OrgAuthorityAnswer | null,
   personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
-  if (input.proof === null) {
-    const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
-    if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
-    authorityForBoundRow(grant.orgId, authority);
-    if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
-      return { outcome: 'inactive' };
-    }
-    if (
-      grant.orgId === null &&
-      !personalGrantSsoAllows(
-        personal,
-        { connection: grant.connection, organization: grant.organization },
-        { flow: 'introspection', clientKind: 'third_party' }
-      )
-    )
-      return { outcome: 'inactive' };
-    if (
-      grant.orgId !== null &&
-      grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        authority,
-        grant.accountId,
-        grant.id,
-        grant.clientId,
-        grant.orgId
-      ))
-    ) {
-      return { outcome: 'inactive' };
-    }
-    return {
-      outcome: 'active',
-      kind: 'third_party',
-      grantId: grant.id,
-      subjectId: grant.serviceAccountId ?? grant.accountId,
-      scopes: grant.scopes,
-      issuedAt: new Date(grant.issuedAt),
-      expiresAt: new Date(grant.deadline),
-    };
-  }
-
   const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
     clientId: input.clientId,
     jkt: input.proof.jkt,

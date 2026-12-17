@@ -54,6 +54,18 @@ export function decodeUnverifiedOidcIssuer(token: string): string | null {
 }
 
 /**
+ * The unverified payload, or null for a malformed token. Used strictly to pick a refusal before
+ * cryptographic verification; a decision on a claim reads the verified payload.
+ */
+export function decodeUnverifiedJwtPayload(token: string): JWTPayload | null {
+  try {
+    return decodeJwt(token);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The unverified `typ` header, lowercased without an `application/` prefix (RFC 8725 section
  * 3.11, the comparison `jwtVerify` makes), or null for a malformed token or a missing `typ`. Used
  * strictly to refuse a token of another type before any policy read or JWKS fetch.

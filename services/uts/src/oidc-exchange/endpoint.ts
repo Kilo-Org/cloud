@@ -1,4 +1,5 @@
 import {
+  UTS_ID_JAG_JWT_TYPE,
   UTS_ID_TOKEN_TYPE_URN,
   UTS_JWT_TOKEN_TYPE_URN,
   UTS_OIDC_MIN_TTL_SECONDS,
@@ -15,6 +16,7 @@ import {
 } from './store';
 import {
   type VerifiedOidcJwt,
+  decodeUnverifiedJwtType,
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwtDetailed,
 } from './verify-jwt';
@@ -57,7 +59,13 @@ export interface WorkloadOidcMintResult {
 export interface WorkloadOidcMintError {
   ok: false;
   status: number;
-  error: 'invalid_request' | 'invalid_grant' | 'invalid_scope' | 'temporarily_unavailable';
+  error:
+    | 'invalid_request'
+    | 'invalid_client'
+    | 'invalid_grant'
+    | 'invalid_scope'
+    | 'invalid_dpop_proof'
+    | 'temporarily_unavailable';
   description: string;
 }
 
@@ -115,6 +123,17 @@ export async function exchangeWorkloadOidcToken(params: {
       status: 400,
       error: 'invalid_scope',
       description: `Workload OIDC tokens are restricted to ${WORKLOAD_OIDC_ALLOWED_SCOPE}`,
+    };
+  }
+
+  // An ID-JAG is sender-constrained and redeemed only at the JWT bearer grant (src/oidc-exchange/
+  // id-jag.ts): as a subject token here it would mint without its DPoP proof.
+  if (decodeUnverifiedJwtType(request.subjectToken) === UTS_ID_JAG_JWT_TYPE) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+      description: 'an ID-JAG is redeemed with the JWT bearer grant, not the token exchange',
     };
   }
 

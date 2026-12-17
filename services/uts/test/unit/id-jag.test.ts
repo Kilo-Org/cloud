@@ -1,5 +1,8 @@
 import { UTS_ACCOUNT_AUDIENCE, resourceOfAudience } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
+import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { DpopCheck } from '../../src/oauth/dpop';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { paramsOf } from '../../src/oauth/params';
 import { handleIdJagGrant } from '../../src/oidc-exchange/http-handler';
@@ -28,6 +31,27 @@ const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as J
 publicJwk.kid = 'idp-1';
 publicJwk.use = 'sig';
 
+/** The client's DPoP key: the ID-JAG's `cnf.jkt` is its RFC 7638 thumbprint. */
+const dpopKeys = await generateKeyPair('ES256', { extractable: true });
+const { kty, crv, x, y } = await exportJWK(dpopKeys.publicKey);
+const dpopJwk = { kty, crv, x, y };
+const DPOP_JKT = await calculateJwkThumbprint(dpopJwk, 'sha256');
+const VALID_DPOP: DpopCheck = {
+  status: 'valid',
+  proof: { jkt: Buffer.from(DPOP_JKT, 'base64url'), jti: 'dpop-proof-jti-0001', iat: 0 },
+};
+
+async function dpopProof(htu = `${UTS_ISSUER}/token`): Promise<string> {
+  return await new SignJWT({
+    jti: crypto.randomUUID(),
+    htm: 'POST',
+    htu,
+    iat: Math.floor(Date.now() / 1000),
+  })
+    .setProtectedHeader({ alg: 'ES256', typ: 'dpop+jwt', jwk: dpopJwk })
+    .sign(dpopKeys.privateKey);
+}
+
 async function idJag(
   claims: Record<string, unknown> = {},
   header: Record<string, unknown> = {}
@@ -39,6 +63,7 @@ async function idJag(
     sub: '00u-alice',
     aud: UTS_ISSUER,
     client_id: BOT,
+    cnf: { jkt: DPOP_JKT },
     resource: GATEWAY_RESOURCE,
     scope: 'kilo-gateway:inference',
     jti: crypto.randomUUID(),
@@ -110,7 +135,7 @@ function jwksFetcher() {
 
 async function exchange(
   assertion: string,
-  options: { rows?: unknown[]; clientId?: string; scope?: string } = {}
+  options: { rows?: unknown[]; clientId?: string; scope?: string; dpop?: DpopCheck } = {}
 ) {
   const { store, reads } = fakeStore(options.rows ?? [policy()]);
   const { fetcher, calls } = jwksFetcher();
@@ -123,6 +148,7 @@ async function exchange(
       assertion,
       clientId: options.clientId ?? BOT,
       ...(options.scope === undefined ? {} : { scope: options.scope }),
+      dpop: options.dpop ?? VALID_DPOP,
     },
     isServiceAccountActive: async () => 'active',
     signInferenceToken: async claims => {
@@ -202,15 +228,61 @@ describe('ID-JAG JWT bearer grant', () => {
     ['no jti', { jti: undefined }],
     ['another client_id', { client_id: 'bot-sa-33333333-3333-4333-8333-333333333333' }],
     ['no resource', { resource: undefined }],
+    ['an empty resource list', { resource: [] }],
     [
       'a resource other than the AI gateway',
       { resource: resourceOfAudience(UTS_ACCOUNT_AUDIENCE) },
+    ],
+    [
+      'a resource list naming another service',
+      { resource: [GATEWAY_RESOURCE, resourceOfAudience(UTS_ACCOUNT_AUDIENCE)] },
     ],
     ['a scope without gateway inference', { scope: 'openid' }],
   ])('refuses an ID-JAG with %s', async (_name, claims) => {
     const { result, minted } = await exchange(await idJag(claims));
     expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
     expect(minted).toEqual([]);
+  });
+
+  it('accepts the array form of resource', async () => {
+    const { result } = await exchange(await idJag({ resource: [GATEWAY_RESOURCE] }));
+    expect(result).toMatchObject({ ok: true, accessToken: 'minted-token' });
+  });
+
+  it('refuses an ID-JAG without cnf as an unauthenticated client before any store read', async () => {
+    const { result, selects, jwksFetches } = await exchange(await idJag({ cnf: undefined }));
+    expect(result).toMatchObject({ ok: false, status: 401, error: 'invalid_client' });
+    expect(selects).toBe(0);
+    expect(jwksFetches).toBe(0);
+  });
+
+  it('refuses a cnf method other than jkt', async () => {
+    const { result, selects } = await exchange(
+      await idJag({ cnf: { 'x5t#S256': 'bwcK0esc3ACC3DB2Y5_lESsXE8o9ltc05O89jdN-dg2' } })
+    );
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(selects).toBe(0);
+  });
+
+  it.each([
+    ['a missing DPoP proof', { status: 'missing' }],
+    ['an invalid DPoP proof', { status: 'invalid', reason: 'htu' }],
+  ] satisfies [string, DpopCheck][])('refuses %s with invalid_dpop_proof', async (_name, dpop) => {
+    const { result, selects, minted } = await exchange(await idJag(), { dpop });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_dpop_proof' });
+    expect(selects).toBe(0);
+    expect(minted).toEqual([]);
+  });
+
+  it('refuses a DPoP proof under a key other than cnf.jkt', async () => {
+    const { result, selects } = await exchange(await idJag(), {
+      dpop: {
+        status: 'valid',
+        proof: { jkt: new Uint8Array(32).fill(7), jti: 'dpop-proof-jti-0002', iat: 0 },
+      },
+    });
+    expect(result).toMatchObject({ ok: false, status: 400, error: 'invalid_grant' });
+    expect(selects).toBe(0);
   });
 
   it('refuses a tampered ID-JAG signature', async () => {
@@ -220,6 +292,7 @@ describe('ID-JAG JWT bearer grant', () => {
       sub: '00u-mallory',
       aud: UTS_ISSUER,
       client_id: BOT,
+      cnf: { jkt: DPOP_JKT },
       resource: GATEWAY_RESOURCE,
       jti: 'forged',
       iat: Math.floor(Date.now() / 1000),
@@ -259,7 +332,10 @@ describe('ID-JAG token response', () => {
     globalThis.fetch = fetcher;
     try {
       const response = await handleIdJagGrant(
-        new Request(`${UTS_ISSUER}/token`, { method: 'POST' }),
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: { DPoP: await dpopProof() },
+        }),
         paramsOf(
           new URLSearchParams([
             ['grant_type', 'urn:ietf:params:oauth:grant-type:jwt-bearer'],
@@ -281,6 +357,34 @@ describe('ID-JAG token response', () => {
       globalThis.fetch = realFetch;
     }
   });
+
+  it.each([
+    ['without a DPoP header', null],
+    ['with a proof for another URL', 'https://evil.example.com/token'],
+  ])(
+    'answers invalid_dpop_proof with a DPoP challenge %s, before any trust-policy read',
+    async (_name, htu) => {
+      const { store, reads } = fakeStore([policy()]);
+      const response = await handleIdJagGrant(
+        new Request(`${UTS_ISSUER}/token`, {
+          method: 'POST',
+          headers: htu === null ? {} : { DPoP: await dpopProof(htu) },
+        }),
+        paramsOf(
+          new URLSearchParams([
+            ['assertion', await idJag()],
+            ['client_id', BOT],
+          ])
+        ),
+        deps,
+        async work => work(store)
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({ error: 'invalid_dpop_proof' });
+      expect(response.headers.get('WWW-Authenticate')).toContain('invalid_dpop_proof');
+      expect(reads.selects).toBe(0);
+    }
+  );
 
   it.each([
     ['no assertion', [['client_id', BOT]]],

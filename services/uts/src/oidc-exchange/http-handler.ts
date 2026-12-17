@@ -1,6 +1,11 @@
-import { UTS_ACCESS_TOKEN_TYPE_URN, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_TOKEN_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import { oauthError } from '../oauth/errors';
+import { verifyDpopProof } from '../oauth/dpop';
+import { invalidDpopProof, oauthError } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import type { OAuthDeps } from '../oauth/routes';
 import { jsonResponse } from '../responses';
@@ -109,11 +114,12 @@ export async function handleWorkloadOidcGrant(
 /**
  * The RFC 7523 JWT bearer grant with an Identity Assertion JWT Authorization Grant (ID-JAG) as its
  * `assertion` (src/oidc-exchange/id-jag.ts). The client names itself with `client_id`, which the
- * ID-JAG's `client_id` claim must equal. The answer is a plain access token response: no refresh
- * token and no `issued_token_type`.
+ * ID-JAG's `client_id` claim must equal, and proves the ID-JAG's `cnf.jkt` key with a DPoP proof
+ * for `POST` at the token endpoint. The answer is a plain access token response: no refresh token
+ * and no `issued_token_type`.
  */
 export async function handleIdJagGrant(
-  _request: Request,
+  request: Request,
   params: Params,
   deps: OAuthDeps,
   withStore: WorkloadOidcStoreAccess
@@ -130,6 +136,12 @@ export async function handleIdJagGrant(
   if (scope.status === 'repeated') {
     return oauthError('invalid_request', 400, 'scope must not be repeated');
   }
+  const dpop = await verifyDpopProof(
+    request,
+    'POST',
+    `${deps.config.endpoints.issuer}${UTS_TOKEN_PATH}`,
+    Math.floor(Date.now() / 1000)
+  );
 
   const result = await withStore(store =>
     exchangeIdJagAssertion({
@@ -140,6 +152,7 @@ export async function handleIdJagGrant(
         assertion: assertion.value,
         clientId: clientId.value,
         scope: scope.status === 'present' ? scope.value : undefined,
+        dpop,
       },
       isServiceAccountActive: serviceAccountStatus(deps),
       signInferenceToken: inferenceTokenSigner(deps),
@@ -187,6 +200,9 @@ function mintResponse(
   result: WorkloadOidcMintResult | WorkloadOidcMintError,
   extra: { issued_token_type?: string }
 ): Response {
+  if (!result.ok && result.error === 'invalid_dpop_proof') {
+    return invalidDpopProof(result.description);
+  }
   if (!result.ok) {
     return oauthError(
       result.error,

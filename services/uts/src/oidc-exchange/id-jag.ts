@@ -1,6 +1,8 @@
 import { UTS_ID_JAG_JWT_TYPE, type UtsEnvironment } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import type { IdentityStore } from '../db/client';
+import type { DpopCheck } from '../oauth/dpop';
 import {
   type IsServiceAccountActive,
   type SignWorkloadInferenceToken,
@@ -11,7 +13,11 @@ import {
   namesWorkloadInferenceTarget,
 } from './endpoint';
 import { listActiveOidcPoliciesForBot } from './store';
-import { decodeUnverifiedJwtType, decodeUnverifiedOidcIssuer } from './verify-jwt';
+import {
+  decodeUnverifiedJwtPayload,
+  decodeUnverifiedJwtType,
+  decodeUnverifiedOidcIssuer,
+} from './verify-jwt';
 
 /**
  * Identity Assertion JWT Authorization Grant (ID-JAG,
@@ -23,23 +29,36 @@ import { decodeUnverifiedJwtType, decodeUnverifiedOidcIssuer } from './verify-jw
  * pattern and extra claims, exactly as the workload exchange's subject token does. The grant mints
  * the account's AI gateway inference token for the `resource` the ID-JAG names, and no refresh
  * token.
+ *
+ * The service account has no client credential at UTS, so the ID-JAG must be sender-constrained
+ * (sections 4.4 and 9.11 of the draft): it carries `cnf.jkt`, and the token request carries a
+ * DPoP proof (RFC 9449) for `POST /token` under the key with that thumbprint. An ID-JAG without
+ * `cnf` leaves the client unauthenticated (`invalid_client`); another confirmation method, or a
+ * proof under another key, is refused.
  */
 
 export interface IdJagExchangeRequest {
   assertion: string;
   clientId: string;
   scope?: string;
+  /** The request's DPoP proof, checked for `POST` at the token endpoint (src/oauth/dpop.ts). */
+  dpop: DpopCheck;
 }
 
+/** The unverified `cnf` claim, read only to pick the refusal; the verified claims must agree. */
+const UnverifiedCnfSchema = z.looseObject({ cnf: z.optional(z.unknown()) });
+const JktCnfSchema = z.looseObject({ jkt: z.string() });
+
 /** The claims the draft requires of an ID-JAG, checked after `jwtVerify` holds the signature. */
-function idJagClaimsSchema(utsIssuer: string, clientId: string) {
+function idJagClaimsSchema(utsIssuer: string, clientId: string, jkt: string) {
   return z.looseObject({
     iss: z.string().min(1),
     sub: z.string().min(1),
     // The ID-JAG names UTS alone: an assertion also valid at another audience is refused.
     aud: z.union([z.literal(utsIssuer), z.tuple([z.literal(utsIssuer)])]),
     client_id: z.literal(clientId),
-    resource: z.string().min(1),
+    cnf: z.looseObject({ jkt: z.literal(jkt) }),
+    resource: z.union([z.string().min(1), z.array(z.string().min(1)).nonempty()]),
     scope: z.optional(z.string()),
     iat: z.number(),
     exp: z.number(),
@@ -78,11 +97,34 @@ export async function exchangeIdJagAssertion(params: {
     return refusal('invalid_grant', `assertion must be an ID-JAG (typ ${UTS_ID_JAG_JWT_TYPE})`);
   }
   const unverifiedIssuer = decodeUnverifiedOidcIssuer(request.assertion);
-  if (!unverifiedIssuer) {
+  const unverified = UnverifiedCnfSchema.safeParse(decodeUnverifiedJwtPayload(request.assertion));
+  if (!unverifiedIssuer || !unverified.success) {
     return refusal('invalid_grant', 'Malformed ID-JAG or missing iss claim');
   }
+  if (unverified.data.cnf === undefined) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'invalid_client',
+      description: 'the ID-JAG carries no cnf claim and the client is not authenticated',
+    };
+  }
+  const cnf = JktCnfSchema.safeParse(unverified.data.cnf);
+  if (!cnf.success) {
+    return refusal('invalid_grant', 'the ID-JAG cnf method is not supported; use cnf.jkt');
+  }
+  if (request.dpop.status === 'missing') {
+    return refusal('invalid_dpop_proof', 'a DPoP proof is required for an ID-JAG with cnf.jkt');
+  }
+  if (request.dpop.status === 'invalid') {
+    return refusal('invalid_dpop_proof', `the DPoP proof is invalid: ${request.dpop.reason}`);
+  }
+  const proofJkt = Buffer.from(request.dpop.proof.jkt).toString('base64url');
+  if (cnf.data.jkt !== proofJkt) {
+    return refusal('invalid_grant', 'the DPoP proof key does not match the ID-JAG cnf.jkt');
+  }
 
-  const claims = idJagClaimsSchema(utsIssuer, request.clientId);
+  const claims = idJagClaimsSchema(utsIssuer, request.clientId, proofJkt);
   const policies = await listActiveOidcPoliciesForBot(store, request.clientId);
   return await mintForTrustPolicies({
     store,
@@ -100,7 +142,10 @@ export async function exchangeIdJagAssertion(params: {
         parsed.success &&
         (parsed.data.scope === undefined ||
           parsed.data.scope.split(' ').includes(WORKLOAD_OIDC_ALLOWED_SCOPE)) &&
-        namesWorkloadInferenceTarget([parsed.data.resource], environment)
+        namesWorkloadInferenceTarget(
+          typeof parsed.data.resource === 'string' ? [parsed.data.resource] : parsed.data.resource,
+          environment
+        )
       );
     },
     signInferenceToken: params.signInferenceToken,

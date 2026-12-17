@@ -2,6 +2,11 @@ import { beforeEach, describe, expect, it } from '@jest/globals';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import type { LatestAliasTarget } from '@kilocode/db/schema-types';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import {
+  injectVirtualModels,
+  VIRTUAL_PROVIDER,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import type {
   GatewayModelMap,
   GatewayModelWithEndpoints,
@@ -138,9 +143,9 @@ describe('updateLatestAliasTargets', () => {
     expect(pending).toEqual([
       { alias, target: old, pending: { target, effective_at: new Date(NOW + HOUR).toISOString() } },
     ]);
-    expect(applyLatestAliasTargets(catalog, stored(...pending))[alias]?.alias_target?.slug).toBe(
-      old
-    );
+    expect(
+      applyLatestAliasTargets(catalog, stored(...pending), 'request')[alias]?.alias_target?.slug
+    ).toBe(old);
     expect(
       updateLatestAliasTargets({
         previous: stored(...pending),
@@ -363,6 +368,68 @@ describe('updateLatestAliasTargets', () => {
 });
 
 describe('applyLatestAliasTargets', () => {
+  it('keeps a pinned :free alias off the paid base provider in the snapshot', () => {
+    const alias = `${ALIAS}:free`;
+    const base = 'vendor/model';
+    const target = `${base}:free`;
+    const catalog = { [alias]: model(alias, base), [base]: model(base), [target]: model(target) };
+    const providerModelData: Parameters<typeof injectVirtualModels>[0]['providerModelData'] = [
+      {
+        provider: { ...VIRTUAL_PROVIDER, slug: 'paid' },
+        models: [
+          {
+            slug: base,
+            name: base,
+            author: 'vendor',
+            description: '',
+            context_length: 8192,
+            input_modalities: ['text'],
+            output_modalities: ['text'],
+            group: 'other',
+            updated_at: new Date(NOW).toISOString(),
+            endpoint: {
+              provider_display_name: 'Paid',
+              is_free: false,
+              pricing: { prompt: '1', completion: '1' },
+            },
+          },
+        ],
+      },
+    ];
+    injectVirtualModels({
+      providerModelData,
+      catalogModels: [
+        {
+          id: alias,
+          name: alias,
+          description: '',
+          created: NOW / 1000,
+          context_length: 8192,
+          architecture: {
+            input_modalities: ['text'],
+            output_modalities: ['text'],
+            tokenizer: 'other',
+          },
+          top_provider: { is_moderated: false },
+          pricing: { prompt: '0', completion: '0' },
+        },
+      ],
+      storedModels: applyLatestAliasTargets(catalog, stored({ alias, target })),
+      unavailableModelIds: new Set(),
+    });
+
+    expect(providerModelData[0]?.models.map(getSnapshotModelVariantId)).toEqual([base]);
+    const virtual = providerModelData.find(
+      ({ provider }) => provider.slug === VIRTUAL_PROVIDER.slug
+    );
+    expect(virtual?.models.map(getSnapshotModelVariantId)).toEqual([alias]);
+    expect(virtual?.models[0]?.endpoint).toMatchObject({
+      is_free: true,
+      pricing: { prompt: '0', completion: '0' },
+      data_policy: { training: true, retainsPrompts: true },
+    });
+  });
+
   it('applies a stored pin when a listed alias temporarily has no target', () => {
     const target = 'vendor/old';
     const result = applyLatestAliasTargets(

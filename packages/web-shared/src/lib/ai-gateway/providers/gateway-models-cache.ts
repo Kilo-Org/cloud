@@ -89,7 +89,7 @@ function withAliasTargets(
     const coldDefault = models.coldDefault || targets.coldDefault;
     if (cached?.targets === targets.value) return { value: cached.value, coldDefault };
 
-    const value = applyLatestAliasTargets(models.value, targets.value);
+    const value = applyLatestAliasTargets(models.value, targets.value, 'request');
     byCatalog.set(models.value, { targets: targets.value, value });
     return { value, coldDefault };
   }

@@ -5089,6 +5089,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         }
         if (await this.rejectUnattendedInteraction(event)) {
           if (receiptKey !== undefined) this.ctx.storage.kv.put(receiptKey, index + 1);
+          if (this.factoryTermination()) break;
           continue;
         }
         const next = applyPendingInteractionEvent(this.pendingInteractions, event);
@@ -7108,6 +7109,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     consumedBotLaunch: boolean,
     receipt: PersonalSessionDeletionReceipt | undefined
   ): Promise<void> {
+    const retainFactoryStop = this.factoryTermination()?.cleanup != null;
     runTransactionalWipe({
       storage: this.ctx.storage,
       generationKey: GENERATION_KEY,
@@ -7117,7 +7119,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...(consumedBotLaunch ? { retained: { [BOT_LAUNCH_CONSUMED_KEY]: true } } : {}),
       retainKey: key =>
         key.startsWith(DELETE_RECEIPT_PREFIX) ||
-        (key === FACTORY_TERMINATION_KEY && this.factoryTermination()?.cleanup != null),
+        (key === FACTORY_TERMINATION_KEY && retainFactoryStop),
       writeReceipt:
         receipt === undefined
           ? undefined
@@ -7138,7 +7140,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     this.clearSessionInMemoryState();
     this.wipeLocator = locator;
-    await this.ctx.storage.deleteAlarm();
+    // Keep the existing wakeup until the serial queue can recompute the alarm for the retained stop.
+    if (!retainFactoryStop) await this.ctx.storage.deleteAlarm();
   }
 
   /**

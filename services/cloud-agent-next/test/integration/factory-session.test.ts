@@ -3,6 +3,7 @@ import {
   env,
   evictAllDurableObjects,
   reset,
+  runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
 import { signModernKiloToken } from '@kilocode/worker-utils/kilo-token-policy';
@@ -188,7 +189,7 @@ async function fireStop(stub: Stub, firstAttemptOnly = false) {
   });
 }
 
-it('rejects a missing, different, or stripped workflow seal and refuses child authority', async () => {
+it('rejects a missing, different, or stripped workflow seal', async () => {
   const { stub, input, register } = await setup();
   const { metadata } = input;
   for (const invalid of [
@@ -207,7 +208,6 @@ it('rejects a missing, different, or stripped workflow seal and refuses child au
   }
   expect(await stub.getMetadata()).toBeNull();
   await register();
-  expect(await stub.exportWorkspaceAuthoritySeed()).toBeNull();
   const other = await credentials(metadata.identity.sessionId, crypto.randomUUID());
   expect(
     await stub.registerSessionFromMetadata({
@@ -222,6 +222,30 @@ it('rejects a missing, different, or stripped workflow seal and refuses child au
       metadata: { ...metadata, auth: { ...metadata.auth, factoryGrantId: crypto.randomUUID() } },
     })
   ).toMatchObject({ success: false, rejectionReason: 'intent_mismatch' });
+});
+
+it.each([false, true])('fences child authority for a Factory grant (%s)', async workflow => {
+  const { stub, register, sessionId, authorization } = await setup(workflow);
+  await register();
+  await runInDurableObject(stub, (_, state) => {
+    const metadata = parseSessionMetadata(state.storage.kv.get('session_metadata'));
+    const worktreeId = sessionId.replace(/^workspace_/, 'worktree_');
+    state.storage.kv.put('session_metadata', {
+      ...metadata,
+      allowSubagentSessions: true,
+      workspace: { ...metadata.workspace, worktreeId, workspacePath: `/workspace/${worktreeId}` },
+    });
+  });
+  await evictAllDurableObjects();
+  const seed = await stub.exportWorkspaceAuthoritySeed();
+  if (workflow) {
+    expect(seed).toBeNull();
+  } else {
+    expect(seed).toMatchObject({
+      metadata: { allowSubagentSessions: true, identity: { sessionId } },
+      authorization: { id: authorization.id },
+    });
+  }
 });
 
 it('revalidates even a reusable credential, redacts metadata and never substitutes a sibling', async () => {
@@ -406,6 +430,47 @@ it('settles accepted work once and retries the same allocation until the stop is
   expect(await stub.getSession()).toEqual(settled);
 });
 
+it('keeps the retained Factory stop alarm through deletion even if finalization fails', async () => {
+  const { stub, register, peer } = await setup();
+  await register();
+  await stub.send(message);
+  const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
+  verify.mockResolvedValue(null);
+  await fire(stub);
+  await fireStop(stub, true);
+  const pending = await termination(stub);
+  const cleanup = pending?.cleanup;
+  if (!cleanup) throw new Error('Missing Factory stop');
+  expect(cleanup.attempts).toBe(1);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(cleanup.fence);
+
+  await runInDurableObject(stub, async (instance, state) => {
+    const getAlarm = vi
+      .spyOn(state.storage, 'getAlarm')
+      .mockRejectedValueOnce(new Error('offline'));
+    expect(await instance.deleteSession()).toBe('deleted');
+    expect(getAlarm).toHaveBeenCalledOnce();
+    getAlarm.mockRestore();
+  });
+  await evictAllDurableObjects();
+  await attach(stub, peer);
+  expect(await stub.getSession()).toEqual({ type: 'session-not-found' });
+  expect(await termination(stub)).toEqual(pending);
+  await runInDurableObject(stub, async (_, state) => {
+    expect(await state.storage.getAlarm()).toBe(cleanup.dueAt);
+    state.storage.kv.put('factory_termination', {
+      ...pending,
+      cleanup: { ...cleanup, dueAt: Date.now() },
+    });
+  });
+
+  stop.mockResolvedValue('confirmed');
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+  expect(stop.mock.calls).toEqual([[cleanup.fence], [cleanup.fence]]);
+  expect(await termination(stub)).toBeUndefined();
+  expect(await runInDurableObject(stub, (_, state) => state.storage.getAlarm())).toBeNull();
+});
+
 it('does not forward a live answer after revocation or extend the deadline on native events', async () => {
   const { stub, register, peer, sessionId, input } = await setup();
   await register();
@@ -439,6 +504,51 @@ it('does not forward a live answer after revocation or extend the deadline on na
   );
   expect(interactions).toEqual({ questions: [], permissions: [] });
   expect(await check(stub)).toBeUndefined();
+});
+
+it('drops the rest of a native event batch when an unattended interaction revokes the grant', async () => {
+  const { stub, register, peer, sessionId, input } = await setup();
+  const kiloSessionId = input.metadata.auth.kiloSessionId;
+  if (!kiloSessionId) throw new Error('Missing Kilo session ID');
+  await register();
+  await stub.send({ ...message, unattendedMode: 'fail' });
+  expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
+  vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
+  verify.mockResolvedValue(null);
+  const busy = {
+    type: 'session.status',
+    properties: { sessionID: kiloSessionId, status: { type: 'busy' } },
+  };
+  await stub.onEvents({
+    events: [
+      busy,
+      {
+        type: 'question.asked',
+        properties: { id: 'question-revoked', sessionID: kiloSessionId, questions: [] },
+      },
+      {
+        type: 'permission.asked',
+        properties: { id: 'permission-after-revocation', sessionID: kiloSessionId },
+      },
+      busy,
+    ],
+  });
+  expect(await termination(stub)).toMatchObject({
+    settled: true,
+    cleanup: { fence: { sessionId } },
+  });
+  expect(await stub.getSession()).toMatchObject({
+    messages: [{ state: 'failed', reason: 'Factory workflow authorization denied' }],
+  });
+  const snapshot = await runInDurableObject(stub, instance =>
+    instance.nativeSnapshot({ kiloSessionId })
+  );
+  expect(snapshot).toMatchObject({
+    sessionStatus: { type: 'idle' },
+    questions: [],
+    permissions: [],
+  });
+  expect(peer.answerCalls).toEqual([]);
 });
 
 it('fences a preparing route without allowing a delayed ready notification to dispatch', async () => {
@@ -477,13 +587,21 @@ it('persists the one outage retry across eviction, then requires a physical stop
   await evictAllDurableObjects();
   await attach(stub, peer);
   expect(await check(stub)).toEqual(retry);
-  vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
+  const stop = vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
   await fire(stub);
-  expect(await termination(stub)).toMatchObject({ cleanup: { fence: { sessionId } } });
+  const work = await termination(stub);
+  if (!work?.cleanup) throw new Error('Missing Factory stop');
+  expect(work.cleanup.fence).toMatchObject({ sessionId, attemptId: peer.attemptId });
   expect(await stub.getSession()).toMatchObject({
     messages: [{ state: 'failed', reason: 'Factory workflow authorization could not be verified' }],
   });
   expect(await check(stub)).toBeUndefined();
+  await fireStop(stub, true);
+  expect(stop).toHaveBeenCalledExactlyOnceWith(work.cleanup.fence);
+  stop.mockResolvedValue('confirmed');
+  await fireStop(stub);
+  expect(stop.mock.calls).toEqual([[work.cleanup.fence], [work.cleanup.fence]]);
+  expect(await termination(stub)).toMatchObject({ settled: true, cleanup: null });
 });
 
 it('schedules Factory revocation cleanup even with no open turn', async () => {

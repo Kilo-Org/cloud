@@ -186,23 +186,6 @@ describe('STS feed authentication', () => {
       expect(served).toBe(feedToken);
       expect(background.length).toBeGreaterThan(0);
 
-      // Overlapping requests each keep their own AsyncLocalStorage waitUntil regardless of completion order.
-      const gateA = Promise.withResolvers<void>();
-      const gateB = Promise.withResolvers<void>();
-      const reqA = runWithFeedAuthWaitUntil(
-        feedAuth,
-        () => {},
-        () => gateA.promise
-      );
-      const reqB = runWithFeedAuthWaitUntil(feedAuth, trackWaitUntil, async () => {
-        await gateB.promise;
-        return feedAuth(controller.signal);
-      });
-      gateA.resolve();
-      await reqA;
-      gateB.resolve();
-      expect(await reqB).toBe(feedToken);
-
       resolveRenewal({
         status: 'ok',
         tokens: [
@@ -216,6 +199,53 @@ describe('STS feed authentication', () => {
         ],
       });
       await Promise.allSettled(background);
+
+      // Advance past the renewed token's renewAt threshold and prove overlapping requests
+      // route renewals strictly to the calling request's own waitUntil even after reqA finishes.
+      const renewal2 = Promise.withResolvers<MintResult>();
+      mintTokens.mockReturnValueOnce(renewal2.promise);
+      vi.setSystemTime(Date.now() + 250_000);
+      const backgroundA: Promise<unknown>[] = [];
+      const backgroundB: Promise<unknown>[] = [];
+      const gateA = Promise.withResolvers<void>();
+      const gateB = Promise.withResolvers<void>();
+      const reqA = runWithFeedAuthWaitUntil(
+        feedAuth,
+        work => {
+          backgroundA.push(work);
+        },
+        () => gateA.promise
+      );
+      const reqB = runWithFeedAuthWaitUntil(
+        feedAuth,
+        work => {
+          backgroundB.push(work);
+        },
+        async () => {
+          await gateB.promise;
+          return feedAuth(controller.signal);
+        }
+      );
+      gateA.resolve();
+      await reqA;
+      gateB.resolve();
+      expect(await reqB).toBe('renewed.payload.signature');
+      expect(backgroundA).toHaveLength(0);
+      expect(backgroundB.length).toBeGreaterThan(0);
+
+      renewal2.resolve({
+        status: 'ok',
+        tokens: [
+          {
+            ...STS_UTS_FEED_REVOCATION_READ,
+            status: 'issued',
+            token: 'renewed2.payload.signature',
+            jti: crypto.randomUUID(),
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          },
+        ],
+      });
+      await Promise.allSettled(backgroundB);
     } finally {
       vi.useRealTimers();
     }

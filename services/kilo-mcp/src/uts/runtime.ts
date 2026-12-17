@@ -134,16 +134,12 @@ export async function readUtsRequest(
   const config = configuration(env);
   const feedAuth =
     config === null ? undefined : stsFeedAuthFromEnv(env, config.environment, 'kilo-mcp');
-  const result = await runWithFeedAuthWaitUntil(
-    feedAuth,
-    promise => ctx.waitUntil(promise),
-    () => reader.read(bearer, request, env, promise => ctx.waitUntil(promise))
-  );
-  if (result.kind === 'refused') return result.response;
-  return (
-    reader.forwardedAuth(result.props, env, promise => ctx.waitUntil(promise)) ??
-    new Response(null, { status: 503 })
-  );
+  const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
+  return await runWithFeedAuthWaitUntil(feedAuth, waitUntil, async () => {
+    const result = await reader.read(bearer, request, env, waitUntil);
+    if (result.kind === 'refused') return result.response;
+    return reader.forwardedAuth(result.props, env, waitUntil) ?? new Response(null, { status: 503 });
+  });
 }
 
 export function utsChallenge(request: Request, env: McpUtsEnv, response: Response): Response {

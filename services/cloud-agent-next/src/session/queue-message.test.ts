@@ -7,6 +7,7 @@ import type { Env } from '../types.js';
 import type { SessionId } from '../types/ids.js';
 import type { CustomerBillingFailure, SessionMessageAdmissionResult } from '../execution/types.js';
 import { QUEUED_MESSAGE_LIMIT } from '../control-plane/session/messages.js';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 
 vi.mock('./model-preflight.js', () => ({
   preflightExistingPromptModel: vi.fn(),
@@ -506,6 +507,54 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
         'session-ingest': 'ingest-runtime-token',
       },
     });
+  });
+
+  it('maps a retryable secret-read failure to SERVICE_UNAVAILABLE', async () => {
+    const env = authEnv({ state: 'expired', id: 'authorization-1' });
+    env.NEXTAUTH_SECRET = {
+      get: async () => {
+        throw new SecretUnavailableError('unavailable');
+      },
+    } as unknown as Env['NEXTAUTH_SECRET'];
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it('maps an unavailable recovery to SERVICE_UNAVAILABLE', async () => {
+    recoverExpiredRuntimeAuthorization.mockResolvedValue({ status: 'unavailable' });
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env: authEnv({ state: 'expired', id: 'authorization-1' }),
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  });
+
+  it('maps a non-retryable secret-read failure to INTERNAL_SERVER_ERROR', async () => {
+    const env = authEnv({ state: 'expired', id: 'authorization-1' });
+    env.NEXTAUTH_SECRET = {
+      get: async () => {
+        throw new SecretUnavailableError('denied');
+      },
+    } as unknown as Env['NEXTAUTH_SECRET'];
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_a', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+      })
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
+    expect(recoverExpiredRuntimeAuthorization).not.toHaveBeenCalled();
   });
 
   it('maps a denied recovery to FORBIDDEN', async () => {

@@ -84,12 +84,15 @@ export async function POST(request: Request): Promise<Response> {
         source.organizationId === null
           ? `user/${source.subject}/`
           : `org/${source.organizationId}/`;
+      if (!source.target.startsWith(prefix)) return outcome(403);
+      const triggerId = source.target.slice(prefix.length);
+      if (triggerId.length === 0) return outcome(403);
       const [trigger] = await db
         .select({ id: triggers.id })
         .from(triggers)
         .where(
           and(
-            sql`${prefix} || ${triggers.trigger_id} = ${source.target}`,
+            eq(triggers.trigger_id, triggerId),
             source.organizationId === null
               ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
               : eq(triggers.organization_id, source.organizationId),

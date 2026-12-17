@@ -197,7 +197,16 @@ export function ServiceAccountCredentialsPanel({
   ]);
   const [maxTtl, setMaxTtl] = useState('600');
   const [submittingPolicy, setSubmittingPolicy] = useState(false);
-  const activePreset = OIDC_PRESETS.find(preset => preset.id === presetId) ?? OIDC_PRESETS[0]!;
+  const activePreset =
+    OIDC_PRESETS.find(preset => preset.id === presetId) ?? {
+      id: 'custom',
+      label: 'Custom HTTPS OIDC Issuer',
+      issuer: '',
+      issuerPlaceholder: 'https://idp.example.com',
+      audiencePlaceholder: 'https://uts.kiloapps.io (default)',
+      subjectPlaceholder: 'my-service:*',
+      starterClaims: [],
+    };
 
   function handleSelectPreset(nextId: string) {
     setPresetId(nextId);

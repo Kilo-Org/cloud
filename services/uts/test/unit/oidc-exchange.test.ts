@@ -11,10 +11,7 @@ import {
   isAllowedOidcJwksUrl,
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
-import {
-  decodeUnverifiedOidcIssuer,
-  verifyExternalOidcJwt,
-} from '../../src/oidc-exchange/verify-jwt';
+import { decodeUnverifiedOidcIssuer, verifyExternalOidcJwt } from '../../src/oidc-exchange/verify-jwt';
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = '';

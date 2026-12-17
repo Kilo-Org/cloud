@@ -1,5 +1,11 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  admitsSsoPolicy,
+  assertOrganizationSso,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -16,6 +22,7 @@ import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-envir
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
+import { TRPCError } from '@trpc/server';
 
 const continuationSchema = z.strictObject({
   operation: z.enum(['answerQuestion', 'rejectQuestion', 'answerPermission']),
@@ -86,15 +93,65 @@ export async function POST(request: Request): Promise<Response> {
   return status(balance >= 1 ? 204 : 402);
 }
 
+function balanceRefusal(error: string, code: number) {
+  return NextResponse.json({ error }, { status: code, headers: { 'cache-control': 'no-store' } });
+}
+
 export async function GET(): Promise<
   NextResponse<{ error: string } | { balance: number; isDepleted: boolean }>
 > {
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
     expectedAudience: CLOUD_AGENT_NEXT_AUDIENCE,
   });
+  const { user, authFailedResponse, organizationId } = auth;
 
   if (authFailedResponse) return authFailedResponse;
+
+  if (organizationId !== undefined) {
+    const canonicalOrganizationId = organizationId.toLowerCase();
+    const isBrowserSession = auth.webSessionId !== undefined;
+    if (auth.userBearerFamily === 'uts' || isBrowserSession) {
+      try {
+        await assertOrganizationSso(
+          {
+            ...(auth.userBearerFamily === 'uts' && { userBearerFamily: 'uts' as const }),
+            ...(auth.utsInteractiveSso !== undefined && {
+              utsInteractiveSso: auth.utsInteractiveSso,
+            }),
+            ...(auth.signedOrganizationId !== undefined && {
+              signedOrganizationId: auth.signedOrganizationId,
+            }),
+            ...(isBrowserSession &&
+              auth.userBearerFamily !== 'uts' && {
+                browserSso: {
+                  ...(auth.ssoSourceOrganizationId !== undefined && {
+                    ssoOrganizationId: auth.ssoSourceOrganizationId,
+                  }),
+                  ...(auth.browserSessionSsoOrganization !== undefined && {
+                    workosOrganizationId: auth.browserSessionSsoOrganization,
+                  }),
+                },
+              }),
+          },
+          canonicalOrganizationId
+        );
+      } catch (error) {
+        if (!(error instanceof TRPCError)) throw error;
+        return balanceRefusal(error.message, error.code === 'FORBIDDEN' ? 403 : 503);
+      }
+    } else if (auth.signedOrganizationId?.toLowerCase() !== canonicalOrganizationId) {
+      let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
+      try {
+        policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganizationId);
+      } catch {
+        return balanceRefusal('Organization SSO policy is unavailable', 503);
+      }
+      if (!admitsSsoPolicy(policy, NO_SSO_PROOF)) {
+        return balanceRefusal('This organization requires SSO sign-in', 403);
+      }
+    }
+  }
 
   const { balance } = await getBalanceAndOrgSettings(organizationId, user);
 

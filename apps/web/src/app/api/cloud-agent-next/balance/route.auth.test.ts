@@ -12,6 +12,7 @@ const mockFindUser = jest.fn();
 const mockMembership = jest.fn();
 const mockBalance = jest.fn();
 const mockDeviceSession = jest.fn();
+const mockSsoPolicy = jest.fn();
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
 jest.mock('next-auth', () => ({
   __esModule: true,
@@ -53,7 +54,13 @@ jest.mock('@/lib/impact/referral', () => ({}));
 jest.mock('@kilocode/web-shared/lib/organizations/trial-utils', () => ({}));
 jest.mock('@/lib/organizations/organization-seats', () => ({}));
 jest.mock('@/lib/organizations/sales-demo', () => ({}));
-jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<typeof import('@kilocode/app-shared/organizations/sso-policy')>(
+    '@kilocode/app-shared/organizations/sso-policy'
+  ),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
+  assertOrganizationSso: jest.fn(),
+}));
 jest.mock('@/lib/account-linking-session', () => ({}));
 jest.mock('@kilocode/web-shared/lib/admin/admin-access-log', () => ({
   // `getUserFromAuth`'s resolver calls this predicate to pick the bearer path,
@@ -106,12 +113,13 @@ beforeEach(() => {
   mockMembership.mockResolvedValue(true);
   mockBalance.mockResolvedValue({ balance: 12 });
   mockDeviceSession.mockResolvedValue({ id: deviceSessionId });
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 afterEach(() => jest.restoreAllMocks());
 
-function requestWith(token: string) {
-  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}` }));
+function requestWith(token: string, extraHeaders: Record<string, string> = {}) {
+  mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${token}`, ...extraHeaders }));
 }
 
 it.each(['human-api', 'device-access'])(
@@ -161,6 +169,60 @@ it('rejects malformed bearer input', async () => {
   requestWith('not-a-jwt');
   expect((await GET()).status).toBe(401);
   expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('admits an organization-bound control token', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+  });
+  requestWith(controlToken());
+  expect((await GET()).status).toBe(200);
+  expect(mockSsoPolicy).not.toHaveBeenCalled();
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
+});
+
+it('rejects a header-selected SSO organization for a personal control token', async () => {
+  mockSsoPolicy.mockResolvedValue({
+    status: 'required',
+    organizationId,
+    source: 'self',
+    sourceOrganizationId: organizationId,
+    domains: ['example.com'],
+  });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(403);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('fails closed when a header-selected organization SSO policy cannot be read', async () => {
+  mockSsoPolicy.mockRejectedValue(new Error('policy lookup failed'));
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(503);
+  expect(response.headers.get('cache-control')).toBe('no-store');
+  expect(mockBalance).not.toHaveBeenCalled();
+});
+
+it('allows a header-selected non-SSO organization for a personal control token', async () => {
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
+  requestWith(controlToken({ organizationId: undefined }), {
+    'X-KiloCode-OrganizationId': organizationId,
+  });
+  const response = await GET();
+  expect(response.status).toBe(200);
+  expect(mockSsoPolicy).toHaveBeenCalledWith(organizationId);
+  expect(mockBalance).toHaveBeenCalledWith(organizationId, user);
 });
 
 it('accepts the actual control issuer output with its environment and pepper claims', async () => {

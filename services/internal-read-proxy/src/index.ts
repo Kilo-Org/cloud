@@ -108,18 +108,15 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
       INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
     ] as const
-  ).map(
-    (path): readonly [string, WorkloadDataRoute] => [
-      path,
-      {
-        service: 'sentry',
-        scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-        workload: 'kwf-scanner',
-      },
-    ]
-  ),
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'sentry',
+      scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+      workload: 'kwf-scanner',
+    },
+  ]),
 ]);
-
 
 function ledgerAuth(
   env: Env,

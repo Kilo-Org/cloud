@@ -681,6 +681,7 @@ export const kilocode_users = pgTable(
       .on(sql`lower(${table.google_user_email})`)
       .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    index('IDX_kilocode_users_stripe_customer_id').on(table.stripe_customer_id).concurrently(),
   ]
 );
 
@@ -2979,6 +2980,7 @@ export const payment_methods = pgTable(
     index('IDX_e1feb919d0ab8a36381d5d5138').on(table.stripe_fingerprint),
     unique('UQ_29df1b0403df5792c96bbbfdbe6').on(table.user_id, table.stripe_id),
     index('IDX_payment_methods_organization_id').on(table.organization_id),
+    index('IDX_payment_methods_stripe_id').on(table.stripe_id).concurrently(),
   ]
 );
 export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
@@ -3951,6 +3953,10 @@ export const organizations = pgTable(
     index('IDX_organizations_directory_id')
       .on(table.directory_id)
       .where(sql`${table.directory_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_organizations_stripe_customer_id')
+      .on(table.stripe_customer_id)
+      .where(sql`${table.stripe_customer_id} IS NOT NULL`)
       .concurrently(),
   ]
 );

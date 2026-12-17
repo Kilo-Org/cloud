@@ -8650,6 +8650,10 @@ export const cloud_agent_session_runs = pgTable(
       )
       .where(sql`${table.status} IN ('queued', 'accepted')`)
       .concurrently(),
+    index('IDX_cloud_agent_session_runs_session_active')
+      .on(table.cloud_agent_session_id)
+      .where(sql`${table.terminal_at} IS NULL`)
+      .concurrently(),
     index('IDX_cloud_agent_session_runs_queued_at').on(table.queued_at),
     index('IDX_cloud_agent_session_runs_terminal_at').on(table.terminal_at),
     index('IDX_cloud_agent_session_runs_status_terminal').on(table.status, table.terminal_at),
@@ -9493,6 +9497,10 @@ export const security_finding_notifications = pgTable(
       .where(sql`${table.status} = 'staged'`),
     index('idx_security_finding_notifications_finding_id').on(table.finding_id),
     index('idx_security_finding_notifications_recipient_user_id').on(table.recipient_user_id),
+    index('idx_security_finding_notifications_sending_claimed_at')
+      .on(table.claimed_at)
+      .where(sql`${table.status} = 'sending'`)
+      .concurrently(),
     enumCheck(
       'security_finding_notifications_kind_check',
       table.kind,
@@ -13250,6 +13258,10 @@ export const container_usage_interval = pgTable(
       .on(table.subject_type, table.subject_id)
       .concurrently()
       .where(sql`${table.status} = 'open'`),
+    index('IDX_container_usage_interval_open_actor_last_seen')
+      .on(table.actor_type, table.actor_id, table.last_seen_at)
+      .where(sql`${table.status} = 'open'`)
+      .concurrently(),
     uniqueIndex('UQ_container_usage_interval_single_open')
       .on(table.service, table.instance_id)
       .where(sql`${table.status} = 'open'`),

@@ -5,10 +5,10 @@ import {
   BROWSER_TOOL_MESSAGE,
   DISPOSE_BROWSER_CALLER_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
-  isTabDebuggerResponse,
 } from '@/src/shared/tab-debugger';
 import type { BrowserTabTakeOverRequest, EvalTabResult } from '@/src/shared/tab-debugger';
 import { requestTabTakeOver } from './browser-tab-takeover';
+import { sendTabDebuggerMessage } from './tab-debugger-message';
 
 type BrowserToolCallOutcome =
   | { readonly kind: 'result'; readonly result: EvalTabResult }
@@ -32,7 +32,7 @@ const sendBrowserToolCall = async (
   { caller, safeMode }: BrowserToolCallTarget,
   takeOver: boolean
 ): Promise<BrowserToolCallOutcome> => {
-  const response: unknown = await browser.runtime.sendMessage({
+  const response = await sendTabDebuggerMessage({
     arguments: event.arguments,
     caller,
     safeMode,
@@ -41,18 +41,6 @@ const sendBrowserToolCall = async (
     tool: event.name,
     type: BROWSER_TOOL_MESSAGE,
   });
-
-  if (!isTabDebuggerResponse(response)) {
-    throw new Error('Extension background returned an invalid response.');
-  }
-
-  if (!response.ok) {
-    throw new Error(response.error);
-  }
-
-  if (response.type !== BROWSER_TOOL_MESSAGE) {
-    throw new Error('Extension background returned the wrong response.');
-  }
 
   if ('takeOver' in response) {
     return { kind: 'takeOver', request: response.takeOver };

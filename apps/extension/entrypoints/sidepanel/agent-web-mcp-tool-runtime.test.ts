@@ -94,6 +94,20 @@ describe('webmcp tool executor', () => {
     });
   });
 
+  it('returns a wrong-typed response as an error', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: 42 },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(executeWebMcpToolCall(createEvent())).resolves.toStrictEqual({
+      error: 'Extension background returned the wrong response.',
+      ok: false,
+    });
+  });
+
   it('returns a thrown sendMessage rejection as an error', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockRejectedValueOnce(new Error('background disconnected'));

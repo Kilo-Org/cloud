@@ -1,13 +1,9 @@
-import { browser } from '#imports';
 import { z } from 'zod';
 import type { WebMcpToolCallEvent } from '@/src/shared/agent-conversation';
-import {
-  WEB_MCP_DISCOVER_MESSAGE,
-  WEB_MCP_EXECUTE_MESSAGE,
-  isTabDebuggerResponse,
-} from '@/src/shared/tab-debugger';
+import { WEB_MCP_DISCOVER_MESSAGE, WEB_MCP_EXECUTE_MESSAGE } from '@/src/shared/tab-debugger';
 import type { EvalTabResult, WebMcpDiscoveryResult } from '@/src/shared/tab-debugger';
 import { capRemoteMcpToolResult } from '@/src/shared/remote-mcp-tools';
+import { sendTabDebuggerMessage } from './tab-debugger-message';
 
 /*
  * Chrome's eval returns a JSON string. Parse it into a structured value so the
@@ -50,22 +46,10 @@ export const discoverWebMcpTools = async (
   tabId: number
 ): Promise<WebMcpDiscoveryResult | undefined> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
+    const response = await sendTabDebuggerMessage({
       tabId,
       type: WEB_MCP_DISCOVER_MESSAGE,
     });
-
-    if (!isTabDebuggerResponse(response)) {
-      return undefined;
-    }
-
-    if (!response.ok) {
-      return undefined;
-    }
-
-    if (response.type !== WEB_MCP_DISCOVER_MESSAGE) {
-      return undefined;
-    }
 
     if (!response.result.ok) {
       return undefined;
@@ -87,7 +71,7 @@ export const discoverWebMcpTools = async (
  */
 export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise<EvalTabResult> => {
   try {
-    const response: unknown = await browser.runtime.sendMessage({
+    const response = await sendTabDebuggerMessage({
       arguments: JSON.stringify(event.arguments),
       definitionSignature: event.definitionSignature,
       documentId: event.documentId,
@@ -95,18 +79,6 @@ export const executeWebMcpToolCall = async (event: WebMcpToolCallEvent): Promise
       toolName: event.name,
       type: WEB_MCP_EXECUTE_MESSAGE,
     });
-
-    if (!isTabDebuggerResponse(response)) {
-      return { error: 'Extension background returned an invalid response.', ok: false };
-    }
-
-    if (!response.ok) {
-      return { error: response.error, ok: false };
-    }
-
-    if (response.type !== WEB_MCP_EXECUTE_MESSAGE) {
-      return { error: 'Extension background returned the wrong response.', ok: false };
-    }
 
     if (!response.result.ok) {
       return response.result;

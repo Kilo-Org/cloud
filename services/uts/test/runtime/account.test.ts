@@ -104,6 +104,9 @@ function fakeAccount(implementation: Partial<AccountStore>) {
     listBotKeys: recorded('listBotKeys', implementation.listBotKeys),
     revokeBotKey: recorded('revokeBotKey', implementation.revokeBotKey),
     keepBotKey: recorded('keepBotKey', implementation.keepBotKey),
+    listOidcPolicies: recorded('listOidcPolicies', implementation.listOidcPolicies),
+    createOidcPolicy: recorded('createOidcPolicy', implementation.createOidcPolicy),
+    revokeOidcPolicy: recorded('revokeOidcPolicy', implementation.revokeOidcPolicy),
   };
   const access: AccountAccess = work => work(store);
   return { access, calls };

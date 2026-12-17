@@ -12892,6 +12892,16 @@ export const exa_monthly_usage = pgTable(
     uniqueIndex('idx_exa_monthly_usage_org')
       .on(table.kilo_user_id, table.organization_id, table.month)
       .where(isNotNull(table.organization_id)),
+    // Non-partial covering index for getExaMonthlyUsage, which aggregates across
+    // personal and organization rows without constraining organization_id.
+    index('idx_exa_monthly_usage_user_month')
+      .on(
+        table.kilo_user_id,
+        table.month,
+        table.total_cost_microdollars,
+        table.free_allowance_microdollars
+      )
+      .concurrently(),
   ]
 );
 

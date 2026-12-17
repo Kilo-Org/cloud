@@ -157,7 +157,11 @@ describe('managed workspace admission', () => {
       owner: { userId: 'user-recorded', orgId: null },
       providerBinding: binding,
       allocation: 'cloudflare-containers-standard-3',
-      recordedAdmission: { admitted: true as const, policy: 'shadow' as const },
+      recordedAdmission: {
+        admitted: true as const,
+        policy: 'shadow' as const,
+        billingGeneration: 'gen-1',
+      },
     };
     await expect(admitWorkspaceCompute(input)).resolves.toEqual({ ok: true });
     expect(getBillingPolicy).not.toHaveBeenCalled();
@@ -187,7 +191,7 @@ describe('managed workspace admission', () => {
         owner,
         providerBinding: awsBinding(owner.userId),
         allocation: 'aws-ec2-4g',
-        recordedAdmission: { admitted: true },
+        recordedAdmission: { admitted: true, billingGeneration: 'gen-1' },
       })
     ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
   });

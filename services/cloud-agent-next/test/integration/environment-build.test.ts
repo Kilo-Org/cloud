@@ -160,8 +160,14 @@ async function setup(): Promise<Harness> {
       },
       renewLease: async () => undefined,
     }),
-    billingGeneration: allocation =>
-      harness.billingGeneration?.(allocation) ?? Promise.resolve(undefined),
+    billingGeneration: async allocation => {
+      try {
+        const generation = await harness.billingGeneration?.(allocation);
+        return generation === undefined ? undefined : { kind: 'generation' as const, generation };
+      } catch {
+        return { kind: 'unavailable' as const };
+      }
+    },
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
   };
@@ -789,6 +795,7 @@ describe('sandbox v1 build admission', () => {
       return { ok: true, admission: { policy: 'exempt', admitted: true } };
     };
     harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
     const accepted = await harness.stub.requestBuild({
       environmentId: harness.environmentId,
       owner: OWNER,
@@ -867,6 +874,44 @@ describe('sandbox v1 build admission', () => {
           ?.billing_admission ?? null
     );
     expect(parseBuildBillingAdmission(row)?.billingGeneration).toBe('gen-2');
+  });
+
+  it('defers a running builder renewal when its billing generation cannot be read', async () => {
+    const harness = await setup();
+    harness.sandboxV1Admission = async () => ({
+      ok: true,
+      admission: { policy: 'charged', admitted: true },
+    });
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await tick(harness);
+    const auth = runnerAuth(harness, accepted.buildId);
+    harness.billingGeneration = async () => {
+      throw new Error('projection failed');
+    };
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(harness.logs).toContainEqual({
+      message: 'Environment build entitlement check is unavailable; retrying',
+      fields: expect.objectContaining({ reason: 'billing_generation_unavailable' }),
+    });
+    expect((await status(harness)).activeBuild?.state).toBe('preparing');
   });
 
   it('remembers a coalesced request id after its build ends', async () => {

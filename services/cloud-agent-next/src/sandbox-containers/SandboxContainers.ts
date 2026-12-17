@@ -5,7 +5,7 @@ import type {
   SnapshotLaunchDiagnosticContext,
 } from '../sandbox-control/snapshots.js';
 import { billingFailureFromAdmission } from '../billing-failure.js';
-import { getBillingContext } from '@kilocode/container-usage';
+import { getBillingContext, type BillingContext } from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
@@ -15,6 +15,10 @@ import { billingHeartbeatSeconds } from '../container-usage.js';
 import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
 import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
+
+const BILLING_TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
+const BILLING_TERMINAL_STOP_RETRY_SECONDS = 5;
+const BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS = 60;
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
@@ -1822,6 +1826,10 @@ export class SandboxContainers extends DurableObject<Env> {
       return;
     }
     const context = await getBillingContext(this.ctx.storage);
+    if (budget?.terminalAdmissionDenial === true) {
+      await this.stopTerminalAdmissionContainer(record.allocationRef, context, budget);
+      return;
+    }
     if (!context) {
       // A terminal admission denial clears the billing generation before it
       // releases the physical container. Stop that container directly.
@@ -1853,6 +1861,104 @@ export class SandboxContainers extends DurableObject<Env> {
             .warn('Native billing stop notification failed');
         })
     );
+  }
+
+  /**
+   * A terminal admission denial must confirm the physical stop. Notify the
+   * workspace control plane when the billing context still exists, then stop
+   * the exact allocation directly and keep a durable retry until the stop is
+   * terminal. The retry never opens another billing generation.
+   */
+  private async stopTerminalAdmissionContainer(
+    allocationRef: string,
+    context: BillingContext | undefined,
+    budget: BillingStopDetails
+  ): Promise<void> {
+    if (context !== undefined) {
+      const request = {
+        allocationRef,
+        billingFailure: billingFailureFromAdmission(context.subject, {
+          code:
+            budget.code === 'INSUFFICIENT_CREDITS' ? 'insufficient_credits' : 'meter_unavailable',
+          remainingMicrodollars: budget.remainingMicrodollars,
+          minimumRequiredMicrodollars: budget.minimumRequiredMicrodollars,
+        }),
+      };
+      this.ctx.waitUntil(
+        Promise.resolve()
+          .then(() =>
+            getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request)
+          )
+          .catch(error => {
+            logger
+              .withFields({
+                allocationRef,
+                errorName: error instanceof Error ? error.name : 'UnknownError',
+              })
+              .warn('Native terminal billing stop notification failed');
+          })
+      );
+    }
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Native terminal billing stop failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') return;
+    await this.scheduleTerminalStopRetry(allocationRef, 2);
+    throw new Error('Native terminal billing stop remained retryable');
+  }
+
+  private async scheduleTerminalStopRetry(allocationRef: string, attempts: number): Promise<void> {
+    const delaySeconds = Math.min(
+      BILLING_TERMINAL_STOP_RETRY_SECONDS * 2 ** Math.min(attempts - 1, 4),
+      BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS
+    );
+    await this.billingScheduler().schedule(delaySeconds, BILLING_TERMINAL_STOP_CALLBACK, {
+      allocationRef,
+      attempts,
+    });
+  }
+
+  async billingTerminalStop(payload?: unknown): Promise<void> {
+    if (typeof payload !== 'object' || payload === null) return;
+    const allocationRef =
+      'allocationRef' in payload && typeof payload.allocationRef === 'string'
+        ? payload.allocationRef
+        : null;
+    if (allocationRef === null || allocationRef.length === 0) return;
+    const attempts =
+      'attempts' in payload &&
+      typeof payload.attempts === 'number' &&
+      Number.isSafeInteger(payload.attempts) &&
+      payload.attempts > 0
+        ? payload.attempts
+        : 1;
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          attempts,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') return;
+    logger
+      .withFields({ allocationRef, attempts })
+      .warn('Terminal admission stop retry remains pending');
+    await this.scheduleTerminalStopRetry(allocationRef, attempts + 1);
   }
 
   private async destroyBillingContainer(): Promise<void> {

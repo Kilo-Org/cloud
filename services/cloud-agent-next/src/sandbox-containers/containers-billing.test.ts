@@ -17,7 +17,6 @@ vi.mock('cloudflare:workers', () => ({ DurableObject: DurableObjectMock }));
 
 import {
   createContainerUsageClient,
-  getBillingContext,
   type BudgetVerdict,
   type ContainerUsageRpcMethods,
   type HeartbeatAck,
@@ -576,132 +575,125 @@ describe('ContainersBilling terminal shadow admission denial', () => {
   };
   const PENDING_ATTRIBUTION_KEY = 'container-usage:pending-attribution:v1';
   const PENDING_STOP_REASON_KEY = 'container-usage:pending-stop-reason:v1';
+  const TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
 
-  function lifecycleHost(overrides: {
-    storage: FakeStorage;
-    meter: FakeMeter;
-    running: () => boolean;
-    stopContainer: () => Promise<void>;
-    schedule: (delaySeconds: number, callback: string, payload?: unknown) => Promise<unknown>;
-    deleteSchedules: (callback: string) => void;
-    waitUntil: (promise: Promise<unknown>) => void;
-  }) {
-    const { className, service } = containersBillingIdentity('standard-4');
-    return {
-      identity: { sandboxClassName: className },
-      lifecycle: new MeteredBillingLifecycle({
-        storage: overrides.storage,
-        usageClient: createContainerUsageClient(overrides.meter, { service }),
-        enforceContainerCapacity: true,
-        schedule: overrides.schedule,
-        deleteSchedules: overrides.deleteSchedules,
-        getState: async () => ({ status: overrides.running() ? 'running' : 'stopped' }),
-        isContainerRunning: overrides.running,
-        stopContainer: overrides.stopContainer,
-        destroyContainer: vi.fn(),
-        waitUntil: overrides.waitUntil,
-        durableObjectId: 'do-id',
-      }),
-    };
+  interface TerminalStopRequest {
+    stopBillingContainer(budget?: {
+      code?: 'BILLING_UNAVAILABLE';
+      terminalAdmissionDenial?: true;
+    }): Promise<void>;
   }
 
-  it('stops a running container and clears attribution when a fresh start is denied', async () => {
-    const storage = new FakeStorage();
-    storage.map.set(PENDING_ATTRIBUTION_KEY, BILLING_INPUT);
-    const meter = new FakeMeter();
+  it('retries a denied running container after a failed stop with its billing context', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup({
+      billingStopError: new Error('Control unavailable'),
+    });
+    await admit(instance, 'standard-4');
+    await storage.delete(START_ACK_KEY);
     meter.startResult = deniedStart;
-    const stopContainer = vi.fn(async () => {});
-    const schedule = vi.fn();
-    const deleteSchedules = vi.fn();
-    const pending: Promise<unknown>[] = [];
-    const { identity, lifecycle } = lifecycleHost({
-      storage,
-      meter,
-      running: () => true,
-      stopContainer,
-      schedule,
-      deleteSchedules,
-      waitUntil: promise => void pending.push(promise),
+    container.running = true;
+    container.destroyBehavior = 'reject';
+    container.execHandler = () => execProcess(2);
+    storage.map.set(RECORD_KEY, {
+      ...readRecord(storage),
+      state: 'launching',
+      allocationRef: REF_A,
     });
 
-    await lifecycle.onContainerStarted(identity, async () => {});
-    await Promise.all(pending);
+    await expect(launch(instance, REF_A, 'standard-4')).rejects.toThrow(
+      'Wrapper probe was ambiguous'
+    );
+    await flushPending(pendingTasks);
 
-    expect(stopContainer).toHaveBeenCalledOnce();
+    expect(billingStopRequests).toHaveLength(1);
+    expect(container.running).toBe(true);
+    expect(container.destroyCalls).toBe(1);
     expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
     expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
     expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
     expect(storage.map.get(PENDING_STOP_REASON_KEY)).toBeUndefined();
-    expect(deleteSchedules).not.toHaveBeenCalled();
-    expect(schedule).not.toHaveBeenCalled();
-    expect(meter.recordStartInputs).toHaveLength(1);
-  });
-
-  it('stops the container and clears replacement state on a terminal heartbeat abandonment', async () => {
-    const storage = new FakeStorage();
-    const meter = new FakeMeter();
-    let running = false;
-    const stopContainer = vi.fn(async () => {});
-    const pending: Promise<unknown>[] = [];
-    const { identity, lifecycle } = lifecycleHost({
-      storage,
-      meter,
-      running: () => running,
-      stopContainer,
-      schedule: vi.fn(),
-      deleteSchedules: vi.fn(),
-      waitUntil: promise => void pending.push(promise),
+    expect(meter.recordStartInputs).toHaveLength(2);
+    const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(retry).toMatchObject({
+      payload: { allocationRef: REF_A, attempts: 2 },
     });
-    await expect(lifecycle.ensureBillingAdmission(identity, BILLING_INPUT)).resolves.toMatchObject({
-      success: true,
-    });
-    const context = await getBillingContext(storage);
-    if (context === undefined) throw new Error('Expected a billing context');
-    running = true;
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
 
-    lifecycle.onGenerationClosed(identity, context, {
-      nonRetryableSkuAdmissionCode: 'shadow_not_admitted',
-    });
-    await Promise.all(pending);
+    container.destroyBehavior = 'ok';
+    vi.setSystemTime(retry.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
 
-    expect(stopContainer).toHaveBeenCalledOnce();
+    expect(container.running).toBe(false);
+    expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
     expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
-    expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
-    expect(storage.map.get(START_ACK_KEY)).toBeUndefined();
+    expect(meter.recordStartInputs).toHaveLength(2);
   });
 
-  it('does not start a replacement generation after a shadow denial', async () => {
-    const storage = new FakeStorage();
-    storage.map.set(PENDING_ATTRIBUTION_KEY, BILLING_INPUT);
-    const meter = new FakeMeter();
-    meter.startResult = deniedStart;
-    const schedule = vi.fn();
-    const pending: Promise<unknown>[] = [];
-    const { className, service } = containersBillingIdentity('standard-4');
-    const identity = { sandboxClassName: className };
-    const stopContainer = vi.fn(async () => {});
-    const lifecycle = new MeteredBillingLifecycle({
-      storage,
-      usageClient: createContainerUsageClient(meter, { service }),
-      enforceContainerCapacity: true,
-      schedule,
-      deleteSchedules: vi.fn(),
-      getState: async () => ({ status: 'running' }),
-      isContainerRunning: () => true,
-      stopContainer,
-      destroyContainer: vi.fn(),
-      waitUntil: promise => void pending.push(promise),
-      durableObjectId: 'do-id',
-    });
-    await lifecycle.onContainerStarted(identity, async () => {});
-    await Promise.all(pending);
+  it('retries a denied running container when the billing context was already cleared', async () => {
+    const { instance, container, storage, meter, pendingTasks, billingStopRequests } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    storage.map.delete(BILLING_CONTEXT_KEY);
+    container.destroyBehavior = 'reject';
+    const context = storage.map.get(BILLING_CONTEXT_KEY);
 
-    // A second start cannot find attribution to open another rejected generation.
-    await lifecycle.onContainerStarted(identity, async () => {});
-    await Promise.all(pending);
+    await expect(
+      (instance as unknown as TerminalStopRequest).stopBillingContainer({
+        code: 'BILLING_UNAVAILABLE',
+        terminalAdmissionDenial: true,
+      })
+    ).rejects.toThrow('Native terminal billing stop remained retryable');
+
+    expect(context).toBeUndefined();
+    expect(billingStopRequests).toHaveLength(0);
+    expect(container.running).toBe(true);
+    expect(container.destroyCalls).toBe(1);
     expect(meter.recordStartInputs).toHaveLength(1);
-    expect(storage.map.get(PENDING_ATTRIBUTION_KEY)).toBeUndefined();
-    expect(schedule).not.toHaveBeenCalled();
+    const retry = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(retry).toMatchObject({
+      payload: { allocationRef: REF_A, attempts: 2 },
+    });
+    if (retry === undefined) throw new Error('Expected a terminal stop retry schedule');
+
+    container.destroyBehavior = 'ok';
+    vi.setSystemTime(retry.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    expect(container.running).toBe(false);
+    expect(readRecord(storage)).toMatchObject({ state: 'idle', allocationRef: null });
+    expect(readSchedules(storage)?.[TERMINAL_STOP_CALLBACK]).toBeUndefined();
+    expect(storage.map.get(BILLING_CONTEXT_KEY)).toBeUndefined();
+    expect(meter.recordStartInputs).toHaveLength(1);
+  });
+
+  it('keeps retrying after a failed terminal stop retry until the allocation stops', async () => {
+    const { instance, container, storage, meter, pendingTasks } = setup();
+    await admit(instance, 'standard-4');
+    await launch(instance, REF_A, 'standard-4');
+    await flushPending(pendingTasks);
+    storage.map.delete(BILLING_CONTEXT_KEY);
+    container.destroyBehavior = 'reject';
+    await expect(
+      (instance as unknown as TerminalStopRequest).stopBillingContainer({
+        code: 'BILLING_UNAVAILABLE',
+        terminalAdmissionDenial: true,
+      })
+    ).rejects.toThrow('Native terminal billing stop remained retryable');
+
+    const first = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    if (first === undefined) throw new Error('Expected a terminal stop retry schedule');
+    vi.setSystemTime(first.dueAtMs);
+    await instance.alarm();
+    await flushPending(pendingTasks);
+
+    const second = readSchedules(storage)?.[TERMINAL_STOP_CALLBACK];
+    expect(second).toMatchObject({ payload: { allocationRef: REF_A, attempts: 3 } });
+    expect(container.running).toBe(true);
+    expect(meter.recordStartInputs).toHaveLength(1);
   });
 });
 

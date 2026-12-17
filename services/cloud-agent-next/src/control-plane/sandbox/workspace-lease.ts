@@ -32,6 +32,11 @@ export type WorkspaceBillingAdmission = RecordedWorkspaceBillingAdmission & {
   allocationId: string;
 };
 
+type BillingGenerationRead =
+  | { kind: 'generation'; generation: string }
+  | { kind: 'none' }
+  | { kind: 'unavailable' };
+
 /**
  * The v1 workspace lease: when compute admission is next checked, the provider lease last
  * confirmed for an allocation with its retry window, and the one check in flight.
@@ -74,7 +79,15 @@ export function createWorkspaceLeaseState(
     readBillingAdmission(allocationId: string | null): WorkspaceBillingAdmission | undefined {
       if (allocationId === null) return undefined;
       const stored = kv.get<WorkspaceBillingAdmission>(WORKSPACE_BILLING_ADMISSION_KEY);
-      return stored?.allocationId === allocationId ? stored : undefined;
+      if (
+        stored?.allocationId !== allocationId ||
+        stored.admitted !== true ||
+        typeof stored.billingGeneration !== 'string' ||
+        stored.billingGeneration.length === 0
+      ) {
+        return undefined;
+      }
+      return stored;
     },
     /** Records a fresh admission; a new allocation id replaces the previous record. */
     recordBillingAdmission(admission: WorkspaceBillingAdmission): void {
@@ -183,20 +196,31 @@ export async function workspaceComputeAdmission(
   const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true };
   let recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
-  let currentBillingGeneration: string | undefined;
-  const currentGeneration = async (): Promise<string | undefined> => {
+  const currentGeneration = async (): Promise<BillingGenerationRead> => {
     try {
       const projection = await owners.provider.adapter().getBillingProjection?.();
-      return projection?.context?.generation;
+      const generation = projection?.context?.generation;
+      return generation === undefined || generation.length === 0
+        ? { kind: 'none' }
+        : { kind: 'generation', generation };
     } catch {
-      return undefined;
+      return { kind: 'unavailable' };
     }
   };
-  if (recordedAdmission?.billingGeneration !== undefined) {
+  let currentBillingGeneration: BillingGenerationRead | undefined;
+  if (recordedAdmission !== undefined) {
     currentBillingGeneration = await currentGeneration();
+    if (currentBillingGeneration.kind === 'unavailable') {
+      logControlDiagnostic(
+        'sandbox_v1_billing_generation_unavailable',
+        { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
+        'warn'
+      );
+      return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
+    }
     if (
-      currentBillingGeneration !== undefined &&
-      currentBillingGeneration !== recordedAdmission.billingGeneration
+      currentBillingGeneration.kind !== 'generation' ||
+      currentBillingGeneration.generation !== recordedAdmission.billingGeneration
     ) {
       // A replacement billing generation is a fresh interval and needs fresh admission.
       recordedAdmission = undefined;
@@ -208,9 +232,7 @@ export async function workspaceComputeAdmission(
       : {
           admitted: recordedAdmission.admitted,
           ...(recordedAdmission.policy === undefined ? {} : { policy: recordedAdmission.policy }),
-          ...(recordedAdmission.billingGeneration === undefined
-            ? {}
-            : { billingGeneration: recordedAdmission.billingGeneration }),
+          billingGeneration: recordedAdmission.billingGeneration,
         };
   const result = await owners.lease.admit({
     env: platform.env(),
@@ -231,14 +253,20 @@ export async function workspaceComputeAdmission(
     allocationId !== undefined
   ) {
     currentBillingGeneration ??= await currentGeneration();
-    owners.lease.recordBillingAdmission({
-      allocationId,
-      admitted: true,
-      policy: result.freshAdmission.policy,
-      ...(currentBillingGeneration === undefined
-        ? {}
-        : { billingGeneration: currentBillingGeneration }),
-    });
+    if (currentBillingGeneration.kind === 'generation') {
+      owners.lease.recordBillingAdmission({
+        allocationId,
+        admitted: true,
+        policy: result.freshAdmission.policy,
+        billingGeneration: currentBillingGeneration.generation,
+      });
+    } else if (currentBillingGeneration.kind === 'unavailable') {
+      logControlDiagnostic(
+        'sandbox_v1_billing_generation_unavailable',
+        { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
+        'warn'
+      );
+    }
   }
   return result;
 }

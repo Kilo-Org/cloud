@@ -91,18 +91,56 @@ describe('admitEnvironmentBuildTarget', () => {
     }
   );
 
-  it('admits a native builder on the managed-compute allowlist without a billing read', async () => {
+  it.each([
+    {
+      name: 'exempt',
+      policy: { policy: 'exempt', admitted: true },
+      expected: { policy: 'exempt', skipComputeBalance: true },
+    },
+    {
+      name: 'admitted shadow',
+      policy: { policy: 'shadow', admitted: true },
+      expected: { policy: 'shadow', skipComputeBalance: true },
+    },
+    {
+      name: 'denied shadow',
+      policy: { policy: 'shadow', admitted: false },
+      expected: { policy: 'shadow', skipComputeBalance: false },
+    },
+  ])(
+    'admits a native builder on the managed-compute allowlist and waives balance only for $name',
+    async ({ policy, expected }) => {
+      const allowlisted = {
+        ENVIRONMENT: 'test',
+        SANDBOX_V1_MANAGED_COMPUTE_IDS: 'user-allowlisted',
+      } as never;
+      billingPolicyForOwner.mockResolvedValue(policy);
+      await expect(
+        admitEnvironmentBuildTarget(allowlisted, principal('user-allowlisted'), {
+          provider: 'cloudflare-containers',
+          instance: 'standard-3',
+        })
+      ).resolves.toEqual(expected);
+      expect(billingPolicyForOwner).toHaveBeenCalledWith(
+        allowlisted,
+        { userId: 'user-allowlisted' },
+        'cloud-agent-next-sandbox-containers-standard3'
+      );
+    }
+  );
+
+  it('keeps the allowlist admission bypass when its balance policy lookup fails', async () => {
     const allowlisted = {
       ENVIRONMENT: 'test',
       SANDBOX_V1_MANAGED_COMPUTE_IDS: 'user-allowlisted',
     } as never;
+    billingPolicyForOwner.mockRejectedValue(new Error('meter unavailable'));
     await expect(
       admitEnvironmentBuildTarget(allowlisted, principal('user-allowlisted'), {
         provider: 'cloudflare-containers',
         instance: 'standard-3',
       })
     ).resolves.toEqual({ policy: null, skipComputeBalance: false });
-    expect(billingPolicyForOwner).not.toHaveBeenCalled();
   });
 
   it('admits an AWS builder whose ready connection names its credential', async () => {

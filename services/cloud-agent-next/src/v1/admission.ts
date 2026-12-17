@@ -31,7 +31,7 @@ export type FreshBillingAdmission = { policy: ComputeBillingPolicy; admitted: tr
 export type RecordedWorkspaceBillingAdmission = {
   admitted: true;
   policy?: ComputeBillingPolicy;
-  billingGeneration?: string;
+  billingGeneration: string;
 };
 
 /** The caller of one `/v1` request, after both auth ports agree on it. */
@@ -707,11 +707,37 @@ export async function admitEnvironmentBuildTarget(
   target: EnvironmentBuildTarget
 ): Promise<EnvironmentBuildTargetAdmission> {
   if (target.provider === 'cloudflare-containers') {
-    const admission = await managedComputeAdmission(
-      env,
-      principal,
-      builderAllocationForTarget(target)
+    const allocation = builderAllocationForTarget(target);
+    const allowlisted = sandboxV1AllowlistAdmits(
+      readSandboxV1Allowlist(env.SANDBOX_V1_MANAGED_COMPUTE_IDS),
+      principal.userId,
+      principal.orgId
     );
+    if (allowlisted) {
+      // The compatibility allowlist still admits without requiring the meter
+      // policy, but the balance waiver uses the actual policy when readable.
+      let policyAdmission: BillingPolicyAdmission | null = null;
+      try {
+        const service = managedComputeService(allocation);
+        if (service !== null) {
+          policyAdmission = await billingPolicyForOwner(
+            env,
+            {
+              userId: principal.userId,
+              ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+            },
+            service
+          );
+        }
+      } catch {
+        policyAdmission = null;
+      }
+      return {
+        policy: policyAdmission?.policy ?? null,
+        skipComputeBalance: policyAdmission !== null && managedComputeSkipsBalance(policyAdmission),
+      };
+    }
+    const admission = await managedComputeAdmission(env, principal, allocation);
     if (!admission.admitted) {
       logRefusal('cloud_agent_sandbox_v1_admission_refused', {
         reason: 'builder_managed_compute_not_paid',

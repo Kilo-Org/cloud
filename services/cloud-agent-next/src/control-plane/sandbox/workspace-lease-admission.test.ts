@@ -25,6 +25,7 @@ function harness(options?: {
     billingGeneration?: string;
   };
   currentGeneration?: string;
+  projectionUnavailable?: boolean;
 }) {
   const lease = {
     readBillingAdmission: vi.fn((allocationId: string | null) =>
@@ -33,15 +34,16 @@ function harness(options?: {
     recordBillingAdmission: vi.fn(),
     admit: vi.fn(),
   };
-  const getBillingProjection = vi.fn(async () =>
-    options?.currentGeneration === undefined
+  const getBillingProjection = vi.fn(async () => {
+    if (options?.projectionUnavailable === true) throw new Error('projection unavailable');
+    return options?.currentGeneration === undefined
       ? undefined
       : {
           sandboxClassName: 'SandboxContainersStandard3' as const,
           blocked: false,
           context: { generation: options.currentGeneration },
-        }
-  );
+        };
+  });
   const owners = {
     lease,
     provider: { adapter: () => ({ getBillingProjection }) },
@@ -81,6 +83,27 @@ describe('workspaceComputeAdmission recorded admission', () => {
     expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
   });
 
+  it('treats a projection failure as retryable and countable during renewal', async () => {
+    const h = harness({
+      recorded: {
+        allocationId: 'alloc-1',
+        admitted: true,
+        policy: 'charged',
+        billingGeneration: 'gen-1',
+      },
+      projectionUnavailable: true,
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toEqual({
+      ok: false,
+      reason: 'billing_generation_unavailable',
+      retryable: true,
+    });
+    expect(h.lease.admit).not.toHaveBeenCalled();
+  });
+
   it('requires fresh admission and a new record after a replacement generation', async () => {
     const h = harness({
       recorded: {
@@ -110,7 +133,35 @@ describe('workspaceComputeAdmission recorded admission', () => {
     });
   });
 
-  it('does not reuse an admission recorded for another allocation', async () => {
+  it('does not reuse a record without a confirmed generation', async () => {
+    const h = harness({
+      recorded: {
+        allocationId: 'alloc-1',
+        admitted: true,
+        policy: 'charged',
+      },
+      currentGeneration: 'gen-1',
+    });
+    h.lease.admit.mockResolvedValue({
+      ok: true,
+      freshAdmission: { policy: 'exempt', admitted: true },
+    });
+
+    await expect(
+      workspaceComputeAdmission(h.platform as never, {} as never, h.owners as never, 'alloc-1')
+    ).resolves.toMatchObject({ ok: true });
+    expect(h.lease.admit).toHaveBeenCalledWith(
+      expect.not.objectContaining({ recordedAdmission: expect.anything() })
+    );
+    expect(h.lease.recordBillingAdmission).toHaveBeenCalledWith({
+      allocationId: 'alloc-1',
+      admitted: true,
+      policy: 'exempt',
+      billingGeneration: 'gen-1',
+    });
+  });
+
+  it('does not reuse an admission recorded for another allocation and records only a confirmed generation', async () => {
     const h = harness({
       recorded: {
         allocationId: 'alloc-old',
@@ -130,10 +181,6 @@ describe('workspaceComputeAdmission recorded admission', () => {
     expect(h.lease.admit).toHaveBeenCalledWith(
       expect.not.objectContaining({ recordedAdmission: expect.anything() })
     );
-    expect(h.lease.recordBillingAdmission).toHaveBeenCalledWith({
-      allocationId: 'alloc-new',
-      admitted: true,
-      policy: 'exempt',
-    });
+    expect(h.lease.recordBillingAdmission).not.toHaveBeenCalled();
   });
 });

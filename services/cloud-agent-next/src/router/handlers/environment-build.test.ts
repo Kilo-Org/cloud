@@ -359,7 +359,11 @@ describe('existing customer environment build calls', () => {
       harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
     ).resolves.toEqual({ status: 'accepted', buildId, created: true });
     expect(balance).not.toHaveBeenCalled();
-    expect(harness.stub.requestBuild).toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
   });
 
   it('keeps the compute balance for a denied shadow managed target', async () => {
@@ -372,6 +376,29 @@ describe('existing customer environment build calls', () => {
     ).resolves.toEqual({ status: 'rejected', reason: 'billing_blocked' });
     expect(balance).toHaveBeenCalled();
     expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('refuses a build when the coordinator resolves a different target than the waived one', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy: 'exempt', admitted: true });
+    resolveTarget.mockResolvedValue({
+      ok: true,
+      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    });
+    const harness = setup();
+    harness.stub.requestBuild.mockResolvedValue({
+      status: 'rejected',
+      reason: 'unsupported_provider',
+    });
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
   });
 
   it('rejects an unsupported target before the compute balance', async () => {

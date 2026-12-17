@@ -9,6 +9,10 @@ import type { AwsEc2BuilderAllocation } from './aws-ec2-build-target.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
 import type { AwsEnvironmentBuildServices } from './aws-build.js';
 import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
+
+export type BuilderBillingGeneration =
+  | { kind: 'generation'; generation: string }
+  | { kind: 'unavailable' };
 export { builderAllocationSandboxName } from './builder-identity.js';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
 import { hashToSandboxId } from '../sandbox-id.js';
@@ -78,8 +82,12 @@ export type BuilderProvider = {
   bind(allocation: BuilderAllocation): BoundBuilderProvider;
   /** SHA-256 of the runtime release descriptor, or null when unavailable. */
   runtimeReleaseId(): Promise<string | null>;
-  /** The current admitted billing generation of a native builder, when readable. */
-  billingGeneration?(allocation: BuilderAllocation): Promise<string | undefined>;
+  /**
+   * The current admitted billing generation of a native builder. `unavailable`
+   * means the projection lookup failed; `undefined` means no generation applies
+   * or no context exists yet.
+   */
+  billingGeneration?(allocation: BuilderAllocation): Promise<BuilderBillingGeneration | undefined>;
   snapshotBase(input: BuilderSnapshotBaseInput): Promise<SnapshotBase>;
   snapshotCleanup?: {
     manages(provider: PublishedSnapshot['provider']): boolean;
@@ -215,9 +223,12 @@ export function createBuilderProvider(deps: {
       if (allocation.provider !== 'cloudflare-containers') return undefined;
       try {
         const projection = await adapterFor(allocation).getBillingProjection?.();
-        return projection?.context?.generation;
+        const generation = projection?.context?.generation;
+        return generation === undefined || generation.length === 0
+          ? undefined
+          : { kind: 'generation', generation };
       } catch {
-        return undefined;
+        return { kind: 'unavailable' };
       }
     },
     async runtimeReleaseId() {

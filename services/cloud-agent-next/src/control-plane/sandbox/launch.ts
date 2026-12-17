@@ -264,14 +264,12 @@ export async function ensureCompute(
           );
         }
       }
-      if (workspaceOwned && (freshAdmission !== undefined || billingAdmission !== undefined)) {
+      if (workspaceOwned && billingAdmission?.billingGeneration !== undefined) {
         owners.lease.recordBillingAdmission({
           allocationId,
           admitted: true,
           ...(freshAdmission === undefined ? {} : { policy: freshAdmission.policy }),
-          ...(billingAdmission?.billingGeneration === undefined
-            ? {}
-            : { billingGeneration: billingAdmission.billingGeneration }),
+          billingGeneration: billingAdmission.billingGeneration,
         });
       }
       await owners.provider.bind(pin, provider);
@@ -319,6 +317,7 @@ export async function runCreate(
     const state = await owners.allocation.read();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
     let createdRef: string | null = null;
+    let createFreshAdmission: FreshBillingAdmission | undefined;
     let billingAdmissionDeadlineAt: number | undefined;
     let billingAdmissionTimedOut = false;
     let logSnapshotCreateFailure: ((willRetry: boolean) => void) | undefined;
@@ -361,7 +360,7 @@ export async function runCreate(
       const startupCommand = await startupCommandFor(createDeadline);
       const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
       if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
-      await assertV1ComputeAdmission(platform, db, owners, allocationId);
+      createFreshAdmission = await assertV1ComputeAdmission(platform, db, owners, allocationId);
       const retainedWorkspace = owners.provider.adapter().retainedWorkspace;
       let restoringRetainedDisk = false;
       if (retainedWorkspace && owners.teardown.retained()) {
@@ -568,18 +567,28 @@ export async function runCreate(
         willRetrySnapshotCreate = await dispatchCreateFailed(platform, db, owners, allocationId);
         return;
       }
-      if (requiresSandboxV1(db)) {
-        const recorded = owners.lease.readBillingAdmission(allocationId);
-        if (recorded !== undefined && recorded.billingGeneration === undefined) {
-          try {
-            const projection = await owners.provider.adapter().getBillingProjection?.();
-            const generation = projection?.context?.generation;
-            if (generation !== undefined) {
-              owners.lease.recordBillingAdmission({ ...recorded, billingGeneration: generation });
-            }
-          } catch {
-            // The admission record stays reusable without a generation.
+      if (
+        requiresSandboxV1(db) &&
+        owners.lease.readBillingAdmission(allocationId) === undefined &&
+        createFreshAdmission !== undefined
+      ) {
+        try {
+          const projection = await owners.provider.adapter().getBillingProjection?.();
+          const generation = projection?.context?.generation;
+          if (generation !== undefined && generation.length > 0) {
+            owners.lease.recordBillingAdmission({
+              allocationId,
+              admitted: true,
+              policy: createFreshAdmission.policy,
+              billingGeneration: generation,
+            });
           }
+        } catch {
+          logControlDiagnostic(
+            'sandbox_v1_billing_generation_unavailable',
+            { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
+            'warn'
+          );
         }
       }
       // Persist the ref before launch so an accepted `hello` never sees null.

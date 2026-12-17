@@ -136,6 +136,7 @@ export const buildEnvironment = protectedProcedure
       requestId: input.requestId,
       trigger: 'manual',
       actorUserId: ctx.userId,
+      expectedTarget: target.target,
     });
   });
 

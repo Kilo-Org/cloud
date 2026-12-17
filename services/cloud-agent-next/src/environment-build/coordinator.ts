@@ -383,15 +383,18 @@ export class EnvironmentBuildCoordinator {
       return { kind: 'allowed', freshAdmission: false };
     }
     const target = this.targetOf(build, parseBuildInput(build));
-    let recordedAdmission = options?.fresh !== true && build.billing_admission !== null;
     const recorded = parseBuildBillingAdmission(build.billing_admission);
-    if (
-      recordedAdmission &&
-      recorded?.billingGeneration !== undefined &&
-      build.allocation_id !== null
-    ) {
+    let recordedAdmission =
+      options?.fresh !== true &&
+      recorded !== null &&
+      build.allocation_id !== null &&
+      target.provider === 'cloudflare-containers';
+    if (recordedAdmission && recorded !== null) {
       const current = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
-      if (current !== undefined && current !== recorded.billingGeneration) {
+      if (current?.kind === 'unavailable') {
+        return { kind: 'unavailable', reason: 'billing_generation_unavailable' };
+      }
+      if (current?.kind !== 'generation' || current.generation !== recorded.billingGeneration) {
         // A replacement billing generation is a fresh interval and needs fresh admission.
         recordedAdmission = false;
       }
@@ -431,14 +434,22 @@ export class EnvironmentBuildCoordinator {
       const target = this.targetOf(build, parseBuildInput(build));
       if (target.provider === 'cloudflare-containers') {
         const generation = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
-        const recorded: BuildBillingAdmission = {
-          admitted: true,
-          ...(check.admission === undefined ? {} : { policy: check.admission.policy }),
-          ...(generation === undefined ? {} : { billingGeneration: generation }),
-        };
-        this.deps.store.update(build.id, {
-          billing_admission: JSON.stringify(recorded),
-        });
+        if (generation?.kind === 'generation') {
+          const recorded: BuildBillingAdmission = {
+            admitted: true,
+            ...(check.admission === undefined ? {} : { policy: check.admission.policy }),
+            billingGeneration: generation.generation,
+          };
+          this.deps.store.update(build.id, {
+            billing_admission: JSON.stringify(recorded),
+          });
+        } else if (generation?.kind === 'unavailable') {
+          this.deps.log('Environment build billing generation is unavailable; retrying', {
+            environmentId: this.environmentId,
+            buildId: build.id,
+            reason: 'billing_generation_unavailable',
+          });
+        }
       }
     }
     return check;
@@ -1254,15 +1265,14 @@ export class EnvironmentBuildCoordinator {
     const now = this.deps.now();
     this.lastLeaseRenewalAt = now;
     const recordedAdmission: BuildBillingAdmission | null =
-      target.provider === 'cloudflare-containers'
+      target.provider === 'cloudflare-containers' &&
+      billingAdmission?.billingGeneration !== undefined
         ? {
             admitted: true,
             ...(entitlement.admission === undefined
               ? {}
               : { policy: entitlement.admission.policy }),
-            ...(billingAdmission?.billingGeneration === undefined
-              ? {}
-              : { billingGeneration: billingAdmission.billingGeneration }),
+            billingGeneration: billingAdmission.billingGeneration,
           }
         : null;
     this.deps.store.transition(build.id, ['preparing'], {

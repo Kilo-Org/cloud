@@ -50,6 +50,8 @@ export type BillingStopDetails = {
   code?: 'INSUFFICIENT_CREDITS' | 'BILLING_UNAVAILABLE';
   remainingMicrodollars?: number;
   minimumRequiredMicrodollars?: number;
+  /** Retry until the denied allocation is confirmed physically stopped. */
+  terminalAdmissionDenial?: true;
 };
 
 export type ContainerStopParams = {
@@ -588,7 +590,10 @@ export class MeteredBillingLifecycle {
   private async stopTerminalDeniedGeneration(identity: BillingIdentity): Promise<void> {
     if (this.host.isContainerRunning()) {
       try {
-        await this.host.stopContainer({ code: 'BILLING_UNAVAILABLE' });
+        await this.host.stopContainer({
+          code: 'BILLING_UNAVAILABLE',
+          terminalAdmissionDenial: true,
+        });
       } catch (error) {
         this.logShadowFailure(identity, error, 'terminal admission stop');
       }

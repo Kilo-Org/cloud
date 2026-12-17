@@ -36,7 +36,7 @@ export const buildBillingAdmissionSchema = z
   .object({
     admitted: z.literal(true),
     policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
-    billingGeneration: z.string().min(1).optional(),
+    billingGeneration: z.string().min(1),
   })
   .strict();
 export type BuildBillingAdmission = z.infer<typeof buildBillingAdmissionSchema>;

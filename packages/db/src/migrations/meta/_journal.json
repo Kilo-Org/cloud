@@ -3445,6 +3445,13 @@
       "when": 1797491020792,
       "tag": "0491_bouncer_usage_event_outbox_retention_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 492,
+      "version": "7",
+      "when": 1797492000000,
+      "tag": "0492_exa_monthly_usage_user_month_covering_index",
+      "breakpoints": true
     }
   ]
 }

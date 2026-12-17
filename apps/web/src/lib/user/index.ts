@@ -258,6 +258,12 @@ import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  isBlockedOpenAiIdentity,
+  prepareOpenAiIdentityHasher,
+  type OpenAiIdentityHasher,
+  reserveBlockedOpenAiIdentities,
+} from './blocked-openai-identities';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -1353,6 +1359,15 @@ export async function createOrUpdateUser(
     return failureResult('EMAIL-REQUIRED');
   }
 
+  // Refuse before signup admission and Stripe; recheck under the write lock below.
+  let openAiHmac: string | undefined;
+  if (args.provider === 'openai') {
+    const hashIdentity = await prepareOpenAiIdentityHasher();
+    if (!hashIdentity) return failureResult('SIGNUP-UNAVAILABLE');
+    openAiHmac = hashIdentity(args.provider_account_id);
+    if (await isBlockedOpenAiIdentity(openAiHmac, 'signup')) return failureResult('BLOCKED');
+  }
+
   const normalizedEmail = normalizeEmail(args.google_user_email);
   const operationId = signupOperationId(normalizedEmail);
 
@@ -1559,6 +1574,9 @@ export async function createOrUpdateUser(
       // A fence that could not be evaluated is retryable; only an active deletion refuses.
       if (fence === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
       if (fence === 'active') return failureResult('SYSTEM_ERROR');
+
+      if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'signup', tx)))
+        return failureResult('BLOCKED');
 
       const [inserted] = await tx
         .insert(kilocode_users)
@@ -2044,7 +2062,8 @@ export type AnonymizeCloudUserDataResult = { deletedDeviceSessionIds: string[] }
 export async function anonymizeCloudUserData(
   tx: DrizzleTransaction,
   userId: string,
-  captureAuthority = true
+  captureAuthority = true,
+  hashOpenAiIdentity: OpenAiIdentityHasher | null = null
 ): Promise<AnonymizeCloudUserDataResult> {
   const deletedDeviceSessionIds: string[] = [];
   await lockAccountErasure(tx);
@@ -2100,6 +2119,9 @@ export async function anonymizeCloudUserData(
       `User ${userId} still has an active KiloClaw instance. Destroy the instance before deleting the account.`
     );
   }
+
+  // Direct soft deletion skips the queue's access-disable step.
+  await reserveBlockedOpenAiIdentities(tx, user, hashOpenAiIdentity);
 
   // Pre-0090 users can have NULL normalized_email but a real google_user_email.
   // Fall back to google_user_email so the tombstone hash still gets recorded
@@ -3204,6 +3226,7 @@ export async function softDeleteUser(userId: string) {
       'Hold-enrolled authority deletion requires active copy transport'
     );
   }
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   let erasedDeviceSessionIds: string[] = [];
   if (holdRequired) {
     const effects = [
@@ -3229,8 +3252,8 @@ export async function softDeleteUser(userId: string) {
       },
       async apply(tx) {
         // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted, the held effect
-        erasedDeviceSessionIds = (await anonymizeCloudUserData(tx, userId, false))
-          .deletedDeviceSessionIds;
+        const erased = await anonymizeCloudUserData(tx, userId, false, hashOpenAiIdentity);
+        erasedDeviceSessionIds = erased.deletedDeviceSessionIds;
         return { value: undefined, effects };
       },
     });
@@ -3241,7 +3264,7 @@ export async function softDeleteUser(userId: string) {
   await deleteUserClaudeProfiles(userId);
   erasedDeviceSessionIds =
     (await withWebAuthorityWriter(async tx => {
-      const erased = await anonymizeCloudUserData(tx, userId);
+      const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
@@ -3591,6 +3614,12 @@ export async function linkAuthProviderToUser(
   // Precompute the deletion HMAC and any caller preparation (e.g., KMS sealing
   // key) outside the locked writer so network calls never hold DB row locks.
   const precomputedHmac = await precomputeDeletionEmailHmac(authProviderData.email);
+  let openAiHmac: string | undefined;
+  if (authProviderData.provider === 'openai') {
+    const hashIdentity = await prepareOpenAiIdentityHasher();
+    if (!hashIdentity) return failureResult('SIGNUP-UNAVAILABLE');
+    openAiHmac = hashIdentity(authProviderData.provider_account_id);
+  }
   if (txHooks?.beforeTx) await txHooks.beforeTx();
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
@@ -3614,6 +3643,9 @@ export async function linkAuthProviderToUser(
     if (fence === 'unavailable') return 'unavailable' as const;
     if (fence === 'active') return null;
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
+    // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
+    if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
+      return 'ACCOUNT-ALREADY-LINKED' as const;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
     if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
@@ -3624,6 +3656,7 @@ export async function linkAuthProviderToUser(
     : await db.transaction(linkLocked);
   if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
   if (linkedRows === null) return failureResult('LINKING-FAILED');
+  if (linkedRows === 'ACCOUNT-ALREADY-LINKED') return failureResult(linkedRows);
   const [newAuthProvider] = linkedRows;
 
   if (!newAuthProvider) {

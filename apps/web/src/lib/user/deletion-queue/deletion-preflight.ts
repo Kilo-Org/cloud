@@ -11,6 +11,7 @@ import {
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
+import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -19,6 +20,7 @@ import {
 import { classifyCloudSubject } from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
   deletionAdvisoryLockKey,
+  DeletionHmacError,
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
@@ -67,6 +69,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     resolvedTicketEmail = resolved.email;
   }
 
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   let accessDisabledUserId: string | undefined;
   let result: PreflightResult | { kind: 'hold'; subject: string };
   try {
@@ -107,13 +110,16 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
         ) {
           return { kind: 'hold', subject: outcome.adoptedUserId } as const;
         }
-        const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
+        const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome, {
+          hashOpenAiIdentity,
+        });
         if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
         return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
       }
     );
   } catch (error) {
-    if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    if (!(error instanceof WebAuthorityHoldUnavailable || error instanceof DeletionHmacError))
+      throw error;
     await db
       .update(user_deletion_requests)
       .set({ last_progress_at: sql`now()` })
@@ -165,8 +171,8 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
           const current = await load(tx);
           if (!current) throw new WebAuthorityHoldUnavailable();
           const persisted = await persistPreflightOutcomeTx(tx, current.request, current.outcome, {
-            subject,
-            nowIso,
+            preparedAccess: { subject, nowIso },
+            hashOpenAiIdentity,
           });
           if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
           return { value: toPreflightResult(current.outcome), effects: current.effects };
@@ -176,7 +182,8 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
     return heldResult;
   } catch (error) {
-    if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
+    if (!(error instanceof WebAuthorityHoldUnavailable || error instanceof DeletionHmacError))
+      throw error;
     await db
       .update(user_deletion_requests)
       .set({ last_progress_at: sql`now()` })

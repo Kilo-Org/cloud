@@ -364,8 +364,7 @@ export function customRouterTarget(
           capabilities.set(customRouterCandidateModel(entry), caps);
           continue;
         }
-        // A gateway entry's own row comes from the map above when the id has one. An alias id has
-        // none (aliases never appear in `model_stats`), so rank and filter the logical pool entry
+        // Variant aliases have their own capability rows. For ordinary aliases, rank and filter the logical pool entry
         // with the concrete model it would run, read the same way `entryServesRequest` reads it:
         // the pin the benchmark worker still serves, otherwise the live alias target this caller's
         // snapshot stores. A retired pin is not what runs and its target has usually left the

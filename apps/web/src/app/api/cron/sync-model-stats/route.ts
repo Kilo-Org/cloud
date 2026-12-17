@@ -21,6 +21,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { ENKRYPT_MODEL_MAPPINGS } from '@/lib/model-stats/enkrypt-identity';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
+import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 
 /**
  * Vercel Cron Job: Sync Model Stats
@@ -64,6 +65,7 @@ export async function GET(request: NextRequest) {
     const allModels: OpenRouterCatalogModel[] = openRouterResponse.data.map(model => {
       const enhancedModel = enhancedModelsMap.get(model.id);
       if (enhancedModel) {
+        if (model.id.startsWith('~') && !canPinAlias(model.id)) return enhancedModel;
         return {
           ...model,
           pricing: enhancedModel.pricing,
@@ -86,6 +88,13 @@ export async function GET(request: NextRequest) {
           enhancedModelsMap.has(modelId)
         )
       : [];
+    // Custom routers require an active capability row. Variant aliases dispatch as themselves,
+    // so track their own context and modalities without recommending them or pinning a target.
+    for (const id of enhancedModelsMap.keys()) {
+      if (id.startsWith('~') && !canPinAlias(id) && !additionalModelIds.includes(id)) {
+        additionalModelIds.push(id);
+      }
+    }
     if (additionalModelIds.length > 0) {
       const rawModelIds = new Set(allModels.map(model => model.id));
       for (const modelId of additionalModelIds) {
@@ -96,9 +105,10 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const catalogSync = ENKRYPT_SYNC_ENABLED
-      ? syncOpenRouterModels(allModels, monitoredModels, additionalModelIds)
-      : syncOpenRouterModels(allModels, monitoredModels);
+    const catalogSync =
+      ENKRYPT_SYNC_ENABLED || additionalModelIds.length > 0
+        ? syncOpenRouterModels(allModels, monitoredModels, additionalModelIds)
+        : syncOpenRouterModels(allModels, monitoredModels);
     const [catalogResult, ...otherResults] = await Promise.allSettled([
       catalogSync,
       catalogSync.then(() => syncArtificialAnalysisBenchmarks()),

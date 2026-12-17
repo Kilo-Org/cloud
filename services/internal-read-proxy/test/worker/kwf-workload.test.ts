@@ -263,6 +263,19 @@ describe('kwf-scanner STS workload authentication', () => {
     });
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', rowCount: 1 });
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    const upstreamInput = fetchUpstream.mock.calls[0]?.[0];
+    const upstreamUrl = new URL(
+      upstreamInput instanceof URL
+        ? upstreamInput.href
+        : typeof upstreamInput === 'string'
+          ? upstreamInput
+          : (upstreamInput?.url ?? '')
+    );
+    expect(upstreamUrl.searchParams.get('project')).toBe('kilocode-web');
+    expect(upstreamUrl.searchParams.get('sort')).toBe('freq');
+    expect(upstreamUrl.searchParams.get('statsPeriod')).toBe('14d');
+    expect(upstreamUrl.searchParams.get('limit')).toBe('25');
     expect(verifier.verify).toHaveBeenCalledWith(
       `Bearer ${STS_BEARER}`,
       { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
@@ -275,6 +288,10 @@ describe('kwf-scanner STS workload authentication', () => {
     ]);
     for (const event of events) {
       expect(event.data.actor).toEqual({ kind: 'workload', id: 'kwf-scanner' });
+      expect(event.data.attributes.requestPreview).toBe(
+        'issues.list project=kilocode-web sort=freq query=?'
+      );
+      expect(event.data.attributes.requestSha256).toMatch(/^[0-9a-f]{64}$/);
     }
   });
 

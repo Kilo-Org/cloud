@@ -48,7 +48,6 @@ import type { DeviceExchangeResult } from '../../src/signin/store';
 import type { ThirdPartyClients } from '../../src/third-party/clients';
 import {
   firstPartyRefreshToken,
-  firstPartyRefreshTokenOfExchange,
   grantIdOfCode,
   randomCredential,
 } from '../../src/token/credentials';

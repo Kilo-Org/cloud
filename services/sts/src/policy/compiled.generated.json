@@ -2816,6 +2816,7 @@
       "IRP_AWS_COST_ACCESS_KEY_ID",
       "IRP_AWS_COST_SECRET_ACCESS_KEY",
       "IRP_AXIOM_AUDIT_READ_TOKEN",
+      "IRP_PYLON_READ_TOKEN",
       "IRP_DO_RPC_HMAC_KEY",
       "IRP_DO_RPC_HMAC_KEY_PREVIOUS"
     ],
@@ -3231,7 +3232,8 @@
       "internal-read-proxy:axiom.read",
       "internal-read-proxy:billing.read",
       "internal-read-proxy:db.explain",
-      "internal-read-proxy:sentry.read"
+      "internal-read-proxy:sentry.read",
+      "internal-read-proxy:pylon.read"
     ],
     "dynamic": [
       {

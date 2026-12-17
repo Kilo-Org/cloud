@@ -104,7 +104,12 @@ import {
   stsSignInOrgAdmission,
   stsSsoAuthority,
 } from '../sso-authority/sts';
-import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  idTokenSignerAccess,
+  signerAccess,
+} from '../token/mint';
 import {
   securityPrincipalResolver,
   workGrantLinkValidator,
@@ -153,6 +158,11 @@ export type OAuthDeps = {
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
   sign: SignerAccess;
+  /**
+   * Signs an OIDC ID Token with the grant's signer object. Absent only in a test that wires no
+   * signer for it: an OIDC code exchange then fails closed.
+   */
+  signIdToken?: IdTokenSignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -382,6 +392,7 @@ export function oauthService(
         now: Date.now,
       },
       sign: signer,
+      signIdToken: idTokenSignerAccess(env, config, ctx),
       scopes,
       publish,
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),

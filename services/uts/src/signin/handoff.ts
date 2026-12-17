@@ -228,6 +228,9 @@ async function cliOrgHandoff(
     if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
     if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
     const requested = `${url.pathname}${url.search}`;
+    if (pending.oidc?.promptNone === true && preflight.kind === 'anonymous') {
+      return { status: 'refused', error: 'login_required' };
+    }
     if (preflight.kind === 'anonymous') {
       const returnTo = returnPathOf(requested);
       if (returnTo !== requested)
@@ -262,7 +265,11 @@ async function cliOrgHandoff(
               formAction: requested,
             }),
     });
-    if (!isSameOriginPost(request)) return review();
+    if (!isSameOriginPost(request)) {
+      return pending.oidc?.promptNone === true
+        ? { status: 'refused', error: 'interaction_required' }
+        : review();
+    }
     const body = await readBoundedText(request.body, 256);
     const form = new URLSearchParams(body ?? '');
     const confirmations = form.getAll('confirmation');
@@ -400,10 +407,15 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
               pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE),
           }
         : undefined;
+    const promptNone = pending.oidc?.promptNone === true;
     try {
       session = await requestSession(request, deps, selectedOrganization);
     } catch (error) {
       const retryable = classifyFailure(error, 'authorize') === 'retryable';
+      // OIDC Core 3.1.2.6: a `prompt=none` request never shows a page, a retry page included.
+      if (promptNone) {
+        return { status: 'refused', error: retryable ? 'temporarily_unavailable' : 'server_error' };
+      }
       const u = new URL(request.url);
       // A POST retry must review again (`prompt=consent`), never replay as a bare GET that could
       // auto-approve an existing consent; a GET retries its own URL exactly.
@@ -428,6 +440,15 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       (freshAfter === undefined ||
         (session.authTime.getTime() > freshAfter &&
           session.authTime.getTime() > Date.now() - UTS_BROWSER_REAUTH_MAX_AGE_SECONDS * 1000));
+    // OIDC `prompt=login` and `max_age` (OIDC Core 3.1.2.1): a session that signed in at or before
+    // `freshAfterMs` signs in again; `prompt=none` answers `login_required` instead of a page.
+    const oidcFreshAfter = pending.oidc?.freshAfterMs;
+    const oidcFresh =
+      session !== null &&
+      (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
+    if (promptNone && (!sessionIsFresh || !oidcFresh)) {
+      return { status: 'refused', error: 'login_required' };
+    }
     const sso = deps.methods.settings.sso;
     const ssoOn = sso.status === 'on' ? sso : null;
     const url = new URL(request.url);
@@ -528,9 +549,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     if (
       session === null ||
       !sessionIsFresh ||
+      !oidcFresh ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
+      if (promptNone) return { status: 'refused', error: 'login_required' };
       if (!ordinaryOnly && choice !== null && ssoOn !== null) {
         // Keep `prompt=consent` in the stored flow so a cancelled or failed WorkOS attempt still
         // re-opens the confirmation card; `completedReturnPath` drops it only once sign-in succeeds.
@@ -590,20 +613,24 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // what `authorizationFormBinding(session.sessionId, request)` hashed.
     const rawConfirmUrl = new URL(request.url);
     const formAction = `${rawConfirmUrl.pathname}${rawConfirmUrl.search}`;
-    const review = (): HandoffResult => ({
-      status: 'interaction',
-      response: confirmAppPage({
-        appName: pending.client.name,
-        redirectUri: pending.redirectUri,
-        scopes: pending.scopes,
-        selected,
-        confirmation,
-        organizationId: approval.orgId ?? undefined,
-        signedInAs: session.primaryEmail ?? null,
-        allowDenial: true,
-        formAction,
-      }),
-    });
+    const review = (): HandoffResult =>
+      promptNone
+        ? // RFC 8252 section 8.6: a native redirect completes only from the confirm page's POST.
+          { status: 'refused', error: 'interaction_required' }
+        : {
+            status: 'interaction',
+            response: confirmAppPage({
+              appName: pending.client.name,
+              redirectUri: pending.redirectUri,
+              scopes: pending.scopes,
+              selected,
+              confirmation,
+              organizationId: approval.orgId ?? undefined,
+              signedInAs: session.primaryEmail ?? null,
+              allowDenial: true,
+              formAction,
+            }),
+          };
     if (!isSameOriginPost(request)) return review();
     const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');

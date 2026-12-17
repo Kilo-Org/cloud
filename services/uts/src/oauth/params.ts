@@ -5,6 +5,8 @@ import {
   audienceOfResource,
   audienceOfScope,
   endpointScopesOfResource,
+  isOidcScope,
+  oidcScopeOfWire,
 } from '@kilocode/uts-contracts';
 import { readMediaBody } from '../request-body';
 
@@ -69,6 +71,27 @@ export function parseScopes(value: string, max: number): string[] | null {
 }
 
 /**
+ * A requested `scope` value: `parseScopes`, except that the OIDC words (`openid`, `email`) map to
+ * the one internal OIDC scope they name together (`oidcScopeOfWire`). The result is canonical:
+ * unique and in ascending byte order. Null when a word repeats, an OIDC word set names no OIDC
+ * scope (`email` without `openid`), another word is no UTS scope, or more than `max` remain.
+ */
+export function parseRequestedScopes(value: string, max: number): string[] | null {
+  const words = value.split(' ');
+  if (new Set(words).size !== words.length) return null;
+  const oidc = oidcScopeOfWire(words);
+  if (oidc === 'invalid') return null;
+  const scopes = words.filter(word => word !== 'openid' && word !== 'email');
+  // A client names OIDC only by its wire words, never the internal scope they map to.
+  if (!scopes.every(scope => !isOidcScope(scope) && UtsScopeSchema.safeParse(scope).success)) {
+    return null;
+  }
+  if (oidc !== null) scopes.push(oidc);
+  if (scopes.length === 0 || scopes.length > max) return null;
+  return scopes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
  * The audiences that RFC 8707 `resource` values name in `environment`, without repeats; null when
  * a value names no Kilo service there or more than 8 services are named (`audienceOfResource`).
  */
@@ -89,7 +112,12 @@ export function audiencesOfResources(
  * RFC 8707 `invalid_target`: a scope whose audience is not among the named resources, or a named
  * resource that no scope belongs to.
  */
-export function targetMismatch(scopes: readonly string[], audiences: readonly string[]): boolean {
+export function targetMismatch(
+  requested: readonly string[],
+  audiences: readonly string[]
+): boolean {
+  // An OIDC scope names the issuer's identity claims, never an RFC 8707 resource.
+  const scopes = requested.filter(scope => !isOidcScope(scope));
   const scopeAudiences = new Set(scopes.map(audienceOfScope));
   return (
     scopes.some(scope => !audiences.includes(audienceOfScope(scope))) ||
@@ -103,10 +131,11 @@ export function targetMismatch(scopes: readonly string[], audiences: readonly st
  * their advertised scopes; origin and URN resources admit any scope of their audience.
  */
 export function resourceTargetMismatch(
-  scopes: readonly string[],
+  requested: readonly string[],
   resources: readonly string[],
   environment: UtsEnvironment
 ): boolean {
+  const scopes = requested.filter(scope => !isOidcScope(scope));
   const allowsScope = (resource: string, scope: string): boolean => {
     const endpointScopes = endpointScopesOfResource(resource, environment);
     if (endpointScopes !== null) return endpointScopes.includes(scope);

@@ -4,6 +4,7 @@ import {
   UTS_MAX_TOKENS_PER_CALL,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
+  isOidcScope,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
@@ -128,6 +129,14 @@ export async function handleDeviceAuthorization(
     );
   }
   const scopes = requested.sort();
+  // OIDC Core 3.1: an ID Token comes only from the authorization code flow, never a device grant.
+  if (scopes.some(isOidcScope)) {
+    return oauthError(
+      'invalid_scope',
+      400,
+      'OpenID Connect scopes need the authorization code flow'
+    );
+  }
   if (
     clientScopeRefusal(scopes, { kind: identity.kind, clientId: client.clientId }, deps.scopes) !==
     null

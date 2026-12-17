@@ -15,6 +15,7 @@ import {
   WorkosConnectionIdSchema,
   audienceOfScope,
   firstPartyClient,
+  isOidcScope,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -64,7 +65,7 @@ import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
 import {
   audiencesOfResources,
   paramsOf,
-  parseScopes,
+  parseRequestedScopes,
   readForm,
   resourceTargetMismatch,
   targetMismatch,
@@ -110,8 +111,32 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'connection_id',
   'max_age',
   'fresh_after',
+  'nonce',
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
 ]);
+
+/** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
+const MAX_NONCE_LENGTH = 512;
+
+/** How long a `fresh_after` this endpoint stamped for `prompt=login` or `max_age=0` stays usable. */
+const FRESH_AFTER_WINDOW_MS = 10 * 60 * 1000;
+
+/** The OIDC `prompt` words UTS honors (OIDC Core 3.1.2.1); `select_account` is not offered. */
+const OIDC_PROMPTS: ReadonlySet<string> = new Set(['none', 'login', 'consent']);
+
+/** The OIDC Core 3.1.2.6 errors a `prompt=none` request answers instead of showing a page. */
+type PromptNoneError = 'login_required' | 'consent_required' | 'interaction_required';
+
+function isPromptNoneError(error: string): error is PromptNoneError {
+  return (
+    error === 'login_required' || error === 'consent_required' || error === 'interaction_required'
+  );
+}
+
+/** A non-negative decimal integer of at most 13 digits (a Unix millisecond), or null. */
+function decimalOf(value: string): number | null {
+  return /^[0-9]{1,13}$/.test(value) ? Number(value) : null;
+}
 
 export type AuthorizingClient =
   | {
@@ -173,6 +198,12 @@ export type PendingAuthorization = {
    * checks the profile's connection, organization and verified domain.
    */
   ssoConnectionId?: string;
+  /**
+   * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
+   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login` or `max_age`) needs a
+   * sign-in after that Unix millisecond. `nonce` goes into the ID Token unchanged.
+   */
+  oidc?: { promptNone: boolean; freshAfterMs?: number; nonce: string | null };
 };
 
 type ApprovalSubject = {
@@ -194,7 +225,10 @@ export type AuthorizationApproval = ApprovalSubject &
 export type HandoffResult =
   | { status: 'approved'; approval: AuthorizationApproval }
   | { status: 'denied' }
-  | { status: 'refused'; error: 'access_denied' | 'temporarily_unavailable' | 'server_error' }
+  | {
+      status: 'refused';
+      error: 'access_denied' | 'temporarily_unavailable' | 'server_error' | PromptNoneError;
+    }
   /** The hand-off needs the user: its response (a sign-in or consent page) goes back as is. */
   | { status: 'interaction'; response: Response };
 
@@ -600,12 +634,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (scopeParam.status === 'repeated') return refuse('invalid_request', 'scope must appear once');
   const maxScopes =
     client.kind === 'first_party' ? UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES : UTS_MAX_TOKENS_PER_CALL;
-  const requested =
-    scopeParam.status === 'present' ? parseScopes(scopeParam.value, maxScopes) : null;
-  if (requested === null) {
+  const scopes =
+    scopeParam.status === 'present' ? parseRequestedScopes(scopeParam.value, maxScopes) : null;
+  if (scopes === null) {
     return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
   }
-  const scopes = requested.sort();
+  const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');
   }
@@ -745,6 +779,99 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
+  // OpenID Connect (OIDC Core 3.1.2.1): `nonce`, `prompt` and `max_age` count only beside an OIDC
+  // scope; an OAuth request keeps ignoring them, and `prompt=consent` keeps its review retry.
+  let oidc: PendingAuthorization['oidc'];
+  if (oidcRequested) {
+    const nonceParam = params.one('nonce');
+    if (
+      nonceParam.status === 'repeated' ||
+      (nonceParam.status === 'present' &&
+        (nonceParam.value.length > MAX_NONCE_LENGTH || /\p{Cc}/u.test(nonceParam.value)))
+    ) {
+      return refuse(
+        'invalid_request',
+        `nonce must appear once and hold at most ${MAX_NONCE_LENGTH} characters without control characters`
+      );
+    }
+    const promptParam = params.one('prompt');
+    const prompts = promptParam.status === 'present' ? promptParam.value.split(' ') : [];
+    if (
+      promptParam.status === 'repeated' ||
+      new Set(prompts).size !== prompts.length ||
+      prompts.some(prompt => !OIDC_PROMPTS.has(prompt)) ||
+      (prompts.includes('none') && prompts.length > 1)
+    ) {
+      return refuse('invalid_request', 'prompt must be none, or any of login and consent once');
+    }
+    const maxAgeParam = params.one('max_age');
+    const maxAge = maxAgeParam.status === 'present' ? decimalOf(maxAgeParam.value) : null;
+    if (maxAgeParam.status === 'repeated' || (maxAgeParam.status === 'present' && maxAge === null)) {
+      return refuse('invalid_request', 'max_age must be one non-negative number of seconds');
+    }
+    // The stamp this endpoint adds below once it asked for a fresh sign-in; an absent, malformed,
+    // stale or future one asks again.
+    const nowMs = Date.now();
+    const freshAfterParam = params.one('fresh_after');
+    const stamped = freshAfterParam.status === 'present' ? decimalOf(freshAfterParam.value) : null;
+    const freshAfter =
+      stamped !== null && stamped <= nowMs && stamped >= nowMs - FRESH_AFTER_WINDOW_MS
+        ? stamped
+        : undefined;
+    const promptNone = prompts.includes('none');
+    const wantsLogin = prompts.includes('login') || maxAge === 0;
+    if (wantsLogin && freshAfter === undefined) {
+      if (promptNone) {
+        // `prompt=none` with `max_age=0`: no session can be fresh enough without a page.
+        oidc = { promptNone, freshAfterMs: nowMs, nonce: null };
+      } else {
+        // OIDC Core 3.1.2.1 `prompt=login`: the same request again, stamped now, so the hand-off
+        // asks for a sign-in newer than this moment and a completed sign-in lands on a request
+        // it can approve instead of asking once more.
+        const again = new URL(`${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`);
+        again.search = searchParams.toString();
+        const kept = prompts.filter(prompt => prompt !== 'login');
+        if (kept.length === 0) again.searchParams.delete('prompt');
+        else again.searchParams.set('prompt', kept.join(' '));
+        again.searchParams.set('fresh_after', String(nowMs));
+        return redirect(again);
+      }
+    }
+    // The `prompt=login` redirect strips `login`, so the stamped request names only the stamp.
+    let oidcFreshAfterMs = oidc?.freshAfterMs ?? freshAfter;
+    if (maxAge !== null && maxAge > 0) {
+      oidcFreshAfterMs = Math.max(oidcFreshAfterMs ?? 0, nowMs - maxAge * 1000);
+    }
+    oidc = {
+      promptNone,
+      nonce: nonceParam.status === 'present' ? nonceParam.value : null,
+      ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
+    };
+  }
+  /**
+   * OIDC Core 3.1.2.6: a `prompt=none` error goes back to the client, except that a discovered
+   * third-party client's redirect gets it only on HTTPS at the origin of its own `client_id`;
+   * any other redirect sees the error here, so `/authorize` never redirects for an unvetted page
+   * (RFC 9700 section 4.11.2).
+   */
+  const promptNoneFail = (error: PromptNoneError): Response => {
+    const description = 'the authorization needs the user';
+    if (client.kind !== 'third_party' || isPreregisteredThirdPartyClientId(client.clientId)) {
+      return fail(error, description);
+    }
+    let sameOrigin = false;
+    try {
+      const target = new URL(redirectUri);
+      sameOrigin =
+        target.protocol === 'https:' && target.origin === new URL(client.clientId).origin;
+    } catch {
+      sameOrigin = false;
+    }
+    return sameOrigin
+      ? fail(error, description)
+      : directError(effectiveRequest, appOriginOf(deps.config.environment), error, description);
+  };
+
   // Routing context only (design §4.3): the sign-in page may ask to show the company form
   // first, and a mobile app may name the provider it starts at once. A malformed or repeated
   // hint is dropped; it never changes the issuer, audience, organization, callback or return
@@ -799,10 +926,12 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
+    ...(oidc === undefined ? {} : { oidc }),
   });
   if (decision.status === 'interaction') return decision.response;
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   if (decision.status === 'refused') {
+    if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()
       : refuse(decision.error, 'the authorization could not be completed');
@@ -810,6 +939,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const { approval } = decision;
   if (freshAfterMs !== undefined && approval.authTime.getTime() <= freshAfterMs) {
     return fail('access_denied', 'a fresh browser sign-in is required');
+  }
+  if (oidc?.freshAfterMs !== undefined && approval.authTime.getTime() <= oidc.freshAfterMs) {
+    return oidc.promptNone
+      ? promptNoneFail('login_required')
+      : fail('access_denied', 'a fresh browser sign-in is required');
   }
   // A recovery request restores one personal session; an approval that selected an organization
   // is a different action and would mint a code the signed request never asked for.
@@ -880,6 +1014,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         amr: approval.amr,
         serviceAccountId:
           approval.clientKind === 'third_party' ? (approval.serviceAccountId ?? null) : null,
+        nonce: oidc?.nonce ?? null,
       })
     );
   } catch (error) {

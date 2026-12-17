@@ -2,7 +2,9 @@ import type { z } from 'zod';
 import {
   DEFAULT_WORKFLOW_SETTINGS,
   MAX_WORKFLOW_COUNT,
+  MAX_WORKFLOW_SCRIPT_LENGTH,
   agentWorkflowInputSchema,
+  agentWorkflowMetadataSchema,
   agentWorkflowSchema,
   pendingAgentWorkflowDraftSchema,
   storedAgentWorkflowsSchema,
@@ -11,25 +13,25 @@ import {
 import type {
   AgentWorkflow,
   AgentWorkflowInput,
+  AgentWorkflowMetadata,
   AgentWorkflowSettings,
   PendingAgentWorkflowDraft,
 } from './agent-workflows';
 
 export const AGENT_WORKFLOWS_STORAGE_KEY = 'local:kiloAgentWorkflows';
+export const AGENT_WORKFLOW_SCRIPT_STORAGE_KEY_PREFIX = 'local:kiloAgentWorkflowScript:';
 export const PENDING_WORKFLOW_SAVE_STORAGE_KEY = 'local:kiloPendingWorkflowSave';
 export const WORKFLOW_SETTINGS_STORAGE_KEY = 'local:kiloWorkflowSettings';
 
+export const agentWorkflowScriptStorageKey = (id: string): string =>
+  `${AGENT_WORKFLOW_SCRIPT_STORAGE_KEY_PREFIX}${id}`;
+
 type MaybePromise<Value> = Promise<Value> | Value;
 
-type AgentWorkflowsStorageKey =
-  | typeof AGENT_WORKFLOWS_STORAGE_KEY
-  | typeof PENDING_WORKFLOW_SAVE_STORAGE_KEY
-  | typeof WORKFLOW_SETTINGS_STORAGE_KEY;
-
 export interface AgentWorkflowsStorageArea {
-  getItem(key: AgentWorkflowsStorageKey): MaybePromise<unknown>;
-  setItem(key: AgentWorkflowsStorageKey, value: unknown): MaybePromise<void>;
-  removeItem(key: AgentWorkflowsStorageKey): MaybePromise<void>;
+  getItem(key: string): MaybePromise<unknown>;
+  setItem(key: string, value: unknown): MaybePromise<void>;
+  removeItem(key: string): MaybePromise<void>;
 }
 
 export class AgentWorkflowStoreFullError extends Error {
@@ -47,6 +49,34 @@ const toAgentWorkflow = (value: z.infer<typeof agentWorkflowSchema>): AgentWorkf
   name: value.name,
   scopeOrigin: value.scopeOrigin,
   script: value.script,
+  updatedAt: value.updatedAt,
+  ...(value.params === undefined || value.params.length === 0 ? {} : { params: value.params }),
+  ...(value.pathPrefix === undefined ? {} : { pathPrefix: value.pathPrefix }),
+  ...(value.startUrl === undefined ? {} : { startUrl: value.startUrl }),
+});
+
+const toAgentWorkflowMetadata = (
+  value: z.infer<typeof agentWorkflowMetadataSchema>
+): AgentWorkflowMetadata => ({
+  approvedScriptHash: value.approvedScriptHash,
+  createdAt: value.createdAt,
+  description: value.description,
+  id: value.id,
+  name: value.name,
+  scopeOrigin: value.scopeOrigin,
+  updatedAt: value.updatedAt,
+  ...(value.params === undefined || value.params.length === 0 ? {} : { params: value.params }),
+  ...(value.pathPrefix === undefined ? {} : { pathPrefix: value.pathPrefix }),
+  ...(value.startUrl === undefined ? {} : { startUrl: value.startUrl }),
+});
+
+const toStoredMetadata = (value: AgentWorkflowMetadata): AgentWorkflowMetadata => ({
+  approvedScriptHash: value.approvedScriptHash,
+  createdAt: value.createdAt,
+  description: value.description,
+  id: value.id,
+  name: value.name,
+  scopeOrigin: value.scopeOrigin,
   updatedAt: value.updatedAt,
   ...(value.params === undefined || value.params.length === 0 ? {} : { params: value.params }),
   ...(value.pathPrefix === undefined ? {} : { pathPrefix: value.pathPrefix }),
@@ -94,16 +124,147 @@ export const normalizeAgentWorkflows = (value: unknown): AgentWorkflow[] => {
   });
 };
 
+interface StoredWorkflowIndexEntry {
+  metadata: AgentWorkflowMetadata;
+  inlineScript?: string;
+}
+
+const parseWorkflowIndexEntry = (entry: unknown): StoredWorkflowIndexEntry | undefined => {
+  if (typeof entry !== 'object' || entry === null) {
+    return undefined;
+  }
+
+  let inlineScript: string | undefined = undefined;
+  if (Object.hasOwn(entry, 'script')) {
+    const rawScript = (entry as Record<string, unknown>)['script'];
+    if (rawScript !== undefined) {
+      if (typeof rawScript !== 'string' || rawScript.length > MAX_WORKFLOW_SCRIPT_LENGTH) {
+        return undefined;
+      }
+      inlineScript = rawScript;
+    }
+  }
+
+  const parsed = agentWorkflowMetadataSchema.safeParse(entry);
+  if (!parsed.success) {
+    return undefined;
+  }
+
+  return {
+    metadata: toAgentWorkflowMetadata(parsed.data),
+    ...(inlineScript === undefined ? {} : { inlineScript }),
+  };
+};
+
+const parseWorkflowIndex = (value: unknown): StoredWorkflowIndexEntry[] => {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+
+  return value.flatMap(entry => {
+    const parsed = parseWorkflowIndexEntry(entry);
+    return parsed === undefined ? [] : [parsed];
+  });
+};
+
+const parseStoredScript = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.length <= MAX_WORKFLOW_SCRIPT_LENGTH ? value : undefined;
+
+const resolveWorkflowScript = (
+  storedValue: unknown,
+  inlineScript: string | undefined
+): string | undefined => {
+  if (storedValue === undefined || storedValue === null) {
+    return inlineScript;
+  }
+  return parseStoredScript(storedValue);
+};
+
+const writeWorkflowIndex = async (
+  storageArea: AgentWorkflowsStorageArea,
+  entries: readonly StoredWorkflowIndexEntry[]
+): Promise<void> => {
+  for (const entry of entries) {
+    if (entry.inlineScript === undefined) {
+      continue;
+    }
+    const scriptKey = agentWorkflowScriptStorageKey(entry.metadata.id);
+    const existing = await storageArea.getItem(scriptKey);
+    if (existing === undefined || existing === null) {
+      await storageArea.setItem(scriptKey, entry.inlineScript);
+    }
+  }
+
+  await storageArea.setItem(
+    AGENT_WORKFLOWS_STORAGE_KEY,
+    entries.map(entry => toStoredMetadata(entry.metadata))
+  );
+};
+
+export const loadAgentWorkflowMetadata = async (
+  storageArea: AgentWorkflowsStorageArea
+): Promise<AgentWorkflowMetadata[]> => {
+  const entries = parseWorkflowIndex(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
+  return entries.map(entry => entry.metadata);
+};
+
+export const loadAgentWorkflow = async (
+  storageArea: AgentWorkflowsStorageArea,
+  id: string
+): Promise<AgentWorkflow | undefined> => {
+  const value = await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY);
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+
+  const rawEntry = value.find(
+    entry =>
+      typeof entry === 'object' && entry !== null && (entry as Record<string, unknown>)['id'] === id
+  );
+  if (rawEntry === undefined) {
+    return undefined;
+  }
+
+  const parsed = parseWorkflowIndexEntry(rawEntry);
+  if (parsed === undefined) {
+    return undefined;
+  }
+
+  const storedScript = await storageArea.getItem(agentWorkflowScriptStorageKey(id));
+  const script = resolveWorkflowScript(storedScript, parsed.inlineScript);
+  if (script === undefined) {
+    return undefined;
+  }
+
+  return { ...parsed.metadata, script };
+};
+
 export const loadAgentWorkflows = async (
   storageArea: AgentWorkflowsStorageArea
-): Promise<AgentWorkflow[]> =>
-  normalizeAgentWorkflows(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
+): Promise<AgentWorkflow[]> => {
+  const entries = parseWorkflowIndex(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
+  const scripts = await Promise.all(
+    entries.map(entry => storageArea.getItem(agentWorkflowScriptStorageKey(entry.metadata.id)))
+  );
+
+  return entries.flatMap((entry, index) => {
+    const script = resolveWorkflowScript(scripts[index], entry.inlineScript);
+    return script === undefined ? [] : [{ ...entry.metadata, script }];
+  });
+};
 
 export const saveAgentWorkflows = async (
   storageArea: AgentWorkflowsStorageArea,
   workflows: readonly AgentWorkflow[]
 ): Promise<void> => {
-  await storageArea.setItem(AGENT_WORKFLOWS_STORAGE_KEY, normalizeAgentWorkflows(workflows));
+  const normalized = normalizeAgentWorkflows(workflows);
+  for (const workflow of normalized) {
+    await storageArea.setItem(agentWorkflowScriptStorageKey(workflow.id), workflow.script);
+  }
+  await storageArea.setItem(
+    AGENT_WORKFLOWS_STORAGE_KEY,
+    normalized.map(workflow => toStoredMetadata(workflow))
+  );
 };
 
 export const addAgentWorkflow = async (
@@ -111,9 +272,9 @@ export const addAgentWorkflow = async (
   input: AgentWorkflowInput
 ): Promise<AgentWorkflow> => {
   const parsedInput = agentWorkflowInputSchema.parse(input);
-  const workflows = await loadAgentWorkflows(storageArea);
+  const entries = parseWorkflowIndex(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
 
-  if (workflows.length >= MAX_WORKFLOW_COUNT) {
+  if (entries.length >= MAX_WORKFLOW_COUNT) {
     throw new AgentWorkflowStoreFullError();
   }
 
@@ -135,7 +296,11 @@ export const addAgentWorkflow = async (
   };
 
   const workflow = toAgentWorkflow(agentWorkflowSchema.parse(candidate));
-  await saveAgentWorkflows(storageArea, [...workflows, workflow]);
+  await storageArea.setItem(agentWorkflowScriptStorageKey(workflow.id), workflow.script);
+  await writeWorkflowIndex(storageArea, [
+    ...entries,
+    { metadata: toAgentWorkflowMetadata(workflow) },
+  ]);
   return workflow;
 };
 
@@ -144,12 +309,19 @@ export const updateAgentWorkflow = async (
   id: string,
   updates: Partial<AgentWorkflowInput>
 ): Promise<AgentWorkflow> => {
-  const workflows = await loadAgentWorkflows(storageArea);
-  const existing = workflows.find(workflow => workflow.id === id);
-  if (existing === undefined) {
+  const entries = parseWorkflowIndex(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
+  const existingEntry = entries.find(entry => entry.metadata.id === id);
+  if (existingEntry === undefined) {
     throw new Error('Workflow not found.');
   }
 
+  const storedScript = await storageArea.getItem(agentWorkflowScriptStorageKey(id));
+  const existingScript = resolveWorkflowScript(storedScript, existingEntry.inlineScript);
+  if (existingScript === undefined) {
+    throw new Error('Workflow not found.');
+  }
+
+  const existing: AgentWorkflow = { ...existingEntry.metadata, script: existingScript };
   const scriptChanged = updates.script !== undefined && updates.script !== existing.script;
 
   const approvedScriptHash = scriptChanged
@@ -180,20 +352,30 @@ export const updateAgentWorkflow = async (
   };
 
   const validated = toAgentWorkflow(agentWorkflowSchema.parse(updated));
-  const replaced = workflows.map(workflow => (workflow.id === id ? validated : workflow));
-  await saveAgentWorkflows(storageArea, replaced);
+  await storageArea.setItem(agentWorkflowScriptStorageKey(id), validated.script);
+  const nextEntries = entries.map(entry =>
+    entry.metadata.id === id ? { metadata: toAgentWorkflowMetadata(validated) } : entry
+  );
+  await writeWorkflowIndex(storageArea, nextEntries);
   return validated;
 };
 
 export const deleteAgentWorkflow = async (
   storageArea: AgentWorkflowsStorageArea,
   id: string
-): Promise<void> => {
-  const workflows = await loadAgentWorkflows(storageArea);
-  await saveAgentWorkflows(
+): Promise<AgentWorkflowMetadata | undefined> => {
+  const entries = parseWorkflowIndex(await storageArea.getItem(AGENT_WORKFLOWS_STORAGE_KEY));
+  const existing = entries.find(entry => entry.metadata.id === id);
+  if (existing === undefined) {
+    return undefined;
+  }
+
+  await writeWorkflowIndex(
     storageArea,
-    workflows.filter(workflow => workflow.id !== id)
+    entries.filter(entry => entry.metadata.id !== id)
   );
+  await storageArea.removeItem(agentWorkflowScriptStorageKey(id));
+  return existing.metadata;
 };
 
 export const savePendingWorkflowDraft = async (

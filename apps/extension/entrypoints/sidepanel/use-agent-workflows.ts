@@ -1,9 +1,9 @@
 import { storage } from '#imports';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowMetadata } from '@/src/shared/agent-workflows';
 import {
   AGENT_WORKFLOWS_STORAGE_KEY,
-  loadAgentWorkflows,
+  loadAgentWorkflowMetadata,
 } from '@/src/shared/agent-workflows-storage';
 import { createLatestOnlyRefresh } from './latest-only-refresh';
 
@@ -16,14 +16,14 @@ const waitMs = (ms: number): Promise<void> =>
   });
 
 export interface UseAgentWorkflowsResult {
-  readonly workflows: AgentWorkflow[];
+  readonly workflows: AgentWorkflowMetadata[];
   readonly isLoaded: boolean;
   readonly loadError: boolean;
   readonly reload: () => void;
 }
 
 export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
-  const [workflows, setWorkflows] = useState<AgentWorkflow[]>([]);
+  const [workflows, setWorkflows] = useState<AgentWorkflowMetadata[]>([]);
   const [isLoaded, setIsLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const refreshControlRef = useRef(createLatestOnlyRefresh());
@@ -31,7 +31,7 @@ export const useAgentWorkflows = (): UseAgentWorkflowsResult => {
 
   const refresh = useCallback(async (): Promise<'applied' | 'failed' | 'stale'> => {
     const result = await refreshControlRef.current.run(async () => {
-      const nextWorkflows = await loadAgentWorkflows(storage);
+      const nextWorkflows = await loadAgentWorkflowMetadata(storage);
       return nextWorkflows;
     });
 

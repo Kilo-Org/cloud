@@ -53,7 +53,7 @@ import {
   scoreTaskCorrectness,
 } from '../src/shared/agent-task-bench-scoring';
 import type { BenchTaskCorrectnessResult } from '../src/shared/agent-task-bench-scoring';
-import { agentWorkflowSchema } from '../src/shared/agent-workflows';
+import { agentWorkflowMetadataSchema, agentWorkflowSchema } from '../src/shared/agent-workflows';
 import type {
   BenchAttemptStats,
   BenchCorrectnessResult,
@@ -892,7 +892,7 @@ const ensureSignedInPanel = async (sidePanel: Page, budget: SetupBudget): Promis
 const resetBenchStores = async (sidePanel: Page): Promise<void> => {
   await clearExtensionStorage(sidePanel, {
     keys: ['kiloWorkflowSettings', 'kiloAgentWorkflows'],
-    prefixes: ['kiloAgentConversations'],
+    prefixes: ['kiloAgentConversations', 'kiloAgentWorkflowScript:'],
   });
 };
 
@@ -1507,22 +1507,32 @@ const validateEvents = (value: readonly RawRecord[]): BenchEvent[] => {
   return parsed.data.map(toBenchEventFromParsed);
 };
 
-const validateWorkflows = (value: unknown): BenchWorkflow[] => {
-  const parsed = z.array(agentWorkflowSchema).safeParse(value);
+const validateWorkflows = async (sidePanel: Page, value: unknown): Promise<BenchWorkflow[]> => {
+  const parsed = z.array(agentWorkflowMetadataSchema).safeParse(value);
   if (!parsed.success) {
     throw new StorageParseError('workflow storage failed validation');
   }
   const workflows: BenchWorkflow[] = [];
-  for (const entry of parsed.data) {
+  for (const metadata of parsed.data) {
+    const script = await readExtensionLocalStorage(
+      sidePanel,
+      `kiloAgentWorkflowScript:${metadata.id}`
+    );
+    const entry = agentWorkflowSchema.safeParse({ ...metadata, script });
+    if (!entry.success) {
+      throw new StorageParseError('workflow storage failed validation');
+    }
     workflows.push({
-      approvedScriptHash: entry.approvedScriptHash,
-      description: entry.description,
-      id: entry.id,
-      name: entry.name,
-      scopeOrigin: entry.scopeOrigin,
-      script: entry.script,
-      ...(entry.params === undefined || entry.params.length === 0 ? {} : { params: entry.params }),
-      ...(entry.pathPrefix === undefined ? {} : { pathPrefix: entry.pathPrefix }),
+      approvedScriptHash: entry.data.approvedScriptHash,
+      description: entry.data.description,
+      id: entry.data.id,
+      name: entry.data.name,
+      scopeOrigin: entry.data.scopeOrigin,
+      script: entry.data.script,
+      ...(entry.data.params === undefined || entry.data.params.length === 0
+        ? {}
+        : { params: entry.data.params }),
+      ...(entry.data.pathPrefix === undefined ? {} : { pathPrefix: entry.data.pathPrefix }),
     });
   }
   return workflows;
@@ -2304,7 +2314,10 @@ const runAttempt = async (input: {
     const finalBenchEvents = validateEvents(finalSnapshot.events);
     const workflows = isTaskScenario(scenario)
       ? []
-      : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));
+      : await validateWorkflows(
+          sidePanel,
+          await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows')
+        );
 
     classifyRequestPhases(requests, savedAtOffsetMs);
     checkGatewayBlocker();

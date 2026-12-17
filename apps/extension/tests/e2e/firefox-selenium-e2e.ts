@@ -3270,19 +3270,20 @@ const scenarios: FirefoxScenario[] = [
             ]);
             assert.equal(stored['kiloPendingWorkflowSave'], undefined);
 
-            // The workflow is stored with the approved script hash.
+            // The workflow metadata is stored in the index and its script under its own key.
             const storedWorkflows = z
               .array(
                 z.object({
                   approvedScriptHash: z.string(),
                   id: z.string(),
-                  script: z.string(),
                 })
               )
               .parse(stored['kiloAgentWorkflows']);
             const [storedWorkflow] = storedWorkflows;
             assert.ok(storedWorkflow !== undefined, 'Expected a stored workflow');
-            assert.equal(storedWorkflow.script, simpleReadScript);
+            const scriptKey = `kiloAgentWorkflowScript:${storedWorkflow.id}`;
+            const storedScript = await readFirefoxStorage(session.driver, [scriptKey]);
+            assert.equal(storedScript[scriptKey], simpleReadScript);
             assert.equal(storedWorkflow.approvedScriptHash, approvedScriptHash);
 
             // The tool exchange reports the auto-approved save.

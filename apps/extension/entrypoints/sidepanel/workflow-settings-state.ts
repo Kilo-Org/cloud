@@ -1,5 +1,5 @@
 import { atom } from 'jotai';
-import type { AgentWorkflow, AgentWorkflowParam } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowMetadata, AgentWorkflowParam } from '@/src/shared/agent-workflows';
 import { formatLocalListDate } from './format-local-date';
 
 export type WorkflowSettingsView =
@@ -36,7 +36,9 @@ const sortByUpdatedAtDesc = <TItem extends { updatedAt: number }>(
   items: readonly TItem[]
 ): TItem[] => [...items].toSorted((left, right) => right.updatedAt - left.updatedAt);
 
-export const toWorkflowSettingsListItem = (workflow: AgentWorkflow): WorkflowSettingsListItem => ({
+export const toWorkflowSettingsListItem = (
+  workflow: AgentWorkflowMetadata
+): WorkflowSettingsListItem => ({
   dateLabel: formatLocalListDate(workflow.updatedAt),
   deleteAriaLabel: `Delete workflow "${workflow.name}"`,
   description: workflow.description,
@@ -54,7 +56,7 @@ export const deriveWorkflowSettingsView = ({
 }: {
   isLoaded: boolean;
   loadError: boolean;
-  workflows: readonly AgentWorkflow[];
+  workflows: readonly AgentWorkflowMetadata[];
 }): WorkflowSettingsView => {
   if (!isLoaded) {
     return { kind: 'loading' };

@@ -68,7 +68,7 @@ import { ContextDonut } from './context-donut';
 import { runAgentLlmTurn } from './agent-llm-turn-runner';
 import { createWorkflowToolDefinitions } from '@/src/shared/agent-llm-harness';
 import { formatAgentWorkflowIndex } from '@/src/shared/agent-workflows';
-import type { AgentWorkflow } from '@/src/shared/agent-workflows';
+import type { AgentWorkflowMetadata } from '@/src/shared/agent-workflows';
 import { loadWorkflowSettings } from '@/src/shared/agent-workflows-storage';
 import { loadWebMcpSettings } from '@/src/shared/web-mcp-settings';
 import { executeWorkflowToolCall } from './agent-workflow-tool-runtime';
@@ -192,7 +192,7 @@ export const formatSystemEnvironment = ({
   readonly mode?: AgentMode | undefined;
   readonly selectedTab: { readonly title: string; readonly url: string } | undefined;
   readonly memories: readonly AgentMemory[];
-  readonly workflows?: readonly AgentWorkflow[];
+  readonly workflows?: readonly AgentWorkflowMetadata[];
 }): string | undefined => {
   if (selectedTab === undefined) {
     return undefined;

@@ -4,7 +4,9 @@ import type { Mock } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
 import {
+  AGENT_WORKFLOW_SCRIPT_STORAGE_KEY_PREFIX,
   AGENT_WORKFLOWS_STORAGE_KEY,
+  agentWorkflowScriptStorageKey,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
   WORKFLOW_SETTINGS_STORAGE_KEY,
 } from '@/src/shared/agent-workflows-storage';
@@ -60,6 +62,23 @@ const createToolCall = (name: string, args: Record<string, unknown> = {}): Workf
     tabId: 1,
     type: 'tool-call',
   }) as unknown as WorkflowToolCallEvent;
+
+const mockStoredWorkflows = (
+  storage: WorkflowToolContext['storage'],
+  workflows: readonly Record<string, unknown>[]
+): void => {
+  (storage.getItem as ReturnType<typeof vi.fn>).mockImplementation((key: string) => {
+    if (key === AGENT_WORKFLOWS_STORAGE_KEY) {
+      return Promise.resolve(workflows);
+    }
+    if (key.startsWith(AGENT_WORKFLOW_SCRIPT_STORAGE_KEY_PREFIX)) {
+      const id = key.slice(AGENT_WORKFLOW_SCRIPT_STORAGE_KEY_PREFIX.length);
+      const workflow = workflows.find(item => item['id'] === id);
+      return Promise.resolve(workflow?.['script']);
+    }
+    return Promise.resolve(undefined);
+  });
+};
 
 // A requestApproval mock that stays pending until the test settles it.
 // The runtime must read the runs setting only after this resolves.
@@ -119,12 +138,37 @@ describe('search_workflows', () => {
     );
     expect(result.ok).toBe(false);
   });
+
+  it('searches the metadata index without reading per-workflow script keys', async () => {
+    const getItem = vi.fn().mockResolvedValue([
+      {
+        createdAt: 100,
+        description: 'A test',
+        id: 'wf-1',
+        name: 'My Workflow',
+        scopeOrigin: 'https://example.com',
+        updatedAt: 200,
+      },
+    ]);
+    const ctx = createBaseCtx({
+      storage: {
+        getItem,
+        removeItem: vi.fn().mockResolvedValue(undefined),
+        setItem: vi.fn().mockResolvedValue(undefined),
+      },
+    });
+
+    const result = await executeWorkflowToolCall(createToolCall('search_workflows'), ctx);
+    expect(result.ok).toBe(true);
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(getItem).not.toHaveBeenCalledWith(agentWorkflowScriptStorageKey('wf-1'));
+  });
 });
 
 describe('get_workflow', () => {
   it('returns workflow by id', async () => {
     const ctx = createBaseCtx();
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         createdAt: 100,
         description: 'desc',
@@ -761,7 +805,14 @@ describe('save_workflow', () => {
     expect({
       count: workflows.length,
       draftCleared: !values.has(PENDING_WORKFLOW_SAVE_STORAGE_KEY),
-    }).toStrictEqual({ count: 1, draftCleared: true });
+      hasInlineScript: Object.hasOwn(workflows[0] ?? {}, 'script'),
+      script: values.get(agentWorkflowScriptStorageKey(outcome.savedId)),
+    }).toStrictEqual({
+      count: 1,
+      draftCleared: true,
+      hasInlineScript: false,
+      script: 'return 1;',
+    });
     expect({
       atom: atomStore.get(pendingApprovalAtom),
       lock: atomStore.get(pendingLockAtom),
@@ -833,7 +884,7 @@ describe('run_workflow', () => {
     mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
 
     const ctx = createBaseCtx({ claimTab, mode: 'dangerous' });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         approvedScriptHash: 'hash',
         createdAt: 100,
@@ -868,7 +919,7 @@ describe('run_workflow', () => {
       claimTab: vi.fn().mockResolvedValue(false),
       mode: 'dangerous',
     });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         approvedScriptHash: 'hash',
         createdAt: 100,
@@ -905,7 +956,7 @@ describe('run_workflow', () => {
       mode: 'dangerous',
       signal: abort.signal,
     });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         approvedScriptHash: 'hash',
         createdAt: 100,
@@ -931,7 +982,7 @@ describe('run_workflow', () => {
     mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
 
     const ctx = createBaseCtx({ mode: 'dangerous' });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         approvedScriptHash: 'hash',
         createdAt: 100,
@@ -974,7 +1025,7 @@ describe('run_workflow', () => {
     mockedRunWorkflow.mockResolvedValue({ ok: true, pagesVisited: 1, result: 'success' });
 
     const ctx = createBaseCtx({ mode: 'dangerous' });
-    (ctx.storage.getItem as ReturnType<typeof vi.fn>).mockResolvedValue([
+    mockStoredWorkflows(ctx.storage, [
       {
         approvedScriptHash: 'hash',
         createdAt: 100,
@@ -1017,20 +1068,22 @@ describe('run_workflow', () => {
 describe('delete_workflow', () => {
   it('deletes in dangerous mode and names the workflow', async () => {
     const setItem = vi.fn().mockResolvedValue(undefined);
+    const removeItem = vi.fn().mockResolvedValue(undefined);
+    const getItem = vi.fn().mockResolvedValue([
+      {
+        createdAt: 100,
+        description: 'desc',
+        id: 'wf-1',
+        name: 'My WF',
+        scopeOrigin: 'https://example.com',
+        script: 'return 1;',
+        updatedAt: 200,
+      },
+    ]);
     const ctx = createBaseCtx({
       storage: {
-        getItem: vi.fn().mockResolvedValue([
-          {
-            createdAt: 100,
-            description: 'desc',
-            id: 'wf-1',
-            name: 'My WF',
-            scopeOrigin: 'https://example.com',
-            script: 'return 1;',
-            updatedAt: 200,
-          },
-        ]),
-        removeItem: vi.fn().mockResolvedValue(undefined),
+        getItem,
+        removeItem,
         setItem,
       },
     });
@@ -1043,7 +1096,9 @@ describe('delete_workflow', () => {
       ok: true,
       value: { deleted: true, name: 'My WF', workflowId: 'wf-1' },
     });
-    expect(setItem).toHaveBeenCalledWith('local:kiloAgentWorkflows', []);
+    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_STORAGE_KEY);
+    expect(setItem).toHaveBeenCalledWith(AGENT_WORKFLOWS_STORAGE_KEY, []);
+    expect(removeItem).toHaveBeenCalledExactlyOnceWith(agentWorkflowScriptStorageKey('wf-1'));
   });
 
   it('returns the actionable error for a missing workflow and deletes nothing', async () => {
@@ -1368,14 +1423,11 @@ describe('run results name the workflow', () => {
     updatedAt: 1,
   };
 
-  const ctxWithStored = () =>
-    createBaseCtx({
-      storage: {
-        getItem: vi.fn().mockResolvedValue([stored]),
-        removeItem: vi.fn().mockResolvedValue(undefined),
-        setItem: vi.fn().mockResolvedValue(undefined),
-      },
-    });
+  const ctxWithStored = (): WorkflowToolContext => {
+    const ctx = createBaseCtx();
+    mockStoredWorkflows(ctx.storage, [stored]);
+    return ctx;
+  };
 
   it('includes the workflow name in a successful result', async () => {
     vi.mocked(runWorkflow).mockResolvedValueOnce({ ok: true, pagesVisited: 1, result: 'done' });

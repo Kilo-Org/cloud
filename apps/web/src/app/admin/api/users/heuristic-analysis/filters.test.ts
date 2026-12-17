@@ -45,11 +45,24 @@ describe('parseUsageFilters', () => {
     });
   });
 
+  test('rounds a cost floor up and a ceiling down to whole microdollars', () => {
+    expect(parse('minCost=0.0000004&maxCost=0.0000016')).toEqual({
+      ok: true,
+      filters: expect.objectContaining({ minCost: 1, maxCost: 1 }),
+    });
+    expect(parse('minCost=1.1&maxCost=1.1')).toEqual({
+      ok: true,
+      filters: expect.objectContaining({ minCost: 1_100_000, maxCost: 1_100_000 }),
+    });
+  });
+
   test.each([
     ['from=not-a-date', 'from and to must be ISO 8601 dates'],
     ['from=2026-10-02T00:00:00Z&to=2026-10-01T00:00:00Z', 'from must be before to'],
     ['minCost=-1', 'minCost and maxCost must be non-negative dollar amounts'],
     ['maxCost=abc', 'minCost and maxCost must be non-negative dollar amounts'],
+    ['minCost=1e308', 'minCost and maxCost must be non-negative dollar amounts'],
+    ['maxCost=1e10', 'minCost and maxCost must be non-negative dollar amounts'],
     ['minCost=2&maxCost=1', 'minCost must not exceed maxCost'],
   ])('rejects %s', (query, error) => {
     expect(parse(query)).toEqual({ ok: false, error });

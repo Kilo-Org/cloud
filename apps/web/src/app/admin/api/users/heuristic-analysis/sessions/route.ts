@@ -1,7 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { timedUsageQuery } from '@/lib/usage-query';
 import { microdollar_usage_view } from '@kilocode/db/schema';
 import { count, desc, max, min, sql, sum } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse, SessionSummary } from '../types';
@@ -9,6 +10,10 @@ import { parseUsageFilters, usageFilterConditions } from '../filters';
 
 // A long window can hold many sessions; the most recent ones are what a dispute needs.
 const MAX_SESSIONS = 200;
+
+function toIso(timestamp: string | null): string {
+  return timestamp ? new Date(timestamp).toISOString() : '';
+}
 
 /**
  * Totals per session for one user, over the same filters as the raw view. The usage rollups
@@ -33,35 +38,45 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
 
     const view = microdollar_usage_view;
     const lastAt = max(view.created_at);
-    const rows = await db
-      .select({
-        sessionId: view.session_id,
-        firstAt: min(view.created_at),
-        lastAt,
-        count: count(),
-        cost: sum(view.cost).mapWith(Number),
-        inputTokens: sum(view.input_tokens).mapWith(Number),
-        outputTokens: sum(view.output_tokens).mapWith(Number),
-        cacheHitTokens: sum(view.cache_hit_tokens).mapWith(Number),
-        cacheWriteTokens: sum(view.cache_write_tokens).mapWith(Number),
-        models: sql<
-          string[] | null
-        >`array_agg(DISTINCT ${view.model} ORDER BY ${view.model}) FILTER (WHERE ${view.model} IS NOT NULL)`,
-        userAgents: sql<
-          string[] | null
-        >`array_agg(DISTINCT ${view.http_user_agent} ORDER BY ${view.http_user_agent}) FILTER (WHERE ${view.http_user_agent} IS NOT NULL)`,
-      })
-      .from(view)
-      .where(usageFilterConditions(userId, parsed.filters))
-      .groupBy(view.session_id)
-      .orderBy(desc(lastAt))
-      .limit(MAX_SESSIONS + 1);
+    const rows = await timedUsageQuery(
+      {
+        db: readDb,
+        route: 'admin/users/heuristic-analysis/sessions',
+        queryLabel: 'admin_user_usage_sessions',
+        scope: 'admin',
+        period: null,
+      },
+      tx =>
+        tx
+          .select({
+            sessionId: view.session_id,
+            firstAt: min(view.created_at),
+            lastAt,
+            count: count(),
+            cost: sum(view.cost).mapWith(Number),
+            inputTokens: sum(view.input_tokens).mapWith(Number),
+            outputTokens: sum(view.output_tokens).mapWith(Number),
+            cacheHitTokens: sum(view.cache_hit_tokens).mapWith(Number),
+            cacheWriteTokens: sum(view.cache_write_tokens).mapWith(Number),
+            models: sql<
+              string[] | null
+            >`array_agg(DISTINCT ${view.model} ORDER BY ${view.model}) FILTER (WHERE ${view.model} IS NOT NULL)`,
+            userAgents: sql<
+              string[] | null
+            >`array_agg(DISTINCT ${view.http_user_agent} ORDER BY ${view.http_user_agent}) FILTER (WHERE ${view.http_user_agent} IS NOT NULL)`,
+          })
+          .from(view)
+          .where(usageFilterConditions(userId, parsed.filters))
+          .groupBy(view.session_id)
+          .orderBy(desc(lastAt))
+          .limit(MAX_SESSIONS + 1)
+    );
 
     const truncated = rows.length > MAX_SESSIONS;
     const data: SessionSummary[] = (truncated ? rows.slice(0, MAX_SESSIONS) : rows).map(row => ({
       sessionId: row.sessionId,
-      firstAt: row.firstAt ?? '',
-      lastAt: row.lastAt ?? '',
+      firstAt: toIso(row.firstAt),
+      lastAt: toIso(row.lastAt),
       count: row.count,
       costDollars: (row.cost ?? 0) / 1_000_000,
       inputTokens: row.inputTokens ?? 0,

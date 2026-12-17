@@ -30,11 +30,24 @@ function parseDate(value: string | null): Date | null | 'invalid' {
   return Number.isNaN(date.getTime()) ? 'invalid' : date;
 }
 
-function parseDollars(value: string | null): number | null | 'invalid' {
+/**
+ * Cost is a whole number of microdollars, so a floor rounds up and a ceiling rounds down: a
+ * bound never admits a row outside the dollar amount typed. Float noise (1.1 * 1e6 is
+ * 1100000.0000000002) is snapped to the nearest microdollar first.
+ */
+function parseDollars(value: string | null, bound: 'floor' | 'ceiling'): number | null | 'invalid' {
   if (value == null || value.trim() === '') return null;
   const dollars = Number(value);
   if (!Number.isFinite(dollars) || dollars < 0) return 'invalid';
-  return Math.round(dollars * 1_000_000);
+  const scaled = dollars * 1_000_000;
+  const nearest = Math.round(scaled);
+  const microdollars =
+    Math.abs(scaled - nearest) < 1e-6
+      ? nearest
+      : bound === 'floor'
+        ? Math.ceil(scaled)
+        : Math.floor(scaled);
+  return Number.isSafeInteger(microdollars) ? microdollars : 'invalid';
 }
 
 function trimmed(value: string | null): string | null {
@@ -52,8 +65,8 @@ export function parseUsageFilters(searchParams: URLSearchParams): ParseFiltersRe
     return { ok: false, error: 'from must be before to' };
   }
 
-  const minCost = parseDollars(searchParams.get('minCost'));
-  const maxCost = parseDollars(searchParams.get('maxCost'));
+  const minCost = parseDollars(searchParams.get('minCost'), 'floor');
+  const maxCost = parseDollars(searchParams.get('maxCost'), 'ceiling');
   if (minCost === 'invalid' || maxCost === 'invalid') {
     return { ok: false, error: 'minCost and maxCost must be non-negative dollar amounts' };
   }
@@ -84,9 +97,7 @@ export function usageFilterConditions(userId: string, filters: UsageFilters): SQ
   if (filters.from) conditions.push(gte(view.created_at, filters.from.toISOString()));
   if (filters.to) conditions.push(lt(view.created_at, filters.to.toISOString()));
   if (filters.interval) {
-    conditions.push(
-      gte(view.created_at, sql`NOW() - ${sql.raw(`INTERVAL '${filters.interval}'`)}`)
-    );
+    conditions.push(gte(view.created_at, sql`NOW() - ${filters.interval}::interval`));
   }
   if (filters.model) conditions.push(eq(view.model, filters.model));
   if (filters.sessionId) conditions.push(eq(view.session_id, filters.sessionId));

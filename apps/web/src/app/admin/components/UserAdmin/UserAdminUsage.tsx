@@ -361,6 +361,7 @@ function filterParams(range: RangeChoice, filters: UsageFilterInputs): URLSearch
     const to = localInputToIso(filters.to);
     if (from) params.set('from', from);
     if (to) params.set('to', to);
+    if (!from && !to) params.set('since', 'all');
   } else {
     params.set('since', range);
   }
@@ -456,7 +457,6 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const changeView = (next: ViewMode) => {
     setView(next);
     setPage(1);
-    if (next === 'grouped' && range === 'custom') setRange(DEFAULT_TIME_WINDOW);
   };
 
   const timeGroupingControls = (
@@ -500,7 +500,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
     <label className="flex items-center gap-2">
       <span className="text-sm font-medium">Time window:</span>
       <select
-        value={range}
+        value={view === 'grouped' ? groupedWindow : range}
         onChange={e => {
           setRange(e.target.value as RangeChoice);
           setPage(1);
@@ -676,9 +676,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
         </p>
       )}
       {view !== 'grouped' && filterControls}
-      {view === 'raw' && filters.sessionId && (
+      {view === 'raw' && filters.sessionId.trim() && (
         <p className="text-sm">
-          Showing session <code>{filters.sessionId}</code>, oldest request first.{' '}
+          Showing session <code>{filters.sessionId.trim()}</code>, oldest request first.{' '}
           <button
             type="button"
             className="underline"
@@ -796,7 +796,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                 {(data.data as SessionSummary[]).map(session => {
                   const { sessionId } = session;
                   return (
-                    <tr key={session.sessionId ?? 'none'} className="border-b">
+                    <tr key={JSON.stringify(session.sessionId)} className="border-b">
                       <td className="max-w-xs truncate px-1" title={session.sessionId ?? undefined}>
                         {sessionId ? (
                           <button
@@ -814,7 +814,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                       <td className="px-1">{fmt.date(session.firstAt)}</td>
                       <td className="px-1">{fmt.date(session.lastAt)}</td>
                       <td className="px-1 text-right">{fmt.number(session.count)}</td>
-                      <td className="px-1 text-right">{fmt.currency(session.costDollars)}</td>
+                      <td className="px-1 text-right">
+                        {formatMicrodollars(session.costDollars * 1_000_000)}
+                      </td>
                       <td className="px-1 text-right">{fmt.number(session.inputTokens)}</td>
                       <td className="px-1 text-right">{fmt.number(session.outputTokens)}</td>
                       <td className="px-1 text-right">{fmt.number(session.cacheHitTokens)}</td>

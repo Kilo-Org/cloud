@@ -94,10 +94,11 @@ function candidateScanWork(
     index.where?.sql === CLOUD_ROOT_WHERE &&
     index.where.sql.includes('"parent_session_id" IS NULL') &&
     index.where.sql.includes('"cloud_agent_session_id" IS NOT NULL');
+  const createdAt = index.columns[1];
   const orderedNewestFirst =
-    index.columns[1]?.expression === 'created_at' &&
-    index.columns[1].order === 'desc' &&
-    index.columns[1].nulls === 'first';
+    createdAt?.expression === 'created_at' &&
+    ((createdAt.order === 'desc' && createdAt.nulls === 'first') ||
+      (createdAt.order === 'asc' && createdAt.nulls === 'last'));
 
   let candidates = rows.filter(row => {
     if (userFirst && row.kilo_user_id !== userId) return false;

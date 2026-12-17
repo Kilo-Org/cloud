@@ -9,7 +9,6 @@ import {
   UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
-  UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_SIGNED_IN_PATH,
   UtsNativeChallengeRequestSchema,
@@ -282,9 +281,7 @@ async function resolvedAccount(
     {
       providerClientId,
       observedAt,
-      ...(provider === 'email'
-        ? { capabilities: [UTS_SIGN_IN_RESOLVE_CAPABILITY_OAUTH_STEP_UP] }
-        : {}),
+      ...(provider === 'email' ? { oauthStepUp: true } : {}),
     }
   );
   switch (resolved.outcome) {

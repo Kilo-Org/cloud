@@ -1374,7 +1374,7 @@ describe('native sign-in token', () => {
     );
     expect(resolve).toHaveBeenCalledWith(
       { provider: 'email', subject: EMAIL },
-      expect.objectContaining({ capabilities: ['oauth_step_up_v1'] })
+      expect.objectContaining({ oauthStepUp: true })
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
   });

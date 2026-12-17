@@ -114,6 +114,68 @@ describe('isolated agent probe in the page', () => {
     });
   });
 
+  it('classifies a label by the password field it names', () => {
+    const page = '<form><label id="pw-label">Password <input type="password"></label></form>';
+
+    expect(runInPage(page, 'target', { selector: '#pw-label' })).toStrictEqual({
+      probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false },
+    });
+  });
+
+  it('flags the card-form submit button a descendant targets', () => {
+    const page =
+      '<form><input name="card-number"><button id="pay"><span id="pay-label">Pay</span></button></form>';
+
+    expect(runInPage(page, 'target', { selector: '#pay-label' })).toStrictEqual({
+      probe: { fields: [], paymentFormSubmit: true },
+    });
+  });
+
+  it('treats a focused <frame> with no readable document as a frame', () => {
+    expect(
+      runInPage('<body></body>', 'focused', {
+        frameIdOf: () => 9,
+        setup: window => {
+          const frame = window.document.createElement('frame');
+
+          frame.id = 'pay';
+          window.document.body.append(frame);
+          Object.defineProperty(frame, 'contentDocument', { configurable: true, get: () => null });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: frame,
+          });
+        },
+      })
+    ).toStrictEqual({ frameId: 9 });
+  });
+
+  it('traverses a same-origin frame into a nested frame the page cannot read', () => {
+    expect(
+      runInPage('<iframe id="outer"></iframe>', 'focused', {
+        frameIdOf: () => 12,
+        setup: window => {
+          const outer = window.document.querySelector<HTMLIFrameElement>('#outer')!;
+          const innerDocument = outer.contentDocument!;
+          // eslint-disable-next-line react/iframe-missing-sandbox -- a same-origin fixture frame whose document the test writes directly
+          const inner = innerDocument.createElement('iframe');
+
+          inner.id = 'inner';
+          innerDocument.body.append(inner);
+          Object.defineProperty(inner, 'contentDocument', { configurable: true, get: () => null });
+          Object.defineProperty(innerDocument, 'activeElement', {
+            configurable: true,
+            value: inner,
+          });
+          Object.defineProperty(window.document, 'activeElement', {
+            configurable: true,
+            value: outer,
+          });
+        },
+      })
+    ).toStrictEqual({ frameId: 12 });
+  });
+
   it('answers nothing for a selector that names no single element', () => {
     expect(
       runInPage('<button>a</button><button>b</button>', 'target', { selector: 'button' })

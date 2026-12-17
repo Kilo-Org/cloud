@@ -86,6 +86,18 @@ function makeEnv(secrets: Record<string, string>): Env {
   };
 }
 
+// Mirrors workerd's global fetch, which throws when called with any receiver other than
+// `undefined` or `globalThis` (e.g. as a method `args.fetchImpl(...)`). The cast is needed
+// because a `this`-typed function expression cannot satisfy fetch's overloaded signature.
+function receiverCheckedFetch(fetchUpstream: typeof fetch): typeof fetch {
+  return function (this: unknown, input: RequestInfo | URL, init?: RequestInit) {
+    if (this !== undefined && this !== globalThis) {
+      throw new TypeError('Illegal invocation: function called with incorrect `this` reference.');
+    }
+    return fetchUpstream(input, init);
+  } as typeof fetch;
+}
+
 async function callRoute(
   path: string,
   body: unknown,
@@ -108,7 +120,7 @@ async function callRoute(
     }),
     testEnv,
     ctx,
-    { authDeps: () => authDeps, fetch: fetchUpstream }
+    { authDeps: () => authDeps, fetch: receiverCheckedFetch(fetchUpstream) }
   );
   await waitOnExecutionContext(ctx);
   return { response, json: (await response.json()) as Record<string, unknown>, testEnv, verifier };

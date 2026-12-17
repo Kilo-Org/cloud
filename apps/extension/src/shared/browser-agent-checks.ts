@@ -137,15 +137,21 @@ const DOWNLOAD_CAPABLE_TOOLS: ReadonlySet<string> = new Set([
   'browser_drag',
   'browser_drop',
   'browser_evaluate',
+  // The file input's `input`/`change` handler runs on the upload and can answer with an attachment.
+  'browser_file_upload',
   // Fills each field through the page's own `input`/`change` handler, and clicks a checkbox or radio into place.
   'browser_fill_form',
   // The dialog's owner resumes in this call: the click that opened it has already answered.
   'browser_handle_dialog',
+  // Hovering fires the page's pointer/mouse handlers, which can start a download.
+  'browser_hover',
   'browser_navigate',
   'browser_navigate_back',
   'browser_navigate_forward',
   'browser_press_key',
   'browser_reload',
+  // Resizing fires the page's `resize` handler, which can start a download.
+  'browser_resize',
   'browser_run_code_unsafe',
   // Dispatches `change` on the element, and an export-style handler can answer with an attachment.
   'browser_select_option',

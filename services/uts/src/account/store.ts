@@ -89,6 +89,7 @@ export type CreateBotKeyInput = OrgSession & {
   lastFour: string;
   scope: string;
   lifetimeDays: number;
+  botUserId?: string;
 };
 export type CreateBotKeyResult =
   | ({ outcome: 'created' } & CreatedCredential)
@@ -309,6 +310,11 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async createBotKey(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      if (input.botUserId) {
+        const botMembership = await orgMembershipOf(ports.orgs, input.botUserId, input.orgId);
+        if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
+        if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
+      }
       const sessionSso = await sessionSsoOf(store, ports, input);
       return store.transaction(tx =>
         createBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)

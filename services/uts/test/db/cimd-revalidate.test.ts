@@ -281,6 +281,17 @@ describe('a client whose document names another client id (CIMD section 6.1)', (
       { id: revoked, status: 'revoked', revoke_reason: 'client_blocked', fed: true },
       { id: kept, status: 'active', revoke_reason: null, fed: false },
     ]);
+    // Active consents for the mismatched client are also revoked so outstanding authorization
+    // codes cannot redeem into a new family; the other client's consent remains active.
+    const consents = await owner.query(
+      `SELECT client_id, status FROM uts.third_party_consents
+       WHERE account_id = $1 ORDER BY client_id = $2 DESC`,
+      [accountId, clientId]
+    );
+    expect(consents.rows).toEqual([
+      { client_id: clientId, status: 'revoked' },
+      { client_id: other, status: 'active' },
+    ]);
     // The client row itself stays as it was: the refusal, not a block, keeps it from being served.
     expect(await thirdParty.readClient(clientId)).toMatchObject({ status: 'active' });
     // Nothing is left to end: a repeat answers no entries and writes nothing.

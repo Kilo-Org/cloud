@@ -20,7 +20,7 @@ import {
   thirdPartyGrantFamilies,
 } from '../db/schema';
 import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
-import { revokeThirdPartyFamilies } from '../grants/end';
+import { recordThirdPartyFamilyRevocations } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
@@ -694,15 +694,57 @@ export function identityStoreThirdParty(
       return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
     },
 
-    revokeClientFamilies: clientId =>
-      store.transaction(async tx => {
-        await revokeThirdPartyFamilies(
-          tx,
-          eq(thirdPartyGrantFamilies.clientId, clientId),
-          'client_blocked'
-        );
-        return await feedEntriesOfTransaction(tx);
-      }),
+    revokeClientFamilies: async clientId => {
+      const batch = 500;
+      const entries: FeedEntry[] = [];
+      for (;;) {
+        const batchEntries = await store.transaction(async tx => {
+          const { rows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyGrantFamilies} AS family
+            SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
+            WHERE family.id IN (
+              SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
+              WHERE live.client_id = ${clientId} AND live.status = 'active'
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
+            ) AND family.status = 'active'
+            RETURNING family.id
+          `);
+          if (rows.length === 0) return [];
+          await recordThirdPartyFamilyRevocations(
+            tx,
+            rows.map(row => row.id)
+          );
+          return await feedEntriesOfTransaction(tx);
+        });
+        entries.push(...batchEntries);
+        if (batchEntries.length < batch) break;
+      }
+      // Revoking active consents after their families prevents any outstanding 60-second
+      // authorization code from redeeming into a new active family (`grants/codes.ts` checks
+      // `consent.status = 'active'`), while `third_party_consents_require_family_revocation`
+      // is satisfied by the family revocations above.
+      for (;;) {
+        const revokedConsents = await store.transaction(async tx => {
+          const { rows } = await tx.execute<{ id: string }>(sql`
+            UPDATE ${thirdPartyConsents} AS consent
+            SET status = 'revoked', revoked_at = now()
+            WHERE consent.id IN (
+              SELECT live.id FROM ${thirdPartyConsents} AS live
+              WHERE live.client_id = ${clientId} AND live.status = 'active'
+                AND NOT EXISTS (
+                  SELECT 1 FROM ${thirdPartyGrantFamilies} AS family
+                  WHERE family.consent_id = live.id AND family.status = 'active'
+                )
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
+            ) AND consent.status = 'active'
+            RETURNING consent.id
+          `);
+          return rows.length;
+        });
+        if (revokedConsents < batch) break;
+      }
+      return entries;
+    },
   };
 }
 

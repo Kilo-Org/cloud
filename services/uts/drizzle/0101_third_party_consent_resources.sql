@@ -26,7 +26,8 @@ GRANT EXECUTE ON FUNCTION uts.is_resource_set(text[]) TO uts_app, uts_import;
 --> statement-breakpoint
 -- Acquire ACCESS EXCLUSIVE on third_party_consents with bounded NOWAIT retries so live consent
 -- reads and writes never queue behind DDL. Plain `text[]` with a NOT VALID check is metadata-only;
--- 0103 validates the check under SHARE UPDATE EXCLUSIVE and grants INSERT on the column.
+-- 0104 validates the check under SHARE UPDATE EXCLUSIVE and grants INSERT on the column.
+
 DO $$
 DECLARE
   attempt integer := 0;

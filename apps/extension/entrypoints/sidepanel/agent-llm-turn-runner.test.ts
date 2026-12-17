@@ -696,4 +696,47 @@ describe('dangerous turn runner workflow wiring', () => {
       'The model requested too many tool rounds. Send another message to continue.'
     );
   });
+
+  it('routes mcp_* calls through remoteMcpRoutes and still emits an event for a missing route', async () => {
+    vi.mocked(runLlmTurn).mockClear();
+
+    await runAgentLlmTurn(
+      buildOptions({
+        mode: 'dangerous',
+        remoteMcpRoutes: new Map([
+          [
+            'mcp_acme_search',
+            {
+              gatewayToolName: 'mcp_acme_search',
+              remoteToolName: 'search',
+              serverId: 'server-1',
+              serverName: 'Acme',
+            },
+          ],
+        ]),
+      })
+    );
+
+    const firstCall = vi.mocked(runLlmTurn).mock.calls[0]!;
+    const events = firstCall[0].toToolCallEvents([
+      { arguments: { query: 'hi' }, id: 'call-1', name: 'mcp_acme_search' },
+      { arguments: {}, id: 'call-2', name: 'mcp_missing_tool' },
+    ]);
+
+    expect(events).toHaveLength(2);
+    expect(events[0]).toMatchObject({
+      arguments: { query: 'hi' },
+      name: 'mcp_acme_search',
+      providerToolCallId: 'call-1',
+      remoteToolName: 'search',
+      serverId: 'server-1',
+      serverName: 'Acme',
+    });
+    expect(events[1]).toMatchObject({
+      name: 'mcp_missing_tool',
+      remoteToolName: '',
+      serverId: '',
+      serverName: '',
+    });
+  });
 });

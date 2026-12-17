@@ -2767,6 +2767,27 @@ other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run 
 unless they explicitly reset the role for administrative work. Separate statements with
 `--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
 
+Every migration runs in its own transaction and records its SHA-256 in the ledger, with one
+explicit opt-out: a leading `-- migrator: no-transaction` comment before the first SQL statement
+runs the file statement by statement in autocommit. Use it only for statements PostgreSQL refuses
+inside a transaction block, such as `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY` and
+`REINDEX ... CONCURRENTLY`; a Drizzle migration containing one is rejected unless it opts in, and
+non-transactional migrations may not contain transaction control or `SET LOCAL`. Drizzle
+statements stay separated by `--> statement-breakpoint`; legacy numbered files are split at
+top-level semicolons or breakpoint comments. Each statement runs through the extended query
+protocol.
+
+The ledger row is written only after every statement of a non-transactional migration succeeds.
+A failure, cancelled statement or expired `--deadline` leaves earlier statements committed while
+the migration stays pending, and the next run, including `ci-migrate.sh`'s automatic retry,
+replays the whole file from the first statement. Every statement in a `-- migrator: no-transaction`
+migration must therefore be idempotent (for example `IF NOT EXISTS`, `IF EXISTS`, or an upsert) and
+safe to repeat. Migration sessions pin `lock_timeout` to 5 seconds; a concurrent index statement
+lifts `lock_timeout` and `statement_timeout` for that statement so it can wait on other sessions.
+With `--deadline` both are capped by the remaining approved window; without it they stay unbounded
+for the build. A cancelled or failed concurrent build can leave an invalid index that must be
+inspected and rebuilt before retrying.
+
 To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
 Use Kit `pull` with the `uts` and `uts_read` schemas, leaving rolling children out, and reconcile
@@ -2826,10 +2847,15 @@ migration lock and refuses once that time has passed, and `--main-url=<repositor
 unless that repository's `main` still carries the files this run applies, byte for byte, and adds
 no migration that sorts before one of them (a newer migration on `main` waits for its own run).
 Both are checked again under the lock, right before the first write, so a refusal leaves the
-ledger unchanged.
-Keep import disabled if any check fails. A failed migration rolls back its own transaction, but
-earlier migrations can have committed. Read the live ledger again and get approval for the new
-pending list before retrying; do not remove ledger rows or run unreviewed down SQL.
+ledger unchanged. The deadline is rechecked before each transactional migration, each
+non-transactional statement and the non-transactional ledger write, and caps concurrent index
+timeouts; a statement that started before it can still finish after it.
+Keep import disabled if any check fails. A failed transactional migration rolls back its own
+transaction, but earlier migrations can have committed. A failed `-- migrator: no-transaction`
+migration leaves its earlier statements committed while the file stays pending. Read the live
+ledger again and get approval for the new pending list before retrying; retrying a
+non-transactional migration replays it from its first statement, so its statements must be
+idempotent. Do not remove ledger rows or run unreviewed down SQL.
 
 #### Production migrations from CI
 
@@ -2844,13 +2870,15 @@ failed apply fails CI, and with it the deploy.
 - `mode: status` prints each migration on the checkout as `applied <name>` or `pending <name>`,
   read-only.
 - `mode: apply` (what the CI call runs) applies every pending migration in order, each in its own
-  transaction, and stops at the first failure; the migrations already committed stay applied.
+  transaction unless it opts out with `-- migrator: no-transaction`, and stops at the first
+  failure; migrations and non-transactional statements already committed stay applied.
   `scripts/ci-migrate.sh` reads the pending list, then applies exactly that ordered list; the
   launcher takes the migration lock first (waiting at most five minutes), rechecks the list under
   it, and fetches `main`. It refuses without writing if the checkout no longer matches an exact
   prefix of main's migration history; later Drizzle entries wait for their own run. A refusal is
-  retried once. The run succeeds only when the status reports nothing pending and verifies every
-  applied checksum against this checkout.
+  retried once, and a retry after a failed non-transactional migration replays its statements, so
+  they must be idempotent. The run succeeds only when the status reports nothing pending and
+  verifies every applied checksum against this checkout.
 
 Manual recovery: dispatch `UTS production migrations` on `main` with `mode: status` to read the
 ledger, or `mode: apply` to apply everything pending. A manual single-Worker deploy

@@ -214,6 +214,164 @@ describe('UTS migrator', () => {
     await expect(applyMigrations(empty.asClient(), [emptyEntry])).rejects.toThrow(/Empty/);
   });
 
+  it('rejects SET LOCAL hidden by comments in non-transactional migrations', async () => {
+    for (const statement of [
+      "SET /*x*/ LOCAL lock_timeout = '1s';",
+      "SET -- comment\nLOCAL lock_timeout = '1s';",
+    ]) {
+      const client = new FakeMigrationClient();
+      const entry = migration(
+        'drizzle/0005_comment_set_local.sql',
+        `-- migrator: no-transaction\n${statement}\n--> statement-breakpoint\nSELECT 1;`
+      );
+      await expect(applyMigrations(client.asClient(), [entry])).rejects.toThrow(
+        /may not use SET LOCAL/
+      );
+      expect(client.queries.some(query => query.queryMode === 'extended')).toBe(false);
+    }
+  });
+
+  it('splits legacy non-transactional migrations on semicolons and validates every statement', async () => {
+    const client = new FakeMigrationClient();
+    const entry = migration(
+      '0008_legacy_nontransactional.sql',
+      '-- migrator: no-transaction\nSET ROLE uts_owner;\nSELECT 1;\nSELECT 2;'
+    );
+
+    const run = await applyMigrations(client.asClient(), [entry]);
+
+    expect(run).toEqual({ applied: [entry.name], alreadyApplied: [] });
+    const extended = client.queries
+      .filter(query => query.queryMode === 'extended')
+      .map(query => query.text.trim());
+    expect(extended).toEqual(['SET ROLE uts_owner;', 'SELECT 1;', 'SELECT 2;']);
+    expect(texts(client)).not.toContain('BEGIN');
+    expect(texts(client)).toContain('RESET ROLE');
+    expect(client.applied).toEqual([{ name: entry.name, checksum: entry.checksum }]);
+
+    const rejected = new FakeMigrationClient();
+    const laterCommit = migration(
+      '0009_legacy_later_commit.sql',
+      '-- migrator: no-transaction\nSELECT 1;\n/* hidden */ COMMIT;'
+    );
+    await expect(applyMigrations(rejected.asClient(), [laterCommit])).rejects.toThrow(
+      /may not control transactions/
+    );
+    expect(rejected.queries.some(query => query.queryMode === 'extended')).toBe(false);
+  });
+
+  it('caps concurrent statement timeouts by the remaining window and restores them on failure', async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const bounded = new FakeMigrationClient();
+    const boundedEntry = migration(
+      'drizzle/0006_deadline_concurrent.sql',
+      '-- migrator: no-transaction\nCREATE INDEX CONCURRENTLY uts_idx ON uts.example (id);'
+    );
+    await applyMigrations(bounded.asClient(), [boundedEntry], () => true, now + 4_000);
+    expect(texts(bounded)).toContain('SET lock_timeout = 4000');
+    expect(texts(bounded)).toContain('SET statement_timeout = 4000');
+    expect(texts(bounded)).toContain("SET lock_timeout = '5s'");
+    expect(texts(bounded)).toContain('RESET statement_timeout');
+
+    now = 2_000_000;
+    const failed = new FakeMigrationClient();
+    failed.failOn = 'CREATE INDEX CONCURRENTLY';
+    const failedEntry = migration(
+      'drizzle/0007_concurrent_failure.sql',
+      '-- migrator: no-transaction\nCREATE INDEX CONCURRENTLY uts_idx ON uts.example (id);'
+    );
+    await expect(applyMigrations(failed.asClient(), [failedEntry])).rejects.toThrow(
+      /failed: CREATE INDEX CONCURRENTLY/
+    );
+    const all = texts(failed);
+    const index = all.findIndex(text => text.includes('CREATE INDEX CONCURRENTLY'));
+    expect(index).toBeGreaterThan(0);
+    expect(all.slice(index - 2, index)).toEqual([
+      'SET lock_timeout = 0',
+      'SET statement_timeout = 0',
+    ]);
+    expect(all.slice(index + 1, index + 3)).toEqual([
+      "SET lock_timeout = '5s'",
+      'RESET statement_timeout',
+    ]);
+    expect(all.slice(index + 3)).toContain('RESET ROLE');
+    expect(failed.applied).toEqual([]);
+  });
+
+  it('parses REINDEX CONCURRENTLY boolean options including off, no, 0 and quoted false', async () => {
+    const client = new FakeMigrationClient();
+    const entry = migration(
+      'drizzle/0008_reindex_false.sql',
+      ['false', 'off', 'no', '0', "'false'", "' false '", "E'false'", '$$false$$', '"off"']
+        .map(value => `REINDEX (CONCURRENTLY ${value}) INDEX uts.old_idx;`)
+        .join('\n--> statement-breakpoint\n')
+    );
+
+    const run = await applyMigrations(client.asClient(), [entry]);
+
+    expect(run).toEqual({ applied: [entry.name], alreadyApplied: [] });
+    expect(texts(client)).toContain('BEGIN');
+    expect(texts(client)).toContain('COMMIT');
+
+    const mixed = new FakeMigrationClient();
+    const mixedEntry = migration(
+      'drizzle/0009_reindex_mixed.sql',
+      [
+        '-- migrator: no-transaction',
+        "REINDEX (CONCURRENTLY 'off') INDEX uts.old_idx;",
+        '--> statement-breakpoint',
+        'REINDEX (CONCURRENTLY on) INDEX uts.old_idx;',
+      ].join('\n')
+    );
+    await applyMigrations(mixed.asClient(), [mixedEntry]);
+    expect(texts(mixed).filter(text => text === 'SET lock_timeout = 0')).toHaveLength(1);
+
+    const rejected = new FakeMigrationClient();
+    const trueEntry = migration(
+      'drizzle/0010_reindex_true.sql',
+      'REINDEX (CONCURRENTLY true) INDEX uts.old_idx;'
+    );
+    await expect(applyMigrations(rejected.asClient(), [trueEntry])).rejects.toThrow(
+      /CONCURRENTLY.*no-transaction/
+    );
+  });
+
+  it('classifies post-target REINDEX CONCURRENTLY and ignores non-option concurrently tokens', async () => {
+    for (const statement of [
+      'REINDEX TABLE CONCURRENTLY off;',
+      'REINDEX SCHEMA CONCURRENTLY no;',
+      'REINDEX INDEX CONCURRENTLY f.my_idx;',
+    ]) {
+      const client = new FakeMigrationClient();
+      const entry = migration('drizzle/0011_post_target.sql', statement);
+      await expect(applyMigrations(client.asClient(), [entry])).rejects.toThrow(
+        /CONCURRENTLY.*no-transaction/
+      );
+    }
+
+    const nonTransactional = new FakeMigrationClient();
+    const optedIn = migration(
+      'drizzle/0012_post_target_opted_in.sql',
+      '-- migrator: no-transaction\nREINDEX TABLE CONCURRENTLY off;'
+    );
+    await applyMigrations(nonTransactional.asClient(), [optedIn]);
+    expect(texts(nonTransactional)).toContain('SET lock_timeout = 0');
+
+    const transactional = new FakeMigrationClient();
+    const options = migration(
+      'drizzle/0013_reindex_option_values.sql',
+      [
+        'REINDEX (TABLESPACE concurrently) INDEX uts.old_idx;',
+        '--> statement-breakpoint',
+        "REINDEX (CONCURRENTLY E'false') INDEX uts.old_idx;",
+      ].join('\n')
+    );
+    await applyMigrations(transactional.asClient(), [options]);
+    expect(texts(transactional)).toContain('BEGIN');
+    expect(texts(transactional)).toContain('COMMIT');
+  });
+
   it('keeps the bounded lock_timeout for non-CONCURRENTLY statements in mixed migrations', async () => {
     const client = new FakeMigrationClient();
     const entry = migration(

@@ -7,8 +7,18 @@ import type pg from 'pg';
 import { z } from 'zod';
 
 /**
- * Applies legacy numbered SQL, then post-baseline Drizzle journal entries in order. Each file
- * runs in its own transaction and is recorded with its SHA-256 in the same ledger.
+ * Applies legacy numbered SQL, then post-baseline Drizzle journal entries in order. By default
+ * each file runs in its own transaction and is recorded with its SHA-256 in the same ledger.
+ * A leading `-- migrator: no-transaction` comment opts a migration out of the transaction wrapper
+ * for statements PostgreSQL requires outside one (such as `CREATE INDEX CONCURRENTLY`):
+ * statements autocommit one at a time, transaction control and `SET LOCAL` are refused, and the
+ * ledger row is written only after every statement succeeds. A failure or deadline expiry leaves
+ * earlier statements committed while the migration stays pending, so every statement in such a
+ * file must be idempotent and safe to replay.
+ *
+ * Migration sessions normally bound lock waits to DEFAULT_LOCK_TIMEOUT (5 seconds). A concurrent
+ * index statement lifts lock_timeout and statement_timeout for that statement; with a deadline
+ * both are capped by the remaining approved window, without one they stay unbounded for the build.
  *
  * The production launcher connects as the database's admin login with verified TLS, directly or
  * through the project's session pooler. It never sends these transactions through the Worker.
@@ -48,7 +58,10 @@ export const DEFAULT_LOCK_TIMEOUT = '5s';
 const NO_TRANSACTION_DIRECTIVE = /^--\s*migrator:\s*no-transaction\s*$/i;
 const TRANSACTION_CONTROL = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare)\b/i;
 const SET_LOCAL = /^set\s+local\b/i;
-const IDENTIFIER_OR_PUNCT = /[A-Za-z_][A-Za-z0-9_$]*|[(),]/g;
+const FALSE_BOOLEAN = /^(?:f(?:a(?:l(?:s(?:e)?)?)?)?|n(?:o)?|of(?:f)?|0)$/;
+const TRUE_BOOLEAN = /^(?:t(?:r(?:u(?:e)?)?)?|y(?:e(?:s)?)?|on|1)$/;
+
+type SqlToken = { kind: 'word' | 'number' | 'string' | 'quoted' | 'punct'; value: string };
 
 export type Migration = { name: string; sql: string; checksum: string };
 
@@ -340,41 +353,217 @@ function stripSqlNoise(text: string): string {
   return out;
 }
 
+/** Reads a single-quoted string starting at `start` (the opening quote). */
+function readSqlString(
+  text: string,
+  start: number,
+  escape: boolean
+): { value: string; end: number } {
+  let value = '';
+  let i = start + 1;
+  while (i < text.length) {
+    if (escape && text[i] === '\\') {
+      value += text[i + 1] ?? '';
+      i += 2;
+      continue;
+    }
+    if (text[i] === "'") {
+      if (text[i + 1] === "'") {
+        value += "'";
+        i += 2;
+        continue;
+      }
+      i++;
+      break;
+    }
+    value += text[i];
+    i++;
+  }
+  return { value, end: i };
+}
+
+/** Tokenize SQL for statement classification, skipping comments and keeping literal values. */
+function sqlTokens(text: string): SqlToken[] {
+  const tokens: SqlToken[] = [];
+  let i = 0;
+  while (i < text.length) {
+    const char = text[i];
+    const next = text[i + 1];
+    if (char === '-' && next === '-') {
+      while (i < text.length && text[i] !== '\n') i++;
+      continue;
+    }
+    if (char === '/' && next === '*') {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text[i] === '/' && text[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (text[i] === '*' && text[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (
+      (char === 'e' || char === 'E') &&
+      next === "'" &&
+      (i === 0 || !/[A-Za-z0-9_$]/.test(text[i - 1] ?? ''))
+    ) {
+      const { value, end } = readSqlString(text, i + 1, true);
+      tokens.push({ kind: 'string', value });
+      i = end;
+      continue;
+    }
+    if (char === "'") {
+      const { value, end } = readSqlString(text, i, false);
+      tokens.push({ kind: 'string', value });
+      i = end;
+      continue;
+    }
+    if (char === '"') {
+      let value = '';
+      i++;
+      while (i < text.length) {
+        if (text[i] === '"') {
+          if (text[i + 1] === '"') {
+            value += '"';
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        value += text[i];
+        i++;
+      }
+      tokens.push({ kind: 'quoted', value });
+      continue;
+    }
+    if (char === '$') {
+      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i));
+      if (tag) {
+        const delimiter = tag[0];
+        const start = i + delimiter.length;
+        const end = text.indexOf(delimiter, start);
+        tokens.push({
+          kind: 'string',
+          value: text.slice(start, end === -1 ? text.length : end),
+        });
+        i = end === -1 ? text.length : end + delimiter.length;
+        continue;
+      }
+    }
+    if (/[A-Za-z_]/.test(char)) {
+      const start = i;
+      i++;
+      while (i < text.length && /[A-Za-z0-9_$]/.test(text[i])) i++;
+      tokens.push({ kind: 'word', value: text.slice(start, i).toLowerCase() });
+      continue;
+    }
+    if (/[0-9]/.test(char)) {
+      const start = i;
+      i++;
+      while (i < text.length && /[0-9.]/.test(text[i])) i++;
+      tokens.push({ kind: 'number', value: text.slice(start, i) });
+      continue;
+    }
+    if (char === '(' || char === ')' || char === ',') {
+      tokens.push({ kind: 'punct', value: char });
+    }
+    i++;
+  }
+  return tokens;
+}
+
+function isWord(token: SqlToken | undefined, word: string): boolean {
+  return token?.kind === 'word' && token.value === word;
+}
+
+function isPunct(token: SqlToken | undefined, punct: string): boolean {
+  return token?.kind === 'punct' && token.value === punct;
+}
+
+/** PostgreSQL's boolean input; undefined when the token is not a boolean literal. */
+function booleanOption(token: SqlToken | undefined): boolean | undefined {
+  if (token === undefined || token.kind === 'punct') return undefined;
+  const value = token.value.trim().toLowerCase();
+  if (FALSE_BOOLEAN.test(value)) return false;
+  if (TRUE_BOOLEAN.test(value)) return true;
+  return undefined;
+}
+
+/** Reads `CONCURRENTLY [boolean]` at `at`; the omitted value defaults to true. */
+function concurrentOptionEnabled(tokens: readonly SqlToken[], at: number): boolean {
+  if (!isWord(tokens[at], 'concurrently')) return false;
+  const value = tokens[at + 1];
+  if (value === undefined || isPunct(value, ')') || isPunct(value, ',')) return true;
+  return booleanOption(value) !== false;
+}
+
 /**
  * True only for index statements that PostgreSQL requires outside a transaction block:
  * CREATE [UNIQUE] INDEX CONCURRENTLY, DROP INDEX CONCURRENTLY, and REINDEX with
  * CONCURRENTLY in its option list or after its target kind.
  */
 function isConcurrentIndexStatement(text: string): boolean {
-  const tokens = (stripSqlNoise(text).match(IDENTIFIER_OR_PUNCT) ?? []).map(token =>
-    token.toLowerCase()
-  );
-  if (tokens[0] === 'create') {
-    const index = tokens[1] === 'unique' ? 2 : 1;
-    return tokens[index] === 'index' && tokens[index + 1] === 'concurrently';
+  const tokens = sqlTokens(text);
+  if (isWord(tokens[0], 'create')) {
+    const index = isWord(tokens[1], 'unique') ? 2 : 1;
+    return isWord(tokens[index], 'index') && isWord(tokens[index + 1], 'concurrently');
   }
-  if (tokens[0] === 'drop') {
-    return tokens[1] === 'index' && tokens[2] === 'concurrently';
+  if (isWord(tokens[0], 'drop')) {
+    return isWord(tokens[1], 'index') && isWord(tokens[2], 'concurrently');
   }
-  if (tokens[0] !== 'reindex') return false;
+  if (!isWord(tokens[0], 'reindex')) return false;
   let i = 1;
-  if (tokens[i] === '(') {
+  if (isPunct(tokens[i], '(')) {
     let depth = 0;
     const start = i;
     for (; i < tokens.length; i++) {
-      if (tokens[i] === '(') depth++;
-      else if (tokens[i] === ')' && --depth === 0) {
+      if (isPunct(tokens[i], '(')) depth++;
+      else if (isPunct(tokens[i], ')') && --depth === 0) {
         i++;
         break;
       }
     }
-    for (let k = start + 1; k < i - 1; k++) {
-      if (tokens[k] === 'concurrently' && tokens[k + 1] !== 'false') return true;
-    }
     if (depth !== 0) return false;
+    for (let k = start + 1; k < i - 1; k++) {
+      if (k !== start + 1 && !isPunct(tokens[k - 1], ',')) continue;
+      if (concurrentOptionEnabled(tokens, k)) return true;
+    }
   }
-  if (!['index', 'table', 'schema', 'database', 'system'].includes(tokens[i] ?? '')) return false;
-  return tokens[i + 1] === 'concurrently' && tokens[i + 2] !== 'false';
+  if (!['index', 'table', 'schema', 'database', 'system'].some(kind => isWord(tokens[i], kind))) {
+    return false;
+  }
+  return isWord(tokens[i + 1], 'concurrently');
+}
+
+/** Split legacy SQL at breakpoint comments and top-level semicolons. */
+function splitLegacyStatements(source: string): string[] {
+  return source.split('--> statement-breakpoint').flatMap(chunk => {
+    const noise = stripSqlNoise(chunk);
+    const statements: string[] = [];
+    let start = 0;
+    let depth = 0;
+    for (let i = 0; i < noise.length; i++) {
+      const char = noise[i];
+      if (char === '(') depth++;
+      else if (char === ')') depth = Math.max(0, depth - 1);
+      else if (char === ';' && depth === 0) {
+        const statement = statementStart(chunk.slice(start, i + 1));
+        if (statement) statements.push(statement);
+        start = i + 1;
+      }
+    }
+    const tail = statementStart(chunk.slice(start));
+    if (tail) statements.push(tail);
+    return statements;
+  });
 }
 
 function splitStatements(source: string): string[] {
@@ -393,14 +582,17 @@ function prepareMigration(migration: Migration): PreparedMigration {
   if (!nonTransactional && !drizzle) {
     return { migration, nonTransactional, statements: [] };
   }
-  const statements = splitStatements(migration.sql);
+  const statements = drizzle
+    ? splitStatements(migration.sql)
+    : splitLegacyStatements(migration.sql);
   if (statements.length === 0) {
     throw new MigrationStateError(
       drizzle ? 'Empty Drizzle migration' : 'Empty non-transactional migration'
     );
   }
   for (const text of statements) {
-    if (TRANSACTION_CONTROL.test(text)) {
+    const normalized = stripSqlNoise(text).trimStart();
+    if (TRANSACTION_CONTROL.test(normalized)) {
       throw new MigrationStateError(
         drizzle
           ? 'Drizzle migrations may not control transactions'
@@ -408,7 +600,7 @@ function prepareMigration(migration: Migration): PreparedMigration {
       );
     }
     if (nonTransactional) {
-      if (SET_LOCAL.test(text)) {
+      if (SET_LOCAL.test(normalized)) {
         throw new MigrationStateError('Non-transactional migrations may not use SET LOCAL');
       }
     } else if (isConcurrentIndexStatement(text)) {
@@ -444,8 +636,11 @@ async function applyNonTransactionalMigration(
     for (const text of statements) {
       assertWithinWindow(deadline);
       if (isConcurrentIndexStatement(text)) {
-        await client.query('SET lock_timeout = 0');
-        await client.query('SET statement_timeout = 0');
+        // Concurrent index builds may wait on other sessions, so they lift the 5s default.
+        // With a deadline, cap both waits at the remaining approved window instead of 0.
+        const timeout = deadline === undefined ? 0 : Math.max(1, deadline - Date.now());
+        await client.query(`SET lock_timeout = ${timeout}`);
+        await client.query(`SET statement_timeout = ${timeout}`);
         try {
           await client.query({ text, queryMode: 'extended' });
         } finally {
@@ -456,7 +651,8 @@ async function applyNonTransactionalMigration(
         await client.query({ text, queryMode: 'extended' });
       }
     }
-    // Record as the admin role only after every statement succeeded.
+    // Record as the admin role only after every statement succeeded and the window is open.
+    assertWithinWindow(deadline);
     await client.query('RESET ROLE');
     roleNeedsReset = false;
     await client.query('INSERT INTO uts_migrations.applied (name, checksum) VALUES ($1, $2)', [

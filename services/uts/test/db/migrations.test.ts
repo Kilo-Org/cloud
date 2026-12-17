@@ -279,3 +279,135 @@ describe('one ledger across the Drizzle baseline', () => {
     }
   });
 });
+
+describe('non-transactional migrations', () => {
+  it('applies legacy statements in autocommit and recovers from a partial failure on retry', async () => {
+    const db = await TestDatabase.create('template');
+    try {
+      const migrations = await loadMigrations();
+      const admin = await db.connect();
+      const before = await admin.query<{ current_user: string; statement_timeout: string }>(
+        `SELECT current_user, current_setting('statement_timeout') AS statement_timeout`
+      );
+      const partial: Migration = {
+        name: '9999_concurrent_partial.sql',
+        sql: [
+          '-- migrator: no-transaction',
+          'SET ROLE uts_owner;',
+          'CREATE TABLE IF NOT EXISTS uts.concurrent_probe (id integer);',
+          'CREATE INDEX CONCURRENTLY IF NOT EXISTS concurrent_probe_idx ON uts.concurrent_probe (id);',
+          'SELECT 1 / 0;',
+        ].join('\n'),
+        checksum: 'a'.repeat(64),
+      };
+      await expect(applyMigrations(admin, [...migrations, partial])).rejects.toThrow(
+        /division by zero/
+      );
+      const state = await admin.query<{
+        table_name: string | null;
+        index_name: string | null;
+        recorded: boolean;
+      }>(
+        `SELECT to_regclass('uts.concurrent_probe')::text AS table_name,
+                to_regclass('uts.concurrent_probe_idx')::text AS index_name,
+                EXISTS (SELECT 1 FROM uts_migrations.applied WHERE name = $1) AS recorded`,
+        [partial.name]
+      );
+      expect(state.rows[0]).toEqual({
+        table_name: 'uts.concurrent_probe',
+        index_name: 'uts.concurrent_probe_idx',
+        recorded: false,
+      });
+
+      const retried: Migration = {
+        ...partial,
+        sql: partial.sql.replace('SELECT 1 / 0;', 'SELECT 1;'),
+        checksum: 'b'.repeat(64),
+      };
+      const run = await applyMigrations(admin, [...migrations, retried]);
+      expect(run.applied).toEqual([retried.name]);
+      const recorded = await admin.query<{ checksum: string }>(
+        'SELECT checksum FROM uts_migrations.applied WHERE name = $1',
+        [retried.name]
+      );
+      expect(recorded.rows).toEqual([{ checksum: retried.checksum }]);
+      const after = await admin.query<{
+        current_user: string;
+        lock_timeout: string;
+        statement_timeout: string;
+      }>(
+        `SELECT current_user,
+                current_setting('lock_timeout') AS lock_timeout,
+                current_setting('statement_timeout') AS statement_timeout`
+      );
+      expect(after.rows[0]).toEqual({
+        current_user: before.rows[0]?.current_user,
+        lock_timeout: '5s',
+        statement_timeout: before.rows[0]?.statement_timeout,
+      });
+    } finally {
+      await db.drop();
+    }
+  });
+
+  it('runs a Drizzle non-transactional migration as uts_owner and restores role and timeouts on failure', async () => {
+    const db = await TestDatabase.create('template');
+    try {
+      const migrations = await loadMigrations();
+      const admin = await db.connect();
+      const before = await admin.query<{ current_user: string; statement_timeout: string }>(
+        `SELECT current_user, current_setting('statement_timeout') AS statement_timeout`
+      );
+      const failing: Migration = {
+        name: 'drizzle/9999_concurrent_failure.sql',
+        sql: [
+          '-- migrator: no-transaction',
+          'CREATE TABLE IF NOT EXISTS uts.concurrent_drizzle (id integer);',
+          '--> statement-breakpoint',
+          'CREATE INDEX CONCURRENTLY IF NOT EXISTS concurrent_drizzle_idx ON uts.concurrent_drizzle (id);',
+          '--> statement-breakpoint',
+          'SELECT 1 / 0;',
+        ].join('\n'),
+        checksum: 'c'.repeat(64),
+      };
+      await expect(applyMigrations(admin, [...migrations, failing])).rejects.toThrow(
+        /division by zero/
+      );
+      const state = await admin.query<{
+        table_name: string | null;
+        index_name: string | null;
+        owner: string;
+        recorded: boolean;
+      }>(
+        `SELECT to_regclass('uts.concurrent_drizzle')::text AS table_name,
+                to_regclass('uts.concurrent_drizzle_idx')::text AS index_name,
+                (SELECT relowner::regrole::text FROM pg_class
+                 WHERE oid = 'uts.concurrent_drizzle'::regclass) AS owner,
+                EXISTS (SELECT 1 FROM uts_migrations.applied WHERE name = $1) AS recorded`,
+        [failing.name]
+      );
+      expect(state.rows[0]).toEqual({
+        table_name: 'uts.concurrent_drizzle',
+        index_name: 'uts.concurrent_drizzle_idx',
+        owner: 'uts_owner',
+        recorded: false,
+      });
+      const after = await admin.query<{
+        current_user: string;
+        lock_timeout: string;
+        statement_timeout: string;
+      }>(
+        `SELECT current_user,
+                current_setting('lock_timeout') AS lock_timeout,
+                current_setting('statement_timeout') AS statement_timeout`
+      );
+      expect(after.rows[0]).toEqual({
+        current_user: before.rows[0]?.current_user,
+        lock_timeout: '5s',
+        statement_timeout: before.rows[0]?.statement_timeout,
+      });
+    } finally {
+      await db.drop();
+    }
+  });
+});

@@ -33,7 +33,12 @@ import type { ExchangeService } from '../exchange/endpoint';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
+import { withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
+import {
+  handleWorkloadOidcGrant,
+  type WorkloadOidcStoreAccess,
+} from '../oidc-exchange/http-handler';
 import type { MintOptions } from '../http';
 import { delegationPepper, runtimeDelegations } from '../exchange/delegations';
 import { type FeedPublish, feedPublisher } from '../revocation/publish';
@@ -157,6 +162,8 @@ export type OAuthDeps = {
   thirdParty: ThirdPartyAccess;
   /** The RFC 8693 broker exchange; null until an STS token verifier is wired. */
   exchange: ExchangeService | null;
+  /** Optional identity-store access for Workload OIDC token exchange. */
+  workloadOidc?: WorkloadOidcStoreAccess;
   /**
    * The secret-reading deps, built on first use in the request, so the refresh, revocation,
    * introspection, ticket and browser-session routes never wait for STS.
@@ -347,6 +354,7 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
+      workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
@@ -509,6 +517,17 @@ export async function handleOAuthRequest(
           handleWebClientToken(tokenRequest, grantType, params, deps.web),
         homeWidgetGrant: (tokenRequest, params) =>
           handleHomeWidgetExchange(tokenRequest, params, deps),
+        ...(deps.workloadOidc
+          ? {
+              workloadOidcGrant: (tokenRequest, params) =>
+                handleWorkloadOidcGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
+            }
+          : {}),
       });
     case UTS_REVOKE_PATH:
       return await handleRevoke(request, deps);

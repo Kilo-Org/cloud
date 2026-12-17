@@ -203,7 +203,7 @@ export function GroupDetailsPanel({
     setPolicyDrafts(current => [
       ...current,
       {
-        ...newNamedPolicy(kind, policyOptions, namedPoliciesQuery.data?.activeSchemaVersion ?? 1),
+        ...newNamedPolicy(kind, policyOptions),
         id,
         isNew: true,
       },

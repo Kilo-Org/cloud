@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Canvas masking, pixel painting, and the public masker form one cohesive image pipeline. */
 /**
  * Blacks out unreadable regions of a page screenshot before the image leaves
  * the extension, so an agent caller never receives pixels of a cross-origin
@@ -61,7 +62,18 @@ const OPAQUE_BLACK_ALPHA = 255;
  * reach image pixels; a box without a finite span, or with no covered pixel,
  * paints nothing.
  */
-const paintBox = (image: PixelImage, box: ScreenshotBox, scale: number): void => {
+const paintBox = (image: PixelImage, box: ScreenshotBox, scale: number): boolean => {
+  if (
+    !Number.isFinite(box.left) ||
+    !Number.isFinite(box.top) ||
+    !Number.isFinite(box.width) ||
+    !Number.isFinite(box.height) ||
+    box.width <= 0 ||
+    box.height <= 0
+  ) {
+    return false;
+  }
+
   const { data, height, width } = image;
   const left = box.left * scale;
   const top = box.top * scale;
@@ -74,7 +86,7 @@ const paintBox = (image: PixelImage, box: ScreenshotBox, scale: number): void =>
     !Number.isFinite(right) ||
     !Number.isFinite(bottom)
   ) {
-    return;
+    return false;
   }
 
   // A pixel is covered when its centre, at pixel + 0.5, lies in [left, right].
@@ -84,7 +96,7 @@ const paintBox = (image: PixelImage, box: ScreenshotBox, scale: number): void =>
   const endY = Math.min(height - 1, Math.floor(bottom - 0.5));
 
   if (endX < startX || endY < startY) {
-    return;
+    return false;
   }
 
   const lastByte = data.length - 4;
@@ -100,6 +112,28 @@ const paintBox = (image: PixelImage, box: ScreenshotBox, scale: number): void =>
       data[index + 3] = OPAQUE_BLACK_ALPHA;
     }
   }
+
+  return true;
+};
+
+/**
+ * Paints every box over the image, returning whether any pixel was painted.
+ * Box coordinates are CSS pixels, multiplied by `scale` to reach image pixels.
+ */
+const paintBoxes = (image: PixelImage, boxes: readonly ScreenshotBox[], scale: number): boolean => {
+  const { height, width } = image;
+
+  if (width <= 0 || height <= 0 || !Number.isFinite(scale) || scale <= 0) {
+    return false;
+  }
+
+  let painted = false;
+
+  for (const box of boxes) {
+    painted = paintBox(image, box, scale) || painted;
+  }
+
+  return painted;
 };
 
 /**
@@ -113,15 +147,115 @@ export const blackOutBoxes = (
   boxes: readonly ScreenshotBox[],
   scale: number
 ): void => {
-  const { height, width } = image;
+  paintBoxes(image, boxes, scale);
+};
 
-  if (width <= 0 || height <= 0 || !Number.isFinite(scale) || scale <= 0) {
-    return;
+const boxHasPositiveArea = (box: ScreenshotBox): boolean =>
+  Number.isFinite(box.left) &&
+  Number.isFinite(box.top) &&
+  Number.isFinite(box.width) &&
+  Number.isFinite(box.height) &&
+  box.width > 0 &&
+  box.height > 0;
+
+/**
+ * Whether any box can intersect the positive quadrant of an image, which is
+ * provable before the image's dimensions are known. Boxes wholly above or left
+ * of the origin, zero-area boxes, non-finite coordinates, and non-positive
+ * scales cannot cover any pixel.
+ */
+const canIntersectPositiveImageArea = (boxes: readonly ScreenshotBox[], scale: number): boolean => {
+  if (!Number.isFinite(scale) || scale <= 0) {
+    return false;
   }
+
+  return boxes.some(box => {
+    if (!boxHasPositiveArea(box)) {
+      return false;
+    }
+
+    const right = (box.left + box.width) * scale;
+    const bottom = (box.top + box.height) * scale;
+
+    return Number.isFinite(right) && Number.isFinite(bottom) && right > 0 && bottom > 0;
+  });
+};
+
+interface CanvasMaskRect {
+  height: number;
+  offsetX: number;
+  offsetY: number;
+  width: number;
+}
+
+interface CanvasMaskSize {
+  height: number;
+  width: number;
+}
+
+const canvasMaskRect = (
+  box: ScreenshotBox,
+  scale: number,
+  size: CanvasMaskSize
+): CanvasMaskRect | null => {
+  if (!boxHasPositiveArea(box)) {
+    return null;
+  }
+
+  const left = box.left * scale;
+  const top = box.top * scale;
+  const right = (box.left + box.width) * scale;
+  const bottom = (box.top + box.height) * scale;
+
+  if (
+    !Number.isFinite(left) ||
+    !Number.isFinite(top) ||
+    !Number.isFinite(right) ||
+    !Number.isFinite(bottom) ||
+    right <= left ||
+    bottom <= top
+  ) {
+    return null;
+  }
+
+  const startX = Math.max(0, Math.floor(left));
+  const startY = Math.max(0, Math.floor(top));
+  const endX = Math.min(size.width, Math.ceil(right));
+  const endY = Math.min(size.height, Math.ceil(bottom));
+
+  if (endX <= startX || endY <= startY) {
+    return null;
+  }
+
+  return { height: endY - startY, offsetX: startX, offsetY: startY, width: endX - startX };
+};
+
+/**
+ * Converts boxes into whole-pixel canvas rects clamped to the image. A rect is
+ * kept only when it has positive area in the image, so callers can tell when
+ * no mask box intersects the screenshot at all. Snapping is outwards, so a
+ * sub-pixel box edge still covers the pixel it touches.
+ */
+const collectCanvasMaskRects = (
+  boxes: readonly ScreenshotBox[],
+  scale: number,
+  size: CanvasMaskSize
+): CanvasMaskRect[] => {
+  if (size.width <= 0 || size.height <= 0 || !Number.isFinite(scale) || scale <= 0) {
+    return [];
+  }
+
+  const rects: CanvasMaskRect[] = [];
 
   for (const box of boxes) {
-    paintBox(image, box, scale);
+    const rect = canvasMaskRect(box, scale, size);
+
+    if (rect !== null) {
+      rects.push(rect);
+    }
   }
+
+  return rects;
 };
 
 const decodeScreenshotDataUrl = async (dataUrl: string): Promise<PixelImage> => {
@@ -187,45 +321,35 @@ const encodeScreenshotPng = async (image: PixelImage): Promise<string> => {
 const maskScreenshotPngWithCanvas = async (input: ScreenshotMaskInput): Promise<string> => {
   const response = await fetch(input.dataUrl);
   const bitmap = await createImageBitmap(await response.blob());
-  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-  const context = canvas.getContext('2d');
-
-  if (context === null) {
-    bitmap.close();
-    throw new Error('OffscreenCanvas has no 2d context.');
-  }
 
   try {
+    const rects = collectCanvasMaskRects(input.boxes, input.scale, bitmap);
+
+    if (rects.length === 0) {
+      return input.dataUrl;
+    }
+
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d');
+
+    if (context === null) {
+      throw new Error('OffscreenCanvas has no 2d context.');
+    }
+
     context.drawImage(bitmap, 0, 0);
+    context.fillStyle = '#000';
+
+    for (const rect of rects) {
+      context.fillRect(rect.offsetX, rect.offsetY, rect.width, rect.height);
+    }
+
+    const masked = await canvas.convertToBlob({ type: 'image/png' });
+    const bytes = new Uint8Array(await masked.arrayBuffer());
+
+    return `data:image/png;base64,${encodeBase64(bytes)}`;
   } finally {
     bitmap.close();
   }
-
-  context.fillStyle = '#000';
-
-  for (const box of input.boxes) {
-    const right = (box.left + box.width) * input.scale;
-    const bottom = (box.top + box.height) * input.scale;
-    const left = box.left * input.scale;
-    const top = box.top * input.scale;
-    const finite =
-      Number.isFinite(left) &&
-      Number.isFinite(top) &&
-      Number.isFinite(right) &&
-      Number.isFinite(bottom);
-
-    if (finite) {
-      const startX = Math.floor(left);
-      const startY = Math.floor(top);
-
-      context.fillRect(startX, startY, Math.ceil(right) - startX, Math.ceil(bottom) - startY);
-    }
-  }
-
-  const masked = await canvas.convertToBlob({ type: 'image/png' });
-  const bytes = new Uint8Array(await masked.arrayBuffer());
-
-  return `data:image/png;base64,${encodeBase64(bytes)}`;
 };
 /**
  * Returns the screenshot with every box blacked out, always as a PNG data URL,
@@ -237,7 +361,7 @@ export const maskScreenshotDataUrl = async (
   input: ScreenshotMaskInput,
   deps: ScreenshotMaskerDeps = {}
 ): Promise<ScreenshotMaskResult> => {
-  if (input.boxes.length === 0) {
+  if (input.boxes.length === 0 || !canIntersectPositiveImageArea(input.boxes, input.scale)) {
     return { dataUrl: input.dataUrl, ok: true };
   }
 
@@ -259,7 +383,9 @@ export const maskScreenshotDataUrl = async (
   }
 
   try {
-    blackOutBoxes(image, input.boxes, input.scale);
+    if (!paintBoxes(image, input.boxes, input.scale)) {
+      return { dataUrl: input.dataUrl, ok: true };
+    }
 
     return { dataUrl: await encodePng(image), ok: true };
   } catch {

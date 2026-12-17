@@ -804,9 +804,13 @@ const maskAgentScreenshot = async (
     scale: input.clip === undefined ? (input.imageScale ?? geometry.scale) : (input.clipScale ?? 1),
   });
 
-  // The masker always re-encodes as PNG, whatever the capture's media type was.
+  // The masker re-encodes as PNG only when it changed the image; an untouched data URL keeps its original media type.
   return masked.ok
-    ? { dataUrl: masked.dataUrl, mediaType: MASKED_SCREENSHOT_MEDIA_TYPE }
+    ? {
+        dataUrl: masked.dataUrl,
+        mediaType:
+          masked.dataUrl === input.dataUrl ? input.mediaType : MASKED_SCREENSHOT_MEDIA_TYPE,
+      }
     : { error: masked.error };
 };
 

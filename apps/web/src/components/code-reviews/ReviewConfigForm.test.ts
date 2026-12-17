@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
+import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { ReviewConfigForm as ReviewConfigFormComponent } from './ReviewConfigForm';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-type QueryRoute = 'config' | 'repos';
+type QueryRoute = 'config' | 'repos' | 'compute';
 
 type QueryState = { data: unknown; isLoading: boolean; error: Error | null };
 
@@ -51,9 +52,15 @@ const repositories = {
   syncedAt: null,
 };
 
+const computeOptions = {
+  enabled: true,
+  options: [{ allocation: getSandboxAllocationRequest('aws-ec2-4g') }],
+};
+
 const queryStates: Record<QueryRoute, QueryState> = {
   config: { data: organizationConfig, isLoading: false, error: null },
   repos: { data: repositories, isLoading: false, error: null },
+  compute: { data: computeOptions, isLoading: false, error: null },
 };
 
 function routeQuery(options: { __query?: QueryRoute } | undefined): QueryState {
@@ -86,6 +93,9 @@ const mockTrpc = {
       toggleReviewAgent: { mutationOptions: mutationOptions(mockToggle) },
       reconcileGitLabWebhooks: { mutationOptions: mutationOptions(mockReconcile) },
       rotateGitLabWebhookSecret: { mutationOptions: mutationOptions(mockRotate) },
+    },
+    cloudAgentNext: {
+      getSandboxSelectionOptions: configQuery('compute', 'org.compute'),
     },
   },
   personalReviewAgent: {
@@ -171,14 +181,8 @@ jest.mock('./CodeReviewActionRequiredAlert', () => ({ CodeReviewActionRequiredAl
 jest.mock('./CodeReviewComputeNotice', () => ({
   CodeReviewComputeNotice: () => createElement('div', { 'data-testid': 'compute-notice' }),
 }));
-jest.mock('./CodeReviewComputeField', () => ({
-  CodeReviewComputeField: () => createElement('div', { 'data-testid': 'compute-field' }),
-}));
 jest.mock('@/components/shared/ModelCombobox', () => ({
   ModelCombobox: () => createElement('div', { 'data-testid': 'model-combobox' }),
-}));
-jest.mock('./RepositoryMultiSelect', () => ({
-  RepositoryMultiSelect: () => createElement('div', { 'data-testid': 'repository-select' }),
 }));
 jest.mock('./ReviewMdConversionDialog', () => ({ ReviewMdConversionDialog: () => null }));
 jest.mock('./CouncilSpecialistPicker', () => ({ CouncilSpecialistPicker: () => null }));
@@ -211,22 +215,6 @@ jest.mock('@/components/ui/input', () => ({
 jest.mock('@/components/ui/textarea', () => ({
   Textarea: (props: Record<string, unknown>) => mockElement('textarea', props),
 }));
-jest.mock('@/components/ui/radio-group', () => ({
-  RadioGroup: ({
-    children,
-    value: _value,
-    onValueChange: _onValueChange,
-    disabled,
-    ...props
-  }: MockElementProps) =>
-    mockElement(
-      'div',
-      { ...props, role: 'radiogroup', 'data-disabled': String(Boolean(disabled)) },
-      children
-    ),
-  RadioGroupItem: ({ value: _value, ...props }: Record<string, unknown>) =>
-    mockElement('input', { type: 'radio', ...props }),
-}));
 jest.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({ checked, onCheckedChange: _onCheckedChange, ...props }: Record<string, unknown>) =>
     mockElement('input', {
@@ -250,8 +238,10 @@ jest.mock('@/components/ui/select', () => ({
     children,
     value: _value,
     onValueChange: _onValueChange,
+    disabled,
     ...props
-  }: MockElementProps) => mockElement('div', props, children),
+  }: MockElementProps) =>
+    mockElement('div', { ...props, 'data-disabled': String(Boolean(disabled)) }, children),
   SelectTrigger: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
   SelectValue: () => null,
   SelectContent: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
@@ -339,6 +329,7 @@ describe('ReviewConfigForm', () => {
     jest.clearAllMocks();
     queryStates.config = { data: organizationConfig, isLoading: false, error: null };
     queryStates.repos = { data: repositories, isLoading: false, error: null };
+    queryStates.compute = { data: computeOptions, isLoading: false, error: null };
   });
 
   afterEach(() => {
@@ -375,6 +366,13 @@ describe('ReviewConfigForm', () => {
     return button;
   }
 
+  function hasDisabledFieldsetAncestor(element: Element | null): boolean {
+    for (let node = element?.parentElement ?? null; node; node = node.parentElement) {
+      if (node.tagName.toLowerCase() === 'fieldset' && node.hasAttribute('disabled')) return true;
+    }
+    return false;
+  }
+
   it('disables mutations and shows a permission notice without billing permission', async () => {
     await renderForm({ canManage: false });
 
@@ -383,19 +381,84 @@ describe('ReviewConfigForm', () => {
     expect(buttonByText('Set up webhooks').disabled).toBe(true);
     const enableSwitch = container.querySelector<HTMLButtonElement>('#enable-agent');
     expect(enableSwitch?.disabled).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('#auto-configure-webhooks')?.disabled).toBe(
+      true
+    );
     expect(container.textContent).toMatch(
       /Only organization owners, admins, and billing managers can change Code Reviewer\s+settings\./
     );
+    const radioButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
+    );
+    expect(radioButtons.length).toBeGreaterThan(0);
+    expect(radioButtons.every(radio => radio.disabled)).toBe(true);
+    const computeSection = container.querySelector(
+      'section[aria-labelledby="review-compute-heading"]'
+    );
+    expect(computeSection).not.toBeNull();
+    expect(computeSection?.querySelector('[data-disabled="true"]')).not.toBeNull();
 
     await act(async () => {
       saveButton.dispatchEvent(new Event('click', { bubbles: true }));
       buttonByText('Set up webhooks').dispatchEvent(new Event('click', { bubbles: true }));
-      await flush();
     });
+    await flush();
 
     expect(mockPatch).not.toHaveBeenCalled();
     expect(mockToggle).not.toHaveBeenCalled();
     expect(mockReconcile).not.toHaveBeenCalled();
+
+    // Read-only webhook details stay available to members without billing permission.
+    const manualSetupButton = buttonByText('Show manual webhook setup instructions');
+    expect(manualSetupButton.disabled).toBe(false);
+    expect(hasDisabledFieldsetAncestor(manualSetupButton)).toBe(false);
+    await act(async () => {
+      manualSetupButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    const webhookUrlCode = Array.from(container.querySelectorAll('code')).find(element =>
+      element.textContent?.includes('/api/webhooks/gitlab')
+    );
+    const copyWebhookUrlButton = webhookUrlCode?.parentElement?.querySelector('button');
+    expect(copyWebhookUrlButton).not.toBeNull();
+    expect(copyWebhookUrlButton?.disabled).toBe(false);
+    expect(hasDisabledFieldsetAncestor(copyWebhookUrlButton ?? null)).toBe(false);
+
+    const regenerateSecretButton = buttonByText('Regenerate Secret');
+    expect(regenerateSecretButton.disabled).toBe(true);
+    await act(async () => {
+      regenerateSecretButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockRotate).not.toHaveBeenCalled();
+  });
+
+  it('disables repository selection controls without billing permission', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, repositorySelectionMode: 'selected' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ canManage: false, platform: 'github' });
+
+    expect(
+      container.querySelector<HTMLInputElement>('input[placeholder="Search repositories..."]')
+        ?.disabled
+    ).toBe(true);
+    expect(buttonByText('Select All').disabled).toBe(true);
+    expect(buttonByText('Deselect All').disabled).toBe(true);
+    expect(container.querySelector<HTMLInputElement>('#repo-1')?.disabled).toBe(true);
+    expect(container.querySelector<HTMLButtonElement>('#use-review-md')?.disabled).toBe(true);
   });
 
   it('renders an inline destructive alert when saving fails', async () => {
@@ -408,8 +471,8 @@ describe('ReviewConfigForm', () => {
 
     await act(async () => {
       saveButton.dispatchEvent(new Event('click', { bubbles: true }));
-      await flush();
     });
+    await flush();
 
     expect(mockPatch).toHaveBeenCalledTimes(1);
     const alert = container.querySelector('[data-variant="destructive"]');

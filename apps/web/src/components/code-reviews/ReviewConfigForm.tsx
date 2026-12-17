@@ -1390,7 +1390,7 @@ export function ReviewConfigForm({
           )}
 
           {/* Configuration Fields */}
-          <fieldset disabled={!canManage} className="m-0 min-w-0 space-y-8 border-0 p-0">
+          <div className="space-y-8">
             {/* Organization compute choice. Personal settings never render it. */}
             {organizationId && (
               <CodeReviewComputeField
@@ -1399,6 +1399,7 @@ export function ReviewConfigForm({
                 savedAllocation={configData?.sandboxAllocation ?? null}
                 value={sandboxAllocation}
                 onChange={setSandboxAllocation}
+                disabled={!canManage}
               />
             )}
             {/* Review scope — which repositories get automatic reviews. Adding or removing
@@ -1508,6 +1509,7 @@ export function ReviewConfigForm({
                     repositories={selectableRepositories}
                     selectedIds={selectedRepositoryIds}
                     onSelectionChange={setSelectedRepositoryIds}
+                    disabled={!canManage}
                   />
                 ) : null}
               </div>
@@ -2114,7 +2116,7 @@ export function ReviewConfigForm({
                 repositories={conversionRepositories}
               />
             )}
-          </fieldset>
+          </div>
         </div>
       </CardContent>
     </Card>

@@ -176,6 +176,7 @@ export type CodeReviewComputeFieldProps = {
   savedAllocation: string | null;
   value: string | null;
   onChange: (allocation: SelectableSandboxAllocation | null) => void;
+  disabled?: boolean;
 };
 
 /**
@@ -189,6 +190,7 @@ export function CodeReviewComputeField({
   savedAllocation,
   value,
   onChange,
+  disabled = false,
 }: CodeReviewComputeFieldProps) {
   const trpc = useTRPC();
   const offers = useQuery(
@@ -224,7 +226,7 @@ export function CodeReviewComputeField({
       savedAllocation={savedAllocation}
       value={value}
       onChange={onChange}
-      disabled={offers.isFetching}
+      disabled={disabled || offers.isFetching}
     />
   );
 }

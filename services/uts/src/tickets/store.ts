@@ -1,19 +1,20 @@
 import type { UtsEnvironment, UtsTicketPurpose } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { byteaParameter } from '../bff/session-queries';
 import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, refreshGrants } from '../db/schema';
+import { accounts, browserSessions, deviceSessions, refreshGrants, tickets } from '../db/schema';
 import {
   noPersonalGrantSso,
   resolvePersonalGrantSso,
   type PersonalDomainSsoMode,
 } from '../grants/personal-sso';
 import type { DpopProof } from '../oauth/dpop';
-import { ticketBinding, ticketSessionConnection } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
   type AuthorityPorts,
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
 import { redeemTicket } from './redeem';
@@ -86,6 +87,23 @@ export function ticketAccess(
     );
 }
 
+const grantSelection = {
+  accountId: refreshGrants.accountId,
+  orgId: refreshGrants.orgId,
+  ssoConnectionId: refreshGrants.selectedSsoConnection,
+  primaryEmail: accounts.primaryEmail,
+};
+
+const grantDeviceSessionJoin = eq(deviceSessions.id, refreshGrants.deviceSessionId);
+const grantAccountJoin = eq(accounts.id, refreshGrants.accountId);
+const grantLiveness = and(
+  eq(refreshGrants.status, 'active'),
+  eq(deviceSessions.status, 'active'),
+  gt(refreshGrants.expiresAt, sql`now()`),
+  gt(refreshGrants.idleExpiresAt, sql`now()`),
+  isNull(refreshGrants.parentGrantId)
+);
+
 /**
  * The grant a ticket request presents, by the refresh token's hash and the grant id it names, and
  * whether the request's DPoP key is the grant's. Only a caller holding both the token and its key
@@ -95,20 +113,49 @@ export function ticketAccess(
 async function presentedGrant(db: UtsDb, input: IssueTicketInput) {
   const [row] = await db
     .select({
-      accountId: refreshGrants.accountId,
-      orgId: refreshGrants.orgId,
+      ...grantSelection,
       keyMatches: sql<boolean>`${refreshGrants.dpopJkt} = ${byteaParameter(input.proof.jkt)}`,
-      ssoConnectionId: refreshGrants.selectedSsoConnection,
-      primaryEmail: accounts.primaryEmail,
     })
     .from(refreshGrants)
-    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
+    .innerJoin(deviceSessions, grantDeviceSessionJoin)
+    .innerJoin(accounts, grantAccountJoin)
     .where(
-      and(
-        eq(refreshGrants.tokenHash, byteaParameter(input.tokenHash)),
-        eq(refreshGrants.id, input.grantId)
-      )
+      sql`${refreshGrants.tokenHash} = ${byteaParameter(input.tokenHash)}
+        and ${refreshGrants.id} = ${input.grantId}
+        and ${refreshGrants.clientId} = ${input.clientId}
+        and ${grantLiveness}`
     );
+  return row ?? null;
+}
+
+const ticketSelection = {
+  accountId: tickets.accountId,
+  orgId: tickets.orgId,
+  status: tickets.status,
+  unexpired: sql<boolean>`${tickets.expiresAt} > now()`,
+  alreadyReuseAudited: sql<boolean>`coalesce(${tickets.deniedAuditedAt} >= ${tickets.consumedAt}, false)`,
+  audience: tickets.audience,
+  purpose: tickets.purpose,
+  resource: tickets.resource,
+  connection: sql<
+    string | null
+  >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
+};
+
+const ticketBrowserSessionJoin = eq(browserSessions.id, tickets.webSessionId);
+const ticketGrantJoin = eq(refreshGrants.id, tickets.grantId);
+
+/**
+ * The one ticket read redemption performs before opening its transaction: the immutable target
+ * binding, settled status, expiry and reuse-audit state, and the coalesced source SSO connection.
+ */
+async function presentedTicket(db: UtsDb, ticketHash: Uint8Array) {
+  const [row] = await db
+    .select(ticketSelection)
+    .from(tickets)
+    .leftJoin(browserSessions, ticketBrowserSessionJoin)
+    .leftJoin(refreshGrants, ticketGrantJoin)
+    .where(eq(tickets.ticketHash, byteaParameter(ticketHash)));
   return row ?? null;
 }
 
@@ -152,16 +199,29 @@ export function identityStoreTickets(
     },
 
     async redeem(environment, ticketHash, audience, purpose, resource) {
-      const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
-      if (binding === null) return { outcome: 'unknown' };
-      const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
-      const sessionSso =
-        target === null
-          ? undefined
-          : target.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, target.connection);
+      const presented = await store.drizzle(db => presentedTicket(db, ticketHash));
+      if (presented === null) return { outcome: 'unknown' };
+      if (presented.status === 'consumed') {
+        if (presented.alreadyReuseAudited) return { outcome: 'unknown' };
+      } else if (!presented.unexpired) {
+        return { outcome: 'unknown' };
+      }
+      const candidate =
+        presented.status === 'issued' &&
+        presented.unexpired &&
+        presented.audience === audience &&
+        presented.purpose === purpose &&
+        presented.resource === resource;
+      let authority: OrgAuthorityAnswer | null = null;
+      let sessionSso: OrgAuthority | null | undefined = undefined;
+      if (candidate) {
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(ports, presented.accountId, presented.orgId),
+          presented.connection === null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, presented.connection),
+        ]);
+      }
       return store.transaction(tx =>
         redeemTicket(
           tx,

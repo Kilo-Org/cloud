@@ -39,10 +39,14 @@ import { type Params, paramsOf, readForm } from './params';
  * with the issuer session cookie shows a confirmation page whose same-origin form posts a binding
  * of that cookie, and only that post ends the session, so no other site can sign the user out. A
  * cross-site form post does not carry the `SameSite=Lax` cookie, so it is answered with a 303 to
- * the same request as a GET, which does. Without a session there is nothing to end, and the
- * request returns at once. The end is the issuer's own sign-out (`endSession`): the browser
- * session row is revoked, its feed entries published, and the cookie cleared; the user then lands
- * on `post_logout_redirect_uri` with `state`, or on a signed-out page.
+ * the same request as a GET, which does. Without a session there is nothing to end: a
+ * first-party or pre-registered client's return is followed at once, but a discovered (Client ID
+ * Metadata Document) client's is not, since anyone can publish such a document with any HTTPS
+ * redirect URI and a redirect without user interaction would make the issuer origin an open
+ * redirector; the signed-out page is shown instead. The end is the issuer's own sign-out
+ * (`endSession`): the browser session row is revoked, its feed entries published, and the cookie
+ * cleared; the user then lands on `post_logout_redirect_uri` with `state` (after confirming on the
+ * issuer's own page), or on a signed-out page.
  */
 
 export type EndSessionDeps = {
@@ -241,7 +245,17 @@ export async function handleEndSession(request: Request, deps: EndSessionDeps): 
     logoutConfirmPage({ action: UTS_END_SESSION_PATH, binding, ...checked, retry });
 
   if (request.method === 'POST' && !isSameOriginPost(request)) return asGet(request, checked);
-  if (cookie === null) return finish(request, checked, null);
+  if (cookie === null) {
+    const discovered =
+      checked.clientId !== null &&
+      identifyClient(checked.clientId).kind === 'third_party' &&
+      !isPreregisteredThirdPartyClientId(checked.clientId);
+    return finish(
+      request,
+      discovered ? { ...checked, postLogoutRedirectUri: null } : checked,
+      null
+    );
+  }
   // The proof a confirmation page was rendered for this browser session, without the cookie or
   // its store hash leaving the server.
   const binding = base64url(await sha256(`uts-logout:${cookie}`));

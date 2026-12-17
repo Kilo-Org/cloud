@@ -242,15 +242,37 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     expect(calls).toEqual([]);
   });
 
-  it('returns at once without an issuer session', async () => {
+  it('without an issuer session, never redirects to a discovered client but returns a pre-registered one', async () => {
     const { deps, calls } = logoutDeps();
-    const redirected = await call(
+    // Anyone can publish a Client ID Metadata Document naming any HTTPS URI: following it without
+    // a session to confirm would make the issuer origin an open redirector.
+    const discovered = await call(
       browserGet({ client_id: CLIENT_ID, post_logout_redirect_uri: REDIRECT, state: 's' }, null),
       deps
     );
-    expect(redirected.status).toBe(303);
-    expect(redirected.headers.get('Location')).toBe(`${REDIRECT}?state=s`);
-    expect(redirected.headers.get('Set-Cookie')).toBeNull();
+    expect(discovered.status).toBe(200);
+    expect(discovered.headers.get('Location')).toBeNull();
+    expect(discovered.headers.get('Set-Cookie')).toBeNull();
+    const page = await discovered.text();
+    expect(page).toContain('You are signed out of Kilo.');
+    expect(page).not.toContain(REDIRECT);
+
+    const loopback = 'http://127.0.0.1:43123/callback';
+    const preregistered = await call(
+      browserGet(
+        {
+          client_id: 'https://uts.kiloapps.io/oauth/clients/omp',
+          post_logout_redirect_uri: loopback,
+          state: 's',
+        },
+        null
+      ),
+      deps
+    );
+    expect(preregistered.status).toBe(303);
+    expect(preregistered.headers.get('Location')).toBe(`${loopback}?state=s`);
+    expect(preregistered.headers.get('Set-Cookie')).toBeNull();
+
     const plain = await call(browserGet({}, null), deps);
     expect(plain.status).toBe(200);
     expect(await plain.text()).toContain('You are signed out of Kilo.');

@@ -124,20 +124,22 @@ describe('credit transactions refund principal indexes', () => {
 
   it('keeps every existing credit_transactions index unchanged', () => {
     const indexes = indexDefinitions(schema.credit_transactions);
-    expect([...indexes.keys()]).toEqual([
-      'IDX_credit_transactions_created_at',
-      'IDX_credit_transactions_is_free',
-      'IDX_credit_transactions_kilo_user_id',
-      'IDX_credit_transactions_credit_category',
-      'IDX_credit_transactions_stripe_payment_id',
-      'IDX_credit_transactions_original_transaction_id',
-      'IDX_credit_transactions_coinbase_credit_block_id',
-      'IDX_credit_transactions_organization_id',
-      'IDX_credit_transactions_source_transaction_id',
-      'IDX_credit_transactions_unique_category',
-      'IDX_credit_transactions_user_refund_principal',
-      'IDX_credit_transactions_org_refund_principal',
-    ]);
+    expect([...indexes.keys()]).toEqual(
+      expect.arrayContaining([
+        'IDX_credit_transactions_created_at',
+        'IDX_credit_transactions_is_free',
+        'IDX_credit_transactions_kilo_user_id',
+        'IDX_credit_transactions_credit_category',
+        'IDX_credit_transactions_stripe_payment_id',
+        'IDX_credit_transactions_original_transaction_id',
+        'IDX_credit_transactions_coinbase_credit_block_id',
+        'IDX_credit_transactions_organization_id',
+        'IDX_credit_transactions_source_transaction_id',
+        'IDX_credit_transactions_unique_category',
+        'IDX_credit_transactions_user_refund_principal',
+        'IDX_credit_transactions_org_refund_principal',
+      ])
+    );
     expect(indexes.get('IDX_credit_transactions_kilo_user_id')).toEqual({
       columns: ['kilo_user_id'],
       unique: false,

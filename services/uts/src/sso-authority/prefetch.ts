@@ -2,7 +2,7 @@ import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { clientNetwork } from '../signin/rate-store';
 import type { UtsDb } from '../db/client';
@@ -410,6 +410,26 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
     .from(workflowGrants)
     .where(eq(workflowGrants.id, grantId.toLowerCase()));
   return row ?? null;
+}
+
+/** The bindings of several workflow grants, read in one lookup keyed by lowercased grant id. */
+export async function workflowGrantBindings(
+  db: UtsDb,
+  grantIds: readonly string[]
+): Promise<Map<string, OrgBinding>> {
+  const ids = [...new Set(grantIds.map(grantId => grantId.toLowerCase()))];
+  if (ids.length === 0) return new Map();
+  const rows = await db
+    .select({
+      id: workflowGrants.id,
+      accountId: workflowGrants.accountId,
+      orgId: workflowGrants.orgId,
+    })
+    .from(workflowGrants)
+    .where(inArray(workflowGrants.id, ids));
+  return new Map(
+    rows.map(row => [row.id.toLowerCase(), { accountId: row.accountId, orgId: row.orgId }])
+  );
 }
 
 /**

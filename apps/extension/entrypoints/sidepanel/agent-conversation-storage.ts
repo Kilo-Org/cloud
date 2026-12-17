@@ -8,6 +8,7 @@ import { scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 export {
   closeStoredConversation,
@@ -89,6 +90,10 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
           text: event.text,
           type: event.type,
         });
+        break;
+      }
+      case 'compaction-summary': {
+        events.push(event);
         break;
       }
       case 'thinking': {
@@ -221,6 +226,22 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
       }
     }
   }
+
+  const [first] = events;
+
+  if (
+    first !== undefined &&
+    first.type === 'message' &&
+    first.role === 'assistant' &&
+    first.text.startsWith(SUMMARY_PREFIX)
+  ) {
+    events[0] = {
+      id: first.id,
+      text: first.text,
+      type: 'compaction-summary',
+    };
+  }
+
   return events;
 };
 

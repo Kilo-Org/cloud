@@ -37,6 +37,7 @@ export const conversationEventSchema = z.union([
     text: z.string(),
     type: z.literal('message'),
   }),
+  z.object({ id: z.string(), text: z.string(), type: z.literal('compaction-summary') }),
   z.object({ id: z.string(), text: z.string(), type: z.literal('thinking') }),
   z.object({
     arguments: z.record(z.string(), z.unknown()),

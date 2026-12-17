@@ -55,6 +55,7 @@ export interface WorkflowToolContext {
 }
 
 const saveWorkflowArgsSchema = agentWorkflowBaseSchema
+  .omit({ script: true })
   .extend({
     // Optional so an update (workflowId set) can keep the stored script.
     script: agentWorkflowBaseSchema.shape.script.optional(),

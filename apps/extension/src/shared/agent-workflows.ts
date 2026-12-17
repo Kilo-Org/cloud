@@ -139,6 +139,7 @@ export const storedWorkflowMetadataIndexSchema = z
   .strip();
 
 export const pendingAgentWorkflowDraftSchema = agentWorkflowBaseSchema
+  .omit({ pathPrefix: true, startUrl: true })
   .extend({
     createdAt: z.number(),
     pathPrefix: z.string().nullable().optional(),

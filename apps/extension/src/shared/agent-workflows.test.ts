@@ -80,7 +80,7 @@ describe('workflow schemas', () => {
     const identities = { createdAt: 1, id: 'abc', updatedAt: 2 };
     const cases: {
       build: (description: string, name: string) => unknown;
-      schema: z.ZodTypeAny;
+      schema: z.ZodType;
     }[] = [
       {
         build: (description: string, name: string) => ({

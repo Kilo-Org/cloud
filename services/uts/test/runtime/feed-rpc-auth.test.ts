@@ -207,13 +207,15 @@ describe('UTS feed RPC caller admission', () => {
         environment: config.environment,
       })
     );
-    expect(
-      await new FeedReads(ctx, { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: 'invalid' }).list(
-        0,
-        hash,
-        await proof(list)
-      )
-    ).toEqual({ status: 'unavailable' });
+    for (const badMode of ['', 'invalid']) {
+      expect(
+        await new FeedReads(ctx, { ...configuredEnv, UTS_FEED_RPC_AUTH_MODE: badMode }).list(
+          0,
+          hash,
+          await proof(list)
+        )
+      ).toEqual({ status: 'unavailable' });
+    }
     expect(error).toHaveBeenCalledWith(
       JSON.stringify({ event: 'uts.feed_rpc.misconfigured_mode' })
     );

@@ -21,7 +21,7 @@ const CALLER_REFUSED_EVENTS = {
 
 function readFeedRpcAuthMode(env: Pick<Env, 'UTS_FEED_RPC_AUTH_MODE'>): FeedRpcAuthMode | null {
   const raw = env.UTS_FEED_RPC_AUTH_MODE;
-  if (raw === undefined || raw === '') return 'expand';
+  if (raw === undefined) return 'expand';
   const parsed = FeedRpcAuthModeSchema.safeParse(raw);
   if (!parsed.success) {
     console.error(JSON.stringify({ event: 'uts.feed_rpc.misconfigured_mode' }));

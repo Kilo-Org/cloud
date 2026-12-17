@@ -298,18 +298,46 @@ describe('Axiom APL query route', () => {
   });
 
   it.each([
+    'cloudflare-workers-uts',
+    'supabase-production',
+    'supabase-identity-store',
+    'byok-encryption',
+  ] as const)('allows newly enabled operational dataset %s', async dataset => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: [dataset],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [
+          {
+            sources: [{ name: dataset }],
+            fields: [{ name: 'count_', type: 'int' }],
+            columns: [[1]],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(
+      { ...BODY, apl: `['${dataset}'] | summarize count()` },
+      fetchImpl
+    );
+    expect(status).toBe(200);
+    expect(result).toMatchObject({ status: 'ok', rowCount: 1, rows: [[1]] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
-    "['supabase-production'] | count",
-    "['vercel'] | union ['cloudflare-logpush'], ['supabase-production']",
-    "['vercel'] | join kind=inner (['supabase-production'] | project id) on id",
-    "['vercel'] | lookup ['supabase-production'] on id",
+    "['unlisted-dataset'] | count",
+    "['vercel'] | union ['cloudflare-logpush'], ['unlisted-dataset']",
+    "['vercel'] | join kind=inner (['unlisted-dataset'] | project id) on id",
+    "['vercel'] | lookup ['unlisted-dataset'] on id",
     "['vercel'] | lookup ['cloudflare-logpush'] on id",
-    "['vercel'] | union (['kilo-audit'] | union ['supabase-production'])",
+    "['vercel'] | union (['kilo-audit'] | union ['unlisted-dataset'])",
     "['*'] | count",
     "['vercel'] | union *",
     "['vercel'] | union withsource=source vercel*",
-    "['vercel'] | where id in (['supabase-production'])",
-    "['vercel'] | count; ['supabase-production'] | count",
+    "['vercel'] | where id in (['unlisted-dataset'])",
+    "['vercel'] | count; ['unlisted-dataset'] | count",
     `['vercel'] | count // ${TEST_TOKEN}`,
     "['vercel'] | make-series count() on _time step 1h",
     "['vercel'] | mv-expand message",

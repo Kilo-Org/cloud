@@ -222,9 +222,11 @@ describe('GET /claude/billing/connect', () => {
   });
 
   it('refuses a non-SSO session for an SSO-enforced organization without side effects', async () => {
-    jest.mocked(assertOrganizationSso).mockRejectedValue(
-      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
-    );
+    jest
+      .mocked(assertOrganizationSso)
+      .mockRejectedValue(
+        new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+      );
 
     const response = await connect(`?owner=${ORGANIZATION_ID}`);
 

@@ -24,6 +24,7 @@ const VERSION = { id: 'composed-refresh-0001', tag: '', timestamp: '' };
 const UTS_ISSUER = 'https://uts.test';
 const AUDIENCE = 'session-ingest';
 const SCOPE = 'session-ingest:events.write';
+const FEED_RPC_KEY = '0123456789abcdef0123456789abcdef';
 
 type Scenario = {
   head: string;
@@ -109,7 +110,8 @@ async function makeScenario(suffix: string): Promise<Scenario> {
 
 async function refreshThroughFeed(
   scenario: Scenario,
-  failingFeedLists: readonly number[]
+  failingFeedLists: readonly number[],
+  senderKey = FEED_RPC_KEY
 ): Promise<{
   revoked: unknown;
   allowed: unknown;
@@ -161,6 +163,8 @@ async function refreshThroughFeed(
     WEBAUTHN_RP_ID: 'localhost',
     WEBAUTHN_ORIGINS: 'http://localhost:8801',
     UTS_DO_RPC_HMAC_KEY: 'do-rpc-hmac-primary-fixture-key-0001',
+    UTS_FEED_RPC_HMAC_KEY: FEED_RPC_KEY,
+    UTS_FEED_RPC_AUTH_MODE: 'enforce',
     UTS_FEED_DO: objectNamespace,
   } as unknown as MintEnv;
   const feedReadsCtx = Object.assign(createExecutionContext(), {
@@ -174,6 +178,7 @@ async function refreshThroughFeed(
     UTS_ENVIRONMENT: 'development',
     UTS_MINT: { signerKeys: async () => null },
     UTS_FEED_READS: feedReads,
+    UTS_FEED_RPC_HMAC_KEY: senderKey,
     CF_VERSION_METADATA: VERSION,
   });
   const binding: FeedReaderBinding = {
@@ -248,5 +253,17 @@ describe('a sharded revocation refresh through the feed Worker', () => {
       { method: 'lists', feed: 0, hashes: scenario.shardHashes },
       { method: 'lists', feed: 1, hashes: scenario.shardHashes },
     ]);
+  });
+
+  it('rejects feed calls when the sender key does not match the receiver', async () => {
+    const scenario = await makeScenario('mismatch');
+    const { revoked, allowed, listRpcCalls } = await refreshThroughFeed(
+      scenario,
+      [],
+      'fedcba9876543210fedcba9876543210'
+    );
+    expect(listRpcCalls).toEqual([]);
+    expect(revoked).toMatchObject({ ok: false });
+    expect(allowed).toMatchObject({ ok: false });
   });
 });

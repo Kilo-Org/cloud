@@ -259,7 +259,8 @@ export async function createBotKey(
   input: CreateBotKeyInput,
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null,
-  authorityVersion?: number
+  authorityVersion?: number,
+  botMembershipOk = true
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -295,6 +296,7 @@ export async function createBotKey(
     await auditGateRefusal(tx, input, held, 'bot_key_create');
     return { outcome: 'gate_required' };
   }
+  if (!botMembershipOk) return { outcome: 'bot_user_not_found' };
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended('uts.org_bot_keys:' || ${orgId}::uuid::text, 0))`
   );

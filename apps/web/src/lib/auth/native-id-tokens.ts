@@ -24,10 +24,11 @@ export class NonceStoreUnavailableError extends Error {}
  */
 const TOKEN_CLOCK_SKEW_SECONDS = 300;
 
+// Sign in with Apple identity tokens live 24 hours (`exp - iat`).
+const APPLE_TOKEN_LIFETIME_SECONDS = 24 * 60 * 60;
 // Upper bound for the single-use record: the longest Apple ID-token lifetime,
 // plus the acceptance skew after it.
-const NONCE_TTL_CAP_SECONDS = 10 * 60 + TOKEN_CLOCK_SKEW_SECONDS;
-const APPLE_TOKEN_LIFETIME_SECONDS = 10 * 60;
+const NONCE_TTL_CAP_SECONDS = APPLE_TOKEN_LIFETIME_SECONDS + TOKEN_CLOCK_SKEW_SECONDS;
 
 /** Returns true when the error carries an HTTP response from Google's servers,
  *  as opposed to a network or infrastructure failure. */

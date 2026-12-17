@@ -68,6 +68,73 @@ const SCRIPT = `'use strict';
   const restorations = [];
   const onRestore = reset => restorations.push(reset);
 
+  // In-place swap between primary and secondary provider tiles: both views share one CSS grid
+  // cell and visibility is driven by #other-providers-state:checked, so pointer clicks and
+  // keyboard Space switch views even if this script fails to load. Wired at the top of the script
+  // so nothing later can block Enter/Escape support, aria-expanded, focus management or inert
+  // synchronization. \`inert\` is set here (never in static HTML) so scripting-disabled browsers
+  // keep every link interactive under the noscript fallback rules.
+  const hasSelectorSupport =
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('selector(:has(*))');
+  const providerViews = document.getElementById('provider-views');
+  const providerViewsState = document.getElementById('other-providers-state');
+  const providerViewMain = document.getElementById('provider-view-main');
+  const providerViewOther = document.getElementById('provider-view-other');
+  if (
+    hasSelectorSupport &&
+    providerViews &&
+    providerViewsState &&
+    providerViewMain &&
+    providerViewOther
+  ) {
+    let keyboardToggle = false;
+    // Upgrade the native checkbox to a disclosure button only once script handlers (Enter,
+    // Escape and live aria-expanded) are wired; if the script fails to load, the native
+    // checkbox role keeps Space activation and live checked state accurate on its own.
+    providerViewsState.setAttribute('role', 'button');
+    const syncProviderViews = (focusMode = null) => {
+      const showOther = Boolean(providerViewsState.checked);
+      providerViews.dataset.view = showOther ? 'other' : 'main';
+      providerViewMain.inert = showOther;
+      providerViewOther.inert = !showOther;
+      providerViewsState.setAttribute('aria-expanded', showOther ? 'true' : 'false');
+      if (focusMode !== 'keyboard') return;
+      const focusTarget = showOther
+        ? providerViewOther.querySelector('a') || providerViewsState
+        : providerViewsState;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus({ preventScroll: true });
+      }
+    };
+    syncProviderViews(null);
+    onRestore(() => syncProviderViews(null));
+    providerViewsState.addEventListener('change', () => {
+      const mode = keyboardToggle ? 'keyboard' : null;
+      keyboardToggle = false;
+      syncProviderViews(mode);
+    });
+    providerViewsState.addEventListener('keydown', event => {
+      if (!event) return;
+      if (event.key === ' ') {
+        keyboardToggle = true;
+        return;
+      }
+      if (event.key === 'Enter') {
+        if (typeof event.preventDefault === 'function') event.preventDefault();
+        providerViewsState.checked = !providerViewsState.checked;
+        syncProviderViews('keyboard');
+      }
+    });
+    providerViewOther.addEventListener('keydown', event => {
+      if (event && event.key === 'Escape') {
+        providerViewsState.checked = false;
+        syncProviderViews('keyboard');
+      }
+    });
+  }
+
   const RP_ID = document.body.dataset.rpId;
   const HOST = window.location.hostname;
   const RELATED = typeof RP_ID === 'string' && HOST !== RP_ID && !HOST.endsWith('.' + RP_ID);
@@ -1695,6 +1762,7 @@ const SCRIPT = `'use strict';
       }
     });
   }
+
 })();
 `;
 

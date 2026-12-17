@@ -1273,6 +1273,46 @@ describe('org bot key routes', () => {
     expect(fake.calls[0].input).toMatchObject({ orgId: ORG, accountId: ACCOUNT, lifetimeDays: 90 });
   });
 
+  it('answers 404 bot_user_not_found when the named bot user is not an organization member', async () => {
+    const fake = fakeAccount({ createBotKey: async () => ({ outcome: 'bot_user_not_found' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/bot-keys`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'deploy bot',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+          bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: 'bot_user_not_found',
+      error_description: 'the bot user is not an active member of the organization',
+    });
+  });
+
+  it('answers 404 bot_user_not_found for an OIDC policy whose bot user is absent', async () => {
+    const fake = fakeAccount({ createOidcPolicy: async () => ({ outcome: 'bot_user_not_found' }) });
+    const response = await call(
+      request(`/account/orgs/${ORG}/oidc-policies`, {
+        method: 'POST',
+        token: await botToken(),
+        json: {
+          name: 'ci',
+          bot_user_id: 'bot-sa-11111111-1111-4111-8111-111111111111',
+          issuer: 'https://issuer.example',
+          subject_pattern: 'repo:example',
+        },
+      }),
+      deps(fake.access)
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({ error: 'bot_user_not_found' });
+  });
+
   it('always refuses a sandbox capability bot key, even for an allowlisted organization admin', async () => {
     const fake = fakeAccount({});
     const response = await call(

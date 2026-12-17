@@ -17,6 +17,10 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
+export const UTS_USERINFO_PATH = '/userinfo';
+/** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
+export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
 /** Maximum scopes a registered public first-party client can authorize in one grant. */
 export const UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES = 48;
@@ -201,8 +205,8 @@ export function audienceOfResource(resource: string, environment: UtsEnvironment
 }
 
 /**
- * Error codes of RFC 6749 sections 4.1.2.1 and 5.2, RFC 7009, RFC 8628 section 3.5, RFC 8707 and
- * RFC 9449.
+ * Error codes of RFC 6749 sections 4.1.2.1 and 5.2, RFC 7009, RFC 8628 section 3.5, RFC 8707,
+ * RFC 9449 and OIDC Core 1.0 section 3.1.2.6.
  */
 export const OAUTH_ERROR_CODES = [
   'invalid_request',
@@ -236,6 +240,10 @@ export const OAUTH_ERROR_CODES = [
    * selected organization because the organization enforces enterprise SSO.
    */
   'interaction_required',
+  /** OIDC Core 1.0 section 3.1.2.6: `prompt=none` and no signed-in session. */
+  'login_required',
+  /** OIDC Core 1.0 section 3.1.2.6: `prompt=none` and the client holds no consent for the scope. */
+  'consent_required',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 
@@ -270,6 +278,8 @@ export const TokenResponseSchema = z
     issued_tokens: z.array(IssuedTokenSchema).min(1).max(UTS_MAX_TOKENS_PER_CALL),
     refresh_token: z.string().min(1).optional(),
     refresh_token_expires_in: z.number().int().positive().optional(),
+    /** OIDC Core 1.0 section 3.1.3.3: present when the grant holds an OIDC scope. */
+    id_token: z.string().min(1).optional(),
   })
   .refine(
     response =>
@@ -287,13 +297,15 @@ export type TokenResponse = z.infer<typeof TokenResponseSchema>;
 /**
  * An introspection response (RFC 7662, section 2.2). UTS introspects the refresh credentials it
  * issues; an access token is a JWT that every service verifies locally (design 5.4), so it, like
- * any unknown, expired, revoked or foreign token, answers `{ active: false }`.
+ * any unknown, expired, revoked or foreign token, answers `{ active: false }`. RFC 7662 section 2.2
+ * makes `token_type` optional; UTS keeps emitting `'refresh_token'` so existing CLI binaries that
+ * still require it keep parsing the response.
  */
 export const IntrospectionResponseSchema = z.discriminatedUnion('active', [
   z.strictObject({ active: z.literal(false) }),
   z.strictObject({
     active: z.literal(true),
-    token_type: z.literal('refresh_token'),
+    token_type: z.literal('refresh_token').optional(),
     client_id: z.string().min(1),
     sub: z.string().min(1),
     scope: z.string().min(1),

@@ -1128,7 +1128,9 @@ The sign-in page of an authorization request (and of `/device`, `/signin/passkey
 `/signin/done`) offers every configured provider, one address field for SSO and the email
 sign-in, and the passkey. The provider tiles come in a fixed order: Anaconda, Google, GitHub,
 ChatGPT and Claude on the page, then Apple, GitLab, Discord and LinkedIn under "Other sign-in
-options", a `<details>` disclosure that needs no script. With the email sign-in, the address
+options", an in-place CSS switcher (primary and secondary views stacked in one grid cell so
+switching causes no layout shift; both lists show stacked when scripting is disabled, and a single
+configured list renders flat without a switcher). With the email sign-in, the address
 field posts to `POST /signin/email/start`, which starts SSO for an address whose domain has an
 active SSO connection and sends the email otherwise; without it, the field is the SSO form. An
 address of an org whose SSO is optional goes to SSO too: the field has one answer per address,
@@ -1144,7 +1146,7 @@ The page also:
 - shows a "Last used" badge on the method this browser last signed in with. Every finished
   sign-in sets `__Host-uts_last_method` (the method name only, no account data; `HttpOnly`,
   `SameSite=Lax`, one year), and the page renders the badge server-side. The "Other sign-in
-  options" disclosure opens when the badged provider sits in it.
+  options" switcher starts on the secondary view when the badged provider sits in it.
 - offers passkeys in the address field's autofill (`autocomplete="email webauthn"`): where the
   browser supports conditional mediation and can use the relying party's passkeys on this host,
   the script keeps one conditional WebAuthn request pending from page load. That request asks
@@ -2600,7 +2602,7 @@ raw query strings out of `cloudflare-logpush`):
 | `uts.audit_partitions.runway_short` | Fewer than today's and the next 7 days' partitions exist |
 | `uts.oauth_rows.behind`, `uts.sign_in_rows.behind`, `uts.provider_sign_in_rows.behind` | A kind still deleted a full batch on the run's last maintenance call |
 | `uts.maintenance.transaction_ended` | The cron ended a UTS session whose transaction passed 30 seconds (`login`, `ageSeconds`) |
-| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`) |
+| `uts.maintenance.failed` | A cron step failed (`step`, `sqlState`, `constraint`, `table`, `systemCode`) |
 
 `uts.maintain_audit_partitions()` runs one step per call: it creates the first missing partition of
 the next 7 days. Otherwise it takes the first partition whose upper bound, as attached, is at least
@@ -2780,13 +2782,22 @@ other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run 
 unless they explicitly reset the role for administrative work. Separate statements with
 `--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
 
-A Drizzle migration whose statements are all `CREATE INDEX CONCURRENTLY` runs outside a
-transaction, as `uts_owner`, with statement and lock timeouts disabled. On retry the migrator skips
-an index that is already valid and drops an `INVALID` index before rebuilding it, then records the
-ledger row. Do not mix those statements with other statements in one migration. If the build fails
-or the deadline window ends, including between statements, the index may exist, valid or
-`INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the retry
-repairs an `INVALID` index, and a valid one is skipped.
+A Drizzle migration whose statements are all `CREATE [UNIQUE] INDEX CONCURRENTLY` and/or
+`DROP INDEX CONCURRENTLY` runs outside a transaction, as `uts_owner`, with statement and lock
+timeouts disabled. On retry the migrator skips an index that is already valid and drops an
+`INVALID` index before rebuilding it; for `DROP INDEX CONCURRENTLY` it skips an index already
+absent and re-runs the drop while the index exists, valid or `INVALID`, then records the ledger
+row. After the statements it resets the timeouts and role and restores any non-zero session
+`lock_timeout`. Do not mix those statements with other statements in one migration. If the build
+or drop fails or the deadline window ends, including between statements, an index may exist, valid
+or `INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the
+retry repairs an `INVALID` index, skips a valid one on create or drops it on drop.
+
+Every transactional migration runs with `SET LOCAL lock_timeout = '5s'` after `BEGIN` and before
+its SQL, so DDL cannot wait indefinitely behind live traffic. A migration may override it with its
+own `SET LOCAL lock_timeout`. Both migration launchers also set a 5-second session `lock_timeout`
+in the startup options and verify it after connecting with `SET` and `SHOW` (the session pooler
+drops startup options), and a waiter for the migration advisory lock retries after that timeout.
 
 To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
@@ -2815,7 +2826,8 @@ directly in production. The URL must use port 5432 with `sslmode=verify-full` an
 `postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
 Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
 pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
-session and check it before reading.
+session and check it before reading, every run pins and checks the 5-second session
+`lock_timeout`, and apply pins and checks the search path.
 
 Run the launcher from a fresh login shell on the operator machine.
 

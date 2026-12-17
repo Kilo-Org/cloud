@@ -1,7 +1,12 @@
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret';
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 jest.mock('@/lib/auth/dispatch-device-session-realtime-closes', () => ({
@@ -31,6 +36,21 @@ describe('GET /api/cron/dispatch-device-session-realtime-closes', () => {
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 without dispatching when the cron secret cannot be read', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/cron/dispatch-device-session-realtime-closes', {
+        method: 'GET',
+        headers: { authorization: 'Bearer cron-secret' },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
     expect(mockDispatch).not.toHaveBeenCalled();
   });
 

@@ -104,7 +104,12 @@ import {
   stsSignInOrgAdmission,
   stsSsoAuthority,
 } from '../sso-authority/sts';
-import { type SignerAccess, signerAccess } from '../token/mint';
+import {
+  type IdTokenSignerAccess,
+  type SignerAccess,
+  idTokenSignerAccess,
+  signerAccess,
+} from '../token/mint';
 import {
   securityPrincipalResolver,
   workGrantLinkValidator,
@@ -153,6 +158,11 @@ export type OAuthDeps = {
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
   sign: SignerAccess;
+  /**
+   * Signs an OIDC ID Token with the grant's signer object. Absent only in a test that wires no
+   * signer for it: an OIDC code exchange then fails closed.
+   */
+  signIdToken?: IdTokenSignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -382,6 +392,7 @@ export function oauthService(
         now: Date.now,
       },
       sign: signer,
+      signIdToken: idTokenSignerAccess(env, config, ctx),
       scopes,
       publish,
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
@@ -406,6 +417,7 @@ export function oauthService(
         failures: metadataFailures,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
+        publish,
       }),
       thirdParty,
       exchange:
@@ -600,7 +612,13 @@ export async function handleOAuthRequest(
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
-      return await handleAuthorize(request, { ...deps, ...secret });
+      return await handleAuthorize(request, {
+        ...deps,
+        ...secret,
+        ...(signIn.methods.emailHashKey === undefined
+          ? {}
+          : { oidcReauthKey: signIn.methods.emailHashKey }),
+      });
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

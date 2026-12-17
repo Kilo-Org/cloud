@@ -713,14 +713,56 @@
       "idx": 101,
       "version": "7",
       "when": 1797518600004,
-      "tag": "0101_credential_reset_operation",
+      "tag": "0101_third_party_consent_resources",
       "breakpoints": true
     },
     {
       "idx": 102,
       "version": "7",
       "when": 1797518600005,
-      "tag": "0102_credential_reset_guards",
+      "tag": "0102_third_party_consent_resources_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1797518600006,
+      "tag": "0103_third_party_consent_resources_key_swap",
+      "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1797518600007,
+      "tag": "0104_third_party_consent_resources_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797518600008,
+      "tag": "0105_authorization_codes_nonce",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797518600009,
+      "tag": "0106_authorization_codes_nonce_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797518600010,
+      "tag": "0107_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797518600011,
+      "tag": "0108_credential_reset_guards",
       "breakpoints": true
     }
   ]

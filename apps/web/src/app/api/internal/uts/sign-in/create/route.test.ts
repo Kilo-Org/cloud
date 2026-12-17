@@ -1038,6 +1038,24 @@ it('retries when Bouncer cannot answer', async () => {
   expect(mockSend).not.toHaveBeenCalled();
 });
 
+it('retries, never refuses, when the signup deletion fence cannot be evaluated', async () => {
+  // The signup write's precomputed HMAC: its credential could not be read.
+  jest.mocked(precomputeDeletionEmailHmac).mockResolvedValueOnce({
+    ok: false,
+    verdict: 'unavailable',
+  });
+  const input = oauthCreate(uniqueEmail('gmail.com'));
+  expect(await callJson(input)).toEqual({ outcome: 'retry' });
+  expect(
+    await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.google_user_email, input.email),
+      columns: { id: true },
+    })
+  ).toBeUndefined();
+  expect(mockDeleteStripeCustomer).toHaveBeenCalledTimes(1);
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('forwards the browser address and JA4 to Bouncer signup admission', async () => {
   const response = await callJson(
     oauthCreate(uniqueEmail('gmail.com'), {

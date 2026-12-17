@@ -842,6 +842,13 @@ export class EnvironmentBuildCoordinator {
     return { refused: prepared.refused };
   }
 
+  /** The runner removed repository credentials; no alias of the build resolves again. */
+  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
+    const build = await this.authorizeRunner(auth, ['preparing']);
+    if ('refused' in build) return build;
+    return this.deps.preparation.retireScm(build);
+  }
+
   async runnerStartupFailure(
     auth: RunnerAuth,
     code: StartupFailureCode
@@ -1121,10 +1128,14 @@ export class EnvironmentBuildCoordinator {
     const target = this.targetOf(build, input);
     const allocation = this.allocationFor(build, input, target, this.deps.uuid());
     // Plan step 2: the allocation intent is durable before the provider request.
-    const preparing = this.deps.store.transition(build.id, ['queued'], {
-      state: 'preparing',
-      allocation_id: allocation.allocationId,
-      stage_times: withStage(build, 'preparing', this.deps.now()),
+    const preparing = this.deps.transaction(() => {
+      const admitted = this.deps.store.transition(build.id, ['queued'], {
+        state: 'preparing',
+        allocation_id: allocation.allocationId,
+        stage_times: withStage(build, 'preparing', this.deps.now()),
+      });
+      if (admitted !== null) this.deps.preparation.admit(admitted);
+      return admitted;
     });
     if (preparing === null) return;
     await this.launch(preparing);

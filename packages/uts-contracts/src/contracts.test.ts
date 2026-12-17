@@ -26,7 +26,7 @@ import {
   UtsTokenKidSchema,
   type UtsPublicJwk,
 } from './jwks';
-import { AuthorizationServerMetadataSchema } from './metadata';
+import { AuthorizationServerMetadataSchema, OpenIdProviderMetadataSchema } from './metadata';
 import {
   emailStartAttestationChallengeInput,
   UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL,
@@ -131,7 +131,9 @@ import {
   gatewayProtectedResourceScopes,
   KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_PROFILE_PATH,
+  OAuthErrorSchema,
   resourceOriginOf,
+  TokenResponseSchema,
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
 import {
@@ -141,6 +143,14 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
+  THIRD_PARTY_CLIENTS,
+  UTS_ACCOUNT_AUDIENCE,
+  UTS_OPENID_EMAIL_SCOPE,
+  UTS_OPENID_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
+  isOidcScope,
+  oidcClaimsOf,
+  oidcScopeOfWire,
   utsScopeEntry,
 } from './scopes';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
@@ -1630,6 +1640,152 @@ describe('AuthorizationServerMetadataSchema', () => {
       AuthorizationServerMetadataSchema.safeParse({ ...document, grant_types_supported: undefined })
         .success
     ).toBe(false);
+  });
+});
+
+describe('OpenIdProviderMetadataSchema', () => {
+  const document = {
+    issuer: 'https://uts.kiloapps.io',
+    jwks_uri: 'https://uts-feed.kiloapps.io/.well-known/jwks.json',
+    response_types_supported: ['code'],
+    grant_types_supported: ['authorization_code', 'refresh_token'],
+    authorization_endpoint: 'https://uts.kiloapps.io/authorize',
+    token_endpoint: 'https://uts.kiloapps.io/token',
+    userinfo_endpoint: 'https://uts.kiloapps.io/userinfo',
+    scopes_supported: ['openid', 'email'],
+    subject_types_supported: ['public'],
+    id_token_signing_alg_values_supported: ['EdDSA'],
+    claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'email', 'email_verified'],
+    request_parameter_supported: false,
+    request_uri_parameter_supported: false,
+    claims_parameter_supported: false,
+    code_challenge_methods_supported: ['S256'],
+  } as const;
+
+  it('takes an OpenID Provider document and keeps members it does not model', () => {
+    const withUnknown = { ...document, frontchannel_logout_supported: false };
+    expect(OpenIdProviderMetadataSchema.parse(withUnknown)).toEqual(withUnknown);
+  });
+
+  it('requires every member OIDC Discovery requires, which RFC 8414 leaves optional', () => {
+    for (const member of [
+      'authorization_endpoint',
+      'token_endpoint',
+      'userinfo_endpoint',
+      'subject_types_supported',
+      'id_token_signing_alg_values_supported',
+      'claims_supported',
+      'request_parameter_supported',
+      'request_uri_parameter_supported',
+      'claims_parameter_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...document, [member]: undefined }).success,
+        member
+      ).toBe(false);
+    }
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({
+        ...document,
+        id_token_signing_alg_values_supported: [],
+      }).success
+    ).toBe(false);
+  });
+
+  it('refuses a document that claims request objects or the claims parameter', () => {
+    for (const member of [
+      'request_parameter_supported',
+      'request_uri_parameter_supported',
+      'claims_parameter_supported',
+    ] as const) {
+      expect(OpenIdProviderMetadataSchema.safeParse({ ...document, [member]: true }).success).toBe(
+        false
+      );
+    }
+  });
+});
+
+describe('the OIDC scopes', () => {
+  it('maps the OIDC wire words to one UTS scope and ignores every other word', () => {
+    for (const [words, expected] of [
+      [[], null],
+      [['kilo-gateway:inference'], null],
+      [['openid'], UTS_OPENID_SCOPE],
+      [['openid', 'email'], UTS_OPENID_EMAIL_SCOPE],
+      [['email', 'openid'], UTS_OPENID_EMAIL_SCOPE],
+      [['kilo-gateway:inference', 'openid', 'email'], UTS_OPENID_EMAIL_SCOPE],
+      [['email'], 'invalid'],
+      [['email', 'kilo-gateway:inference'], 'invalid'],
+      [['openid', 'openid'], 'invalid'],
+      [['openid', 'email', 'email'], 'invalid'],
+      [['profile'], null],
+      [['openid', 'profile'], UTS_OPENID_SCOPE],
+      [['OPENID'], null],
+    ] as const) {
+      expect(oidcScopeOfWire(words), words.join(' ')).toBe(expected);
+    }
+  });
+
+  it('releases the email claims only under the email scope', () => {
+    expect(oidcClaimsOf(UTS_OPENID_SCOPE)).toEqual({ email: false });
+    expect(oidcClaimsOf(UTS_OPENID_EMAIL_SCOPE)).toEqual({ email: true });
+    expect(oidcClaimsOf(KILO_GATEWAY_PROFILE_READ_SCOPE)).toEqual({ email: false });
+    expect(isOidcScope(UTS_OPENID_SCOPE)).toBe(true);
+    expect(isOidcScope(UTS_OPENID_EMAIL_SCOPE)).toBe(true);
+    expect(isOidcScope('openid')).toBe(false);
+    expect(isOidcScope(KILO_GATEWAY_PROFILE_READ_SCOPE)).toBe(false);
+  });
+
+  it('registers both as consentable third-party UTS grant scopes that no PAT carries', () => {
+    for (const [scope, consentText] of [
+      [UTS_OPENID_SCOPE, 'Your Kilo account ID'],
+      [UTS_OPENID_EMAIL_SCOPE, 'Your Kilo account ID and email address'],
+    ] as const) {
+      expect(utsScopeEntry(scope)).toMatchObject({
+        audience: UTS_ACCOUNT_AUDIENCE,
+        allowedClients: [THIRD_PARTY_CLIENTS],
+        subjects: { kind: 'any_user' },
+        thirdPartySafe: true,
+        patEligible: false,
+        requiresOrgClaim: false,
+        delegable: false,
+        issuance: 'grant',
+        delegatesTo: [],
+        consentText,
+      });
+    }
+    // The pre-registered third-party clients stay on the two Gateway scopes.
+    expect(UTS_PREREGISTERED_THIRD_PARTY_SCOPES).toEqual([
+      KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
+    ]);
+  });
+
+  it('carries an id_token beside the access tokens of a token response', () => {
+    const response = {
+      access_token: 'access',
+      token_type: 'Bearer',
+      expires_in: 600,
+      scope: UTS_OPENID_EMAIL_SCOPE,
+      issued_tokens: [
+        {
+          access_token: 'access',
+          token_type: 'Bearer',
+          expires_in: 600,
+          audience: UTS_ACCOUNT_AUDIENCE,
+          scope: UTS_OPENID_EMAIL_SCOPE,
+        },
+      ],
+    } as const;
+    expect(TokenResponseSchema.parse({ ...response, id_token: 'a.b.c' }).id_token).toBe('a.b.c');
+    expect(TokenResponseSchema.parse(response).id_token).toBeUndefined();
+    expect(TokenResponseSchema.safeParse({ ...response, id_token: '' }).success).toBe(false);
+  });
+
+  it('takes the OIDC prompt=none error codes', () => {
+    for (const error of ['login_required', 'consent_required', 'interaction_required']) {
+      expect(OAuthErrorSchema.safeParse({ error }).success).toBe(true);
+    }
   });
 });
 

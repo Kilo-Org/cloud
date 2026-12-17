@@ -811,17 +811,23 @@ const typingPreparationSchema = z.discriminatedUnion('status', [
 
 type TypingPreparation = z.infer<typeof typingPreparationSchema>;
 
-const prepareTyping = async (
+type NodeCallResult =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly reason: 'unresolvable' }
+  | { readonly message: string; readonly ok: false; readonly reason: 'call-failed' };
+
+/** Resolves a ref or selector node and runs a function on it, always releasing the remote object. */
+const callResolvedNodeFunction = async (
   session: BrowserToolInteractSession,
   target: BrowserToolUniqueTarget,
   pageFunction: { readonly declaration: string; readonly values: readonly string[] }
-): Promise<TypingPreparation> => {
+): Promise<NodeCallResult> => {
   const resolved = await sendOrUndefined(session, 'DOM.resolveNode', nodeParams(target));
   const object = nodeObjectSchema.safeParse(resolved);
   const objectId = object.success ? object.data.object.objectId : undefined;
 
   if (objectId === undefined) {
-    return { status: 'detached' };
+    return { ok: false, reason: 'unresolvable' };
   }
 
   try {
@@ -835,7 +841,11 @@ const prepareTyping = async (
     );
 
     if (!response.success) {
-      return { message: 'The page returned an unexpected response.', status: 'refused' };
+      return {
+        message: 'The page returned an unexpected response.',
+        ok: false,
+        reason: 'call-failed',
+      };
     }
 
     const exception = response.data.exceptionDetails;
@@ -843,18 +853,35 @@ const prepareTyping = async (
     if (exception !== undefined) {
       return {
         message: exception.exception?.description ?? exception.text ?? 'The page threw.',
-        status: 'refused',
+        ok: false,
+        reason: 'call-failed',
       };
     }
 
-    const prepared = typingPreparationSchema.safeParse(response.data.result?.value);
-
-    return prepared.success
-      ? prepared.data
-      : { message: 'The page returned an unexpected result.', status: 'refused' };
+    return { ok: true, value: response.data.result?.value };
   } finally {
     await releaseRemoteObject(session, objectId);
   }
+};
+
+const prepareTyping = async (
+  session: BrowserToolInteractSession,
+  target: BrowserToolUniqueTarget,
+  pageFunction: { readonly declaration: string; readonly values: readonly string[] }
+): Promise<TypingPreparation> => {
+  const result = await callResolvedNodeFunction(session, target, pageFunction);
+
+  if (!result.ok) {
+    return result.reason === 'unresolvable'
+      ? { status: 'detached' }
+      : { message: result.message, status: 'refused' };
+  }
+
+  const prepared = typingPreparationSchema.safeParse(result.value);
+
+  return prepared.success
+    ? prepared.data
+    : { message: 'The page returned an unexpected result.', status: 'refused' };
 };
 
 /**
@@ -1148,7 +1175,25 @@ const formFieldSchema = z.object({
 
 const fillFormArgsSchema = z.object({ fields: z.array(formFieldSchema).min(1) });
 
-const readCheckedSchema = z.boolean();
+const READ_CHECKED_FUNCTION = `function () {
+  if (this.isConnected !== true) { return { status: 'detached' }; }
+  return { checked: Boolean(this.checked), status: 'read' };
+}`;
+
+const READ_CHECKED_PAGE_FUNCTION = {
+  declaration: READ_CHECKED_FUNCTION,
+  values: [],
+};
+
+const checkedStateSchema = z.union([
+  z.object({ status: z.literal('detached') }),
+  z.object({ checked: z.boolean(), status: z.literal('read') }),
+]);
+
+const detachedElementError = (target: BrowserToolUniqueTarget): string =>
+  target.kind === 'ref'
+    ? STALE_REF_ERROR
+    : `The element is no longer in the page. ${FRESH_SNAPSHOT_HINT}`;
 
 interface FieldOutcome {
   readonly detail: string;
@@ -1167,45 +1212,50 @@ const fillField = async (
   }
 
   if (field.type === 'checkbox' || field.type === 'radio') {
-    const helper = await toPageHelperTarget(session, resolved.target);
+    const read = await callResolvedNodeFunction(
+      session,
+      resolved.target,
+      READ_CHECKED_PAGE_FUNCTION
+    );
 
-    if (!helper.ok) {
-      return { detail: helper.error, name: field.name, ok: false };
+    if (!read.ok) {
+      return {
+        detail:
+          read.reason === 'unresolvable' ? detachedElementError(resolved.target) : read.message,
+        name: field.name,
+        ok: false,
+      };
     }
 
-    try {
-      const checkedResult = await runPageHelperScript(
-        session,
-        `await page.waitFor(${JSON.stringify(helper.target.selector)});\nreturn { done: true, result: Boolean(page.__q(${JSON.stringify(helper.target.selector)}).checked) };`
-      );
+    const state = checkedStateSchema.safeParse(read.value);
 
-      if (!checkedResult.ok) {
-        return { detail: checkedResult.error, name: field.name, ok: false };
-      }
-
-      const checked = readCheckedSchema.parse(checkedResult.value);
-      const desired = field.value === 'true';
-
-      if (checked !== desired) {
-        const centre = await resolveCentre(session, resolved.target);
-
-        if (!centre.ok) {
-          return { detail: centre.error, name: field.name, ok: false };
-        }
-
-        await dispatchClick(session, {
-          button: 'left',
-          centreX: centre.centreX,
-          centreY: centre.centreY,
-          clickCount: 1,
-          modifiers: 0,
-        });
-      }
-
-      return { detail: `set to ${field.value}`, name: field.name, ok: true };
-    } finally {
-      await helper.target.cleanup?.();
+    if (!state.success) {
+      return { detail: 'The page returned an unexpected result.', name: field.name, ok: false };
     }
+
+    if (state.data.status === 'detached') {
+      return { detail: detachedElementError(resolved.target), name: field.name, ok: false };
+    }
+
+    const desired = field.value === 'true';
+
+    if (state.data.checked !== desired) {
+      const centre = await resolveCentre(session, resolved.target);
+
+      if (!centre.ok) {
+        return { detail: centre.error, name: field.name, ok: false };
+      }
+
+      await dispatchClick(session, {
+        button: 'left',
+        centreX: centre.centreX,
+        centreY: centre.centreY,
+        clickCount: 1,
+        modifiers: 0,
+      });
+    }
+
+    return { detail: `set to ${field.value}`, name: field.name, ok: true };
   }
 
   const helper = await toPageHelperTarget(session, resolved.target);

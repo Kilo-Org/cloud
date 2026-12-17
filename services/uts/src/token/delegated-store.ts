@@ -214,6 +214,7 @@ export async function exchangeDelegated(
           ? !personalGrantSsoAllows(personal, grantState, {
               flow: 'delegated_exchange',
               clientKind,
+              grantId,
             })
           : !originalConnectionLive(sessionSso, grantState)
       ) {

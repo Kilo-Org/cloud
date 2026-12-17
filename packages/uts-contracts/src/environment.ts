@@ -25,6 +25,9 @@ export const UTS_JWKS_PATH = '/.well-known/jwks.json';
 /** RFC 8414 section 3: the metadata of an issuer without a path component. */
 export const UTS_AUTHORIZATION_SERVER_METADATA_PATH = '/.well-known/oauth-authorization-server';
 
+/** OIDC Discovery 1.0 section 4: the OpenID Provider metadata of the issuer. */
+export const UTS_OPENID_CONFIGURATION_PATH = '/.well-known/openid-configuration';
+
 /**
  * Design 5.7: a verifier keeps the key set 5 minutes and may serve it up to a day on error. The
  * feed Worker sends these limits beside `Age` (RFC 9111 section 5.1), so a standard cache counts

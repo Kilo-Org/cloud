@@ -46,6 +46,7 @@ type FakeElement = {
   tag: string;
   id: string | null;
   hidden: boolean;
+  inert: boolean;
   disabled: boolean;
   /** A checkbox's state, as the script reads it when it builds a decision. */
   checked: boolean;
@@ -151,10 +152,12 @@ function parse(
   let body: FakeElement | null = null;
   let currentForm: FakeElement | null = null;
   let currentSelect: FakeElement | null = null;
+  let currentProviderView: FakeElement | null = null;
   for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
     if (tag[1] === '/') {
       if (tag[2] === 'form') currentForm = null;
       if (tag[2] === 'select') currentSelect = null;
+      if (tag[2] === 'div' && currentProviderView !== null) currentProviderView = null;
       continue;
     }
     const attributes = new Map<string, string>();
@@ -172,8 +175,9 @@ function parse(
       tag: tag[2],
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
+      inert: attributes.has('inert'),
       disabled: false,
-      checked: false,
+      checked: attributes.has('checked'),
       textContent: '',
       name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
@@ -262,6 +266,9 @@ function parse(
         if (selector === 'option[data-step-up]') {
           return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
         }
+        if (selector === 'a') {
+          return element.children.find(child => child.tag === 'a') ?? null;
+        }
         return null;
       },
     };
@@ -282,6 +289,15 @@ function parse(
     if (currentForm !== null) {
       currentForm.children.push(element);
       element.parentElement = currentForm;
+    }
+    if (currentProviderView !== null) {
+      currentProviderView.children.push(element);
+    }
+    if (
+      tag[2] === 'div' &&
+      (element.id === 'provider-view-main' || element.id === 'provider-view-other')
+    ) {
+      currentProviderView = element;
     }
     if (tag[2] === 'form') {
       currentForm = element;
@@ -317,6 +333,8 @@ type Browser = {
   get?: (options: { mediation?: string; signal?: AbortSignal }) => Promise<unknown>;
   /** The width every element's `getBoundingClientRect()` gives; 400 when absent. */
   width?: number;
+  /** Whether `CSS.supports('selector(:has(*))')` answers true; defaults to true. */
+  cssHas?: boolean;
   create?: () => Promise<unknown>;
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
@@ -499,6 +517,10 @@ async function load(response: Response, browser: Browser) {
       const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
+    CSS: {
+      supports: (condition: string) =>
+        condition === 'selector(:has(*))' ? (browser.cssHas ?? true) : false,
+    },
     atob,
     btoa,
     URLSearchParams,
@@ -539,8 +561,14 @@ async function load(response: Response, browser: Browser) {
     if (found === undefined) throw new Error(`no element ${id}`);
     return found;
   };
-  const click = async (id: string) => {
-    for (const listener of element(id).listeners) await listener();
+  const click = async (id: string, event?: unknown) => {
+    const target = element(id);
+    for (const listener of target.listeners) await listener(event);
+    // Match native browser behavior: clicking a checkbox toggles it and fires `change`.
+    if (target.tag === 'input' && target.getAttribute('type') === 'checkbox') {
+      target.checked = !target.checked;
+      for (const listener of target.otherListeners.get('change') ?? []) await listener();
+    }
     await settle();
   };
   /** A navigation that changes only the fragment: the page stays, `hashchange` fires. */
@@ -603,6 +631,7 @@ async function load(response: Response, browser: Browser) {
     pageShow,
     hiddenInputs: () => appended.filter(item => item.tag === 'input' && !item.removed),
     focused: () => body.dataset.focus ?? null,
+    active: () => activeElement,
     forms,
     requests,
     requestHeaders,
@@ -3355,5 +3384,123 @@ describe('passkey SSO required', () => {
       'Your organization requires single sign-on. Continue through your organization instead.'
     );
     expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+});
+
+describe('provider view switcher', () => {
+  const pageWithSwitcher = (lastUsed: 'google' | 'linkedin' | null = null) =>
+    signInPage({
+      returnTo: '/signin/done',
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [
+        { provider: 'anaconda', name: 'Anaconda' },
+        { provider: 'google', name: 'Google' },
+      ],
+      otherProviders: [
+        { provider: 'apple', name: 'Apple' },
+        { provider: 'linkedin', name: 'LinkedIn' },
+      ],
+      email: { turnstileSiteKey: null },
+      sso: false,
+      device: null,
+      lastUsed,
+    });
+
+  it('swaps between main and other provider views with inert, aria-expanded and focus management', async () => {
+    const page = await load(pageWithSwitcher(), { capabilities: { relatedOrigins: true } });
+    const toggle = page.element('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('role')).toBe('button');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Pointer click toggles to Other without stealing focus onto a secondary link.
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(page.active()).toBeNull();
+
+    // Second pointer click restores the main view.
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Keyboard Enter toggles to Other and focuses the first secondary provider link.
+    let prevented = false;
+    await page.fire('other-providers-state', 'keydown', {
+      key: 'Enter',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
+
+    // Escape inside the secondary view returns to main and restores focus to the toggle.
+    await page.fire('provider-view-other', 'keydown', { key: 'Escape' });
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(page.focused()).toBe('other-providers-state');
+
+    // Native keyboard Space (keydown + change) moves focus to the first secondary link when opening.
+    await page.fire('other-providers-state', 'keydown', { key: ' ' });
+    toggle.checked = true;
+    await page.fire('other-providers-state', 'change');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(page.active()?.attributes.get('href')).toBe(
+      '/signin/oauth/apple/start?return_to=%2Fsignin%2Fdone'
+    );
+
+    // Restoring from bfcache re-syncs inert, data-view and aria-expanded to the checkbox state.
+    toggle.checked = false;
+    await page.pageShow();
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('starts inert on the main view when the last used provider sits in Other', async () => {
+    const page = await load(pageWithSwitcher('linkedin'), {
+      capabilities: { relatedOrigins: true },
+    });
+    const toggle = page.element('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('other');
+    expect(toggle.checked).toBe(true);
+    expect(page.element('provider-view-main').inert).toBe(true);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    await page.click('other-providers-state');
+    expect(page.element('provider-views').dataset.view).toBe('main');
+    expect(toggle.checked).toBe(false);
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(true);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('leaves both views interactive when the browser lacks CSS :has() support', async () => {
+    const page = await load(pageWithSwitcher(), {
+      capabilities: { relatedOrigins: true },
+      cssHas: false,
+    });
+    expect(page.element('provider-view-main').inert).toBe(false);
+    expect(page.element('provider-view-other').inert).toBe(false);
+    expect(page.element('other-providers-state').getAttribute('role')).toBeNull();
   });
 });

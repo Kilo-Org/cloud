@@ -154,9 +154,11 @@ export async function executeVercelBillingCharges(args: {
   url.searchParams.set('to', toIso);
 
   return await withTimeoutSignal(timeoutMs, async signal => {
+    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
+    const { fetchImpl } = args;
     let response: Response;
     try {
-      response = await args.fetchImpl(url, {
+      response = await fetchImpl(url, {
         method: 'GET',
         redirect: 'manual',
         headers: {

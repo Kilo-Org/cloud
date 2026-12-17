@@ -175,6 +175,50 @@ export const UTS_SECURITY_READ_SCOPE = 'uts:security.read';
  * (status, sign-in time and methods, expiry), with no account change.
  */
 export const UTS_BROWSER_SESSION_READ_SCOPE = 'uts:browser-session.read';
+/**
+ * OpenID Connect sign-in (OIDC Core 1.0): an `id_token` and `/userinfo` naming the account. The
+ * wire scope `openid` maps here; its claims are the account id (`sub`) alone.
+ */
+export const UTS_OPENID_SCOPE = 'uts:openid';
+/** The wire scopes `openid email`: the `openid` claims plus `email` and `email_verified`. */
+export const UTS_OPENID_EMAIL_SCOPE = 'uts:openid.email';
+export type UtsOidcScope = typeof UTS_OPENID_SCOPE | typeof UTS_OPENID_EMAIL_SCOPE;
+
+/**
+ * The OIDC wire scopes UTS publishes. A client asks for these words, never the `uts:` scopes they
+ * map to; the account's profile stays with the web app, so there is no `profile` scope.
+ */
+export const OIDC_WIRE_SCOPES = ['openid', 'email'] as const;
+export type OidcWireScope = (typeof OIDC_WIRE_SCOPES)[number];
+
+function isOidcWireScope(word: string): word is OidcWireScope {
+  return OIDC_WIRE_SCOPES.some(wire => wire === word);
+}
+
+/**
+ * The one UTS scope the OIDC words among `words` (a request's space-separated scope) map to: null
+ * when it names no OIDC word, `uts:openid` for `openid`, `uts:openid.email` for `openid` and
+ * `email` in any order, and `invalid` for `email` without `openid` or a repeated OIDC word.
+ * Words that are not OIDC wire scopes are left to the caller.
+ */
+export function oidcScopeOfWire(words: readonly string[]): UtsOidcScope | null | 'invalid' {
+  const oidcWords = words.filter(isOidcWireScope);
+  if (oidcWords.length === 0) return null;
+  if (new Set(oidcWords).size !== oidcWords.length || !oidcWords.includes('openid')) {
+    return 'invalid';
+  }
+  return oidcWords.includes('email') ? UTS_OPENID_EMAIL_SCOPE : UTS_OPENID_SCOPE;
+}
+
+export function isOidcScope(scope: string): scope is UtsOidcScope {
+  return scope === UTS_OPENID_SCOPE || scope === UTS_OPENID_EMAIL_SCOPE;
+}
+
+/** The optional claims an OIDC scope releases in the `id_token` and at `/userinfo`. */
+export function oidcClaimsOf(scope: string): { email: boolean } {
+  return { email: scope === UTS_OPENID_EMAIL_SCOPE };
+}
+
 /** The exact scope pair of an extension grant for one selected organization's Cloud Agents. */
 export const KILO_EXTENSION_ORG_AGENT_SCOPES = [
   'kilo-api:cloud-agent.sessions.read',
@@ -618,6 +662,40 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
+  // OpenID Connect sign-in for third-party clients. A grant with an organization may name one,
+  // but neither the `id_token` nor `/userinfo` carries an organization claim.
+  [UTS_OPENID_SCOPE]: {
+    audience: UTS_ACCOUNT_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText: 'Your Kilo account ID',
+  },
+  [UTS_OPENID_EMAIL_SCOPE]: {
+    audience: UTS_ACCOUNT_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText: 'Your Kilo account ID and email address',
+  },
   // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
   // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
   // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.

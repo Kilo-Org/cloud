@@ -11,9 +11,9 @@ import type {
   GroupedConversationItem,
 } from '@/src/shared/agent-conversation';
 import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from '@/src/shared/browser-tool-contract';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
-// Explicit .tsx: collapsible-code-block.ts (pure helpers) shadows the default resolution.
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
 
 // Hoisted so the array reference is stable (react-perf) across renders.
@@ -183,6 +183,25 @@ const MessageEvent = ({
     </div>
   );
 };
+
+const CompactionSummaryEvent = ({
+  event,
+}: {
+  event: Extract<AgentConversationEvent, { readonly type: 'compaction-summary' }>;
+}): JSX.Element => (
+  <div className="flex justify-start">
+    <div className="max-w-[88%] rounded-lg px-3 py-2 text-sm leading-5 text-foreground">
+      <div className="agent-message-markdown">
+        <ReactMarkdown
+          components={assistantMarkdownComponentsFinalized}
+          remarkPlugins={remarkPlugins}
+        >
+          {event.text.startsWith(SUMMARY_PREFIX) ? event.text : `${SUMMARY_PREFIX}${event.text}`}
+        </ReactMarkdown>
+      </div>
+    </div>
+  </div>
+);
 
 const ThinkingEvent = ({
   event,
@@ -478,6 +497,10 @@ export const AgentConversationItemView = ({
 
   if (event.type === 'message') {
     return <MessageEvent event={event} streamingMessageId={streamingMessageId} />;
+  }
+
+  if (event.type === 'compaction-summary') {
+    return <CompactionSummaryEvent event={event} />;
   }
 
   if (event.type === 'thinking') {

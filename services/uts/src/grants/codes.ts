@@ -5,6 +5,8 @@ import {
   KILO_MOBILE_CLIENT_ID,
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
+  isOidcScope,
+  oidcClaimsOf,
 } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -17,6 +19,7 @@ import {
   browserSessions,
   deviceSessions,
   refreshGrants,
+  signInMethods,
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
@@ -144,6 +147,9 @@ export async function issueCode(
   }
   const delegatedServiceAccountId =
     client.kind === 'third_party' ? (input.serviceAccountId ?? null) : null;
+  const oidc = scopes.some(isOidcScope);
+  // An ID Token names the signed-in person; a Service Account delegation has none to name.
+  if (oidc && delegatedServiceAccountId !== null) return { outcome: 'invalid_scope' };
   let consentActivation: string | null = null;
   if (mcp) {
     const { rows } =
@@ -238,13 +244,14 @@ export async function issueCode(
   await tx.execute(sql`INSERT INTO ${authorizationCodes} (
     code_hash, client_id, client_kind, account_id, browser_session_id, redirect_uri, resources, scopes,
     org_id, code_challenge, dpop_jkt, auth_time, amr, expires_at, consent_id,
-    selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id
+    selected_sso_connection, selected_sso_organization, selected_sso_activation, service_account_id,
+    nonce
   ) VALUES (${input.codeHash}, ${client.clientId}, ${clientKind}, ${accountId}, ${browserSessionId},
     ${redirectUri}, ${sql.param(audiences)}::uts.audience[], ${sql.param(scopes)}::text[], ${orgId},
     ${input.codeChallenge}, ${client.kind === 'first_party' ? client.dpopJkt : null}, ${input.authTime},
     ${sql.param(input.amr)}::uts.auth_method[], now() + interval '60 seconds', ${consentId},
     ${proof?.connection ?? null}, ${proof?.organization ?? null}, ${proof?.activation ?? null},
-    ${delegatedServiceAccountId})`);
+    ${delegatedServiceAccountId}, ${oidc ? (input.nonce ?? null) : null})`);
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.authorization_code.issued',
@@ -455,7 +462,7 @@ export async function exchangeCode(
         connection: code.selectedSsoConnection,
         organization: code.selectedSsoOrganization,
       },
-      { flow: 'authorization_code', clientKind: binding.kind }
+      { flow: 'authorization_code', clientKind: binding.kind, grantId: input.grantId }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
@@ -479,6 +486,28 @@ export async function exchangeCode(
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
 
   if (!roleAllowsScopes(chosen.scopes, role)) return { outcome: 'invalid_scope', feedEntries: [] };
+
+  // OIDC Core 3.1.3.3: the ID Token's inputs are read before the code is consumed, so a refusal
+  // here leaves nothing written.
+  const oidcScope = chosen.scopes.find(isOidcScope);
+  let oidc: { nonce: string | null; email: { address: string; verified: boolean } | null } | null =
+    null;
+  if (oidcScope !== undefined) {
+    if (code.serviceAccountId !== null) return { outcome: 'invalid_scope', feedEntries: [] };
+    let email: { address: string; verified: boolean } | null = null;
+    if (oidcClaimsOf(oidcScope).email) {
+      const [account] = await tx
+        .select({
+          address: accounts.primaryEmail,
+          verified: sql<boolean>`EXISTS (SELECT 1 FROM ${signInMethods} WHERE ${signInMethods.accountId} = ${accounts.id} AND ${signInMethods.verifiedEmail} = ${accounts.primaryEmail})`,
+        })
+        .from(accounts)
+        .where(eq(accounts.id, code.accountId));
+      if (!account) return { outcome: 'invalid_grant', feedEntries: [] };
+      email = { address: account.address, verified: account.verified };
+    }
+    oidc = { nonce: code.nonce ?? null, email };
+  }
 
   let deadline: string | null;
   /** The SSO organization the interactive sign-in proved; null for any other grant. */
@@ -620,5 +649,6 @@ export async function exchangeCode(
     amr: code.amr,
     tokenIds,
     scopes: chosen.scopes,
+    ...(oidc === null ? {} : { oidc }),
   };
 }

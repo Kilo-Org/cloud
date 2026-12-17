@@ -171,6 +171,12 @@ describe('Kilo-Org/cloud deploy policies', () => {
       maxPerRun: 36,
       ttlSeconds: 3600,
     });
+    // The runtime publisher runs once per main merge, one token at a time, revoked when it ends.
+    expect(policyIndex.get('production', 'ci-deploy-cloud-runtime')?.dynamic[0]).toMatchObject({
+      maxActive: 1,
+      maxPerHour: 30,
+      ttlSeconds: 3600,
+    });
   });
 
   it('maps every production Worker to a distinct script tag for a per-Worker mint', () => {

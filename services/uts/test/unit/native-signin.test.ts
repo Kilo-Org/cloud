@@ -529,6 +529,28 @@ describe('native email sign-in', () => {
     expect(message.code).toMatch(/^\d{6}$/);
   });
 
+  it('logs the mail failure reason without the recipient when native delivery fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const { deps } = emailStartDeps({
+        attestation: { kind: 'unattested_development', store: exemptOnlyStore },
+        mailer: async () => ({ outcome: 'retryable', reason: 'http_502' }),
+      });
+      const challenge = await issueEmailChallenge(deps);
+      const result = await call(deps, UTS_NATIVE_EMAIL_START_PATH, emailStartBody(challenge));
+      expect(result.status).toBe(503);
+      const logged = errorSpy.mock.calls.map(([line]) => String(line));
+      expect(logged.map(line => JSON.parse(line))).toContainEqual({
+        event: 'uts.signin.mail_failed',
+        result: 'retryable',
+        reason: 'http_502',
+      });
+      expect(logged.join('\n')).not.toContain(EMAIL);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('answers a capped send network as 429 with its window left, and mails nothing', async () => {
     const sent: unknown[] = [];
     const { deps, provider } = emailStartDeps({
@@ -744,7 +766,10 @@ describe('native email start attestation', () => {
     expect(advanced.signCount).toBe(1);
   });
 
-  it('accepts a Play Integrity verdict for this challenge', async () => {
+  it.each([
+    ['a classic compact JWE', () => playIntegrityToken()],
+    ['an opaque Standard Integrity token', () => Buffer.alloc(600, 0xa5).toString('base64url')],
+  ])('accepts a Play Integrity verdict for this challenge as %s', async (_label, mint) => {
     const store = keyStore();
     // The verdict must name the hash of the challenge the start consumes, so the decode reads the
     // target of the challenge the run actually issued.
@@ -770,7 +795,7 @@ describe('native email start attestation', () => {
     const verifiedRun = emailStartDeps({ attestation: verified.attestation });
     const live = await issueEmailChallenge(verifiedRun.deps);
     target = (await emailProofTarget(live.challenge)).requestHash;
-    const token = playIntegrityToken();
+    const token = mint();
     const result = await call(
       verifiedRun.deps,
       UTS_NATIVE_EMAIL_START_PATH,
@@ -779,7 +804,13 @@ describe('native email start attestation', () => {
     expect(result.status).toBe(200);
   });
 
-  it('refuses a Play token that is not a compact JWE before any decode or network charge', async () => {
+  it.each([
+    ['too short', 'not-a-jwe'],
+    ['whitespace', `${'A'.repeat(40)} ${'B'.repeat(40)}`],
+    ['a non-base64url character', `${'A'.repeat(40)}+${'B'.repeat(40)}`],
+    ['an empty segment', `${'A'.repeat(40)}..${'B'.repeat(40)}`],
+    ['a trailing dot', `${'A'.repeat(80)}.`],
+  ])('refuses a Play token with %s before any decode or network charge', async (_label, proof) => {
     let decodes = 0;
     const store = keyStore();
     const service = await verifiedAttestation(store.access, async () => {
@@ -791,7 +822,7 @@ describe('native email start attestation', () => {
     const result = await call(
       deps,
       UTS_NATIVE_EMAIL_START_PATH,
-      emailStartBody(challenge, { type: 'play_integrity', proof: 'not-a-jwe' })
+      emailStartBody(challenge, { type: 'play_integrity', proof })
     );
     expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect(decodes).toBe(0);

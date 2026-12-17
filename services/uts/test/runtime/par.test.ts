@@ -235,11 +235,12 @@ describe('POST /par', () => {
     const deps = parDeps(grants.access);
     const requestUri = await push(deps);
     const tampered = `${requestUri.slice(0, -2)}${requestUri.endsWith('AA') ? 'BB' : 'AA'}`;
-    for (const fields of [
+    const cases: Record<string, string>[] = [
       { client_id: 'kilo-cli', request_uri: tampered },
       { client_id: 'kilo-cli', request_uri: `${UTS_PAR_REQUEST_URI_PREFIX}unknown` },
       { request_uri: requestUri },
-    ]) {
+    ];
+    for (const fields of cases) {
       const response = await call(authorizeWith(fields), deps);
       expect(response.status).toBe(400);
       expect(await errorOf(response)).toBe('invalid_request');

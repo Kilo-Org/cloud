@@ -57,7 +57,8 @@ export type PushedRequestResolution =
   | { status: 'resolved'; params: URLSearchParams }
   /** Unknown, expired, replayed, or pushed by another client: one answer for all, no oracle. */
   | { status: 'refused' }
-  | { status: 'unavailable' | 'failed' };
+  | { status: 'unavailable' }
+  | { status: 'failed' };
 
 /**
  * Opens `requestUri` for `clientId` and spends it (RFC 9126 section 4). The id is spent only after
@@ -96,9 +97,9 @@ export async function resolvePushedRequest(
       store.consumeJti({ jkt, jti: pushed.data.id, expiresAt: new Date(pushed.data.exp * 1000) })
     );
   } catch (error) {
-    return {
-      status: classifyFailure(error, 'authorize') === 'retryable' ? 'unavailable' : 'failed',
-    };
+    return classifyFailure(error, 'authorize') === 'retryable'
+      ? { status: 'unavailable' }
+      : { status: 'failed' };
   }
   return fresh
     ? { status: 'resolved', params: new URLSearchParams(pushed.data.params) }

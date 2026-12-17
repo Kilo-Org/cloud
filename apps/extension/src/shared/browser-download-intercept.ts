@@ -97,7 +97,7 @@ export const interceptWait = (
   return { state: { kind: 'released' }, step: 'release' };
 };
 
-/** Media types Chrome shows as a document instead of saving; anything else with a body is a file. */
+/** Media types Chrome renders inline as a document; anything else with a body is a file. */
 const RENDERED_CONTENT_TYPES = new Set([
   'application/javascript',
   'application/json',
@@ -105,16 +105,35 @@ const RENDERED_CONTENT_TYPES = new Set([
   'application/xhtml+xml',
   'application/xml',
   'text/css',
-  'text/csv',
   'text/html',
   'text/javascript',
   'text/markdown',
   'text/plain',
   'text/xml',
+  'image/apng',
+  'image/avif',
+  'image/bmp',
+  'image/gif',
+  'image/jpeg',
+  'image/png',
+  'image/svg+xml',
+  'image/vnd.microsoft.icon',
+  'image/webp',
+  'image/x-icon',
+  'audio/flac',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/wav',
+  'audio/webm',
+  'audio/x-wav',
+  'video/mp4',
+  'video/ogg',
+  'video/webm',
 ]);
 
-/** Media type stems Chrome hands to a viewer (an image or a media document), never to the save prompt. */
-const RENDERED_TYPE_STEMS: readonly string[] = ['audio/', 'font/', 'image/', 'text/', 'video/'];
+/** One RFC 9110 media type: a token, a slash, and a token. */
+const MIME_TYPE = /^[!#$%&'*+\-.^_`|~0-9a-z]+\/[!#$%&'*+\-.^_`|~0-9a-z]+$/u;
 
 /** One response header, as the protocol's `Fetch.requestPaused` reports it. */
 const headerSchema = z.object({ name: z.string(), value: z.string() });
@@ -131,6 +150,8 @@ const pauseSchema = z.object({
 export interface DownloadResponsePause {
   /** The response's `Content-Disposition`, verbatim. */
   readonly disposition?: string | undefined;
+  /** Every `Content-Disposition` header, in wire order. */
+  readonly dispositions?: readonly string[] | undefined;
   /** The response's media type, without parameters. */
   readonly mediaType?: string | undefined;
   readonly requestId: string;
@@ -138,11 +159,42 @@ export interface DownloadResponsePause {
   readonly url: string;
 }
 
-/** One header's value by its lower-case name; the media type alone keeps `text/plain` out of `text/plain; charset=utf-8`. */
-const headerOf = (
+/** Every header value by its lower-case name, in wire order. */
+const headersOf = (
   headers: readonly { readonly name: string; readonly value: string }[] | undefined,
   name: string
-): string | undefined => headers?.find(header => header.name.toLowerCase() === name)?.value;
+): string[] =>
+  headers?.filter(header => header.name.toLowerCase() === name).map(header => header.value) ?? [];
+
+/**
+ * Chromium's last valid `type/subtype` among all `Content-Type` headers. Non-empty values that carry none fail
+ * closed as one unrendered type; absent or blank headers stay `undefined` so Chrome can sniff the body.
+ */
+const contentTypeOf = (
+  headers: readonly { readonly name: string; readonly value: string }[] | undefined
+): string | undefined => {
+  let invalid: string | undefined;
+  let valid: string | undefined;
+
+  for (const value of headersOf(headers, 'content-type')) {
+    const raw = value.trim();
+
+    if (raw === '') {
+      continue;
+    }
+
+    const [type] = raw.split(';');
+    const candidate = type?.trim().toLowerCase() ?? '';
+
+    if (MIME_TYPE.test(candidate)) {
+      valid = candidate;
+    } else if (invalid === undefined) {
+      invalid = raw.toLowerCase();
+    }
+  }
+
+  return valid ?? invalid;
+};
 
 /**
  * The pause, read from the protocol's params: `undefined` when the event carries
@@ -158,13 +210,12 @@ export const downloadResponsePause = (
   }
 
   const { documentURL, request, requestId, responseHeaders } = parsed.data;
-  const contentType = headerOf(responseHeaders, 'content-type');
-  const [mediaType] = (contentType ?? '').split(';');
-  const trimmed = mediaType?.trim().toLowerCase() ?? '';
+  const dispositions = headersOf(responseHeaders, 'content-disposition');
 
   return {
-    disposition: headerOf(responseHeaders, 'content-disposition'),
-    mediaType: trimmed === '' ? undefined : trimmed,
+    disposition: dispositions[0],
+    dispositions,
+    mediaType: contentTypeOf(responseHeaders),
     requestId,
     url: documentURL ?? request?.url ?? '',
   };
@@ -178,12 +229,25 @@ const dispositionOf = (disposition: string | undefined): string | undefined => {
   return trimmed === '' ? undefined : trimmed;
 };
 
+/** The pause's `Content-Disposition` headers, including a directly constructed pause with only `disposition`. */
+const dispositionsOf = (pause: DownloadResponsePause): readonly string[] =>
+  pause.dispositions ?? (pause.disposition === undefined ? [] : [pause.disposition]);
+
+/** A non-blank disposition whose type before the first `;` is not `inline` is a download per RFC 6266. */
+const isNonInlineDisposition = (disposition: string): boolean =>
+  disposition.trim() !== '' && dispositionOf(disposition) !== 'inline';
+
 /** Whether Chrome would save this document response as a file rather than show it. */
 export const isDownloadResponse = (pause: DownloadResponsePause): boolean => {
-  const { disposition, mediaType } = pause;
+  const { mediaType } = pause;
+  const dispositions = dispositionsOf(pause);
 
-  // Only the disposition's type decides: `inline; filename="attachment-1234.pdf"` is a rendered page.
-  if (dispositionOf(disposition) === 'attachment') {
+  // Chromium normalizes repeated headers by joining them with commas, and evaluates each header's own type too.
+  // `inline; filename="attachment-1234.pdf"` is still a rendered page, while any other non-blank type is a file.
+  if (
+    dispositions.some(isNonInlineDisposition) ||
+    isNonInlineDisposition(dispositions.join(', '))
+  ) {
     return true;
   }
 
@@ -193,10 +257,7 @@ export const isDownloadResponse = (pause: DownloadResponsePause): boolean => {
     return false;
   }
 
-  return (
-    !RENDERED_CONTENT_TYPES.has(mediaType) &&
-    !RENDERED_TYPE_STEMS.some(stem => mediaType.startsWith(stem))
-  );
+  return !RENDERED_CONTENT_TYPES.has(mediaType);
 };
 
 /** The name a `Content-Disposition` asks for: `filename*` first, then the plain quoted or bare `filename`. */
@@ -220,7 +281,17 @@ const dispositionName = (disposition: string): string | undefined => {
 
 /** The file name a paused response asks for: its `Content-Disposition`, else its url's last segment. */
 export const downloadResponseName = (pause: DownloadResponsePause): string => {
-  const named = dispositionName(pause.disposition ?? '');
+  const dispositions = dispositionsOf(pause);
+  const attachmentNamed = dispositions
+    .filter(isNonInlineDisposition)
+    .map(dispositionName)
+    .find(name => name !== undefined);
+
+  if (attachmentNamed !== undefined) {
+    return attachmentNamed;
+  }
+
+  const named = dispositions.map(dispositionName).find(name => name !== undefined);
 
   if (named !== undefined) {
     return named;

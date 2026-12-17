@@ -715,9 +715,11 @@ export type Env = {
   /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
   AWS_BYOC_CREDENTIALS?: string;
   AWS_BYOC_KILO_ROLE_ARN?: string;
-  /** Pinned operator release and preauthorized customer accounts for AWS onboarding. */
+  /** Versioned Wrangler configuration for the approved host AMIs and the current BYOC release. */
+  AWS_EC2_BYOC_CONFIG?: unknown;
+  /** Legacy release manifest, used until Wrangler config is set and by local dev. */
   AWS_EC2_BYOC_RELEASE?: string;
-  /** Approved Kilo EC2 host images in the AWS BYOC region. */
+  /** Legacy approved host AMIs for existing stacks and local dev. */
   AWS_EC2_HOST_AMI_IDS?: string;
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;

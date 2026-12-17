@@ -214,17 +214,12 @@ accounts.
    create a test stack, then set the candidate manifest and try the update in Compute settings.
    Verify a new install, upgrade, rollback, retained workspace resume, and a signed Git commit.
    Check that the stack keeps its public egress IP during an upgrade.
-4. Add the image to `AWS_EC2_HOST_AMI_IDS` first. Setup refuses a release image that is not in
-   this list. Keep the existing IDs, because retained workspaces resume on the image they were
-   created from. Then merge the JSON in the publish job summary into `AWS_EC2_BYOC_RELEASE`.
-   Keep the existing `customerAccounts` list through the Worker rollout. The previous Worker rejects a manifest without it, so removing the field before
-   the new Worker is live and rollback to the previous Worker is no longer possible disables setup
-   for existing organizations.
-5. Deploy the Worker and Web build that parse setup intents with `customerAccounts` optional and
-   ignored. While Vercel promotion finishes, the previous Web build still parses the prepare
-   response with the old schema, so the Worker sets `customerAccounts` to `[accountId]` in that
-   response; the compatible Web build accepts a missing field and a new account.
-6. Enroll more owners in `BYOC_AWS_IDS` after the release manifest is live and the Kilo role can
+4. In `config/env/workers.yaml`, append the candidate host AMI to
+   `AWS_EC2_BYOC_CONFIG.approvedHostAmiIds`. Keep older IDs for retained workspaces. After the
+   candidate passes, set `AWS_EC2_BYOC_CONFIG.release` to the manifest in the publish job summary.
+   Run `pnpm env:sync` and `pnpm --filter cloud-agent-next run types`. Deploy the Worker and confirm
+   Compute shows the candidate before applying a stack update.
+5. Enroll more owners in `BYOC_AWS_IDS` after the release manifest is live and the Kilo role can
    assume new customer controller roles. An owner
    enrolled earlier can start setup, and its CloudFormation stack fails on a private image.
    `org:*` enrolls every organization while keeping personal accounts gated; list a user ID to
@@ -248,13 +243,21 @@ every step and check passed.
 
 ### Release manifest
 
-Set `AWS_EC2_BYOC_RELEASE` to JSON with `format`, `templateVersion`, `template`, `imageId`, and
-`proxyImageId`. The `template` field contains `bucket`, `key`, and `sha256`. `proxyImageId` is
-required when `templateVersion` is 2; the legacy Template v1 manifest has no proxy fields.
-`customerAccounts` is optional and ignored by this Worker, and existing manifests that include it
-still parse. Setup reads the template without credentials and checks its SHA-256 before it offers
-the link. The controller resolves live `HostAmiId` and numbered `LaunchTemplateVersion` from
-settled `DescribeStacks` outputs on every launch.
+The production Worker takes the public release values from `AWS_EC2_BYOC_CONFIG` in `wrangler.jsonc`.
+`config/env/workers.yaml` manages that variable. `pnpm env:sync` generates it in Wrangler.
+`approvedHostAmiIds` lists the images added through Worker deploys. `release` contains the published
+manifest: `format`, `templateVersion`, `imageId`, `proxyImageId` for v2, and `template` with `bucket`,
+`key`, and `sha256`. Setup checks the template hash before it offers the link.
+
+The Worker also reads the existing STS host allowlist so pre-migration stacks and retained
+workspaces can use older images. Leave those values in place during the migration. Future releases
+update the Worker environment manifest. Local environments without `AWS_EC2_BYOC_CONFIG` can still use
+`AWS_EC2_HOST_AMI_IDS` and `AWS_EC2_BYOC_RELEASE` from `.dev.vars`.
+
+To restore the pre-migration offer, set `release` to `"legacy"` and sync the environment manifest.
+Deploy the Worker with the expanded `approvedHostAmiIds` list. For later rollbacks, set `release`
+to the previous manifest and keep the expanded list. The controller resolves live `HostAmiId` and
+numbered `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 
 The stack creates its Elastic IP with `DeletionPolicy: RetainExceptOnCreate` and
 `UpdateReplacePolicy: Retain`, so a newly allocated Elastic IP is deleted if initial stack creation

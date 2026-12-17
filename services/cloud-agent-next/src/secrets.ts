@@ -24,9 +24,9 @@ export function stsBrokerProof(env: StsBrokerEnv) {
  * `/shared`; services/sts/policy/cloud-agent-next.yaml grants it with the secrets that live in
  * `/workloads/cloud-agent-next`.
  *
- * The AWS BYOC names are the bootstrap principal, its role, the pinned release manifest and the
- * approved host images. `BYOC_AWS_IDS` stays a `vars` entry instead, because
- * `sandboxAllocationUnavailableReason` reads it synchronously (src/sandbox-selection.ts).
+ * AWS BYOC reads the bootstrap principal and role here. The legacy release and approved images
+ * support local dev and the move to `AWS_EC2_BYOC_CONFIG` in Wrangler. `BYOC_AWS_IDS` is a `vars`
+ * entry because `sandboxAllocationUnavailableReason` reads it synchronously.
  *
  * `INTERNAL_API_SECRET` keeps its two storage forms for the non-production arms: inbound
  * `x-internal-api-key` checks read the plain Worker secret of that name, and outbound requests

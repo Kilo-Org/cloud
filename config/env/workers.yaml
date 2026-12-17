@@ -68,6 +68,26 @@ vars:
     targets:
       - target: worker:audit-relay
         as: AUDIT_ENVIRONMENT
+  AWS_EC2_BYOC_CONFIG:
+    description: Approved EC2 host AMIs and the current Cloud Agent Next BYOC release.
+    production: |-
+      {
+        "approvedHostAmiIds": ["ami-03db87ae65858bf34", "ami-006d0d9635535d4c4"],
+        "release": {
+          "format": 1,
+          "templateVersion": 2,
+          "imageId": "ami-006d0d9635535d4c4",
+          "proxyImageId": "ami-006d0d9635535d4c4",
+          "template": {
+            "bucket": "kilo-byoc-release-481448018896",
+            "key": "templates/ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3/template.ec2.json",
+            "sha256": "ce9b5859204478decd7beea8b2621a931778ee7ccfcc724a56d6bc9f98c397c3"
+          }
+        }
+      }
+    json: true
+    targets:
+      - worker:cloud-agent-next
   AXIOM_AUDIT_DATASET:
     description: Cloudflare Worker Wrangler non-secret variable `AXIOM_AUDIT_DATASET`.
     production: kilo-audit-local

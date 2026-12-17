@@ -5,8 +5,7 @@ name: BYOC Image Release
 # GitHub OIDC (deploy/aws/template.release-account.json): the bake role cannot publish an image,
 # and the publish role cannot launch instances. The publication environment requires a reviewer.
 # A repository admin configures the environment protections and the role ARN variables.
-# Updating AWS_EC2_HOST_AMI_IDS and then AWS_EC2_BYOC_RELEASE stays an operator step, with the values
-# in the publish job summary.
+# Promoting the image through the Cloud Agent Next Worker config is an operator step.
 
 on:
   workflow_dispatch:
@@ -371,17 +370,16 @@ jobs:
             echo "- Template: \`$key\` (upload and digest check: $TEMPLATE_OUTCOME)"
             echo
             if [ "$TEMPLATE_OUTCOME" = success ] && [ "$PUBLIC_OUTCOME" = success ]; then
-              echo "1. Add \`$IMAGE_ID\` to \`AWS_EC2_HOST_AMI_IDS\`. Keep the existing IDs: retained workspaces"
-              echo '   resume on the image they were created from. Setup refuses a release image that is not in'
-              echo '   this list, so update it first.'
-              echo '2. Merge these fields into the current `AWS_EC2_BYOC_RELEASE` JSON.'
-              echo '   Keep the existing `customerAccounts` field for rollback compatibility.'
+              echo 'In `config/env/workers.yaml`, update `AWS_EC2_BYOC_CONFIG`.'
+              echo "1. Append \`$IMAGE_ID\` to \`approvedHostAmiIds\`. Keep the existing IDs for retained workspaces."
+              echo '2. After testing the candidate, set `release` to this manifest.'
+              echo '3. Run `pnpm env:sync` and `pnpm --filter cloud-agent-next run types`. Review and deploy the Worker change.'
               echo
               echo '```json'
               jq .manifest "$RUNNER_TEMP/release.json"
               echo '```'
             else
-              echo 'Publication did not finish. Do not change `AWS_EC2_HOST_AMI_IDS` or `AWS_EC2_BYOC_RELEASE`.'
+              echo 'Publication did not finish. Keep the current Worker release config.'
               echo 'A rerun of this job is safe: it accepts a template already uploaded with the same bytes.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"

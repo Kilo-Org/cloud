@@ -192,14 +192,19 @@ describe('OIDC RP-Initiated Logout: /logout', () => {
     );
     if (accessToken.status !== 'signed') throw new Error('access token signing failed');
     const { deps, calls } = logoutDeps();
-    // `cimdClients` registers `REDIRECT` for any client, so only the hint check refuses these.
+    // No `client_id` and no `post_logout_redirect_uri`: no client or redirect check runs, so a
+    // hint that passed would show the confirmation page, as the genuine ID Token does. The access
+    // token is signed by the same signer keys under this issuer; only its `typ` (`at+jwt`) tells
+    // it apart. The signer refuses an access token whose `aud` is a client URL, so it carries a
+    // service audience here.
+    const genuine = await call(browserGet({ id_token_hint: hint }), deps);
+    expect(genuine.status).toBe(200);
+    expect(await genuine.text()).toContain('id="logout-form"');
     for (const value of [forged, accessToken.token, 'not-a-jwt']) {
-      const response = await call(
-        browserGet({ id_token_hint: value, post_logout_redirect_uri: REDIRECT }),
-        deps
-      );
+      const response = await call(browserGet({ id_token_hint: value }), deps);
       expect(response.status).toBe(400);
       expect(response.headers.get('Location')).toBeNull();
+      expect(await response.text()).toContain('id_token_hint is not an ID Token from Kilo.');
     }
     expect(calls).toEqual([]);
   });
@@ -435,6 +440,20 @@ describe('OIDC Back-Channel Logout', () => {
         throw new TypeError('network down');
       })
     ).toEqual({ status: 'unavailable', reason: 'fetch failed or timed out' });
+  });
+
+  it('answers a signer that rejects as unavailable, without fetching', async () => {
+    const outcome = await deliverBackchannelLogout(input, {
+      config,
+      sign: async () => {
+        throw new Error('signer object reset');
+      },
+      fetcher: async () => {
+        throw new Error('unexpected fetch');
+      },
+      nowSeconds: nowSeconds(),
+    });
+    expect(outcome).toEqual({ status: 'unavailable', reason: 'signer unavailable' });
   });
 
   it('keeps Logout Token signing disjoint from access tokens and ID tokens', async () => {

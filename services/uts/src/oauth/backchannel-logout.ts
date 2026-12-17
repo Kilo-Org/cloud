@@ -1,7 +1,11 @@
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import type { UtsConfig } from '../env';
 import { publicHostProblem } from '../third-party/metadata';
-import { type LogoutTokenSignerAccess, logoutTokenClaims } from '../token/mint';
+import {
+  type IdTokenSignOutcome,
+  type LogoutTokenSignerAccess,
+  logoutTokenClaims,
+} from '../token/mint';
 
 /**
  * OIDC Back-Channel Logout 1.0 section 2.5: UTS tells a relying party that a session ended by
@@ -64,7 +68,12 @@ export async function deliverBackchannelLogout(
   if (problem !== null) return { status: 'refused', reason: `backchannel_logout_uri ${problem}` };
   const claims = logoutTokenClaims(deps.config, input, deps.nowSeconds);
   if (claims === null) return { status: 'refused', reason: 'invalid claims' };
-  const signed = await deps.sign(claims);
+  let signed: IdTokenSignOutcome;
+  try {
+    signed = await deps.sign(claims);
+  } catch {
+    return { status: 'unavailable', reason: 'signer unavailable' };
+  }
   if (signed.status === 'unavailable') {
     return { status: 'unavailable', reason: 'signer unavailable' };
   }

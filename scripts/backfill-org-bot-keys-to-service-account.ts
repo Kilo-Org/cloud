@@ -10,7 +10,7 @@
  *   UTS_POSTGRES_URL — UTS PostgreSQL connection string (owner/backfill role)
  */
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 
 const DEFAULT_SERVICE_ACCOUNT_NAME = 'Default Service Account';
@@ -27,9 +27,6 @@ interface ExistingServiceAccountRow {
   kilo_user_id: string;
 }
 
-function safetyIdentifier(prefix: string, userId: string): string {
-  return `${prefix}_${createHash('sha256').update(`${prefix}:${userId}`).digest('hex').slice(0, 32)}`;
-}
 
 async function main() {
   const apply = process.argv.includes('--apply');
@@ -100,7 +97,7 @@ async function main() {
 
         const botUserId = await appSql.begin(async tx => {
           const lockKey = `org_service_accounts:${orgId.toLowerCase()}`;
-          await tx`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+          await tx`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
 
           const lockedOrg = await tx<{ id: string }[]>`
             SELECT id::text AS id
@@ -140,8 +137,6 @@ async function main() {
               google_user_image_url,
               stripe_customer_id,
               api_token_pepper,
-              openrouter_safety_identifier,
-              vercel_safety_identifier,
               is_bot
             )
             VALUES (
@@ -151,8 +146,6 @@ async function main() {
               '',
               ${`bot_stripe_${kiloUserId}`},
               ${pepper},
-              ${safetyIdentifier('or', kiloUserId)},
-              ${safetyIdentifier('vc', kiloUserId)},
               true
             )
           `;

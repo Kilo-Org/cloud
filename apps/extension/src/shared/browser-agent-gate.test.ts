@@ -41,7 +41,13 @@ const frameIdForTestNode = (backendNodeId: number): string =>
 const MAIN_URL = 'https://app.example.com/dashboard';
 const FRAME_URL = 'https://pay.example.com/widget';
 
+interface RecordedGateSend {
+  readonly method: string;
+  readonly params: Record<string, unknown> | undefined;
+}
+
 interface FakeGateSession {
+  readonly sends: readonly RecordedGateSend[];
   readonly send: (
     method: string,
     params?: Record<string, unknown>
@@ -105,6 +111,7 @@ const createSession = (
   // The world each object handle was resolved into, so the ownership probe sees which document it asked.
   const objectWorlds = new Map<string, string>();
   let nextContextId = 9;
+  const sends: RecordedGateSend[] = [];
 
   const handlers: Record<string, CdpHandler> = {
     'DOM.describeNode': params => {
@@ -244,8 +251,16 @@ const createSession = (
     'Runtime.evaluate': params => {
       const expression = typeof params?.['expression'] === 'string' ? params['expression'] : '';
 
-      if (!expression.includes('present')) {
-        return { result: { objectId: 'obj-focused' } };
+      if (expression.includes('activeElement')) {
+        if (options.focusedNodeName === 'IFRAME') {
+          return { result: { objectId: 'obj-focused' } };
+        }
+
+        return {
+          result: {
+            value: JSON.stringify(options.probe ?? { fields: [], paymentFormSubmit: false }),
+          },
+        };
       }
 
       const contextId = params?.['contextId'];
@@ -290,6 +305,8 @@ const createSession = (
         : undefined;
     },
     send: async (method, params) => {
+      sends.push({ method, params });
+
       const handler = handlers[method];
 
       if (handler === undefined) {
@@ -298,6 +315,7 @@ const createSession = (
 
       return handler(params);
     },
+    sends,
     takeDownloads: () => [],
   };
 };
@@ -976,9 +994,15 @@ describe('sensitive steps', () => {
   });
 
   it('probes the focused element for a press without a target', async () => {
+    const session = createSession({ probe: passwordProbe });
     const result = await run({
       args: { key: 'Enter' },
-      session: createSession({ probe: passwordProbe }),
+      readFrames: async () => ({
+        childSessions: new Map(),
+        complete: true,
+        frames: [{ id: 'main', origin: 'https://app.example.com', url: MAIN_URL }],
+      }),
+      session,
       toolName: 'browser_press_key',
     });
 
@@ -992,6 +1016,10 @@ describe('sensitive steps', () => {
       ],
       kind: 'needs_permission',
     });
+    expect(session.sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
   });
 
   it('labels the approval with the sensitive element\u2019s own frame origin', async () => {

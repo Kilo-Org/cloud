@@ -539,7 +539,7 @@ const sensitiveStepFor = async (input: {
 
   if (input.toolName === 'browser_press_key' && targets.length === 0) {
     // A press without an element types into whatever the page has focused.
-    const verdict = await classifyFocusedElement(input.session);
+    const verdict = await classifyFocusedElement(input.session, mainFrameOf(input.frames)?.id);
 
     if (verdict.kind === 'plain') {
       return undefined;

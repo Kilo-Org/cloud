@@ -50,9 +50,8 @@ async function handleControlPlaneOutbound(
   capability: ResolvedScmCapability,
   ctx: ManagedScmOutboundContext
 ): Promise<Response> {
-  const parsed = parseControlPlaneCredential(capability.capability);
-  const namespace = env.SANDBOX_CONTROL;
-  if (!parsed || !namespace) {
+  // The resolver routes the alias by its scope: a sandbox or an environment builder.
+  if (!parseControlPlaneCredential(capability.capability)) {
     return new Response('SCM authorization unavailable', { status: 502 });
   }
 

@@ -20,7 +20,7 @@ import {
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 import { isNonTrialEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/non-trial-enterprise';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import { byokOnlyIneligibleCandidates } from './byok-only-candidates';
@@ -502,7 +502,7 @@ async function routeDeniedCandidatesForMember(
       caller: { userId, organizationId, ...(botId && { botId }) },
       loadStoredByokKeys,
     },
-    // An alias runs as its pin or stored target, which are candidates of their own.
-    candidateIds.filter(id => !isLatestAliasId(id))
+    // Pinned targets are checked separately. A variant alias runs under its own id.
+    candidateIds.filter(id => !canPinAlias(id))
   );
 }

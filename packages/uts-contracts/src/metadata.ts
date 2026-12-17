@@ -44,6 +44,23 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
 });
 export type AuthorizationServerMetadata = z.infer<typeof AuthorizationServerMetadataSchema>;
 
+/**
+ * OIDC Discovery 1.0 section 3 OpenID Provider metadata: the RFC 8414 document plus the members
+ * OIDC requires. UTS takes no request objects and no `claims` parameter, and says so.
+ */
+export const OpenIdProviderMetadataSchema = AuthorizationServerMetadataSchema.extend({
+  authorization_endpoint: z.url(),
+  token_endpoint: z.url(),
+  userinfo_endpoint: z.url(),
+  subject_types_supported: z.array(z.string().min(1)).min(1),
+  id_token_signing_alg_values_supported: z.array(z.string().min(1)).min(1),
+  claims_supported: z.array(z.string().min(1)).min(1),
+  request_parameter_supported: z.literal(false),
+  request_uri_parameter_supported: z.literal(false),
+  claims_parameter_supported: z.literal(false),
+});
+export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema>;
+
 /** RFC 9728 protected-resource metadata, the members a Kilo resource publishes. */
 export const ProtectedResourceMetadataSchema = z.looseObject({
   resource: z.url(),

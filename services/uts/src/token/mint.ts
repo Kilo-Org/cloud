@@ -18,10 +18,16 @@ import {
   signerRpcIdentity,
 } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
-import type { SignManyResult } from '../dos/UtsSignerDO';
+import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
+import {
+  type SignableIdTokenClaims,
+  SignableIdTokenClaimsSchema,
+  UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+} from '../keys/claims';
 import { signerForGrant } from '../keys/signer-choice';
+import { base64url } from './credentials';
 
 /**
  * Access tokens for one mint statement: one token per scope, each with one audience and one
@@ -143,15 +149,101 @@ export function signerAccess(
 }
 
 /**
+ * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
+ * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token. For
+ * EdDSA over Ed25519 that hash is the base64url left half of the SHA-512 digest of its ASCII
+ * octets (OpenID Connect Token Hash Algorithms, table 1).
+ */
+export async function idTokenClaims(
+  config: UtsConfig,
+  clientId: string,
+  minted: Minted,
+  accessToken: string,
+  nowSeconds: number
+): Promise<SignableIdTokenClaims> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
+  );
+  const oidc = minted.oidc;
+  return SignableIdTokenClaimsSchema.parse({
+    iss: config.endpoints.issuer,
+    sub: minted.subjectId,
+    aud: clientId,
+    iat: nowSeconds,
+    exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+    auth_time: Math.floor(minted.authTime.getTime() / 1000),
+    amr: minted.amr,
+    ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
+    at_hash: base64url(digest.subarray(0, 32)),
+    ...(oidc?.email == null
+      ? {}
+      : { email: oidc.email.address, email_verified: oidc.email.verified }),
+  });
+}
+
+export type IdTokenSignOutcome =
+  | { status: 'signed'; token: string }
+  | { status: 'unavailable' }
+  | { status: 'misconfigured'; reason?: string };
+
+export type IdTokenSignerAccess = (
+  grantId: string,
+  claims: SignableIdTokenClaims
+) => Promise<IdTokenSignOutcome>;
+
+/** Signs one ID Token with the signer object the grant id picks, as `signerAccess` does. */
+export function idTokenSignerAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): IdTokenSignerAccess {
+  return async (grantId, claims) => {
+    const signer = signerForGrant(grantId);
+    let result: SignResult;
+    try {
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = doRpcAuthParam(
+        await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'signIdToken',
+          object: signerRpcIdentity(config, signer),
+        })
+      );
+      if (auth === 'unavailable') return { status: 'unavailable' };
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }).signIdToken(claims, auth)
+        )
+      );
+    } catch (error) {
+      console.error(
+        JSON.stringify({ event: 'uts.mint.id_token_sign_failed', signer, error: String(error) })
+      );
+      return { status: 'unavailable' };
+    }
+    if (result.status === 'signed') return { status: 'signed', token: result.token };
+    if (result.status === 'unavailable') return result;
+    console.error(
+      JSON.stringify({ event: 'uts.mint.id_token_sign_refused', signer, reason: result.reason })
+    );
+    return { status: 'misconfigured', reason: result.reason };
+  };
+}
+
+/**
  * The token response for the signed tokens (`TokenResponseSchema`). `refresh` is the new refresh
- * credential when the call created a grant or rotated a third-party token.
+ * credential when the call created a grant or rotated a third-party token. `idToken` is the OIDC
+ * ID Token of an authorization code exchange that chose an OIDC scope.
  */
 export function tokenResponseBody(
   claims: readonly UtsAccessTokenClaims[],
   tokens: readonly string[],
   refresh: { token: string; expiresAt: Date } | null,
   nowMs: number,
-  accessLifetimeFromSeconds?: number
+  accessLifetimeFromSeconds?: number,
+  idToken?: string
 ): TokenResponse {
   const issued: IssuedToken[] = claims.map((claimSet, index) => ({
     access_token: tokens[index],
@@ -167,6 +259,7 @@ export function tokenResponseBody(
     expires_in: first.expires_in,
     scope: first.scope,
     issued_tokens: issued,
+    ...(idToken === undefined ? {} : { id_token: idToken }),
     ...(refresh === null
       ? {}
       : {

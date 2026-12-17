@@ -736,6 +736,20 @@
       "when": 1797518600007,
       "tag": "0104_third_party_consent_resources_access",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1797518600008,
+      "tag": "0105_authorization_codes_nonce",
+      "breakpoints": true
+    },
+    {
+      "idx": 106,
+      "version": "7",
+      "when": 1797518600009,
+      "tag": "0106_authorization_codes_nonce_access",
+      "breakpoints": true
     }
   ]
 }

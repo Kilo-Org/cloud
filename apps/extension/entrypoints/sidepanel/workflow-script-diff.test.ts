@@ -1,6 +1,42 @@
 /* eslint-disable sort-keys -- expected diff shapes mirror the plan's `{ kind: 'hunks', hunks }` contract */
-import { describe, expect, it } from 'vitest';
-import { buildUnifiedScriptDiff, MAX_DIFF_LINES } from './workflow-script-diff';
+import { describe, expect, it, vi } from 'vitest';
+import { buildUnifiedScriptDiff, MAX_DIFF_LINES, type ScriptDiff } from './workflow-script-diff';
+
+const splitLines = (script: string): string[] => (script === '' ? [] : script.split('\n'));
+
+const applyDiff = (oldScript: string, diff: ScriptDiff): string[] => {
+  if (diff.kind !== 'hunks') {
+    throw new Error(`expected hunks, received ${diff.kind}`);
+  }
+  const oldLines = splitLines(oldScript);
+  const result: string[] = [];
+  let oldCursor = 0;
+  for (const hunk of diff.hunks) {
+    const match = /^@@ -(\d+),(\d+) \+\d+,\d+ @@$/.exec(hunk.header);
+    if (!match) {
+      throw new Error(`unexpected hunk header ${hunk.header}`);
+    }
+    const oldStart = Number(match[1]);
+    const oldCount = Number(match[2]);
+    const hunkOldStart = oldCount === 0 ? 0 : oldStart - 1;
+    result.push(...oldLines.slice(oldCursor, hunkOldStart));
+    let oldIndex = hunkOldStart;
+    for (const line of hunk.lines) {
+      if (line.kind === 'add') {
+        result.push(line.text);
+      } else {
+        expect(line.text).toBe(oldLines[oldIndex]);
+        oldIndex += 1;
+        if (line.kind === 'context') {
+          result.push(line.text);
+        }
+      }
+    }
+    oldCursor = oldIndex;
+  }
+  result.push(...oldLines.slice(oldCursor));
+  return result;
+};
 
 describe('workflow script unified diff', () => {
   it('returns unchanged for identical scripts', () => {
@@ -278,5 +314,74 @@ describe('workflow script unified diff', () => {
         },
       ],
     });
+  });
+
+  it(
+    'handles repeated lines and disjoint scripts with hunks that reconstruct the new script',
+    () => {
+      const cases: [string, string][] = [
+        ['a\nb\na\nb', 'a\na\nb'],
+        ['a\nb\nc', 'x\ny\nz'],
+        ['x\ny\nz', 'a\nb\nc'],
+        ['a\nb\nc\nd', ''],
+        ['', 'a\nb\nc\nd'],
+      ];
+      for (const [oldScript, newScript] of cases) {
+        const diff = buildUnifiedScriptDiff(oldScript, newScript);
+        expect(diff.kind).toBe('hunks');
+        expect(applyDiff(oldScript, diff)).toStrictEqual(splitLines(newScript));
+      }
+    }
+  );
+
+  it('handles large near-ceiling scripts with multiple hunks', () => {
+    const oldLines = Array.from(
+      { length: MAX_DIFF_LINES - 1 },
+      (_unused, index) => `line ${index}`
+    );
+    const newLines = [...oldLines];
+    newLines[100] = 'changed 100';
+    newLines.splice(500, 1, 'changed 500a', 'changed 500b');
+    newLines[newLines.length - 10] = 'changed tail';
+
+    const oldScript = oldLines.join('\n');
+    const newScript = newLines.join('\n');
+    const diff = buildUnifiedScriptDiff(oldScript, newScript);
+    expect(diff.kind).toBe('hunks');
+    if (diff.kind === 'hunks') {
+      expect(diff.hunks.length).toBeGreaterThan(1);
+    }
+    expect(applyDiff(oldScript, diff)).toStrictEqual(splitLines(newScript));
+  });
+
+  it('does not allocate a quadratic Int32Array for a localized edit in a large script', () => {
+    const oldLines = Array.from(
+      { length: MAX_DIFF_LINES },
+      (_unused, index) => `line ${index}`
+    );
+    const newLines = [...oldLines];
+    newLines[MAX_DIFF_LINES / 2] = 'changed';
+
+    const OriginalInt32Array = globalThis.Int32Array;
+    const requestedLengths: number[] = [];
+    const TrackingInt32Array = new Proxy(OriginalInt32Array, {
+      construct(target, args: unknown[]) {
+        const length = typeof args[0] === 'number' ? args[0] : 0;
+        requestedLengths.push(length);
+        return Reflect.construct(target, args) as Int32Array;
+      },
+    });
+    vi.stubGlobal('Int32Array', TrackingInt32Array);
+    const diff = (() => {
+      try {
+        return buildUnifiedScriptDiff(oldLines.join('\n'), newLines.join('\n'));
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    })();
+
+    expect(diff.kind).toBe('hunks');
+    expect(requestedLengths.filter(length => length > 10_000)).toStrictEqual([]);
+    expect(applyDiff(oldLines.join('\n'), diff)).toStrictEqual(newLines);
   });
 });

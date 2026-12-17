@@ -17,11 +17,9 @@ export type ScriptDiff =
   | { kind: 'hunks'; hunks: ScriptDiffHunk[] };
 
 /**
- * The diff builds a quadratic DP table, so its memory is O(n * m) in the line
- * counts. MAX_DIFF_LINES caps each side at 1200 lines, which bounds that table
- * at ~1.4M cells; larger scripts fall back to a plain script block. A Myers
- * diff (O(n + m) time, but much more code) is the upgrade if a real workflow
- * ever needs to diff scripts this large.
+ * MAX_DIFF_LINES caps each side at 1200 lines, which bounds Myers' trace
+ * storage well below the quadratic DP table it replaces. Larger scripts fall
+ * back to a plain script block.
  */
 export const MAX_DIFF_LINES = 1200;
 export const DIFF_CONTEXT_LINES = 3;
@@ -39,62 +37,147 @@ type EditOp =
   | { kind: 'add'; newIndex: number };
 
 /**
- * Longest-common-subsequence line diff: a plain DP table plus a backtrack.
- * Every matched line becomes a context op, so the edit script always names a
- * deletion before the insertion that replaces it.
+ * Myers shortest-edit-script line diff over the trimmed middle slice. Each
+ * edit step's furthest-reaching coordinates are stored in a compact trace and
+ * backtracked into operations; contiguous replacements are then ordered as
+ * deletions before insertions.
  */
-const computeEditScript = (oldLines: readonly string[], newLines: readonly string[]): EditOp[] => {
+const computeEditScript = (
+  oldLines: readonly string[],
+  newLines: readonly string[],
+  oldOffset: number,
+  newOffset: number
+): EditOp[] => {
   const oldLength = oldLines.length;
   const newLength = newLines.length;
-  const stride = newLength + 1;
+  if (oldLength === 0) {
+    return Array.from({ length: newLength }, (_unused, index) => ({
+      kind: 'add' as const,
+      newIndex: newOffset + index,
+    }));
+  }
+  if (newLength === 0) {
+    return Array.from({ length: oldLength }, (_unused, index) => ({
+      kind: 'del' as const,
+      oldIndex: oldOffset + index,
+    }));
+  }
 
-  /**
-   * LCS[oldIndex * stride + newIndex] holds the length of the longest common
-   * subsequence of oldLines[oldIndex..) and newLines[newIndex..).
-   */
-  const lcs = new Int32Array((oldLength + 1) * stride);
-  for (let oldIndex = oldLength - 1; oldIndex >= 0; oldIndex -= 1) {
-    const row = oldIndex * stride;
-    const nextRow = row + stride;
-    for (let newIndex = newLength - 1; newIndex >= 0; newIndex -= 1) {
-      const matched = lcs[nextRow + newIndex + 1] ?? 0;
-      const deleted = lcs[nextRow + newIndex] ?? 0;
-      const added = lcs[row + newIndex + 1] ?? 0;
-      if (oldLines[oldIndex] === newLines[newIndex]) {
-        lcs[row + newIndex] = matched + 1;
-      } else if (deleted >= added) {
-        lcs[row + newIndex] = deleted;
+  const maxDistance = oldLength + newLength;
+  const offset = maxDistance + 1;
+  const furthest = new Int16Array(2 * maxDistance + 3);
+  furthest[offset + 1] = 0;
+  const trace: Int16Array[] = [];
+  let foundDistance = -1;
+
+  for (let distance = 0; distance <= maxDistance && foundDistance === -1; distance += 1) {
+    trace.push(furthest.slice(offset - distance, offset + distance + 1));
+    for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+      let x: number;
+      if (diagonal === -distance) {
+        x = furthest[offset + diagonal + 1] ?? 0;
+      } else if (
+        diagonal !== distance &&
+        (furthest[offset + diagonal - 1] ?? 0) < (furthest[offset + diagonal + 1] ?? 0)
+      ) {
+        x = furthest[offset + diagonal + 1] ?? 0;
       } else {
-        lcs[row + newIndex] = added;
+        x = (furthest[offset + diagonal - 1] ?? 0) + 1;
+      }
+      let y = x - diagonal;
+      while (x < oldLength && y < newLength && oldLines[x] === newLines[y]) {
+        x += 1;
+        y += 1;
+      }
+      furthest[offset + diagonal] = x;
+      if (x >= oldLength && y >= newLength) {
+        foundDistance = distance;
+        break;
       }
     }
   }
 
-  const ops: EditOp[] = [];
-  let oldIndex = 0;
-  let newIndex = 0;
-  while (oldIndex < oldLength && newIndex < newLength) {
-    if (oldLines[oldIndex] === newLines[newIndex]) {
-      ops.push({ kind: 'context', newIndex, oldIndex });
-      oldIndex += 1;
-      newIndex += 1;
-    } else if (
-      (lcs[(oldIndex + 1) * stride + newIndex] ?? 0) >= (lcs[oldIndex * stride + newIndex + 1] ?? 0)
-    ) {
-      ops.push({ kind: 'del', oldIndex });
-      oldIndex += 1;
-    } else {
-      ops.push({ kind: 'add', newIndex });
-      newIndex += 1;
+  const reversed: EditOp[] = [];
+  let x = oldLength;
+  let y = newLength;
+  for (let distance = foundDistance; distance >= 0; distance -= 1) {
+    if (distance === 0) {
+      while (x > 0 && y > 0) {
+        x -= 1;
+        y -= 1;
+        reversed.push({
+          kind: 'context',
+          oldIndex: oldOffset + x,
+          newIndex: newOffset + y,
+        });
+      }
+      break;
     }
+    const snapshot = trace[distance];
+    if (snapshot === undefined) {
+      break;
+    }
+    const diagonal = x - y;
+    let previousDiagonal: number;
+    if (diagonal === -distance) {
+      previousDiagonal = diagonal + 1;
+    } else if (
+      diagonal !== distance &&
+      (snapshot[diagonal - 1 + distance] ?? 0) < (snapshot[diagonal + 1 + distance] ?? 0)
+    ) {
+      previousDiagonal = diagonal + 1;
+    } else {
+      previousDiagonal = diagonal - 1;
+    }
+    const previousX = snapshot[previousDiagonal + distance] ?? 0;
+    const previousY = previousX - previousDiagonal;
+    while (x > previousX && y > previousY) {
+      x -= 1;
+      y -= 1;
+      reversed.push({
+        kind: 'context',
+        oldIndex: oldOffset + x,
+        newIndex: newOffset + y,
+      });
+    }
+    if (x === previousX) {
+      y -= 1;
+      reversed.push({ kind: 'add', newIndex: newOffset + y });
+    } else {
+      x -= 1;
+      reversed.push({ kind: 'del', oldIndex: oldOffset + x });
+    }
+    x = previousX;
+    y = previousY;
   }
-  while (oldIndex < oldLength) {
-    ops.push({ kind: 'del', oldIndex });
-    oldIndex += 1;
-  }
-  while (newIndex < newLength) {
-    ops.push({ kind: 'add', newIndex });
-    newIndex += 1;
+  reversed.reverse();
+
+  const ops: EditOp[] = [];
+  for (let index = 0; index < reversed.length; ) {
+    const op = reversed[index];
+    if (op === undefined) {
+      break;
+    }
+    if (op.kind === 'context') {
+      ops.push(op);
+      index += 1;
+      continue;
+    }
+    const deletions: EditOp[] = [];
+    const additions: EditOp[] = [];
+    while (index < reversed.length) {
+      const current = reversed[index];
+      if (current === undefined || current.kind === 'context') {
+        break;
+      }
+      if (current.kind === 'del') {
+        deletions.push(current);
+      } else {
+        additions.push(current);
+      }
+      index += 1;
+    }
+    ops.push(...deletions, ...additions);
   }
   return ops;
 };
@@ -112,10 +195,14 @@ type ChangeBlock = {
   newEnd: number;
 };
 
-const collectBlocks = (ops: readonly EditOp[]): ChangeBlock[] => {
+const collectBlocks = (
+  ops: readonly EditOp[],
+  oldOffset: number,
+  newOffset: number
+): ChangeBlock[] => {
   const blocks: ChangeBlock[] = [];
-  let oldPos = 0;
-  let newPos = 0;
+  let oldPos = oldOffset;
+  let newPos = newOffset;
   let block: ChangeBlock | undefined = undefined;
   for (const op of ops) {
     if (op.kind === 'context') {
@@ -170,9 +257,29 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return { kind: 'tooLarge' };
   }
-  const ops = computeEditScript(oldLines, newLines);
 
-  const emitHunk = (block: ChangeBlock): ScriptDiffHunk => {
+  const minimumLength = Math.min(oldLines.length, newLines.length);
+  let prefixLength = 0;
+  while (prefixLength < minimumLength && oldLines[prefixLength] === newLines[prefixLength]) {
+    prefixLength += 1;
+  }
+  let suffixLength = 0;
+  const maximumSuffix = minimumLength - prefixLength;
+  while (
+    suffixLength < maximumSuffix &&
+    oldLines[oldLines.length - 1 - suffixLength] === newLines[newLines.length - 1 - suffixLength]
+  ) {
+    suffixLength += 1;
+  }
+
+  const oldMiddle = oldLines.slice(prefixLength, oldLines.length - suffixLength);
+  const newMiddle = newLines.slice(prefixLength, newLines.length - suffixLength);
+  const ops = computeEditScript(oldMiddle, newMiddle, prefixLength, prefixLength);
+  const blocks = mergeBlocks(collectBlocks(ops, prefixLength, prefixLength));
+
+  let opCursor = 0;
+  const hunks: ScriptDiffHunk[] = [];
+  for (const block of blocks) {
     const oldStart = Math.max(0, block.oldStart - DIFF_CONTEXT_LINES);
     const oldEnd = Math.min(oldLines.length, block.oldEnd + DIFF_CONTEXT_LINES);
     const newStart = Math.max(0, block.newStart - DIFF_CONTEXT_LINES);
@@ -188,25 +295,72 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
     const newPart = newCount === 0 ? '0,0' : `${newStart + 1},${newCount}`;
 
     const lines: ScriptDiffLine[] = [];
-    for (const op of ops) {
+    const prefixEnd = Math.min(oldEnd, prefixLength);
+    for (let oldIndex = oldStart; oldIndex < prefixEnd; oldIndex += 1) {
+      const text = oldLines[oldIndex];
+      if (text !== undefined) {
+        lines.push({ kind: 'context', text });
+      }
+    }
+
+    const isInHunk = (op: EditOp): boolean => {
       if (op.kind === 'add') {
-        if (op.newIndex >= newStart && op.newIndex < newEnd) {
-          const text = newLines[op.newIndex];
-          if (text !== undefined) {
-            lines.push({ kind: 'add', text });
-          }
+        return op.newIndex >= newStart && op.newIndex < newEnd;
+      }
+      if (op.kind === 'del') {
+        return op.oldIndex >= oldStart && op.oldIndex < oldEnd;
+      }
+      return (
+        op.oldIndex >= oldStart &&
+        op.oldIndex < oldEnd &&
+        op.newIndex >= newStart &&
+        op.newIndex < newEnd
+      );
+    };
+    const isBeforeHunk = (op: EditOp): boolean =>
+      op.kind === 'add' ? op.newIndex < newStart : op.oldIndex < oldStart;
+
+    while (opCursor < ops.length) {
+      const op = ops[opCursor];
+      if (op === undefined || isInHunk(op)) {
+        break;
+      }
+      if (!isBeforeHunk(op)) {
+        break;
+      }
+      opCursor += 1;
+    }
+    while (opCursor < ops.length) {
+      const op = ops[opCursor];
+      if (op === undefined || !isInHunk(op)) {
+        break;
+      }
+      if (op.kind === 'add') {
+        const text = newLines[op.newIndex];
+        if (text !== undefined) {
+          lines.push({ kind: 'add', text });
         }
-      } else if (op.oldIndex >= oldStart && op.oldIndex < oldEnd) {
+      } else {
         const text = oldLines[op.oldIndex];
         if (text !== undefined) {
           lines.push({ kind: op.kind, text });
         }
       }
+      opCursor += 1;
     }
 
-    return { header: `@@ -${oldPart} +${newPart} @@`, lines };
-  };
+    const suffixOldStart = oldLines.length - suffixLength;
+    const suffixFrom = Math.max(oldStart, suffixOldStart);
+    const suffixTo = Math.min(oldEnd, oldLines.length);
+    for (let oldIndex = suffixFrom; oldIndex < suffixTo; oldIndex += 1) {
+      const text = oldLines[oldIndex];
+      if (text !== undefined) {
+        lines.push({ kind: 'context', text });
+      }
+    }
 
-  const hunks = mergeBlocks(collectBlocks(ops)).map(block => emitHunk(block));
+    hunks.push({ header: `@@ -${oldPart} +${newPart} @@`, lines });
+  }
+
   return { hunks, kind: 'hunks' };
 };

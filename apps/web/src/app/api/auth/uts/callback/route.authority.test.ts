@@ -516,3 +516,53 @@ test('a retry 503 emits one structured diagnostic without codes, cookies or acco
     warn.mockRestore();
   }
 });
+
+test.each(['publish_failed', 'release_failed'] as const)(
+  'a %s 503 emits one structured diagnostic without codes, cookies or accounts',
+  async reason => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const userId = 'synthetic-diagnostic-subject';
+    try {
+      if (reason === 'publish_failed') {
+        jest.mocked(publishBrowserAuthority).mockResolvedValue(null);
+        jest
+          .mocked(completeBrowserSignIn)
+          .mockImplementation(async (_setup, _request, _admit, reserve) => {
+            expect((await reserve?.(state, code))?.kind).toBe('ready');
+            return {
+              kind: 'signed_in',
+              userId,
+              location: 'https://app.example.test/profile',
+              expiresAt: '2099-01-01T00:00:00Z',
+              credential: 'synthetic-issuer-credential',
+              setCookies: [],
+            };
+          });
+      } else {
+        issuer = 'terminal';
+        jest.mocked(releaseBrowserAuthority).mockRejectedValue(new Error('synthetic fault'));
+      }
+      const response = await callback(code, '__Host-kilo-web-session=synthetic-secret-session');
+      expect(response.status).toBe(503);
+      expect(warn).toHaveBeenCalledTimes(1);
+      const [line] = warn.mock.calls[0];
+      expect(JSON.parse(String(line))).toEqual({
+        event: 'uts.callback.retry_503',
+        reason,
+        retryAfterSeconds: null,
+      });
+      for (const secret of [
+        state,
+        code,
+        userId,
+        'synthetic-issuer-credential',
+        'synthetic-secret-session',
+        'invalid_grant',
+        initial.binding_hash,
+      ])
+        expect(String(line)).not.toContain(secret);
+    } finally {
+      warn.mockRestore();
+    }
+  }
+);

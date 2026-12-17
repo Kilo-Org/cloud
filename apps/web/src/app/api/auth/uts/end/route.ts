@@ -413,7 +413,8 @@ export async function POST(request: Request): Promise<Response> {
       await releaseBrowserAuthority(authority, receipt);
       return settledAfterLoss(refused);
     };
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll) return refusedEndAll();
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
+      return await refusedEndAll();
     if (action === 'end_all' && !rotatedAll) {
       const auth = await getUserFromAuth({
         adminOnly: false,
@@ -424,7 +425,7 @@ export async function POST(request: Request): Promise<Response> {
         return settledAfterLoss(() => retry(retryAfterSeconds));
       }
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined)
-        return refusedEndAll();
+        return await refusedEndAll();
       if (
         !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,

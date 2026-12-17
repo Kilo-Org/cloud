@@ -30,6 +30,11 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-retirement';
 const ROUTE = '/api/auth/uts/callback';
 
+/** One structured line per retryable 503: a fixed reason code only, never request values. */
+function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null = null): void {
+  console.warn(JSON.stringify({ event: 'uts.callback.retry_503', reason, retryAfterSeconds }));
+}
+
 /**
  * The `kilo-web` redirect URI (`KILO_WEB_CALLBACK_PATH`): checks the transaction's `state` and
  * the issuer (RFC 9207), reserves the original Web generation, exchanges the code, and publishes
@@ -164,6 +169,7 @@ export async function GET(request: NextRequest): Promise<Response> {
             await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
           }
         }
+        warnCallbackRetry503('publish_failed');
         return signInNotConfirmedResponse({
           appOrigin: setup.appOrigin,
           href: retryHref,
@@ -210,13 +216,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (claim !== undefined && claim.continuation !== undefined) {
         await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
       }
-      console.warn(
-        JSON.stringify({
-          event: 'uts.callback.retry_503',
-          reason: outcome.reason,
-          retryAfterSeconds: outcome.retryAfterSeconds,
-        })
-      );
+      warnCallbackRetry503(outcome.reason, outcome.retryAfterSeconds);
       return browserProblemResponse({
         status: 503,
         retryAfterSeconds: outcome.retryAfterSeconds,
@@ -250,6 +250,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         try {
           await releaseBrowserAuthority(claim.authority, claim.operation);
         } catch {
+          warnCallbackRetry503('release_failed');
           return signInNotConfirmedResponse({
             appOrigin: setup.appOrigin,
             href: retryHref,

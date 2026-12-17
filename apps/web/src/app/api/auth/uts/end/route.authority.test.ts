@@ -1088,6 +1088,14 @@ test.each([
     expect(revokeWebSessions).not.toHaveBeenCalled();
     expect(endBrowserSession).not.toHaveBeenCalled();
     expect(retireBrowserAuthority).not.toHaveBeenCalled();
+    if (state === 'ordinary expiry') {
+      // The refused end-all rotated nothing, so its reservation is given back.
+      expect(authority).toMatchObject({
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+      });
+    }
   }
 );
 
@@ -1197,4 +1205,17 @@ test('a revoked browser whose session pepper is stale cannot commit sign-out-eve
     reservation_rotated: false,
     reservation_expires_at: null,
   });
+});
+
+test('a failed reservation release on a refused end-all answers retry instead of throwing', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({ user: null } as never);
+  jest.mocked(releaseBrowserAuthority).mockRejectedValue(new Error('synthetic database fault'));
+  const commit = await prepare();
+
+  const response = await call(commit);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ status: 'retry' });
+  expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
 });

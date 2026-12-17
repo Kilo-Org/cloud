@@ -1,0 +1,625 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { IdentityStore } from '../../src/db/client';
+import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
+import { insertBrowserSession, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/**
+ * Web's credential reset (`/internal/authority/credential-reset`) as the app login applies it: what
+ * each account is left to sign in with, the sessions it ends, and how later copies of the account
+ * read it.
+ */
+
+type Snapshot = Exclude<WebMirrorImportRequest, { status: 'deleted' }>;
+type Identity = Snapshot['verified_identities'][number];
+
+const authorityFixture = new AuthorityFixture();
+const linkedAt = '2024-01-01T00:00:00.000Z';
+const rpId = 'example.test';
+const caller = { environment: 'development', workload: 'web' } as const;
+const actor = 'system:account-recovery';
+let db: TestDatabase;
+let owner: pg.Client;
+let copier: SubjectStore;
+let app: SubjectStore;
+let appWithoutSso: SubjectStore;
+
+beforeAll(async () => {
+  db = await TestDatabase.create();
+  owner = await db.connectAsOwner();
+  const ports = { sso: authorityFixture.sso };
+  copier = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    ports
+  );
+  app = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    ports
+  );
+  appWithoutSso = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+});
+afterAll(() => db?.drop());
+
+function google(subject: string, email: string): Identity {
+  return {
+    provider: 'google',
+    provider_subject: `google-${subject}`,
+    linked_at: linkedAt,
+    verified_email: email,
+    workos_connection_id: null,
+  };
+}
+
+function mailboxIdentity(email: string): Identity {
+  return {
+    provider: 'email',
+    provider_subject: email,
+    linked_at: linkedAt,
+    verified_email: email,
+    workos_connection_id: null,
+  };
+}
+
+function passkey(): Snapshot['passkeys'][number] {
+  return {
+    credential_id: randomBytes(32).toString('base64url'),
+    public_key: 'AQID',
+    sign_count: 7,
+    transports: ['internal'],
+    backup_eligible: false,
+    backed_up: false,
+    aaguid: null,
+    name: 'Test passkey',
+    user_handle: Buffer.alloc(32, 1).toString('base64url'),
+    created_at: linkedAt,
+  };
+}
+
+/** A Google and mailbox account at version 100; `subject` names an account a test reserved. */
+function account(subject: string = randomUUID()): Snapshot & { sso_authority: null } {
+  const email = `${subject.slice(0, 8)}-${randomUUID()}@example.test`;
+  return {
+    mode: 'web_mirror',
+    app_user_id: subject,
+    primary_email: email,
+    rp_id: rpId,
+    status: 'active',
+    source_version: 100,
+    passkeys: [],
+    sso_authority: null,
+    verified_identities: [google(subject, email), mailboxIdentity(email)],
+  };
+}
+
+const copy = (request: WebMirrorImportRequest) =>
+  copier.reconcileWebAccount(request, 'development', rpId);
+
+function reset(
+  subject: string,
+  primaryEmail: string,
+  sourceVersion: number,
+  { store = app, operationId = randomUUID() }: { store?: SubjectStore; operationId?: string } = {}
+) {
+  return store.syncCredentialReset({
+    ...caller,
+    request: {
+      operation_id: operationId,
+      subject,
+      actor,
+      source_version: sourceVersion,
+      primary_email: primaryEmail,
+    },
+  });
+}
+
+/** What the account can sign in with, and which of its sessions still work. */
+async function signIn(subject: string) {
+  const { rows: methods } = await owner.query<{
+    provider: string;
+    provider_subject: string;
+    verified_email: string | null;
+  }>(
+    `SELECT provider::text AS provider, provider_subject, verified_email FROM uts.sign_in_methods
+     WHERE account_id = $1 ORDER BY provider::text, provider_subject`,
+    [subject]
+  );
+  const {
+    rows: [counts],
+  } = await owner.query<{ passkeys: number; sessions: number }>(
+    `SELECT (SELECT count(*)::int FROM uts.passkey_credentials WHERE account_id = $1) AS passkeys,
+       (SELECT count(*)::int FROM uts.browser_sessions
+        WHERE account_id = $1 AND status = 'active') AS sessions`,
+    [subject]
+  );
+  const {
+    rows: [account = null],
+  } = await owner.query<{ status: string; recovery: boolean }>(
+    `SELECT status::text AS status, credential_recovery_required AS recovery
+     FROM uts.accounts WHERE id = $1`,
+    [subject]
+  );
+  return { methods, passkeys: counts.passkeys, sessions: counts.sessions, account };
+}
+
+const mailboxOnly = (email: string) => [
+  { provider: 'email', provider_subject: email, verified_email: email },
+];
+const active = { status: 'active', recovery: false };
+const quarantined = { status: 'blocked', recovery: true };
+
+async function floorOf(subject: string): Promise<number | null> {
+  const { rows } = await owner.query<{ version: number }>(
+    'SELECT source_version::int AS version FROM uts.web_invalidation_floors WHERE subject = $1',
+    [subject]
+  );
+  return rows[0]?.version ?? null;
+}
+
+async function resetAudits(subject: string) {
+  const { rows } = await owner.query<{ attributes: Record<string, unknown> }>(
+    `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+     WHERE account_id = $1 AND event_type = 'ai.kilo.uts.credential_reset.synced'`,
+    [subject]
+  );
+  return rows.map(row => row.attributes);
+}
+
+async function cutoffOf(subject: string): Promise<string | null> {
+  const { rows } = await owner.query<{ cutoff: string | null }>(
+    'SELECT revoked_before::text AS cutoff FROM uts.accounts WHERE id = $1',
+    [subject]
+  );
+  return rows[0]?.cutoff ?? null;
+}
+
+describe('a credential reset of an imported account', () => {
+  it('leaves only the mailbox method, ends every session, and answers a replay the same way', async () => {
+    const first = { ...account(), passkeys: [passkey()] };
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(await signIn(subject)).toMatchObject({ passkeys: 1, sessions: 1, account: active });
+    const operationId = randomUUID();
+
+    expect(await reset(subject, email, 101, { operationId })).toMatchObject({
+      outcome: 'applied',
+      feedEntries: expect.arrayContaining([
+        expect.objectContaining({ kind: 'subject', id: subject }),
+      ]),
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    expect(await floorOf(subject)).toBe(101);
+    expect(await resetAudits(subject)).toEqual([
+      {
+        operationId,
+        requestedBy: actor,
+        sourceVersion: 101,
+        removedMethods: 1,
+        removedPasskeys: 1,
+        mailboxKept: true,
+        mailboxAdded: false,
+        recoveryRequired: false,
+      },
+    ]);
+
+    const cutoff = await cutoffOf(subject);
+    expect(await reset(subject, email, 101, { operationId })).toMatchObject({
+      outcome: 'already_applied',
+    });
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await resetAudits(subject)).toHaveLength(1);
+    await expect(reset(subject, `other-${email}`, 101, { operationId })).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+
+    expect(await copy(first)).toEqual({ outcome: 'refused', error: 'stale' });
+    expect(await signIn(subject)).toMatchObject({ methods: mailboxOnly(email), passkeys: 0 });
+  });
+
+  it('adds the mailbox method to a Google-only account, and the next copy adopts that row', async () => {
+    const base = account();
+    const { app_user_id: subject, primary_email: email } = base;
+    const googleOnly = { ...base, verified_identities: [google(subject, email)] };
+    expect(await copy(googleOnly)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+
+    expect(await reset(subject, email, 101)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ removedMethods: 1, mailboxAdded: true, recoveryRequired: false }),
+    ]);
+    const method = async () =>
+      (
+        await owner.query<{ id: string; ref: string | null }>(
+          `SELECT id, encode(legacy_credential_ref, 'hex') AS ref FROM uts.sign_in_methods
+           WHERE account_id = $1`,
+          [subject]
+        )
+      ).rows;
+    const [added] = await method();
+    expect(added.ref).toBeNull();
+
+    expect(await copy(googleOnly)).toEqual({ outcome: 'refused', error: 'stale' });
+    const emailOnly = {
+      ...base,
+      source_version: 101,
+      verified_identities: [mailboxIdentity(email)],
+    };
+    expect(await copy(emailOnly)).toMatchObject({ outcome: 'imported' });
+    expect(await method()).toEqual([
+      {
+        id: added.id,
+        ref: createHash('sha256').update(`identity:email:${email}`).digest('hex'),
+      },
+    ]);
+    expect(await signIn(subject)).toMatchObject({ methods: mailboxOnly(email), account: active });
+  });
+
+  it('revokes only, and keeps the methods, when the account is newer than the reset', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(await reset(subject, email, 99)).toMatchObject({ outcome: 'already_applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: [
+        ...mailboxOnly(email),
+        { provider: 'google', provider_subject: `google-${subject}`, verified_email: email },
+      ],
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+});
+
+describe('a credential reset that cannot leave a usable mailbox', () => {
+  it('quarantines an account whose Web mailbox another account holds as its primary address', async () => {
+    const holder = account();
+    const target = account();
+    expect(await copy(holder)).toMatchObject({ outcome: 'imported' });
+    expect(await copy(target)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, target.app_user_id);
+
+    expect(await reset(target.app_user_id, holder.primary_email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(target.app_user_id)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await signIn(holder.app_user_id)).toMatchObject({
+      methods: expect.arrayContaining(mailboxOnly(holder.primary_email)),
+      account: active,
+    });
+  });
+
+  it('removes the method of a Web mailbox that is not the account primary address, leaving none', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: primary } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    const mailbox = `web-${primary}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [subject, mailbox, mailbox]
+    );
+    await insertBrowserSession(owner, subject);
+
+    expect(await reset(subject, mailbox, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ removedMethods: 3, mailboxKept: false, recoveryRequired: true }),
+    ]);
+  });
+
+  it('quarantines an account whose mailbox method another account owns', async () => {
+    const base = account();
+    const { app_user_id: subject, primary_email: email } = base;
+    expect(await copy({ ...base, verified_identities: [google(subject, email)] })).toMatchObject({
+      outcome: 'imported',
+    });
+    const other = account();
+    expect(
+      await copy({
+        ...other,
+        verified_identities: [google(other.app_user_id, other.primary_email)],
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'email', $2, $3)`,
+      [other.app_user_id, email, email]
+    );
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await signIn(other.app_user_id)).toMatchObject({
+      methods: expect.arrayContaining(mailboxOnly(email)),
+      account: active,
+    });
+  });
+
+  it('quarantines an account with a pending mailbox move, leaving it no method', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    await owner.query(
+      `INSERT INTO uts.pending_mailbox_moves (subject, primary_email, source_version)
+       VALUES ($1, $2, 100)`,
+      [subject, `moved-${email}`]
+    );
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+  });
+
+  it('keeps an account already in recovery quarantined, adding its mailbox method without a policy read', async () => {
+    const base = account();
+    const { app_user_id: subject, primary_email: email } = base;
+    expect(await copy({ ...base, verified_identities: [google(subject, email)] })).toMatchObject({
+      outcome: 'imported',
+    });
+    await insertBrowserSession(owner, subject);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+
+    expect(await reset(subject, email, 101, { store: appWithoutSso })).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await resetAudits(subject)).toEqual([
+      expect.objectContaining({ mailboxAdded: true, recoveryRequired: true }),
+    ]);
+  });
+
+  it('quarantines an account that was never copied from Web without deleting its methods', async () => {
+    const subject = `oauth/reset-${randomUUID()}`;
+    const email = `${randomUUID()}@example.test`;
+    await owner.query('INSERT INTO uts.accounts (id, primary_email) VALUES ($1, $2)', [
+      subject,
+      email,
+    ]);
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email)
+       VALUES ($1, 'google', $2, $3)`,
+      [subject, `google-${subject}`, email]
+    );
+    await insertBrowserSession(owner, subject);
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [
+        { provider: 'google', provider_subject: `google-${subject}`, verified_email: email },
+      ],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+  });
+
+  it('quarantines an account whose domain requires SSO, keeping only its mailbox method', async () => {
+    const org = randomUUID();
+    const externalOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const domain = `${randomUUID().slice(0, 8)}.company.test`;
+    authorityFixture.connection(org, {
+      workosConnectionId: connection,
+      workosOrganizationId: externalOrg,
+    });
+    authorityFixture.policy(org, 'required');
+    authorityFixture.domain(org, domain);
+    const subject = randomUUID();
+    const email = `member-${subject.slice(0, 8)}@${domain}`;
+    const snapshot: Snapshot = {
+      ...account(subject),
+      primary_email: email,
+      sso_authority: {
+        app_organization_id: org,
+        workos_connection_id: connection,
+        workos_organization_id: externalOrg,
+        role: 'member',
+      },
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: `workos_${subject}`,
+          linked_at: linkedAt,
+          verified_email: email,
+          workos_connection_id: connection,
+        },
+        mailboxIdentity(email),
+      ],
+    };
+    expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+
+    expect(await reset(subject, email, 101)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+  });
+
+  it('retries without writing anything when the policy read fails and decides the outcome', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+
+    await expect(reset(subject, email, 101, { store: appWithoutSso })).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ sessions: 1, account: active });
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await floorOf(subject)).toBeNull();
+    expect(await resetAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'credential_reset_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
+  });
+});
+
+describe('a credential reset of an account UTS does not hold', () => {
+  it('tombstones the subject: an older copy is stale and the newer mailbox-only copy imports', async () => {
+    const older = account();
+    const { app_user_id: subject, primary_email: email } = older;
+    expect(await reset(subject, email, 100)).toMatchObject({ outcome: 'no_subject' });
+    const {
+      rows: [tombstone],
+    } = await owner.query<{ operation: string; reason: string; created_at: string }>(
+      `SELECT operation::text AS operation, reason, created_at::text AS created_at
+       FROM uts.subject_tombstones WHERE subject = $1`,
+      [subject]
+    );
+    expect(tombstone).toMatchObject({
+      operation: 'credential_reset_sync',
+      reason: 'account_recovery',
+    });
+    expect(await floorOf(subject)).toBe(100);
+
+    expect(await copy({ ...older, source_version: 99 })).toEqual({
+      outcome: 'refused',
+      error: 'stale',
+    });
+    expect(
+      await copy({ ...older, source_version: 101, verified_identities: [mailboxIdentity(email)] })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    const {
+      rows: [revoked],
+    } = await owner.query<{ kept: boolean }>(
+      'SELECT revoked_before = $2::timestamptz AS kept FROM uts.accounts WHERE id = $1',
+      [subject, tombstone.created_at]
+    );
+    expect(revoked).toEqual({ kept: true });
+  });
+});
+
+describe('a held credential reset', () => {
+  it('applies under its prepared hold and commits with only the mailbox method', async () => {
+    const first = { ...account(), passkeys: [passkey()] };
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    const body = {
+      operation_id: randomUUID(),
+      subject,
+      actor,
+      source_version: 101,
+      primary_email: email,
+    };
+    const prepared = await app.authorityHold({
+      ...caller,
+      action: 'prepare',
+      request: {
+        subject,
+        intent_id: randomUUID(),
+        predecessor_version: 100,
+        mutation_digest: 'a'.repeat(64),
+        effects: [{ kind: 'credential-reset', body }],
+      },
+    });
+    if (prepared.outcome !== 'prepared') throw new Error(JSON.stringify(prepared));
+    expect(await signIn(subject)).toMatchObject({
+      account: { status: 'blocked', recovery: false },
+    });
+
+    expect(await app.syncCredentialReset({ ...caller, request: body })).toMatchObject({
+      outcome: 'applied',
+    });
+    const reference = {
+      subject,
+      intent_id: prepared.intent_id,
+      batch_digest: prepared.batch_digest,
+    };
+    expect(
+      await app.authorityHold({ ...caller, action: 'commit', request: reference })
+    ).toMatchObject({ outcome: 'committed', applied_count: 1 });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    expect(await app.syncCredentialReset({ ...caller, request: body })).toMatchObject({
+      outcome: 'already_applied',
+    });
+    expect(await resetAudits(subject)).toHaveLength(1);
+  });
+});

@@ -1653,8 +1653,9 @@ statement wrote.
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`, `/internal/authority/credential-removal` and
-  `/internal/authority/membership-removed`: `uts:authority.sync`.
+- `/internal/authority/email`, `/internal/authority/credential-removal`,
+  `/internal/authority/credential-reset` and `/internal/authority/membership-removed`:
+  `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
@@ -1741,6 +1742,21 @@ a passkey requires recovery only when no usable sign-in method remains: dropping
 to a weaker remaining method is accepted without attestation. Current Web removal events attest no
 deliberate downgrade, so a deliberate loss of required SSO strength requires its own target-bound
 Tier A flow.
+
+**Credential reset.** `credential-reset`, `{ operation_id, actor, source_version, subject,
+primary_email }`, applies Web's reset of an account to sign-in by its mailbox alone. It revokes
+every session and user credential, removes every passkey and every sign-in method except the
+`email` method of `primary_email`, and adds that method when the account lacks it. The mailbox
+method is kept or added only when the address is the account's own primary address, no mailbox
+move is pending for the account or the address, and no other account holds the address as its
+primary address or its `email` method; otherwise every method is removed, that one included.
+The account stays active only when that method remains and its domain does not require SSO;
+otherwise it is quarantined for staff recovery (`409 refused credential_recovery_required`). An
+account already in recovery stays quarantined. An account Web never copied keeps its methods and
+is quarantined. An account UTS does not hold gets a tombstone: older snapshots are stale and the
+next newer one imports. A reset older than the account's status, email or copy version leaves the
+methods alone and answers `already_applied` after the revocation. A failed read of the domain
+policy, where it decides the outcome, answers `503` and writes nothing.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

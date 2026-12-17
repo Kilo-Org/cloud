@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAdmissionQueue } from './build-scm.js';
+import { BuildInactiveError } from './builder-errors.js';
+import { createAdmissionQueue, createBuildScm, type BuildScmCell } from './build-scm.js';
+import type { BuildScmGrant } from './scm-credentials.js';
 
 describe('build admission queue', () => {
   beforeEach(() => {
@@ -66,5 +68,37 @@ describe('build admission queue', () => {
     expect(stored).toBe('refused');
     await expect(queue.serial(async () => queue.assertTurn())).resolves.toBeUndefined();
     expect(() => queue.assertTurn()).toThrow();
+  });
+});
+
+describe('build repository authority retirement', () => {
+  function target(initial: BuildScmCell) {
+    let cell = initial;
+    return {
+      issue: {} as never,
+      assertActive: () => {},
+      read: () => cell,
+      write: (value: BuildScmGrant | 'retired') => {
+        cell = value;
+      },
+      cell: () => cell,
+    };
+  }
+  const scm = createBuildScm({ env: {}, transaction: write => write(), now: Date.now });
+
+  it.each([undefined, 'pending'] as const)(
+    'refuses to retire a grant that was never issued (%s)',
+    initial => {
+      const build = target(initial);
+      expect(() => scm.retire(build)).toThrow(BuildInactiveError);
+      expect(build.cell()).toBe(initial);
+    }
+  );
+
+  it('retires an issued grant once and stays retired', () => {
+    const build = target({} as BuildScmGrant);
+    scm.retire(build);
+    scm.retire(build);
+    expect(build.cell()).toBe('retired');
   });
 });

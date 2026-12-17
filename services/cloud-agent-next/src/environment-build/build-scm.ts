@@ -6,8 +6,11 @@ import { issueBuildScmGrant, type BuildScmGrant } from './scm-credentials.js';
 import type { BuildRow, BuildStore } from './store.js';
 import type { Env } from '../types.js';
 
-/** The persisted repository authority of one build: absent until issued, then a grant, then retired. */
-export type BuildScmCell = BuildScmGrant | 'retired' | undefined;
+/**
+ * The persisted repository authority of one build: `pending` from admission, then a grant, then
+ * retired. Absent only for a Cloudflare build admitted before builders received aliases.
+ */
+export type BuildScmCell = BuildScmGrant | 'pending' | 'retired' | undefined;
 type BuildScmIssue = Omit<Parameters<typeof issueBuildScmGrant>[0], 'env' | 'now'>;
 
 /**
@@ -139,7 +142,7 @@ export function createBuildScm(deps: {
     async input(activate: () => Promise<BuildScmTarget>): Promise<EnvironmentBuildGit[]> {
       const target = await activate();
       let cell = target.read();
-      if (cell === undefined) {
+      if (cell === undefined || cell === 'pending') {
         const issued = await issueBuildScmGrant({
           env: deps.env,
           ...target.issue,
@@ -149,7 +152,7 @@ export function createBuildScm(deps: {
         cell = deps.transaction(() => {
           target.assertActive();
           const current = target.read();
-          if (current !== undefined) return current;
+          if (current !== undefined && current !== 'pending') return current;
           target.write(issued);
           return issued;
         });
@@ -171,19 +174,25 @@ export function createBuildScm(deps: {
         target.write(grant);
       });
     },
-    /** The runner removed repository credentials. Idempotent; no alias of the build resolves again. */
+    /**
+     * The runner removed repository credentials. Idempotent; no alias of the build resolves again.
+     * A build retires only a grant it was issued: a runner that never asked for input cannot.
+     */
     retire(target: BuildScmTarget): void {
       deps.transaction(() => {
         target.assertActive();
-        target.read();
+        const cell = target.read();
+        if (cell === undefined || cell === 'pending') throw new BuildInactiveError();
         target.write('retired');
       });
     },
-    /** Whether an alias of the active build can still resolve. */
-    state(target: BuildScmTarget): 'absent' | 'live' | 'retired' {
+    /** Whether an alias of the active build was issued and can still resolve. */
+    state(target: BuildScmTarget): 'absent' | 'pending' | 'live' | 'retired' {
       target.assertActive();
       const cell = target.read();
-      return cell === undefined ? 'absent' : cell === 'retired' ? 'retired' : 'live';
+      if (cell === undefined) return 'absent';
+      if (cell === 'pending' || cell === 'retired') return cell;
+      return 'live';
     },
   };
 }

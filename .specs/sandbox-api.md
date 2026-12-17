@@ -211,11 +211,13 @@ environment or profile pass through as given.
     MUST refuse an alias of another build or another machine, and an alias of
     a build that is no longer preparing or has passed its deadline.
 12. The builder MUST retire its grant before it reports a ready build. A ready
-    report while an alias can still resolve MUST fail the build. A renewal
-    that finishes after the retirement MUST NOT restore the grant. A build
-    that received no aliases has no grant to retire. A repository URL or a
-    GitLab instance that no alias can serve MUST fail the build at once, as
-    not retryable.
+    report before the retirement MUST fail the build, also when the builder
+    never asked for its input. A build MUST NOT retire a grant it was not
+    issued. A renewal that finishes after the retirement MUST NOT restore the
+    grant. Only a build admitted before builders received aliases has no grant
+    to retire. A repository URL or a GitLab instance that no alias can serve,
+    or more repositories than an environment can hold, MUST fail the build at
+    once, as not retryable.
 
 ### Sandbox allocation precedence
 

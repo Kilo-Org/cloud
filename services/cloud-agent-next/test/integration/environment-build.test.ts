@@ -311,6 +311,15 @@ async function readyBuild(harness: Harness) {
   return { buildId: accepted.buildId, auth };
 }
 
+/** A build whose runner took its input and removed repository credentials, as before a ready report. */
+async function servedBuild(harness: Harness) {
+  const build = await readyBuild(harness);
+  const input = await harness.stub.runnerInput(build.auth);
+  if ('refused' in input) throw new Error(`Builder input refused: ${input.refused}`);
+  await expect(harness.stub.runnerRetireScm(build.auth)).resolves.toBe('ok');
+  return build;
+}
+
 afterEach(async () => {
   await reset();
 });
@@ -527,9 +536,30 @@ describe('repository aliases for Cloudflare builders', () => {
     );
   });
 
-  it('confirms a build whose input was served before repository aliases', async () => {
+  it('refuses retirement and a ready report from a runner that never asked for input', async () => {
     const h = await setup();
     const { buildId, auth } = await readyBuild(h);
+    await expect(h.stub.runnerRetireScm(auth)).resolves.toEqual({ refused: 'gone' });
+    await expect(
+      h.stub.runnerResult(auth, {
+        outcome: 'ready',
+        commit: 'a'.repeat(40),
+        branch: 'main',
+        setupDurationMs: 1,
+      })
+    ).resolves.toEqual({ refused: 'gone' });
+    expect((await h.stub.build({ environmentId: h.environmentId, buildId }))?.failureReason).toBe(
+      'cleanup_failed'
+    );
+  });
+
+  it('confirms a build admitted before repository aliases', async () => {
+    const h = await setup();
+    const { buildId, auth } = await readyBuild(h);
+    // A build admitted by the previous Worker has no repository authority state.
+    await runInDurableObject(h.stub, async instance => {
+      (instance as unknown as { store: BuildStore }).store.setProviderState(buildId, undefined);
+    });
     await expect(
       h.stub.runnerResult(auth, {
         outcome: 'ready',
@@ -805,7 +835,7 @@ describe('environment build lifecycle', () => {
     'cleans up %s during publication and permits a later build',
     async (reason, error) => {
       const h = await setup();
-      const { auth } = await readyBuild(h);
+      const { auth } = await servedBuild(h);
       await h.stub.runnerResult(auth, {
         outcome: 'ready',
         commit: 'a'.repeat(40),
@@ -979,7 +1009,7 @@ describe('environment build lifecycle', () => {
 
   it('applies a replayed event batch once and ignores a replayed result', async () => {
     const harness = await setup();
-    const { buildId, auth } = await readyBuild(harness);
+    const { buildId, auth } = await servedBuild(harness);
     await harness.stub.runnerEvents(auth, { sequence: 3, logs: ['one'] });
     await harness.stub.runnerEvents(auth, { sequence: 3, logs: ['one'] });
     await harness.stub.runnerEvents(auth, { sequence: 4, logs: ['two'] });
@@ -1017,7 +1047,7 @@ describe('environment build lifecycle', () => {
 
   it('reads a lost capture reply back by its capture id and never snapshots twice', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'c'.repeat(40),
@@ -1045,7 +1075,7 @@ describe('environment build lifecycle', () => {
 
   it('fails an uncertain capture without replacing the published snapshot', async () => {
     const harness = await setup();
-    const first = await readyBuild(harness);
+    const first = await servedBuild(harness);
     await harness.stub.runnerResult(first.auth, {
       outcome: 'ready',
       commit: 'd'.repeat(40),
@@ -1056,7 +1086,7 @@ describe('environment build lifecycle', () => {
     const published = (await status(harness)).published;
 
     harness.captureResult = () => ({ status: 'failed', reason: 'uncertain' });
-    const second = await readyBuild(harness);
+    const second = await servedBuild(harness);
     await harness.stub.runnerResult(second.auth, {
       outcome: 'ready',
       commit: 'e'.repeat(40),
@@ -1076,7 +1106,7 @@ describe('environment build lifecycle', () => {
 
   it('makes a build obsolete when the configuration changes during it', async () => {
     const harness = await setup();
-    const { buildId, auth } = await readyBuild(harness);
+    const { buildId, auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'f'.repeat(40),
@@ -1388,7 +1418,7 @@ describe('environment snapshot resolution', () => {
 
   it('retains a published snapshot but refuses restore once builds become unsupported', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1490,7 +1520,7 @@ describe('environment snapshot resolution', () => {
 
   it('reuses an older snapshot after an edit and admits the current revision', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1527,7 +1557,7 @@ describe('environment snapshot resolution', () => {
 
   it('uses an earlier-image snapshot and admits its replacement', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),
@@ -1640,7 +1670,7 @@ describe('environment snapshot resolution', () => {
 
   it('keeps status readable and the snapshot current while the target cannot be resolved', async () => {
     const harness = await setup();
-    const { auth } = await readyBuild(harness);
+    const { auth } = await servedBuild(harness);
     await harness.stub.runnerResult(auth, {
       outcome: 'ready',
       commit: 'a'.repeat(40),

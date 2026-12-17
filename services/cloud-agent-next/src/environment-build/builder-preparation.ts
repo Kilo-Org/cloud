@@ -24,6 +24,8 @@ type PreparationRefusal =
  * and the check that none is live before capture. No builder receives a provider token.
  */
 export type BuildScmServices = {
+  /** Runs in the transaction that starts preparing the build; only providers that need it. */
+  admit?(buildId: string): void;
   input(buildId: string): Promise<EnvironmentBuildGit[]>;
   retireScm(buildId: string): void;
   assertReady(buildId: string): void;
@@ -31,6 +33,8 @@ export type BuildScmServices = {
 
 /** Runner data and artifact checks. Compute and egress transport have separate owners. */
 export interface BuilderPreparation {
+  /** The build starts preparing; runs in the transaction that records it. */
+  admit(build: BuildRow): void;
   prepareInput(build: BuildRow): Promise<EnvironmentBuildInput | PreparationRefusal>;
   /** The runner removed repository credentials from the builder. */
   retireScm(build: BuildRow): 'ok' | { refused: 'gone' | 'unavailable' };
@@ -75,6 +79,9 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
   }
 
   return {
+    admit(build) {
+      scmOf(build)?.admit?.(build.id);
+    },
     async prepareInput(build) {
       const input = parseBuildInput(build);
       if (buildInputMembers(input).length === 0)

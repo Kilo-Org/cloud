@@ -26,7 +26,7 @@ import { parseBuildInput, type BuildStore } from './store.js';
 const stateSchema = z
   .object({
     format: z.literal(1),
-    scm: z.union([buildScmGrantSchema, z.literal('retired')]).optional(),
+    scm: z.union([buildScmGrantSchema, z.literal('pending'), z.literal('retired')]),
   })
   .strict();
 
@@ -91,7 +91,7 @@ export function createNativeBuildScm(deps: {
       const parsed = stateSchema.safeParse(raw);
       if (!parsed.success) throw new BuilderStateInvalidError();
       const value = parsed.data.scm;
-      if (value !== undefined && value !== 'retired' && !grantMatchesIssue(value, issue))
+      if (value !== 'pending' && value !== 'retired' && !grantMatchesIssue(value, issue))
         throw new BuilderStateInvalidError();
       return value;
     };
@@ -154,7 +154,7 @@ export function createNativeBuildScm(deps: {
           instanceId: build.allocation_id,
         }),
       },
-      grants: cell === undefined || cell === 'retired' ? [] : [cell],
+      grants: cell === undefined || cell === 'pending' || cell === 'retired' ? [] : [cell],
       liveMemberIds: [build.id],
       identityBinding: JSON.stringify([
         build.id,
@@ -167,11 +167,23 @@ export function createNativeBuildScm(deps: {
   }
 
   return {
+    /**
+     * Records that a build starting to prepare will hold repository authority. Runs in the
+     * transaction that admits the build, before its runner can ask for input or report.
+     */
+    admit(buildId: string): void {
+      if (pinned(buildId).read() === undefined)
+        deps.store.setProviderState(buildId, { format: 1, scm: 'pending' });
+    },
     input: (buildId: string): Promise<EnvironmentBuildGit[]> => scm.input(() => active(buildId)),
     retireScm: (buildId: string): void => scm.retire(pinned(buildId)),
-    /** A build served before repository aliases has no grant; it holds no authority to retire. */
+    /**
+     * A build must retire the grant it was issued. Only a build admitted before builders received
+     * aliases has no state; it holds no authority to retire.
+     */
     assertReady(buildId: string): void {
-      if (scm.state(pinned(buildId)) === 'live') throw new BuildInactiveError();
+      const state = scm.state(pinned(buildId));
+      if (state !== 'retired' && state !== 'absent') throw new BuildInactiveError();
     },
     /** The SCM capability behind an alias of the current build, or null. Exactly `{ credential }`. */
     async resolveCredential(request: OutboundRequest): Promise<{ credential: string } | null> {

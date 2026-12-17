@@ -9,6 +9,7 @@ import {
   stopIdempotencyKey,
   usageContextFingerprint,
   containerBillingStatusInputSchema,
+  type BillingPolicyAdmission,
   type ContainerBillingStatusRpcMethods,
   type ContainerUsageRpcMethods,
   type HeartbeatAck,
@@ -92,6 +93,28 @@ export class ContainerUsageMeter
       parsed.subject,
       new Date()
     );
+  }
+
+  /**
+   * Compatibility deployment: legacy paid maps to charged+admitted and legacy
+   * shadow maps to shadow+not admitted. Exempt and shadow_not_admitted are not
+   * emitted until the policy predicate activates.
+   */
+  async getBillingPolicy(
+    input: Parameters<ContainerBillingStatusRpcMethods['getBillingPolicy']>[0]
+  ): Promise<BillingPolicyAdmission> {
+    const parsed = containerBillingStatusInputSchema.parse(input);
+    const config = await loadBillingConfig(this.env, this.ctx);
+    const mode = await resolveBillingMode(
+      getContainerUsageDb(this.env),
+      config,
+      parsed.service,
+      parsed.subject,
+      new Date()
+    );
+    return mode === 'paid'
+      ? { policy: 'charged', admitted: true }
+      : { policy: 'shadow', admitted: false };
   }
 
   async recordStart(input: RecordStartInput): Promise<RecordStartResult> {

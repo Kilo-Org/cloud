@@ -5,7 +5,7 @@ import {
   organizations,
 } from './schema';
 import type { WorkerDb } from './client';
-import { and, eq, gt, inArray, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 /**
@@ -70,14 +70,24 @@ type SortedCreditLot<T extends ExpiringTransaction> = {
   expiryMs: number;
 };
 
-function sortCreditLots<T extends ExpiringTransaction>(transactions: T[]): SortedCreditLot<T>[] {
+function buildCreditLots<T extends ExpiringTransaction>(transactions: T[]): SortedCreditLot<T>[] {
   return transactions
     .filter(transaction => transaction.amount_microdollars > 0)
     .map(transaction => {
       const expiryDate = transaction.expiry_date;
       return { transaction, expiryDate, expiryMs: expiryMillis(expiryDate) };
-    })
-    .sort((a, b) => a.expiryMs - b.expiryMs || a.transaction.id.localeCompare(b.transaction.id));
+    });
+}
+
+function compareCreditLots<T extends ExpiringTransaction>(
+  a: SortedCreditLot<T>,
+  b: SortedCreditLot<T>
+): number {
+  return a.expiryMs - b.expiryMs || a.transaction.id.localeCompare(b.transaction.id);
+}
+
+function sortCreditLots<T extends ExpiringTransaction>(transactions: T[]): SortedCreditLot<T>[] {
+  return buildCreditLots(transactions).sort(compareCreditLots);
 }
 
 export function earliestUnexpiredExpiry(
@@ -429,8 +439,11 @@ export function computeExpiration(
 ): ExpirationResult {
   const newBaselines = new Map<CreditTransaction['id'], number>();
   const newTransactions: (typeof credit_transactions.$inferInsert)[] = [];
-  const sorted = sortCreditLots(transactions);
+  const sorted = buildCreditLots(transactions);
   const nowMs = now.getTime();
+  const due = sorted.some(lot => lot.expiryDate !== null && lot.expiryMs <= nowMs);
+  if (!due) return { newTransactions, newBaselines };
+  sorted.sort(compareCreditLots);
   let root: ClaimedIntervalNode | null = null;
   let index = 0;
   for (; index < sorted.length; index++) {
@@ -516,33 +529,24 @@ export async function reconcileCreditExpirationsInTransaction(
           isNull(creditTransactionsTable.organization_id)
         )
       : eq(creditTransactionsTable.organization_id, owner.id);
-  const loadOpenLots = (expiryCondition: SQL) =>
-    tx
-      .select(expiringTransactionColumns)
-      .from(creditTransactionsTable)
-      .leftJoinLateral(
-        expiredCredits,
-        inArray(expiredCredits.credit_category, [
-          'credits_expired',
-          'orb_credit_expired',
-          'orb_credit_voided',
-        ])
+  const transactions = await tx
+    .select(expiringTransactionColumns)
+    .from(creditTransactionsTable)
+    .leftJoinLateral(
+      expiredCredits,
+      inArray(expiredCredits.credit_category, [
+        'credits_expired',
+        'orb_credit_expired',
+        'orb_credit_voided',
+      ])
+    )
+    .where(
+      and(
+        ownerCondition,
+        gt(creditTransactionsTable.amount_microdollars, 0),
+        isNull(expiredCredits.original_transaction_id)
       )
-      .where(
-        and(
-          ownerCondition,
-          gt(creditTransactionsTable.amount_microdollars, 0),
-          expiryCondition,
-          isNull(expiredCredits.original_transaction_id)
-        )
-      );
-  const expiringLots = await loadOpenLots(isNotNull(creditTransactionsTable.expiry_date));
-  const somethingDue = expiringLots.some(
-    lot => lot.expiry_date !== null && new Date(lot.expiry_date) <= now
-  );
-  const transactions = somethingDue
-    ? [...expiringLots, ...(await loadOpenLots(isNull(creditTransactionsTable.expiry_date)))]
-    : expiringLots;
+    );
   const result = computeExpiration(
     transactions,
     entity,

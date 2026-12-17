@@ -1,10 +1,15 @@
 import { describe, expect, it, jest } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, type PgTable } from 'drizzle-orm/pg-core';
 import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import * as schema from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -440,5 +445,95 @@ describe('credit expiration structural work bounds', () => {
     } finally {
       parseSpy.mockRestore();
     }
+  });
+});
+
+describe('reconcileCreditExpirationsInTransaction', () => {
+  type RecordedQuery = { sql: string; params: unknown[] };
+
+  function makeFakeTx(ownerRows: unknown[], creditRows: unknown[]) {
+    const dialect = new PgDialect();
+    let selectCount = 0;
+    const creditSelects: RecordedQuery[] = [];
+    const tx = {
+      select() {
+        let table: PgTable | undefined;
+        let where: SQL | undefined;
+        const builder = {
+          from(selectedTable: PgTable) {
+            table = selectedTable;
+            return builder;
+          },
+          leftJoinLateral() {
+            return builder;
+          },
+          where(condition: SQL) {
+            where = condition;
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          as() {
+            return {};
+          },
+          for() {
+            return builder;
+          },
+          then(resolve: (value: unknown) => void, reject: (reason: unknown) => void) {
+            const index = selectCount++;
+            if (table === schema.credit_transactions && where) {
+              creditSelects.push(dialect.sqlToQuery(where));
+            }
+            return Promise.resolve(index === 0 ? ownerRows : creditRows).then(resolve, reject);
+          },
+        };
+        return builder;
+      },
+      insert() {
+        return { values: () => Promise.resolve([]) };
+      },
+      update() {
+        return {
+          set() {
+            return {
+              where: () => Promise.resolve([]),
+            };
+          },
+        };
+      },
+      execute: () => Promise.resolve([]),
+    };
+    return { tx: tx as unknown as DrizzleTransaction, creditSelects };
+  }
+
+  it('loads open lots for a user in one scoped positive-amount query', async () => {
+    const ownerRows = [
+      {
+        id: 'user-1',
+        microdollars_used: 0,
+        total_microdollars_acquired: 100,
+        next_credit_expiration_at: null,
+      },
+    ];
+    const creditRows = [
+      makeLot({
+        id: 'lot-due',
+        amount_microdollars: 10,
+        expiration_baseline_microdollars_used: 0,
+        expiry_date: '2026-01-01T00:00:00.000Z',
+      }),
+    ];
+    const { tx, creditSelects } = makeFakeTx(ownerRows, creditRows);
+
+    await reconcileCreditExpirationsInTransaction({ type: 'user', id: 'user-1' }, tx, NOW);
+
+    expect(creditSelects).toHaveLength(1);
+    const [query] = creditSelects;
+    if (!query) throw new Error('missing credit_transactions query');
+    expect(query.sql).toMatch(/"organization_id"\s+is\s+null/i);
+    expect(query.sql).toMatch(/"amount_microdollars"\s*>\s*\$\d+/i);
+    expect(query.params).toContain(0);
+    expect(query.sql).not.toMatch(/expiry_date"\s+is\s+(?:not\s+)?null/i);
   });
 });

@@ -698,26 +698,26 @@ export function identityStoreThirdParty(
       const batch = 500;
       const entries: FeedEntry[] = [];
       for (;;) {
-        const batchEntries = await store.transaction(async tx => {
+        const { revokedCount, batchEntries } = await store.transaction(async tx => {
           const { rows } = await tx.execute<{ id: string }>(sql`
             UPDATE ${thirdPartyGrantFamilies} AS family
             SET status = 'revoked', revoked_at = now(), revoke_reason = 'client_blocked'
             WHERE family.id IN (
               SELECT live.id FROM ${thirdPartyGrantFamilies} AS live
               WHERE live.client_id = ${clientId} AND live.status = 'active'
-              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
             ) AND family.status = 'active'
             RETURNING family.id
           `);
-          if (rows.length === 0) return [];
+          if (rows.length === 0) return { revokedCount: 0, batchEntries: [] };
           await recordThirdPartyFamilyRevocations(
             tx,
             rows.map(row => row.id)
           );
-          return await feedEntriesOfTransaction(tx);
+          return { revokedCount: rows.length, batchEntries: await feedEntriesOfTransaction(tx) };
         });
         entries.push(...batchEntries);
-        if (batchEntries.length < batch) break;
+        if (revokedCount < batch) break;
       }
       // Revoking active consents after their families prevents any outstanding 60-second
       // authorization code from redeeming into a new active family (`grants/codes.ts` checks
@@ -735,7 +735,7 @@ export function identityStoreThirdParty(
                   SELECT 1 FROM ${thirdPartyGrantFamilies} AS family
                   WHERE family.consent_id = live.id AND family.status = 'active'
                 )
-              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live SKIP LOCKED
+              ORDER BY live.id LIMIT ${batch} FOR UPDATE OF live
             ) AND consent.status = 'active'
             RETURNING consent.id
           `);

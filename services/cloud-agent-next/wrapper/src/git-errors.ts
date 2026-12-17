@@ -70,7 +70,7 @@ const GIT_FAILURE_ERROR_CLASS_PATTERNS = [
   {
     errorClass: 'tls_or_handshake',
     pattern:
-      /(?:^|[\n:])\s*(?:\(\d+\)\s*)?(?:ssl certificate problem|ssl_error|ssl routines|ssl connect error|ssl_connect returned|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|certificate has expired|gnutls_handshake|schannel:|(?:tls|ssl) handshake (?:failed|error))/i,
+      /(?:^|[\n:])\s*(?:\(\d+\)\s*)?(?:ssl certificate problem|ssl_error|ssl routines|ssl connect error|ssl_connect returned|server certificate verification failed|server verification failed|certificate (?:verify|verification) failed|unable to get local issuer certificate|unable to verify the first certificate|certificate has expired|gnutls_handshake|schannel:|(?:tls|ssl) handshake (?:failed|error))/i,
   },
   {
     errorClass: 'transport',

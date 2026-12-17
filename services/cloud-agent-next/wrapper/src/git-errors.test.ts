@@ -149,6 +149,44 @@ describe('gitOperationError provenance', () => {
     });
   });
 
+  it('classifies an OpenSSL server certificate verification failure as tls_or_handshake', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': " +
+          'server certificate verification failed. CAfile: none CRLfile: none'
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailureEvidence).toMatchObject({
+      matcher: 'unmatched',
+      operation: 'clone',
+      errorClass: 'tls_or_handshake',
+    });
+  });
+
+  it('classifies a GnuTLS server verification failure as tls_or_handshake', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': " +
+          'server verification failed: certificate signer not trusted'
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailureEvidence).toMatchObject({
+      matcher: 'unmatched',
+      operation: 'clone',
+      errorClass: 'tls_or_handshake',
+    });
+  });
+
   it('ignores class words inside a quoted path', () => {
     const error = gitOperationError(
       gitResult(

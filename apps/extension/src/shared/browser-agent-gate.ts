@@ -379,41 +379,6 @@ const targetFrameOf = async (
     : { frame: owning.parentId !== undefined, frameId: owning.id, origin: owning.origin };
 };
 
-const frameOwnerSchema = z.object({ backendNodeId: z.number().optional() });
-
-/** One frame's owner backendNodeId, or undefined when the frame's owner cannot be read. */
-const frameOwnerBackendNodeId = async (
-  session: GateSession,
-  frameId: string
-): Promise<number | undefined> => {
-  try {
-    const owner = frameOwnerSchema.safeParse(await session.send('DOM.getFrameOwner', { frameId }));
-
-    return owner.success ? owner.data.backendNodeId : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * The origin of the frame whose owner element is this node. The handle comes from
- * the same read that found focus, so a page mutating its DOM cannot redirect it
- * to another frame; an unmatched frame is opaque and the others keep their origins.
- */
-const frameOriginForOwner = async (
-  session: GateSession,
-  frames: readonly BrowserAgentFrame[],
-  backendNodeId: number
-): Promise<string> => {
-  const children = frames.filter(frame => frame.parentId !== undefined);
-  const owners = await Promise.all(
-    children.map(child => frameOwnerBackendNodeId(session, child.id))
-  );
-  const match = children.find((_child, position) => owners[position] === backendNodeId);
-
-  return match?.origin ?? OPAQUE_ORIGIN;
-};
-
 type NavigationDestination =
   | { readonly kind: 'none' }
   | { readonly kind: 'origin'; readonly origin: string }
@@ -561,11 +526,12 @@ const sensitiveStepFor = async (input: {
     }
 
     // A frame the page cannot read is sensitive by itself; label it with its origin.
-    const frameOrigin = await frameOriginForOwner(
+    const hosted = await frameWithOwnerNode(
       input.session,
       input.frames,
       verdict.frameBackendNodeId
     );
+    const frameOrigin = hosted?.origin ?? OPAQUE_ORIGIN;
 
     return { origin: frameOrigin, reason: `typing into a field inside ${frameOrigin}` };
   }

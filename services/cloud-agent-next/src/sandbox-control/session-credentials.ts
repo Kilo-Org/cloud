@@ -35,6 +35,7 @@ import {
   authorizeCloudAgentGitHubRepo,
   installationBotIdentityFromEnv,
 } from '../services/git-token-service-client.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import { readProfileBundle } from '../session-profile.js';
 import {
   isLocalFacadeUrl,
@@ -578,6 +579,9 @@ type CredentialEnv = Pick<Env, 'SANDBOX_CONTAINERS'> &
     Pick<
       Env,
       | 'GIT_TOKEN_SERVICE'
+      | 'STS'
+      | 'STS_BROKER_CALLER_HMAC_KEY'
+      | 'STS_ENVIRONMENT'
       | 'NEXTAUTH_SECRET'
       | 'WORKER_URL'
       | 'GITHUB_APP_SLUG'
@@ -879,15 +883,20 @@ async function assertHostedGitHubRepositoryAccess(input: {
     diagnostic?.record(brokerGrantFailure('broker_authorization', reason));
     throw new EnvironmentMemberCredentialError(fullName, { cause: new Error(reason) });
   };
+  const params = {
+    userId,
+    organizationId,
+    integrationId,
+    primaryRepo: primary.fullName,
+    additionalRepositoryIds: additional.map(repository => repository.id),
+  };
   const resolve = async () => {
     try {
-      const request = binding?.resolveHostedWorkspaceGitHubRepositories?.({
-        userId,
-        organizationId,
-        integrationId,
-        primaryRepo: primary.fullName,
-        additionalRepositoryIds: additional.map(repository => repository.id),
-      });
+      const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+      const request =
+        rpcAuth === undefined
+          ? binding?.resolveHostedWorkspaceGitHubRepositories?.(params)
+          : binding?.resolveHostedWorkspaceGitHubRepositories?.(params, rpcAuth);
       if (request === undefined) return undefined;
       return await withTimeout(request, timeoutMs, 'Hosted repository authorization timed out');
     } catch {

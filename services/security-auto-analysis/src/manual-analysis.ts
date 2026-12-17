@@ -31,6 +31,7 @@ import {
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { GitHubEgressRouteError } from './github-egress.js';
+import { gitTokenReadAuth } from './git-token-rpc-auth.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
@@ -165,14 +166,18 @@ async function resolveManualAnalysisRepository(
       ? { token: resolved.token, githubRepo: resolved.fullName }
       : null;
   }
-  const lookup = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: finding.repo_full_name,
     userId: actorUserId,
     orgId,
     ...(finding.platform_integration_id
       ? { expectedIntegrationId: finding.platform_integration_id }
       : {}),
-  });
+  };
+  const auth = await gitTokenReadAuth(env);
+  const lookup = await (auth === undefined
+    ? env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return lookup.success ? { token: lookup.token, githubRepo: finding.repo_full_name } : null;
 }
 

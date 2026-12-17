@@ -23,12 +23,14 @@ declare type Queue<T> = {
   sendBatch(messages: Array<MessageSendRequest<T>>): Promise<void>;
 };
 
+/** Every method takes the `git-token-service:rpc.tokens.read` STS token as its trailing `auth`. */
 declare type GitTokenService = {
   getToken(
     installationId: string,
     appType?: 'standard' | 'lite',
     expectedIntegrationId?: string,
-    allowAuthenticationRecovery?: boolean
+    allowAuthenticationRecovery?: boolean,
+    auth?: string
   ): Promise<string>;
 };
 
@@ -38,7 +40,8 @@ declare type DismissTokenService = GitTokenService & {
     installationId: string,
     appType: 'standard' | 'lite',
     expectedIntegrationId: string,
-    repositoryId: number
+    repositoryId: number,
+    auth?: string
   ): Promise<string>;
 };
 

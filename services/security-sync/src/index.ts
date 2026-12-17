@@ -34,6 +34,7 @@ import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenServiceWithAuth } from './git-token-rpc-auth';
 import { runSecurityNotificationSweep } from './notifications/sweep';
 import { redactedRepoRef } from './log-redaction.js';
 
@@ -571,7 +572,7 @@ async function processSecurityDismissMessage(
   }
   const result = await processSecurityFindingDismissal({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env),
     message: parsed.data,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
@@ -668,7 +669,7 @@ async function processSecuritySyncMessage(
 
   const result = await syncOwner({
     db,
-    gitTokenService: env.GIT_TOKEN_SERVICE,
+    gitTokenService: gitTokenServiceWithAuth(env),
     owner,
     runId: body.runId,
     trigger: body.trigger,

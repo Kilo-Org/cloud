@@ -6,6 +6,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
@@ -737,11 +738,15 @@ async function gitCredential(
   }
   try {
     if (repository.platform === 'github') {
-      const result = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
+      const params = {
         githubRepo: repository.fullName,
         userId: auth.principal.userId,
         ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-      });
+      };
+      const rpcAuth = await gitTokenRpcAuth(env, 'tokens.read');
+      const result = await (rpcAuth === undefined
+        ? env.GIT_TOKEN_SERVICE.getTokenForRepo(params)
+        : env.GIT_TOKEN_SERVICE.getTokenForRepo(params, rpcAuth));
       if (result.success) return { token: result.token };
       throw forbidden(
         'repository_not_authorized',
@@ -749,11 +754,15 @@ async function gitCredential(
       );
     }
     const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
-    const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
+    const gitLabParams = {
       userId: auth.principal.userId,
       repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-    });
+    };
+    const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+    const token = await (rpcAuth === undefined
+      ? env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams)
+      : env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams, rpcAuth));
     if (token.success) {
       // The token service may return the connection's instance even when it was
       // asked for another repository URL. Refuse a clone URL that is not on the

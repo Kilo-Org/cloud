@@ -4,6 +4,7 @@ import {
   SecurityFindingAuditSourceContext,
 } from '@kilocode/db/schema-types';
 import { SECURITY_FINDING_AUDIT_SCHEMA_VERSION } from '@kilocode/worker-utils/security-finding-audit';
+import { STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ, type MintRequest } from '@kilocode/sts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
 import type { SecurityFindingAnalysis } from './types.js';
@@ -262,6 +263,81 @@ describe('maybeAutoDismissCompletedAnalysis', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer repository-token' }),
       })
     );
+  });
+
+  describe('with an STS mint binding', () => {
+    const READ_TOKEN = 'minted-git-token-read';
+
+    function stsEnv(GIT_TOKEN_SERVICE: unknown) {
+      const mintTokens = vi.fn(async (request: MintRequest) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: READ_TOKEN,
+          jti: 'jti-git-token-read',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      }));
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: { mintTokens },
+        GIT_TOKEN_SERVICE,
+      } as unknown as CloudflareEnv;
+      return { env, mintTokens };
+    }
+
+    it('sends the tokens.read token after getToken recovery flag', async () => {
+      const { db } = createDbHarness();
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 200 })));
+      const getToken = vi.fn(async () => 'installation-token');
+      const { env, mintTokens } = stsEnv({ getToken });
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env,
+        findingId: FINDING_ID,
+        finding: makeFinding() as never,
+        analysis: sandboxAnalysis('correlation-sts-get-token'),
+      });
+
+      expect(getToken).toHaveBeenCalledExactlyOnceWith(
+        'installation-123',
+        'standard',
+        INTEGRATION_ID,
+        false,
+        READ_TOKEN
+      );
+      expect(mintTokens).toHaveBeenCalledExactlyOnceWith(
+        { tokens: [STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ] },
+        expect.any(String)
+      );
+    });
+
+    it('sends the tokens.read token as the trailing getRepositoryToken argument', async () => {
+      const finding = makeFinding({ provider_repository_id: '4242' });
+      const { db } = createDbHarness({ finding });
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 200 })));
+      const getRepositoryToken = vi.fn(async () => 'repository-token');
+      const { env } = stsEnv({ getRepositoryToken });
+
+      await maybeAutoDismissCompletedAnalysis({
+        db: db as never,
+        env,
+        findingId: FINDING_ID,
+        finding: finding as never,
+        analysis: sandboxAnalysis('correlation-sts-repository-token'),
+      });
+
+      expect(getRepositoryToken).toHaveBeenCalledExactlyOnceWith(
+        'installation-123',
+        'standard',
+        INTEGRATION_ID,
+        4242,
+        READ_TOKEN
+      );
+    });
   });
 
   it('keeps canonical local dismissal when upstream writeback fails', async () => {

@@ -15,6 +15,7 @@ import {
   type ScmForwardingOptions,
 } from './scm-broker/managed-forwarding.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { gitTokenRpcAuth } from './services/git-token-rpc-auth.js';
 
 export { MANAGED_SCM_OUTBOUND_HANDLER } from './sandbox-id.js';
 
@@ -26,6 +27,14 @@ type ManagedScmOutboundContext = { containerId: string };
 const CONTAINER_OUTBOUND_FORWARDING: ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes: CONTAINER_OUTBOUND_REQUEST_BODY_LIMIT_BYTES,
 };
+
+/** Adds the redemption RPC's STS token when this deployment can mint one. */
+async function containerOutboundForwarding(env: Cloudflare.Env): Promise<ScmForwardingOptions> {
+  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+  return rpcAuth === undefined
+    ? CONTAINER_OUTBOUND_FORWARDING
+    : { ...CONTAINER_OUTBOUND_FORWARDING, rpcAuth };
+}
 
 async function handleControlPlaneOutbound(
   request: Request,
@@ -66,7 +75,7 @@ async function handleControlPlaneOutbound(
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
       ctx.containerId,
-      CONTAINER_OUTBOUND_FORWARDING
+      await containerOutboundForwarding(env)
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -102,11 +111,13 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
-  return forwardResolvedScmCapability(
-    request,
-    env.GIT_TOKEN_SERVICE,
-    capability,
-    ctx.containerId,
-    CONTAINER_OUTBOUND_FORWARDING
+  return containerOutboundForwarding(env).then(options =>
+    forwardResolvedScmCapability(
+      request,
+      env.GIT_TOKEN_SERVICE,
+      capability,
+      ctx.containerId,
+      options
+    )
   );
 }

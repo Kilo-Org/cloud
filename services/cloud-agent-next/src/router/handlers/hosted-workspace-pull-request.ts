@@ -451,10 +451,11 @@ async function resolveInstallationCredential(
     );
     return { kind: 'unavailable', reason: 'github_unavailable' };
   }
-  const installation = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: false,
-  });
+  const installation = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: false },
+    ctx.executionCtx
+  );
   if (installation.success) {
     if (
       installation.value.source !== 'installation' ||
@@ -500,10 +501,11 @@ async function resolveInstallationCredential(
     }
     return { kind: 'unavailable', reason: 'installation_unavailable' };
   }
-  const userCapable = await resolveCloudAgentGitHubAuthForRepo(ctx.env, {
-    ...params,
-    allowUserAuthorization: true,
-  });
+  const userCapable = await resolveCloudAgentGitHubAuthForRepo(
+    ctx.env,
+    { ...params, allowUserAuthorization: true },
+    ctx.executionCtx
+  );
   if (userCapable.success && userCapable.value.source === 'user') {
     return { kind: 'credential_required' };
   }

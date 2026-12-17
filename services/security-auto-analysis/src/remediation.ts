@@ -81,6 +81,7 @@ import {
 } from './secrets';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 import { resolveFindingRepository } from './repository-identity.js';
 import { generateControlToken } from './token.js';
 import {
@@ -1842,12 +1843,16 @@ async function getGitHubRepositoryForAttempt(params: {
       : null;
   }
   // Older findings without an ID keep the name-based lookup.
-  const result = await params.env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: params.attempt.repo_full_name,
     userId: actor.id,
     orgId,
     expectedIntegrationId: finding.platformIntegrationId,
-  });
+  };
+  const auth = await gitTokenReadAuth(params.env);
+  const result = await (auth === undefined
+    ? params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return result.success
     ? {
         token: result.token,

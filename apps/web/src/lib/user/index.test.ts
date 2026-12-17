@@ -247,7 +247,7 @@ import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
   type AuthProviderId,
-  type VercelComputeCredentialEnvelope,
+  type ByocCredentialEnvelope,
 } from '@kilocode/db/schema-types';
 
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
@@ -2401,8 +2401,7 @@ describe('User', () => {
     it('fully revokes a WorkOS claim when any replaced method never proved the mailbox', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser({
         google_user_email: `workos-mixed-${randomUUID()}@example.com`,
@@ -3703,8 +3702,7 @@ describe('User', () => {
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser();
       try {
@@ -3715,8 +3713,7 @@ describe('User', () => {
             primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
           )
         );
-        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db
           .select()
           .from(uts_web_authority_outbox)
@@ -4257,7 +4254,7 @@ describe('User', () => {
           algorithm: 'rsa-aes-256-gcm',
           version: 1,
         },
-      } satisfies VercelComputeCredentialEnvelope;
+      } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
       const organizationCredentialId = randomUUID();
       const otherPersonalId = randomUUID();
@@ -6910,22 +6907,17 @@ describe('User', () => {
     });
 
     describe('UTS import erasure', () => {
-      const originalScrub = process.env.UTS_ACCOUNT_IMPORT_SCRUB;
       const originalBrowserSessions = process.env.UTS_BROWSER_SESSIONS;
 
       beforeEach(() => {
-        process.env.UTS_ACCOUNT_IMPORT_SCRUB = 'on';
-        process.env.UTS_BROWSER_SESSIONS = 'off';
+        process.env.UTS_BROWSER_SESSIONS = 'on';
       });
       afterEach(() => {
-        if (originalScrub === undefined) delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
-        else process.env.UTS_ACCOUNT_IMPORT_SCRUB = originalScrub;
         if (originalBrowserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
         else process.env.UTS_BROWSER_SESSIONS = originalBrowserSessions;
       });
 
-      it('scrubs the import relation even when the issuer flag is unset', async () => {
-        delete process.env.UTS_ACCOUNT_IMPORT_SCRUB;
+      it('scrubs the import relation and fails closed on lookup errors', async () => {
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME COLUMN user_id TO disabled_lookup_fixture`
@@ -6972,6 +6964,9 @@ describe('User', () => {
       });
 
       it('completes deletion when the optional UTS import relation does not exist', async () => {
+        // Disable copy mode so the deletion path does not write authority markers while the
+        // import relation is absent; scrub cleanup itself still runs.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         const user = await insertTestUser();
         await db.execute(
           sql`ALTER TABLE ${uts_account_import_outbox} RENAME TO uts_import_outbox_fixture`
@@ -6997,6 +6992,9 @@ describe('User', () => {
         const unqueued = await insertTestUser();
         const queued = await insertTestUser();
         await enqueueUtsAccountImport(queued.id);
+        // Disable copy mode before deletion so authority markers do not touch the outbox rows
+        // this fixture's trigger rejects.
+        process.env.UTS_BROWSER_SESSIONS = 'off';
         await db.execute(sql`
         CREATE FUNCTION web_uts_import.reject_scrub_fixture() RETURNS trigger LANGUAGE plpgsql AS
         $$ BEGIN RAISE EXCEPTION 'fixture dependency is missing' USING ERRCODE = '42P01'; END $$;

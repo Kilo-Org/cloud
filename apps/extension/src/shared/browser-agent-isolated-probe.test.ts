@@ -723,4 +723,98 @@ describe('isolated screenshot mask', () => {
       })
     ).resolves.toMatchObject({ ok: false });
   });
+
+  it('probes only the main frame and readable frames', async () => {
+    const unreadableOwner = { box: { height: 40, left: 5, top: 7, width: 60 }, frameId: 13 };
+    const probeCalls: (readonly number[] | undefined)[] = [];
+    const delegate = fakeProbe({
+      0: { boxes: { fields: [], owners: [owner, unreadableOwner] } },
+      12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
+      13: { boxes: { fields: [{ height: 1, left: 0, top: 0, width: 1 }], owners: [] } },
+    });
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeCalls.push(frameIds);
+
+      return delegate(request, frameIds);
+    };
+
+    await expect(
+      readIsolatedScreenshotMask(
+        probe,
+        [
+          ...frames,
+          {
+            id: '13',
+            origin: 'https://evil.example.com',
+            parentId: '0',
+            url: 'https://evil.example.com/',
+          },
+        ],
+        ['https://pay.example.com']
+      )
+    ).resolves.toStrictEqual({
+      boxes: [
+        { height: 40, left: 5, top: 7, width: 60 },
+        { height: 10, left: 15, top: 26, width: 50 },
+      ],
+    });
+    expect(probeCalls).toStrictEqual([[0, 12]]);
+  });
+
+  it('probes nested readable frames and translates their fields by cumulative offsets', async () => {
+    const outerOwner = { box: { height: 200, left: 10, top: 20, width: 300 }, frameId: 12 };
+    const innerOwner = { box: { height: 100, left: 30, top: 40, width: 200 }, frameId: 24 };
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [outerOwner] } },
+      12: { boxes: { fields: [], owners: [innerOwner] } },
+      24: { boxes: { fields: [{ height: 5, left: 1, top: 2, width: 6 }], owners: [] } },
+    });
+
+    await expect(
+      readIsolatedScreenshotMask(
+        probe,
+        [
+          { id: '0', origin: 'https://shop.example.com', url: 'https://shop.example.com/' },
+          {
+            id: '12',
+            origin: 'https://pay.example.com',
+            parentId: '0',
+            url: 'https://pay.example.com/',
+          },
+          {
+            id: '24',
+            origin: 'https://fields.example.com',
+            parentId: '12',
+            url: 'https://fields.example.com/',
+          },
+        ],
+        ['https://pay.example.com', 'https://fields.example.com']
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 5, left: 41, top: 62, width: 6 }] });
+  });
+
+  it('still probes the main frame when there are no frames', async () => {
+    const probeCalls: (readonly number[] | undefined)[] = [];
+    const probe: IsolatedAgentProbe = (request, frameIds) => {
+      probeCalls.push(frameIds);
+
+      return fakeProbe({ 0: { boxes: { fields: [], owners: [] } } })(request, frameIds);
+    };
+
+    await expect(readIsolatedScreenshotMask(probe, [], [])).resolves.toStrictEqual({ boxes: [] });
+    expect(probeCalls).toStrictEqual([[0]]);
+  });
+
+  it('fails closed when a readable frame has no geometry', async () => {
+    await expect(
+      readIsolatedScreenshotMask(
+        fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } }),
+        frames,
+        ['https://pay.example.com']
+      )
+    ).resolves.toStrictEqual({
+      error:
+        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
+    });
+  });
 });

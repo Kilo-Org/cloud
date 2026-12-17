@@ -235,7 +235,15 @@ export async function decideGatewayUtsAccess(
         reason: 'bot_key_org',
       } as const;
     }
-    return { kind: 'uts-org-bot', organizationId } as const;
+    const botUserId =
+      typeof result.caller.botUserId === 'string' && result.caller.botUserId.length > 0
+        ? result.caller.botUserId
+        : undefined;
+    return {
+      kind: 'uts-org-bot',
+      organizationId,
+      ...(botUserId !== undefined ? { botUserId } : {}),
+    } as const;
   }
   if (result.credential === 'pat') {
     if (result.caller.kind !== 'pat') {
@@ -450,6 +458,21 @@ export async function decideGatewayUtsAccess(
     'bot_user' in claims
   ) {
     return insufficientScope('non_user_grant');
+  }
+  // Workload OIDC tokens minted via RFC 8693 for a managed service account (`bot-sa-*`).
+  if (
+    actor === null &&
+    clientId === 'workload-oidc' &&
+    org !== null &&
+    subject.startsWith('bot-sa-') &&
+    scopeEntry &&
+    claims.exp - claims.iat <= scopeEntry.maxLifetimeSeconds
+  ) {
+    return {
+      kind: 'uts-org-bot',
+      organizationId: org,
+      botUserId: subject,
+    } as const;
   }
   // The issuer's canonical HTTPS client IDs name consent-based CIMD clients.
   const cimd = actor === null && clientId.startsWith('https://');

@@ -310,6 +310,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString },
     STS: testSts({
       NEXTAUTH_SECRET: legacySecret,
@@ -317,7 +318,6 @@ function makeEnv(overrides: Partial<Env> = {}): Env {
       SESSION_SHARE_JWT_SECRET: shareSecret,
     }),
     SESSION_SHARE_TOKEN_MIN_IAT: '0',
-    DIRECT_INGEST_PERCENT: '100',
     DIRECT_INGEST_MAX_BYTES: '4194304',
     WORKER_ENV: 'development',
     UTS_FEED: fixture.feed,
@@ -2653,6 +2653,7 @@ describe('Session Ingest user bearer boundaries', () => {
     const id = await seedSession();
     const internalRead = vi.fn(async () => internalSecret);
     const env = makeEnv({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       STS: testSts({ INTERNAL_API_SECRET: internalRead }),
     });
     const calls = { ...fixture.calls };

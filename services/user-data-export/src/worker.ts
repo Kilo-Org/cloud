@@ -17,7 +17,7 @@ import { SourceReadError, TerminalExportError } from './errors';
 import { dispatchExport } from './dispatch';
 import {
   STS_WEB_USER_DATA_EXPORT_READY,
-  productionWebInternalAuth,
+  webInternalSender,
   webInternalCredential,
   type WebInternalAuthEnv,
 } from '@kilocode/worker-utils/web-internal-credential';
@@ -1021,7 +1021,7 @@ export async function dispatchReadyNotifications(
   // Nothing to send is the common cron run, and it must not fail on a secret read.
   if (pending.length === 0) return;
   const production = env.WORKER_ENV === 'production';
-  const authEnv = productionWebInternalAuth(env, production);
+  const authEnv = webInternalSender(env, production);
   // Only non-production legacy sends read the shared key, once per sweep.
   let sharedKey: Promise<string> | undefined;
   const legacy = {
@@ -1039,7 +1039,7 @@ export async function dispatchReadyNotifications(
         STS_WEB_USER_DATA_EXPORT_READY,
         legacy,
         callbackUrl.href,
-        { brokerProof: userDataExportBrokerProof(env) }
+        { brokerProof: () => userDataExportBrokerProof(env) }
       );
     } catch (error) {
       // An unreadable shared key is a credential problem, not a failed sweep: report it the way the

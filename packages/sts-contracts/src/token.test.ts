@@ -31,8 +31,11 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_GIT_TOKEN_SERVICE_ROUTES,
+  STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+  STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
   STS_GITHUB_APP_RELAY_STS_MINT,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
+  STS_KILO_CHAT_SANDBOX_DESTROY,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
@@ -46,6 +49,7 @@ import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+  STS_SESSION_INGEST_RPC_CLOUD_AGENT,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
@@ -58,8 +62,10 @@ import {
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
+  STS_UTS_TICKETS_REDEEM,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+  STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
   STS_WEB_AUTO_ROUTING_PRODUCTION_PROFILE_READ,
   STS_WEB_BOT_SESSION_CALLBACK,
@@ -268,6 +274,8 @@ describe('STS scope registry', () => {
           'web:code-review.agent-callback',
           'web:code-review.status-callback',
           'web:mcp-catalog-token.mint',
+          'web:operator.read',
+          'web:operator.write',
           'web:models-health.read',
           'web:uptime.read',
           'web:code-reviews-health.read',
@@ -320,6 +328,7 @@ describe('STS scope registry', () => {
           'uts:bot-keys.lookup',
           'uts:selected-organization-grants.current',
           'uts:signup-ja4.write',
+          'uts:tickets.redeem',
         ],
       },
       'ai-gateway-secure-proxy': { scopes: ['ai-gateway-secure-proxy:request.forward'] },
@@ -355,7 +364,11 @@ describe('STS scope registry', () => {
         scopes: ['bouncer:decide', 'bouncer:usage.write', 'bouncer:signup.decide'],
       },
       'webhook-agent-ingest': {
-        scopes: ['webhook-agent-ingest:execution.callback', 'webhook-agent-ingest:internal.call'],
+        scopes: [
+          'webhook-agent-ingest:execution.callback',
+          'webhook-agent-ingest:internal.call',
+          'webhook-agent-ingest:runtime-admission.authorize',
+        ],
       },
       'security-auto-analysis': {
         scopes: ['security-auto-analysis:internal.call'],
@@ -381,6 +394,8 @@ describe('STS scope registry', () => {
           'git-token-service:bitbucket.pull-request.read',
           'git-token-service:bitbucket.webhooks.ensure',
           'git-token-service:bitbucket.webhooks.delete',
+          'git-token-service:rpc.tokens.read',
+          'git-token-service:rpc.cloud-agent',
         ],
       },
       'event-service': { scopes: ['event-service:device-sessions.close'] },
@@ -393,6 +408,7 @@ describe('STS scope registry', () => {
           'session-ingest:session-rename.notify',
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
+          'session-ingest:rpc.cloud-agent',
         ],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
@@ -407,7 +423,7 @@ describe('STS scope registry', () => {
       notifications: {
         scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
       },
-      'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user'] },
+      'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user', 'kilo-chat:sandbox.destroy'] },
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
@@ -457,6 +473,7 @@ describe('STS scope registry', () => {
 
       kiloclaw: {
         scopes: [
+          'kiloclaw:platform.web.call',
           'kiloclaw:platform.status.read',
           'kiloclaw:platform.gateway-token.read',
           'kiloclaw:platform.gmail-history.write',
@@ -504,6 +521,24 @@ describe('STS scope registry', () => {
   });
 
   it.each([
+    [
+      'git-token-service:rpc.tokens.read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ,
+    ],
+    [
+      'git-token-service:rpc.cloud-agent',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT,
+    ],
+    ['session-ingest:rpc.cloud-agent', 'session-ingest', STS_SESSION_INGEST_RPC_CLOUD_AGENT],
+    ['uts:tickets.redeem', 'uts', STS_UTS_TICKETS_REDEEM],
+    [
+      'webhook-agent-ingest:runtime-admission.authorize',
+      'webhook-agent-ingest',
+      STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+    ],
+    ['kilo-chat:sandbox.destroy', 'kilo-chat', STS_KILO_CHAT_SANDBOX_DESTROY],
     [
       'ai-gateway-secure-proxy:request.forward',
       'ai-gateway-secure-proxy',

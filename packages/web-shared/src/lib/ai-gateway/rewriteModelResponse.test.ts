@@ -2490,6 +2490,31 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
       });
     });
 
+    test('preserves OpenCode Go metadata without counting list price as a charge', async () => {
+      const opencode = { billing_source: 'go', list_cost: 0.00001215, allowance: 0.00000729 };
+      const { payload } = await rewriteUsageFixture(
+        shape,
+        stream,
+        {
+          requested_model: 'opencode-go/deepseek-v4.1-flash',
+          provider: 'direct-byok',
+          is_free: false,
+          user_byok: true,
+          api_kind: shape.kind,
+          custom_llm_pricing: null,
+          direct_byok_pricing: CUSTOM_LLM_TIERS,
+        },
+        { ...shape.tokens, cost: 0, opencode }
+      );
+      expect(payload.usage).toMatchObject({
+        ...shape.tokens,
+        cost: 0,
+        is_byok: true,
+        cost_details: { upstream_inference_cost: 0 },
+      });
+      expect(payload.usage.opencode).toEqual(opencode);
+    });
+
     test('estimates direct inference independently of nested BYOK gateway extras', async () => {
       const gateway = {
         cost: '0.002',

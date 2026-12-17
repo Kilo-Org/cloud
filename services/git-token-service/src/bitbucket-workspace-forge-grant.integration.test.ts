@@ -249,6 +249,7 @@ describe.skipIf(!databaseUrl)(
       grantId = randomUUID();
       await connect(grantId);
       env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: databaseUrl },
         WORKER_ENV: uts.environment,
         UTS_FEED: uts.feed,

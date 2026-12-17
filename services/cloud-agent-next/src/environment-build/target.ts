@@ -12,21 +12,10 @@ import {
   CLOUDFLARE_CONTAINERS_DEFAULT_INSTANCE,
   type CloudflareContainersInstance,
   getSandboxAllocationProvider,
-  getSandboxAllocationResources,
-  type SandboxAllocation,
-  type VercelSandboxResources,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import { z } from 'zod';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import {
-  ByocCredentialMissingError,
-  fetchByocVercelCredential,
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-  type ByocVercelCredentialFetchInput,
-} from '../byoc/vercel-credential-resolver.js';
-import { enrolledByocVercelOwner, type ByocVercelOwner } from '../byoc/vercel-owner.js';
 import { resolveSavedSandboxAllocation } from '../session/sandbox-allocation-resolution.js';
 import type { Env } from '../types.js';
 
@@ -35,8 +24,6 @@ import type { Env } from '../types.js';
  * the build input because saved allocation and BYOC setup can change without a
  * configuration revision; a running build must never switch accounts midway.
  */
-const vercelBuilderInstanceSchema = z.enum(['vercel-small', 'vercel-large']);
-
 export const environmentBuildTargetSchema = z.discriminatedUnion('provider', [
   awsEc2BuildTargetSchema,
   z
@@ -45,6 +32,7 @@ export const environmentBuildTargetSchema = z.discriminatedUnion('provider', [
       instance: z.enum(['standard-3', 'standard-4']),
     })
     .strict(),
+  // Legacy decode only: a build admitted on the retired Vercel BYOC compute.
   z
     .object({
       provider: z.literal('vercel'),
@@ -53,19 +41,11 @@ export const environmentBuildTargetSchema = z.discriminatedUnion('provider', [
       projectId: z.string().min(1),
       runtimeBuildId: z.string().min(1),
       baseSnapshotId: z.string().min(1),
-      instance: vercelBuilderInstanceSchema,
+      instance: z.enum(['vercel-small', 'vercel-large']),
     })
     .strict(),
 ]);
 export type EnvironmentBuildTarget = z.infer<typeof environmentBuildTargetSchema>;
-export type VercelBuildTarget = Extract<EnvironmentBuildTarget, { provider: 'vercel' }>;
-
-/** The builder sandbox size of a pinned Vercel target. */
-export function vercelBuilderResources(target: VercelBuildTarget): VercelSandboxResources {
-  const resources = getSandboxAllocationResources(target.instance);
-  if (resources === undefined) throw new Error('Vercel builder instance has no resources');
-  return resources;
-}
 
 export type BuildTargetResolution =
   | { ok: true; target: EnvironmentBuildTarget }
@@ -149,33 +129,6 @@ function allocationTarget(
   }
 }
 
-function byocOwner(reference: EnvironmentReference): ByocVercelOwner {
-  return reference.owner.type === 'organization'
-    ? { organizationId: reference.owner.id }
-    : { userId: reference.owner.id };
-}
-
-function credentialInput(
-  reference: EnvironmentReference,
-  credentialId: string
-): ByocVercelCredentialFetchInput {
-  return { ...byocOwner(reference), credentialId };
-}
-
-function allowedByocOwner(
-  env: Pick<Env, 'BYOC_VERCEL_IDS'>,
-  reference: EnvironmentReference
-): boolean {
-  return (
-    enrolledByocVercelOwner(
-      env,
-      reference.owner.type === 'organization'
-        ? { orgId: reference.owner.id }
-        : { userId: reference.owner.id }
-    ) !== undefined
-  );
-}
-
 /**
  * Resolve the saved environment, repository and context allocation once, then
  * validate the provider it names. A missing saved choice falls back to the
@@ -215,10 +168,6 @@ export async function resolveEnvironmentBuildTarget(args: {
     return resolveAwsEc2EnvironmentBuildTarget(env, reference, args.ctx);
   }
 
-  if (allocation !== undefined && getSandboxAllocationProvider(allocation) === 'vercel') {
-    return resolveVercelTarget(env, reference, allocation, args.ctx);
-  }
-
   if (!allowedNativeBuild(env)) {
     return {
       ok: false,
@@ -230,66 +179,6 @@ export async function resolveEnvironmentBuildTarget(args: {
     ok: true,
     target: { provider: 'cloudflare-containers', instance: builderInstance(args.commands) },
   };
-}
-
-async function resolveVercelTarget(
-  env: Env,
-  reference: EnvironmentReference,
-  allocation: SandboxAllocation,
-  ctx?: SecretsExecutionContext
-): Promise<BuildTargetResolution> {
-  if (!allowedByocOwner(env, reference)) {
-    return { ok: false, provider: 'vercel', reason: 'Vercel BYOC is not enabled for this owner' };
-  }
-  try {
-    // The credential row is the single source for the account identity and the
-    // ready base snapshot. It is decrypted only in the operation that uses it.
-    const enrollment =
-      reference.owner.type === 'organization'
-        ? await fetchByocVercelEnrollment(env, reference.owner.id, ctx)
-        : await fetchByocVercelEnrollmentForUser(env, reference.owner.id, ctx);
-    const credential = await fetchByocVercelCredential(
-      env,
-      credentialInput(reference, enrollment.credentialId),
-      ctx
-    );
-    if (
-      credential.setupStatus !== 'ready' ||
-      !credential.runtimeBuildId ||
-      !credential.runtimeSnapshotId ||
-      credential.buildGeneration !== enrollment.buildGeneration
-    ) {
-      return { ok: false, provider: 'vercel', reason: 'Vercel compute setup is not ready' };
-    }
-    const instance = vercelBuilderInstanceSchema.safeParse(allocation);
-    if (!instance.success) {
-      return {
-        ok: false,
-        provider: 'vercel',
-        reason: 'The saved Vercel allocation is not supported',
-      };
-    }
-    return {
-      ok: true,
-      target: {
-        provider: 'vercel',
-        credentialId: credential.credentialId,
-        teamId: credential.teamId,
-        projectId: credential.projectId,
-        runtimeBuildId: credential.runtimeBuildId,
-        baseSnapshotId: credential.runtimeSnapshotId,
-        instance: instance.data,
-      },
-    };
-  } catch (error) {
-    // A missing credential is a definitive answer. Any other failure (the
-    // resolver is unreachable, or its response is malformed) is transient, so
-    // it must surface instead of claiming the provider is unsupported.
-    if (error instanceof ByocCredentialMissingError) {
-      return { ok: false, provider: 'vercel', reason: 'Vercel credentials are unavailable' };
-    }
-    throw error;
-  }
 }
 
 function allowedNativeBuild(env: Env): boolean {

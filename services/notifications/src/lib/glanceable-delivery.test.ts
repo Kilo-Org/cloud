@@ -386,6 +386,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
       STS: snapshotSts,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
       EXPO_ACCESS_TOKEN: { get: options.expoAccessToken ?? (async () => 'test-expo-token') },
       APNS_TEAM_ID: 'test-team',
       APNS_KEY_ID: 'test-key',
@@ -2104,6 +2105,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         HYPERDRIVE: { connectionString: 'postgres://unused' },
         KILO_WEB_API_BASE_URL: SNAPSHOT_ORIGIN,
         STS: snapshotSts,
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-notifications-test-broker-key',
         EXPO_ACCESS_TOKEN: { get: async () => 'test-expo-token' },
         NOTIFICATION_CHANNEL_DO: {
           idFromName: (userId: string) => userId,

@@ -48,6 +48,7 @@ export const STS_UTS_SELECTED_ORGANIZATION_GRANTS_CURRENT = stsScope(
   'selected-organization-grants.current'
 );
 export const STS_UTS_SIGNUP_JA4_WRITE = stsScope('uts', 'signup-ja4.write');
+export const STS_UTS_TICKETS_REDEEM = stsScope('uts', 'tickets.redeem');
 
 export const WEB_CANARY_TOKEN = stsScope('web', 'sts.canary');
 export const USAGE_INGEST_CANARY_TOKEN = stsScope('usage-ingest', 'sts.canary');
@@ -69,6 +70,21 @@ export const STS_WEB_UTS_ORGS_LIST = stsScope('web', 'uts-orgs.list');
 export const STS_UTS_FEED_REVOCATION_READ = stsScope('uts-feed', 'revocation.read');
 /** FeedReader.widgetRevocations; workload grants are separate from registration. */
 export const STS_UTS_FEED_WIDGET_READ = stsScope('uts-feed', 'widget-revocations.read');
+
+export const STS_GIT_TOKEN_SERVICE_RPC_TOKENS_READ = stsScope(
+  'git-token-service',
+  'rpc.tokens.read'
+);
+export const STS_GIT_TOKEN_SERVICE_RPC_CLOUD_AGENT = stsScope(
+  'git-token-service',
+  'rpc.cloud-agent'
+);
+export const STS_SESSION_INGEST_RPC_CLOUD_AGENT = stsScope('session-ingest', 'rpc.cloud-agent');
+export const STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION = stsScope(
+  'webhook-agent-ingest',
+  'runtime-admission.authorize'
+);
+export const STS_KILO_CHAT_SANDBOX_DESTROY = stsScope('kilo-chat', 'sandbox.destroy');
 
 export const STS_GITHUB_EGRESS_REST_AUDIENCE = 'github-egress-rest' as const;
 export const STS_GITHUB_EGRESS_GIT_AUDIENCE = 'github-egress-git' as const;

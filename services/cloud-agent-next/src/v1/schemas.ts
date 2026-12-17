@@ -11,9 +11,12 @@ import {
   SANDBOX_FILE_MODE_MAX,
   sandboxCommandFields,
 } from '../shared/control-plane-protocol.js';
+import { sandboxTerminalSizeSchema } from '../shared/sandbox-terminal-protocol.js';
 
 /** The clean public vocabulary of the `/v1` API. No internal provider or harness names leak. */
-export const sandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
+export const sandboxProviderSchema = z.enum(['aws-ec2', 'kilo-managed']);
+/** A sandbox read can still report a workspace placed on the retired Vercel compute. */
+const storedSandboxProviderSchema = z.enum(['aws-ec2', 'vercel', 'kilo-managed']);
 export const sandboxSizeSchema = z.enum(['small', 'medium', 'large']);
 export const sandboxStatusSchema = z.enum([
   'starting',
@@ -170,6 +173,20 @@ export const processStartSchema = z.strictObject({
   replayed: z.boolean(),
 });
 
+export const terminalCreateSchema = z
+  .strictObject({
+    cols: sandboxTerminalSizeSchema.shape.cols,
+    rows: sandboxTerminalSizeSchema.shape.rows,
+    cwd: sandboxCommandFields.cwd,
+  })
+  .describe('Open one interactive login shell on a pseudo-terminal');
+
+export const terminalInfoSchema = z.strictObject({
+  terminalId: z.uuid(),
+  /** The WebSocket path that attaches a client; it carries the same credential. */
+  connectPath: z.string(),
+});
+
 export const processOutputQuerySchema = z.strictObject({
   from: z.coerce.number().int().nonnegative().default(0),
 });
@@ -250,15 +267,21 @@ export const SANDBOX_ERROR_CODES = [
   'workspace_setup_failed',
   'connection_changed',
   'invalid_prepare_result',
+  'repository_access_denied',
   'prepare_failed',
 ] as const;
 export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
+
+/** Failure reasons a new start cannot clear: the caller must change something first. */
+export const FINAL_SANDBOX_ERROR_CODES: ReadonlySet<SandboxErrorCode> = new Set([
+  'repository_access_denied',
+]);
 
 export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),
     status: sandboxStatusSchema,
-    provider: sandboxProviderSchema.nullable(),
+    provider: storedSandboxProviderSchema.nullable(),
     size: sandboxSizeSchema.nullable(),
     persistence: z.enum(['durable', 'ephemeral']).nullable(),
     workspaceMode: z.enum(['blank', 'repository', 'environment']).nullable(),

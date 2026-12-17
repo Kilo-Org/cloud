@@ -24,6 +24,7 @@ export const PatLookupRowSchema = z.strictObject({
 export const BotKeyLookupRowSchema = z.strictObject({
   bot_key_id: z.uuid(),
   org_id: z.uuid(),
+  bot_user_id: z.string().min(1).nullable(),
   audience: z.string(),
   scope: z.string(),
   status: z.enum(botKeyStatus.enumValues),
@@ -95,9 +96,9 @@ export function lookupBotKey(
   // The HTTPS record must name the one inference target, exactly as the PAT lookup does.
   return store.maybeOne(
     target === undefined
-      ? { text: 'SELECT * FROM uts.lookup_bot_key($1)', values: [hash] }
+      ? { text: 'SELECT * FROM uts.lookup_bot_key_v2($1)', values: [hash] }
       : {
-          text: `SELECT * FROM uts.lookup_bot_key($1)
+          text: `SELECT * FROM uts.lookup_bot_key_v2($1)
                  WHERE audience = $2 AND scope = $3
                    AND valid_until >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
           values: [hash, target.audience, target.scope],

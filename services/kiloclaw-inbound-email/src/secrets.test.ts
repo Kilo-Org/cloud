@@ -57,7 +57,11 @@ describe('readKiloclawInboundEmailSecret', () => {
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-      const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding };
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        INTERNAL_API_SECRET: store.secret,
+        STS: sts.binding,
+      };
 
       expect(await readKiloclawInboundEmailSecret({ ...env, WORKER_ENV: 'production' }, name)).toBe(
         'bundle-value'
@@ -85,7 +89,12 @@ describe('readKiloclawInboundEmailSecret', () => {
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      INTERNAL_API_SECRET: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     await expect(readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -111,7 +120,12 @@ describe('readKiloclawInboundEmailSecret', () => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding();
       const read = readKiloclawInboundEmailSecret(
-        { INTERNAL_API_SECRET: store.secret, STS: sts.binding, WORKER_ENV: environment },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          INTERNAL_API_SECRET: store.secret,
+          STS: sts.binding,
+          WORKER_ENV: environment,
+        },
         'INTERNAL_API_SECRET'
       );
 
@@ -129,7 +143,11 @@ describe('readKiloclawInboundEmailSecret', () => {
 
   it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     expect(await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET')).toBe(
       'bundle-internal'
@@ -161,13 +179,21 @@ describe('the selected STS read marker', () => {
 
     expect(
       await readKiloclawInboundEmailSecret(
-        { STS: empty.binding, WORKER_ENV: 'production' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: empty.binding,
+          WORKER_ENV: 'production',
+        },
         'INTERNAL_API_SECRET'
       )
     ).toBe('');
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: served.binding,
+      WORKER_ENV: 'production',
+    };
     await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET');
     await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET');
 
@@ -180,7 +206,12 @@ describe('the selected STS read marker', () => {
     const sts = stsBinding();
 
     await readKiloclawInboundEmailSecret(
-      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding, WORKER_ENV: 'development' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        INTERNAL_API_SECRET: 'legacy-value',
+        STS: sts.binding,
+        WORKER_ENV: 'development',
+      },
       'INTERNAL_API_SECRET'
     );
 

@@ -2452,12 +2452,38 @@ const ACTIVE_PUBLISHER_UNIQUE_CONSTRAINT = 'UQ_code_reviews_active_publisher_ins
  * the caller reports the pull request as already in progress.
  */
 export async function resetCodeReviewForRetry(
-  reviewId: string
+  reviewId: string,
+  claim?: {
+    /** Latest attempt the caller checked; a newer attempt refuses the reset. */
+    expectedLatestAttemptId?: string;
+    /** The attempt count must be below this before the restart creates another. */
+    attemptLimit: number;
+  }
 ): Promise<ResetCodeReviewForRetryResult> {
   try {
     // Status CAS: only reset reviews still in a retriggable terminal state. A concurrent
     // retrigger that already flipped the row to 'pending' (or any other state) matches zero
     // rows, so the caller can reject the duplicate without dispatching twice.
+    const claimConditions = claim
+      ? [
+          sql`(
+            SELECT count(*)
+            FROM ${cloud_agent_code_review_attempts}
+            WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+          ) < ${claim.attemptLimit}`,
+          ...(claim.expectedLatestAttemptId === undefined
+            ? []
+            : [
+                sql`(
+                  SELECT ${cloud_agent_code_review_attempts.id}
+                  FROM ${cloud_agent_code_review_attempts}
+                  WHERE ${cloud_agent_code_review_attempts.code_review_id} = ${cloud_agent_code_reviews.id}
+                  ORDER BY ${cloud_agent_code_review_attempts.attempt_number} DESC
+                  LIMIT 1
+                ) = ${claim.expectedLatestAttemptId}`,
+              ]),
+        ]
+      : [];
     const reset = await db
       .update(cloud_agent_code_reviews)
       .set({
@@ -2488,7 +2514,8 @@ export async function resetCodeReviewForRetry(
           sql`NOT (${cloud_agent_code_reviews.platform} = 'gitlab' AND ${cloud_agent_code_reviews.gitlab_instance_url} IS NULL AND ${providerPublishingCondition()})`,
           // Null-safe: 'superseded' reviews stay retired even though 'cancelled' is in
           // the retriggable status list.
-          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`
+          sql`${cloud_agent_code_reviews.terminal_reason} IS DISTINCT FROM 'superseded'`,
+          ...claimConditions
         )
       )
       .returning({ id: cloud_agent_code_reviews.id });

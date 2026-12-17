@@ -58,6 +58,8 @@ export const SANDBOX_PROVIDER_CAPABILITIES: Readonly<
     scmCliTools: true,
     meteredBilling: false,
   },
+  // Retired: starts no new compute. Its egress facts stay, because stored session
+  // metadata validates its egress policy against them.
   vercel: {
     preview: true,
     workspaceSnapshots: false,

@@ -701,6 +701,7 @@ describe('handleQueue', () => {
       );
       const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
       Object.assign(env, {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'production',
         KILOCLAW_PLATFORM_AUTH: 'legacy',
         STS: { getBundle, mintTokens },
@@ -891,7 +892,10 @@ describe('handleQueue', () => {
         const kiloclawFetch = vi.fn();
         const { env, queueSend } = createMockEnv(kiloclawFetch);
         const sts = useSts(env);
-        Object.assign(env, { WORKER_ENV: environment });
+        Object.assign(env, {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          WORKER_ENV: environment,
+        });
         globalThis.fetch = vi.fn();
         const msg = createMockMessage({
           userId: TEST_USER,

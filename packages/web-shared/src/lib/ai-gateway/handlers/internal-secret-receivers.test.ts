@@ -126,7 +126,6 @@ beforeEach(() => {
   process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.VERCEL_ENV;
   delete process.env.VERCEL_TARGET_ENV;
-  delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
@@ -299,7 +298,6 @@ describe('denied-models service-token admission', () => {
   });
 
   it('authenticates benchmark inference under its own scope and never reads the old secret in strict mode', async () => {
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'sts-only';
     const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
     for (const [workload, tokenScope, status] of [
       ['auto-routing', scope, 403],
@@ -325,102 +323,28 @@ describe('denied-models service-token admission', () => {
     expect(installedRead).not.toHaveBeenCalled();
   });
 
-  it.each([
-    undefined,
-    '',
-    'legacy',
-    'legacy-only',
-    'legacy-and-sts',
-    'sts-only',
-    'disabled',
-    'invalid',
-  ])(
-    'pins production benchmark inference to the signed workload whatever %s says',
-    async configured => {
-      if (configured === undefined) {
-        delete process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT;
-      } else {
-        process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = configured;
-      }
-      const inferenceScope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+  it('refuses mixed benchmark credentials before reading the legacy secret', async () => {
+    const scope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
+    const mixed = await caseInferenceRequest(DELIVERED);
+    mixed.headers.set(
+      'authorization',
+      `${await bearer('auto-routing-benchmark', scope)}, Bearer ${DELIVERED}`
+    );
+    const refused = await handleBenchmarkCaseInference(mixed);
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('www-authenticate')).toContain('error="invalid_request"');
+    expect(installedRead).not.toHaveBeenCalled();
+  });
 
-      // The shared HMAC is refused without being read: the pin wins over the configured mode.
-      expect((await caseInference(DELIVERED)).status).toBe(401);
-      expect(installedRead).not.toHaveBeenCalled();
-
-      // The metadata advertises the STS arm, and the scoped token is admitted.
-      expect(handleBenchmarkCaseInferenceMetadata().status).toBe(200);
-      const sts = await caseInferenceRequest(DELIVERED);
-      sts.headers.set('authorization', await bearer('auto-routing-benchmark', inferenceScope));
-      expect((await handleBenchmarkCaseInference(sts)).status).toBe(200);
-      expect(installedRead).not.toHaveBeenCalled();
-
-      // A request carrying both credential families is refused before either is checked.
-      const mixed = await caseInferenceRequest(DELIVERED);
-      mixed.headers.set(
-        'authorization',
-        `${await bearer('auto-routing-benchmark', inferenceScope)}, Bearer ${DELIVERED}`
-      );
-      const refused = await handleBenchmarkCaseInference(mixed);
-      expect(refused.status).toBe(400);
-      expect(refused.headers.get('www-authenticate')).toContain('error="invalid_request"');
-      expect(installedRead).not.toHaveBeenCalled();
-    }
-  );
-
-  it('honors the configured benchmark mode outside production', async () => {
+  it('admits only legacy benchmark credentials in preview', async () => {
     process.env.VERCEL_ENV = 'preview';
-    const inferenceScope = STS_AI_GATEWAY_BENCHMARK_CASE_INFERENCE.scope;
-
-    // Unset keeps the legacy-only default, so the HMAC is read and accepted.
     expect((await caseInference(DELIVERED)).status).toBe(200);
     expect(installedRead).toHaveBeenCalledTimes(1);
 
-    // Dual admission also accepts the HMAC, and the STS arm stays unavailable off production.
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'legacy-and-sts';
-    expect((await caseInference(DELIVERED)).status).toBe(200);
-    expect(installedRead).toHaveBeenCalledTimes(2);
-    const dual = await caseInferenceRequest(DELIVERED);
-    dual.headers.set('authorization', await bearer('auto-routing-benchmark', inferenceScope));
-    expect((await handleBenchmarkCaseInference(dual)).status).toBe(503);
-    expect(installedRead).toHaveBeenCalledTimes(2);
-
-    // Strict admission never reads the secret, and the STS arm stays unavailable.
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'sts-only';
-    expect((await caseInference(DELIVERED)).status).toBe(503);
-    expect(installedRead).toHaveBeenCalledTimes(2);
-
-    // `disabled` refuses every credential, unlike the production pin.
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'disabled';
-    expect((await caseInference(DELIVERED)).status).toBe(401);
-    expect(installedRead).toHaveBeenCalledTimes(2);
-  });
-
-  it('does not advertise an STS challenge when benchmark inference only accepts legacy', async () => {
-    process.env.VERCEL_ENV = 'preview';
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'legacy-only';
     const invalid = await caseInference('wrong');
     expect(invalid.status).toBe(401);
     expect(invalid.headers.get('www-authenticate')).toBeNull();
-  });
-
-  it('refuses an invalid benchmark receiver mode without reading credentials or the request body', async () => {
-    process.env.VERCEL_ENV = 'preview';
-    process.env.BENCHMARK_CASE_INFERENCE_CREDENTIAL_ACCEPT = 'both';
-    const request = await caseInferenceRequest(DELIVERED);
-    const readHeader = jest.spyOn(request.headers, 'get');
-    const response = await handleBenchmarkCaseInference(request);
-
-    expect(response.status).toBe(500);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('x-kilo-benchmark-admission')).toBe('refused');
-    await expect(response.json()).resolves.toEqual({
-      error: { code: 'server_misconfigured', reason: 'server_misconfigured', retryable: false },
-    });
-    expect(readHeader).not.toHaveBeenCalled();
-    expect(request.bodyUsed).toBe(false);
-    expect(installedRead).not.toHaveBeenCalled();
-    expect(handleLlmProxyRequest).not.toHaveBeenCalled();
+    expect(handleBenchmarkCaseInferenceMetadata().status).toBe(404);
   });
 
   it('publishes the canonical metadata only on the production STS arm', async () => {

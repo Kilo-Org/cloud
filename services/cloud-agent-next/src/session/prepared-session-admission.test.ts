@@ -61,6 +61,26 @@ describe('retained prepared admission on the control plane', () => {
     );
   });
 
+  it('replays the initial send once after a confirmed reset and returns the queued ack', async () => {
+    const reset = new Error('Durable Object reset because its code was updated.');
+    send.mockRejectedValueOnce(reset).mockResolvedValue({ type: 'ok' });
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      replayBudget: createDOReplayBudget(),
+    });
+
+    expect(ack).toEqual({
+      cloudAgentSessionId: input.cloudAgentSessionId,
+      status: 'started',
+      streamUrl: `/stream?cloudAgentSessionId=${input.cloudAgentSessionId}`,
+      messageId: 'msg_prepared_1',
+      delivery: 'queued',
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).toBe(send.mock.calls[0]?.[0]);
+  });
+
   it('replays an already-admitted initial turn from the message result', async () => {
     getMessageResult.mockResolvedValue({
       type: 'found',

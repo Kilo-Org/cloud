@@ -75,11 +75,7 @@ declare type CloudflareEnv = {
   HYPERDRIVE: Hyperdrive;
   GIT_TOKEN_SERVICE: DismissTokenService;
   ENVIRONMENT: string;
-  MANUAL_SYNC_COMMAND_ROUTING_ENABLED: string | undefined;
-  DISMISS_FINDING_COMMAND_ROUTING_ENABLED: string | undefined;
   BACKEND_API_URL: string | undefined;
-  SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED: string | undefined;
-  SECURITY_NOTIFICATION_DISPATCH_ENABLED: string | undefined;
   SECRETS_SOURCE: string | undefined;
   STS_ENVIRONMENT?: string;
   STS_RESOURCE_ORIGIN?: string;

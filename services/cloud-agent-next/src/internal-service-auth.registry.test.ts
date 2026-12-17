@@ -1,4 +1,10 @@
-import { STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
+  STS_SCOPE_REGISTRY,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { INTERNAL_ROUTES } from './internal-route-auth.js';
 import {
@@ -33,11 +39,22 @@ const CONTRACTS = [
   ...Object.values(INTERNAL_ROUTES),
 ];
 
+// The registry still lists the scopes of the retired Vercel BYOC routes. No
+// route admits them; a later STS change removes them from the registry.
+const RETIRED_REGISTRY_SCOPES = [
+  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
+  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
+  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
+];
+
 // No registry mock: this is the registry the Worker verifies against.
 describe('the canonical STS registry', () => {
   it('registers exactly the receiver scopes for the cloud-agent-next audience', () => {
     expect([...(STS_SCOPE_REGISTRY[CLOUD_AGENT_NEXT_STS_AUDIENCE]?.scopes ?? [])].sort()).toEqual(
-      [...new Set(CONTRACTS.map(contract => contract.scope))].sort()
+      [
+        ...new Set([...CONTRACTS.map(contract => contract.scope), ...RETIRED_REGISTRY_SCOPES]),
+      ].sort()
     );
   });
 

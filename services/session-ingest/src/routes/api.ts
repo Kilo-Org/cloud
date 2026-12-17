@@ -66,7 +66,7 @@ import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { CLI_RELAY_GRANT_HEADER } from '../dos/cli-relay-grant';
 import { createConnectionTicket } from '../dos/connection-ticket';
 import { getSessionExport } from '../services/session-export';
-import { liveRosterEnabled, readLiveRoster } from '../services/live-roster';
+import { readLiveRoster } from '../services/live-roster';
 import {
   mapSessionEventRow,
   notifyUserSessionEvent,
@@ -2688,7 +2688,6 @@ api.get('/sessions/active', async c => {
  * is selected, so a scoped selection cannot silently widen to the account.
  */
 api.get('/sessions/active/scoped', async c => {
-  if (!liveRosterEnabled(c.env)) return c.notFound();
   if (c.get('userBearer') !== 'uts') {
     return c.json({ success: false, error: 'Scoped roster requires a UTS bearer' }, 403, {
       'cache-control': 'no-store',

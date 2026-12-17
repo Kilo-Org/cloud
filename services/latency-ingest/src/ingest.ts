@@ -2,11 +2,7 @@ import { isVersionBelow } from '@kilocode/app-shared/app-version';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import {
-  createUtsUserGate,
-  userBearerFamily,
-  type UtsFeedBinding,
-} from '@kilocode/worker-uts-auth';
+import { createUtsUserGate, userBearerFamily, type UserBearerEnv } from '@kilocode/worker-uts-auth';
 import * as z from 'zod';
 
 /** Reject a request whose raw body is larger than this before parsing it. */
@@ -73,14 +69,10 @@ export type LatencyRateLimiter = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
 };
 
-export type LatencyIngestDeps = {
+export type LatencyIngestDeps = UserBearerEnv & {
   rateLimiter: LatencyRateLimiter;
   minAppVersion: string;
   log(line: Record<string, unknown>): void;
-  /** The Worker's own UTS environment (`production` or `development`). */
-  environment: string | undefined;
-  /** The feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
-  feed: UtsFeedBinding | undefined;
   /** The account signing secret, from the STS bundle (or local `.dev.vars`). */
   readNextAuthSecret(): Promise<string | undefined>;
   /** The request's own lifetime, for the verifier's feed scheduling. */
@@ -186,11 +178,8 @@ async function authenticateBearer(
   const token = extractBearerToken(request.headers.get('authorization'));
   if (token === null) return 401;
   if (userBearerFamily(token) === 'uts') {
-    const decision = await latencyUserGate.decide(
-      token,
-      { environment: deps.environment, feed: deps.feed },
-      'telemetryWrite',
-      promise => deps.waitUntil(promise)
+    const decision = await latencyUserGate.decide(token, deps, 'telemetryWrite', promise =>
+      deps.waitUntil(promise)
     );
     if (decision.kind === 'uts') return null;
     if (decision.kind === 'refused') {

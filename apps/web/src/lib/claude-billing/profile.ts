@@ -11,7 +11,6 @@ import {
   insertClaudeBillingProfile,
   type ClaudeBillingOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 
 /** The state a connection row reports, which the card and the router share. */
 export type ClaudeBillingConnectionState =
@@ -49,9 +48,6 @@ export async function ensureClaudeBillingProfile(
   owner: ClaudeBillingOwner,
   createdBy: string
 ): Promise<{ userProfileId: string; connectionVersion: string }> {
-  await cleanupRemovedClaudeProfilesForUser(createdBy, { limit: 3, timeoutMs: 3_000 }).catch(
-    () => undefined
-  );
   const lockKey = claudeBillingOwnerKey(owner);
 
   return await db.transaction(async tx => {

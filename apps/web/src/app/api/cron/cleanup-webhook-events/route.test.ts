@@ -35,6 +35,17 @@ function daysAgo(days: number): string {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1_000).toISOString();
 }
 
+function sqlText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) return value.map(sqlText).join('');
+  if (value && typeof value === 'object') {
+    const record = value as { queryChunks?: unknown; value?: unknown };
+    if (record.queryChunks) return sqlText(record.queryChunks);
+    if (record.value) return sqlText(record.value);
+  }
+  return '';
+}
+
 function makeRequest(headers?: Record<string, string>) {
   return new NextRequest('http://localhost:3000/api/cron/cleanup-webhook-events', {
     method: 'GET',
@@ -68,6 +79,46 @@ describe('GET /api/cron/cleanup-webhook-events', () => {
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith(
       expect.objectContaining({ outcome: 'succeeded', deleted_signature_count: 0 })
     );
+  });
+
+  it('scans the partition catalog once and runs signature pruning before the scan completes', async () => {
+    await provisionWebhookEventPartitions(db);
+    const originalExecute = db.execute.bind(db);
+    let releaseScan = () => {};
+    const scanGate = new Promise<void>(resolve => {
+      releaseScan = resolve;
+    });
+    let scanStarted = () => {};
+    const scanStartedPromise = new Promise<void>(resolve => {
+      scanStarted = resolve;
+    });
+    let deleteSeenAtScan = false;
+    const execute = jest.spyOn(db, 'execute').mockImplementation((async (
+      statement: Parameters<typeof db.execute>[0]
+    ) => {
+      if (sqlText(statement).includes('pg_inherits')) {
+        deleteSeenAtScan = execute.mock.calls.some(([called]) =>
+          sqlText(called).includes('DELETE FROM webhook_event_signatures')
+        );
+        scanStarted();
+        await scanGate;
+      }
+      return originalExecute(statement);
+    }) as typeof db.execute);
+    try {
+      const responsePromise = GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      await scanStartedPromise;
+      releaseScan();
+      const response = await responsePromise;
+      const statements = execute.mock.calls.map(([statement]) => sqlText(statement));
+
+      expect(response.status).toBe(200);
+      expect(statements.filter(text => text.includes('pg_inherits'))).toHaveLength(1);
+      expect(deleteSeenAtScan).toBe(true);
+    } finally {
+      releaseScan();
+      execute.mockRestore();
+    }
   });
 
   it('keeps the partitioned table writable, drops expired partitions and prunes signatures', async () => {

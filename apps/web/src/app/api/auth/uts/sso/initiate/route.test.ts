@@ -350,23 +350,18 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
   const JA4 = '  T13D1516H2_8DAAF6CAFE  ';
   const CANONICAL_JA4 = 't13d1516h2_8daaf6cafe';
   let originalFetch: typeof fetch;
-  let priorForwarding: string | undefined;
 
   beforeEach(() => {
     originalFetch = globalThis.fetch;
-    priorForwarding = process.env.UTS_SIGNUP_JA4_FORWARDING;
     jest.mocked(stsServiceTokenWithin).mockReset();
     jest.mocked(stsServiceTokenWithin).mockResolvedValue('sts-sso-ja4-token');
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    if (priorForwarding === undefined) delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    else process.env.UTS_SIGNUP_JA4_FORWARDING = priorForwarding;
   });
 
   test('forwards canonical JA4 with the exact transaction tuple on the final UTS redirect', async () => {
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     globalThis.fetch = jest.fn(async (input, init) => {
       const url =
@@ -393,7 +388,7 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
     });
   });
 
-  test('forwards on unbound start, skips on signed-in/off paths, and fails open on 404', async () => {
+  test('forwards on unbound start, skips without a JA4 digest or on signed-in paths, and fails open on 404', async () => {
     const calls: string[] = [];
     globalThis.fetch = jest.fn(async input => {
       const url =
@@ -402,11 +397,9 @@ describe('signup JA4 forwarding on /api/auth/uts/sso/initiate', () => {
       return new Response(null, { status: 404 });
     }) as typeof fetch;
 
-    delete process.env.UTS_SIGNUP_JA4_FORWARDING;
-    await GET(initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } }));
+    await GET(initiate(undefined));
     expect(calls).toHaveLength(0);
 
-    process.env.UTS_SIGNUP_JA4_FORWARDING = 'on';
     authorityRead.mockResolvedValueOnce({ kind: 'unbound' });
     const unboundStart = await GET(
       initiate(undefined, { headers: { 'x-vercel-ja4-digest': JA4 } })

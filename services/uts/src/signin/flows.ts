@@ -23,6 +23,7 @@ import {
   type CliOrgSsoBinding,
 } from './cli-org-continuation';
 import type { EmailSignIn } from './email/delivery';
+import { issueMailboxRecovery } from './email/recovery';
 import type { TurnstileCheck } from './email/turnstile';
 import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { mailAddress, maskedAddress } from './email/address';
@@ -482,10 +483,7 @@ export function lazyImportRefusal(
         409,
         back
       );
-    return emailRecoveryPage(
-      'This sign-in does not prove the email address of your Kilo account. Enter the address your account uses once to finish signing in; we email you a link, and the account moves over.',
-      ssoReturnPath(returnTo)
-    );
+    return unavailablePage(true, back);
   }
   if (outcome === 'email_in_use') {
     const message =
@@ -1220,10 +1218,40 @@ export async function finishFlow(
         } else {
           result = await resolve(
             { provider, subject: proved.subject, emailHint: email },
-            { providerClientId: proved.profile?.clientId, observedAt }
+            {
+              providerClientId: proved.profile?.clientId,
+              observedAt,
+              ...(methods.email.status === 'on' ? { mailboxRecovery: 'offer' } : {}),
+            }
           );
         }
         if (result.outcome !== 'ready') {
+          if (
+            result.outcome === 'mailbox_unverified' &&
+            provider !== 'workos' &&
+            methods.email.status === 'on' &&
+            result.accountId !== undefined
+          ) {
+            const recovery = await issueMailboxRecovery(methods.email.hashKey, {
+              accountId: result.accountId,
+              provider,
+              subject: proved.subject,
+              observedAt,
+              stateHash,
+              binderHash,
+              returnTo: storedReturnTo,
+            });
+            if (recovery === null)
+              return withCleared(unavailablePage(true, pageBack(storedReturnTo)));
+            const response = emailRecoveryPage(
+              'Enter the email address on your Kilo account. Then open the link or enter the code in this browser to finish signing in.',
+              ssoReturnPath(storedReturnTo),
+              null,
+              recovery.selector
+            );
+            response.headers.append('Set-Cookie', recovery.cookie);
+            return withCleared(response);
+          }
           const profile = proved.profile;
           // A proven identity with no account gets the create card, and only where the card's
           // Turnstile check is configured: an OAuth create is never ungated.

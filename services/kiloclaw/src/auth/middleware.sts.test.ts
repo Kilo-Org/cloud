@@ -21,6 +21,8 @@ vi.mock('../db', () => ({
 const ISSUER = STS_ISSUERS.production;
 const SECRET = 'legacy-internal-secret';
 const SCOPE = 'kiloclaw:platform.status.read';
+const WEB_SCOPE = 'kiloclaw:platform.web.call';
+const LIFECYCLE_SCOPE = 'kiloclaw:platform.lifecycle.write';
 
 let privateKey: CryptoKey;
 let kid: string;
@@ -80,26 +82,89 @@ function testApp() {
     c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
   );
   app.use('/api/platform/*', internalApiMiddleware);
-  app.get('/api/platform/status', c => c.json({ ok: true }));
-  app.get('/api/platform/gateway-token', c => c.json({ ok: true }));
-  app.post('/api/platform/gmail-history-id', c => c.json({ ok: true }));
+  app.all('/api/platform/*', c => c.json({ ok: true }));
   return app;
 }
 
 /** A fresh resource origin per call, so the receiver builds a verifier with no cached key set. */
-function env() {
+function env(overrides: Record<string, string> = {}) {
   originSeq += 1;
   return {
     INTERNAL_API_SECRET: SECRET,
-    INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    WORKER_ENV: 'production',
     STS_ENVIRONMENT: 'production',
     STS_RESOURCE_ORIGIN: `https://claw-${originSeq}.test`,
+    ...overrides,
   } as never;
 }
 
 const ctx = { waitUntil: vi.fn() } as never;
 
-describe('internalApiMiddleware dual-accept (expand phase)', () => {
+describe('internalApiMiddleware STS admission', () => {
+  it.each([
+    ['GET', '/status?userId=u1'],
+    ['POST', '/start'],
+    ['POST', '/start-async'],
+    ['POST', '/stop'],
+    ['POST', '/destroy'],
+    ['GET', '/versions/latest?provider=fly'],
+    ['POST', '/files/export-openclaw-workspace'],
+    ['POST', '/users/user%40example.test/kiloclaw-early-access'],
+    ['GET', '/morning-briefing/read/yesterday'],
+    ['PATCH', '/agents/agent%20one'],
+    ['PUT', '/agents/agent%20one/bindings'],
+    ['DELETE', '/google-oauth-connection'],
+  ])('admits Web on %s %s', async (method, path) => {
+    const res = await testApp().request(
+      `/api/platform${path}`,
+      { method, headers: { authorization: `Bearer ${await stsToken('web', WEB_SCOPE)}` } },
+      env(),
+      ctx
+    );
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ ok: true });
+  });
+
+  it.each([
+    ['GET', '/gateway-token', 403],
+    ['POST', '/gmail-history-id', 403],
+    ['GET', '/gmail-oidc-email', 403],
+    ['POST', '/inbound-email', 403],
+    ['PUT', '/status', 401],
+    ['POST', '/agents/agent-one/bindings', 401],
+    ['PUT', '/agents/agent-one/other/bindings', 401],
+    ['GET', '/morning-briefing/read/tomorrow', 401],
+  ])('refuses Web on %s %s', async (method, path, status) => {
+    const res = await testApp().request(
+      `/api/platform${path}`,
+      { method, headers: { authorization: `Bearer ${await stsToken('web', WEB_SCOPE)}` } },
+      env(),
+      ctx
+    );
+    expect(res.status).toBe(status);
+  });
+
+  it.each([
+    ['GET', '/status', 'web', SCOPE, 403],
+    ['GET', '/status', 'cloudflare-gmail-push', WEB_SCOPE, 403],
+    ['POST', '/start', 'web', LIFECYCLE_SCOPE, 403],
+    ['POST', '/start', 'kiloclaw-billing', WEB_SCOPE, 403],
+    ['POST', '/start', 'kiloclaw-billing', LIFECYCLE_SCOPE, 200],
+    ['GET', '/versions', 'web', SCOPE, 403],
+    ['GET', '/versions', 'cloudflare-gmail-push', WEB_SCOPE, 403],
+  ])(
+    'checks the exact workload/scoped pair on %s %s (%s, %s)',
+    async (method, path, workload, scope, status) => {
+      const res = await testApp().request(
+        `/api/platform${path}`,
+        { method, headers: { authorization: `Bearer ${await stsToken(workload, scope)}` } },
+        env(),
+        ctx
+      );
+      expect(res.status).toBe(status);
+    }
+  );
+
   it('admits a scoped STS token from an allowed workload', async () => {
     const res = await testApp().request(
       '/api/platform/status?userId=u1',
@@ -111,16 +176,32 @@ describe('internalApiMiddleware dual-accept (expand phase)', () => {
     await expect(res.json()).resolves.toEqual({ ok: true });
   });
 
-  it('still admits the legacy shared secret alone', async () => {
+  it.each([
+    ['a mapped', '/api/platform/status?userId=u1'],
+    ['an unmapped', '/api/platform/not-a-mapped-route'],
+  ])('refuses the legacy shared secret on %s route in production', async (_kind, path) => {
     const res = await testApp().request(
-      '/api/platform/status?userId=u1',
+      path,
       { headers: { 'x-internal-api-key': SECRET } },
-      env(),
+      env({ INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts' }),
       ctx
     );
-    expect(res.status).toBe(200);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.status).toBe(401);
   });
+
+  it.each(['legacy-only', 'legacy-and-sts'])(
+    'admits the legacy shared secret outside production (%s)',
+    async mode => {
+      const res = await testApp().request(
+        '/api/platform/status?userId=u1',
+        { headers: { 'x-internal-api-key': SECRET } },
+        env({ WORKER_ENV: 'development', INTERNAL_CREDENTIAL_ACCEPT: mode }),
+        ctx
+      );
+      expect(res.status).toBe(200);
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses a scoped token from the wrong workload with 403', async () => {
     const res = await testApp().request(
@@ -241,6 +322,7 @@ describe('internalApiMiddleware dual-accept (expand phase)', () => {
     expect(body.scopes_supported).toContain(GATEWAY_TOKEN_SCOPE);
     expect(body.scopes_supported).toContain(GMAIL_HISTORY_SCOPE);
     expect(body.scopes_supported).toContain(SCOPE);
+    expect(body.scopes_supported).toContain(WEB_SCOPE);
   });
 
   it('answers 503 while the STS key set is unavailable', async () => {

@@ -27,6 +27,7 @@ const UNREACHABLE_DATABASE = 'postgresql://synthetic:synthetic@127.0.0.1:1/none'
 
 function env(overrides: Partial<AuthEnv> = {}): AuthEnv {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: GRANT_SECRET }),
     HYPERDRIVE: { connectionString: UNREACHABLE_DATABASE } as Hyperdrive,
     ENVIRONMENT: 'development',
@@ -172,7 +173,10 @@ describe('authorize', () => {
       await errorCode(
         await authorize(
           dataRequest(token),
-          env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+          env({
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+          })
         )
       )
     ).toEqual({ status: 503, code: 'auth_unavailable' });
@@ -417,7 +421,10 @@ describe('exchange', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const response = await exchange(
       exchangeRequest(await legacyApiToken()),
-      env({ STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }) })
+      env({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: stsBinding({ NEXTAUTH_SECRET, SESSION_SYNC_SECRET: 'short' }),
+      })
     );
     expect(await errorCode(response)).toEqual({ status: 503, code: 'auth_unavailable' });
   });
@@ -729,7 +736,11 @@ describe('exchange with a UTS access token', () => {
       const startedAt = performance.now();
       const response = await exchange(
         exchangeRequest('kilo_pat_' + 'A'.repeat(49), { version: 1, organizationID: ORGANIZATION }),
-        env({ ENVIRONMENT: 'production', STS: stalled }),
+        env({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ENVIRONMENT: 'production',
+          STS: stalled,
+        }),
         { waitUntil: (work: Promise<unknown>) => void pending.push(work) },
         refusingGate()
       );
@@ -811,6 +822,7 @@ describe('exchange with a UTS access token', () => {
       const response = await exchange(
         request,
         env({
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
           STS: secret as unknown as AuthEnv['STS'],
           EXCHANGE_IP_LIMITER: { limit },
           ...overrides,

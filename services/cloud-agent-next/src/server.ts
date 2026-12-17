@@ -1,7 +1,6 @@
 import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts';
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
-import { byocVercelOwnerSchema } from './byoc/vercel-owner.js';
 import { Hono } from 'hono';
 import { billingSubjectSchema } from '@kilocode/container-usage';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
@@ -67,7 +66,11 @@ import { withoutPreviewMarkers } from './shared/preview-headers.js';
 import { redeemDiscordRunStream } from './bot-work-grant.js';
 import type { DiscordStreamTarget } from '@kilocode/uts-contracts';
 import { parseBearerCredential } from './sandbox-control/credential.js';
-import { admitSandboxWrapperUpgrade } from './sandbox-control/socket-admission.js';
+import { SANDBOX_TERMINAL_PATH_PREFIX } from './shared/sandbox-terminal-protocol.js';
+import {
+  admitSandboxTerminalUpgrade,
+  admitSandboxWrapperUpgrade,
+} from './sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from './preview-tunnel/tunnel-admission.js';
 import { PtyIdSchema, sessionIdSchema } from './router/schemas.js';
 import { registerRuntimeArtifactRoutes } from './sandbox-control/runtime-artifact-routes.js';
@@ -122,43 +125,12 @@ import {
   widgetApprovalKeyRequestSchema,
   type WidgetApproval,
 } from './widget-approval-key.js';
-import { getVercelSnapshotBuildStub } from './byoc/vercel-snapshot-build-stub.js';
-import { getVercelRuntimeIdentity } from './byoc/vercel-runtime-identity.js';
 import { z } from 'zod';
-import { isOrgInList } from './sandbox-id.js';
 import { containersBillingIdentity } from './container-usage-context.js';
 import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
-import {
-  isVercelEgressPath,
-  loggableRequestPath,
-  registerVercelEgressRoute,
-} from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
 const app = new Hono<HonoContext>();
-
-const SnapshotBuildOwnerSchema = byocVercelOwnerSchema;
-const SnapshotBuildStartInputSchema = z
-  .object({
-    credentialId: z.uuid(),
-    buildGeneration: z.uuid(),
-  })
-  .and(SnapshotBuildOwnerSchema);
-const SnapshotBuildCleanupInputSchema = z
-  .object({
-    credentialId: z.uuid(),
-    buildGeneration: z.uuid(),
-    snapshotId: z.string().min(1).max(256).optional(),
-  })
-  .and(SnapshotBuildOwnerSchema);
-
-function snapshotBuildOwnerKey(input: z.infer<typeof SnapshotBuildOwnerSchema>): string {
-  return input.organizationId !== undefined ? input.organizationId : `user:${input.userId}`;
-}
-
-function snapshotBuildOwnerId(input: z.infer<typeof SnapshotBuildOwnerSchema>): string {
-  return input.organizationId !== undefined ? input.organizationId : input.userId;
-}
 
 function createTerminalForwardRequest(
   request: Request,
@@ -282,6 +254,12 @@ async function handleTerminalWebSocket(request: Request, env: Env): Promise<Resp
   }
 }
 
+// A retired Vercel sandbox appended its request path, which can hold a secret,
+// to `/scm/vercel/:sandboxId`. Log only that route until stored Vercel sessions are gone.
+function loggableRequestPath(pathname: string): string {
+  return pathname.startsWith('/scm/vercel/') ? '/scm/vercel/:sandboxId' : pathname;
+}
+
 app.use('*', async (c: Context<HonoContext>, next: Next) => {
   await withLogTags({ source: 'worker-entry' }, async () => {
     const url = new URL(c.req.url);
@@ -300,8 +278,6 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   if (!facadeBase) return next();
   const facadePath = new URL(facadeBase).pathname.replace(/\/+$/, '');
   const requestPath = new URL(c.req.url).pathname;
-  // A forwarded sandbox request belongs to the egress route, whatever its Authorization holds.
-  if (isVercelEgressPath(requestPath)) return next();
   const path = facadePath
     ? requestPath.startsWith(`${facadePath}/`)
       ? requestPath.slice(facadePath.length)
@@ -327,7 +303,6 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
   return forwardRuntimeCredentialProxy(c, handle, claims, route, path);
 });
 
-registerVercelEgressRoute(app);
 registerAwsStackProxyRoute(app);
 registerV1Routes(app);
 
@@ -390,75 +365,6 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
   return c.json({ billingMode }, 200, { 'Cache-Control': 'no-store' });
 });
 
-app.get('/internal/byoc/vercel-enrollment/:organizationId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'byocEnrollmentOrganizationRead');
-  if (unauthorized) return unauthorized;
-
-  const organizationId = z.uuid().safeParse(c.req.param('organizationId'));
-  if (!organizationId.success) return c.text('Invalid organization ID', 400);
-
-  return c.json({ enrolled: isOrgInList(c.env.BYOC_VERCEL_IDS, organizationId.data) }, 200, {
-    'Cache-Control': 'no-store',
-  });
-});
-
-app.get('/internal/byoc/vercel-enrollment/user/:userId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'byocEnrollmentUserRead');
-  if (unauthorized) return unauthorized;
-
-  const userId = z.string().min(1).safeParse(c.req.param('userId'));
-  if (!userId.success) return c.text('Invalid user ID', 400);
-
-  return c.json({ enrolled: isOrgInList(c.env.BYOC_VERCEL_IDS, userId.data) }, 200, {
-    'Cache-Control': 'no-store',
-  });
-});
-
-app.get('/internal/byoc/vercel-runtime-identity', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'byocRuntimeIdentityRead');
-  if (unauthorized) return unauthorized;
-
-  try {
-    return c.json(await getVercelRuntimeIdentity(), 200, { 'Cache-Control': 'no-store' });
-  } catch {
-    return c.text('Vercel runtime identity could not be resolved', 502);
-  }
-});
-
-app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildStart');
-  if (unauthorized) return unauthorized;
-
-  const input = SnapshotBuildStartInputSchema.safeParse(await c.req.json().catch(() => null));
-  if (!input.success) return c.text('Invalid request', 400);
-  if (!isOrgInList(c.env.BYOC_VERCEL_IDS, snapshotBuildOwnerId(input.data))) {
-    return c.text('Owner is not enrolled in Vercel compute', 403);
-  }
-
-  try {
-    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).start(input.data);
-  } catch {
-    return c.text('Snapshot build could not be started', 502);
-  }
-  return c.json({ accepted: true }, 202);
-});
-
-app.post('/internal/byoc/vercel-snapshot-build/cleanup', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildCleanup');
-  if (unauthorized) return unauthorized;
-
-  const input = SnapshotBuildCleanupInputSchema.safeParse(await c.req.json().catch(() => null));
-  if (!input.success) return c.text('Invalid request', 400);
-
-  try {
-    await getVercelSnapshotBuildStub(c.env, snapshotBuildOwnerKey(input.data)).cleanup(input.data);
-  } catch {
-    return c.text('Snapshot build resources could not be cleaned up', 502);
-  }
-
-  return c.body(null, 204);
-});
-
 app.get('/sandbox-control/:sandboxId', async (c: Context<HonoContext>) => {
   return admitSandboxWrapperUpgrade(
     c.req.raw,
@@ -476,6 +382,20 @@ app.get('/sandbox-preview-tunnel/:sandboxId', async (c: Context<HonoContext>) =>
     requestContext(c)
   );
 });
+
+// The wrapper's dial-back for one sandbox v1 terminal.
+app.get(
+  `${SANDBOX_TERMINAL_PATH_PREFIX}:sandboxId/:terminalId`,
+  async (c: Context<HonoContext>) => {
+    return admitSandboxTerminalUpgrade(
+      c.req.raw,
+      c.env,
+      c.req.param('sandboxId') ?? '',
+      c.req.param('terminalId') ?? '',
+      requestContext(c)
+    );
+  }
+);
 
 app.get('/sandbox-terminal/:ownerId/:sessionId/:ptyId', async (c: Context<HonoContext>) => {
   if (c.req.header('Upgrade')?.toLowerCase() !== 'websocket') {

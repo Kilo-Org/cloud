@@ -4,7 +4,7 @@ import {
   isRemoteMcpToolName,
   isWebMcpToolCallEvent,
   isWorkflowToolName,
-  toBrowserToolCallEvents,
+  toBrowserToolTurnEvents,
   toDangerousToolCallEvents,
   toWebMcpToolCallEvents,
   toWorkflowToolCallEvent,
@@ -133,7 +133,7 @@ describe('kilo browser tool call events', () => {
       ref: 'e5',
     };
 
-    const events = toBrowserToolCallEvents(
+    const events = toBrowserToolTurnEvents(
       [{ arguments: nestedArguments, id: 'call-click', name: 'kilo_browser_click' }],
       7,
       'dangerous'
@@ -150,7 +150,7 @@ describe('kilo browser tool call events', () => {
   });
 
   it('exposes a read-only browser tool in safe mode', () => {
-    const events = toBrowserToolCallEvents(
+    const events = toBrowserToolTurnEvents(
       [{ arguments: {}, id: 'call-snapshot', name: 'kilo_browser_snapshot' }],
       7,
       'safe'
@@ -167,26 +167,35 @@ describe('kilo browser tool call events', () => {
   });
 
   it('refuses a non-read-only browser tool in safe mode instead of dropping it', () => {
-    const events = toBrowserToolCallEvents(
+    const events = toBrowserToolTurnEvents(
       [{ arguments: { element: 'Save', ref: 'e5' }, id: 'call-click', name: 'kilo_browser_click' }],
       7,
       'safe'
     );
 
-    expect(events).toStrictEqual([
+    expect(events).toHaveLength(2);
+    const [callEvent, refusal] = events;
+    expect(callEvent).toMatchObject({
+      arguments: { element: 'Save', ref: 'e5' },
+      name: 'kilo_browser_click',
+      providerToolCallId: 'call-click',
+      tabId: 7,
+      type: 'tool-call',
+    });
+    expect(refusal).toStrictEqual(
       expect.objectContaining({
         error:
           'kilo_browser_click is not read-only: safe mode exposes only the Playwright MCP tools the upstream server marks with readOnlyHint, and this tool does not carry it. Switch to danger mode to run it.',
         ok: false,
-        toolCallId: 'call-click',
+        toolCallId: callEvent?.id,
         type: 'tool-result',
-      }),
-    ]);
+      })
+    );
   });
 
   it('ignores names that are not browser tool calls', () => {
     expect(
-      toBrowserToolCallEvents(
+      toBrowserToolTurnEvents(
         [{ arguments: {}, id: 'call-1', name: 'run_workflow' }],
         7,
         'dangerous'

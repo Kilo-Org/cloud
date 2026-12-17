@@ -178,6 +178,7 @@ function createParams(retrySandboxOnly: boolean, cloudAgentFetch: typeof fetch, 
       KILOCODE_BACKEND_BASE_URL: 'https://backend.test',
       SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL: 'https://security-analysis.test',
       CLOUD_AGENT_NEXT: { fetch: cloudAgentFetch },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
       STS: { mintTokens: vi.fn(mintPrepareToken) },
       GIT_TOKEN_SERVICE: { getToken: async () => 'github-token' },
     } as unknown as CloudflareEnv,
@@ -289,9 +290,10 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       },
     });
 
-    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
-      tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-    });
+    expect(params.env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith(
+      { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+      expect.any(String)
+    );
     const prepare = requests[0];
     expect(prepare?.headers.get('authorization')).toBe('Bearer control-token');
     expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(
@@ -308,6 +310,8 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       resourceParts: [finding.id, 'manual-claim-token'],
     });
     expect(prepareBody).toMatchObject({
+      createdOnPlatform: 'security-agent',
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget: {
         headers: { 'X-Callback-Token': expectedCallbackToken },
       },
@@ -470,7 +474,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       );
 
     const params = createParams(true, cloudAgentFetch as never);
-    params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'sts';
+    params.env.ENVIRONMENT = 'production';
     params.lifecycleClaim.claimToken = crypto.randomUUID();
 
     await expect(startSecurityAnalysis(params)).resolves.toEqual({
@@ -572,38 +576,34 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(clearSupersededAnalysisStatus).not.toHaveBeenCalled();
   });
 
-  it.each([undefined, 'legacy', 'both'])(
-    'pins the STS result read in production whatever the deployment switch is %j',
-    async SECURITY_ANALYSIS_RESULT_READ_AUTH => {
-      vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
-      vi.mocked(triageSecurityFinding).mockResolvedValue({
-        ...existingTriage,
-        needsSandboxAnalysis: false,
-        suggestedAction: 'manual_review',
-      });
-      const params = createParams(true, vi.fn() as never);
-      params.env.ENVIRONMENT = 'production';
-      params.env.SECURITY_ANALYSIS_RESULT_READ_AUTH = SECURITY_ANALYSIS_RESULT_READ_AUTH;
+  it('pins the STS result read in production', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue({
+      ...existingTriage,
+      needsSandboxAnalysis: false,
+      suggestedAction: 'manual_review',
+    });
+    const params = createParams(true, vi.fn() as never);
+    params.env.ENVIRONMENT = 'production';
 
-      await expect(startSecurityAnalysis(params)).resolves.toEqual({
-        started: true,
-        triageOnly: true,
-        transition: {
-          transitioned: true,
-          fromState: undefined,
-          attemptCount: undefined,
-          toState: 'completed',
-        },
-      });
+    await expect(startSecurityAnalysis(params)).resolves.toEqual({
+      started: true,
+      triageOnly: true,
+      transition: {
+        transitioned: true,
+        fromState: undefined,
+        attemptCount: undefined,
+        toState: 'completed',
+      },
+    });
 
-      expect(setFindingPending).toHaveBeenCalledWith(
-        {},
-        expect.objectContaining({ findingId: finding.id }),
-        null,
-        { phase: 'reserve', selector: 'sts' }
-      );
-    }
-  );
+    expect(setFindingPending).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ findingId: finding.id }),
+      null,
+      { phase: 'reserve', selector: 'sts' }
+    );
+  });
 
   it('launches sandbox analysis when explicitly forced by remediation', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue({ ...finding, analysis: null } as never);

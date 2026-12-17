@@ -9,7 +9,6 @@ describe('computeReconcilePlan', () => {
         ['Z_CREATE', 'new-secret-like-val'],
         ['B_UPDATE', 'v2-val'],
         ['A_SAME', 'keep'],
-        ['M_MANUAL_IN_DESIRED', 'should-be-skipped'],
         ['PROTECTED_COLLISION', 'plaintext-attempt'],
       ]),
       current: new Map([
@@ -18,7 +17,6 @@ describe('computeReconcilePlan', () => {
         ['D_STRAY', 'sensitive-stray-before-value'],
         ['DEPLOY_RECONCILER_PAUSED', 'true'],
       ]),
-      manualKeys: new Set(['DEPLOY_RECONCILER_PAUSED', 'M_MANUAL_IN_DESIRED']),
       skippedSecrets: ['SECRET_A', 'PROTECTED_COLLISION'],
     });
 
@@ -28,7 +26,10 @@ describe('computeReconcilePlan', () => {
     expect(plan.updates).toEqual([
       { key: 'B_UPDATE', before: 'sensitive-live-before-value', after: 'v2-val' },
     ]);
-    expect(plan.deletes).toEqual([{ key: 'D_STRAY', before: 'sensitive-stray-before-value' }]);
+    expect(plan.deletes).toEqual([
+      { key: 'DEPLOY_RECONCILER_PAUSED', before: 'true' },
+      { key: 'D_STRAY', before: 'sensitive-stray-before-value' },
+    ]);
     expect(plan.unchanged).toEqual(['A_SAME']);
 
     // Formatted text and safe JSON summary MUST NEVER expose raw before/after values.
@@ -51,11 +52,13 @@ describe('computeReconcilePlan', () => {
       targetId: 'vercel:app',
       desired: new Map(),
       current: new Map(),
-      manualKeys: new Set(),
     });
 
     expect(plan.hasChanges).toBe(false);
     expect(plan.conflicts).toEqual([]);
-    expect(formatReconcilePlan(plan)).toContain('in sync (0 managed');
+    expect(formatReconcilePlan(plan)).toBe(
+      '[vercel:app]\n  in sync (0 managed, 0 secret/protected untouched)'
+    );
+    expect(formatReconcilePlan(plan)).not.toContain('manual');
   });
 });

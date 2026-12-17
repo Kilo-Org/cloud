@@ -252,7 +252,9 @@ type StatusOwners = {
 
 /**
  * Opens a status socket for the Session DO, which forwards this internal path only for an
- * authorized viewer; the stored owner must match the one it names. Enqueues itself.
+ * authorized viewer; the stored owner must match the one it names. A sandbox with no owner
+ * has no allocation, so a session registered before its first preparation is refused for a
+ * reason of its own. Enqueues itself.
  */
 export function openStatusSocket(
   platform: Platform,
@@ -262,8 +264,9 @@ export function openStatusSocket(
 ): Promise<Response> {
   return platform.enqueue(async () => {
     const owner = await owners.sessions.owner();
+    if (owner === null) return new Response('Sandbox not allocated', { status: 409 });
     const sessionId = url.searchParams.get('sessionId');
-    if (owner === null || owner !== url.searchParams.get('ownerId') || !sessionId)
+    if (owner !== url.searchParams.get('ownerId') || !sessionId)
       return new Response('Sandbox owner mismatch', { status: 403 });
     const allocation = await owners.allocation.read();
     const parsedIdentity = workspaceSnapshotIdentitySchema.safeParse({

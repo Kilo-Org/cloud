@@ -26,8 +26,7 @@ slashes, and no redirects. Every upstream call goes to the fixed origin `https:/
 - `Kilo-Relay-Authorization: Bearer <STS token>`: a short-lived production STS service token signed
   by STS's own `TokenSignerDO` (`workload: sts`, `audience: github-app-relay`,
   `scope: github-app-relay:sts.github-app-mint`). No external STS policy grants this scope. The
-  relay accepts only `RELAY_STS_ENVIRONMENTS=production` (any other value fails startup) and pins
-  `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
+  relay pins `/sts-github-app/*` exclusively to the **production** STS verifier; non-production tokens are
   refused with `401`, and if no production verifier is configured every route fails closed with
   `403 not_allowed`.
 - `Authorization`:
@@ -62,7 +61,6 @@ Non-secret environment variables (`deploy/github-app-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RELAY_STS_ENVIRONMENTS` | `production` | STS environments configured (only `production` authorizes `/sts-github-app/*`) |
 | `RELAY_PUBLIC_URL` | `https://github-app-relay.kiloapps.io` | Public origin for RFC 9728 challenges |
 | `RELAY_PORT` | `8080` | Loopback port Caddy proxies to |
 

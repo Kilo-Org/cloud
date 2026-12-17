@@ -134,7 +134,6 @@ Missing containment support fails preparation instead of selecting direct creden
 Cloudflare's outbound handler intercepts ports 80 and 443. Sandbox-facing endpoints
 must traverse that handler. Start `cloudflare-git-token-service` with its capability
 encryption configuration. Modern resource-token issuance is required.
-Vercel uses its verified team issuer and physical session ID for managed SCM admission.
 
 Saved non-contained allocations must stop before a contained replacement starts.
 Old grants remain readable for cleanup but cannot authorize execution or renewal.
@@ -147,21 +146,18 @@ For a repository without `README`, pass an existing file path to the containment
 Run the local Workers checks without starting a sandbox or shared services:
 
 ```bash
-KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/scm-broker-admission.test.ts test/integration/sandbox-control-v2-credentials.test.ts
+KOJO_SLOT=2 pnpm --filter cloud-agent-next exec vitest run --config vitest.workers.config.ts test/integration/scm-broker-parity.test.ts test/integration/sandbox-control-v2-credentials.test.ts
 ```
 
-The parity suite calls both adapters, alias resolution, and real token-service redemption.
-Credential stores, Vercel identity contracts, namespace transport, and upstream responses are synthetic.
+The parity suite calls the Containers outbound handler, alias resolution, and real token-service redemption.
+Credential stores, namespace transport, and upstream responses are synthetic.
 GitLab uses integration OAuth identity/version pins; Bitbucket uses an OAuth credential identity pin.
 The tests cover project/repository operations, identity/traversal denial, manual redirects, and a
 2,097,169-byte GitLab push. The lifecycle suite uses real DO storage and synthetic provider adapters.
 It verifies reconstruction, mixed scopes, all-request admission, release, and failed policy publication.
-Registered Vercel routes and native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
+Native unrestricted cases cover configured GitLab port 8443 and wrong-port denial.
 Native restricted egress keeps its existing non-default-port denial.
 
-Live Vercel GitHub checks passed for clone, fetch, push dry-run, and a model-backed
-checkout read. Invalid aliases, missing identity, and a foreign sandbox identity
-were rejected. See [local setup evidence](../../scripts/setup-local-vercel.md).
 GitLab and Bitbucket parity checks remain synthetic. Maximum ingress sizes and
 long-duration forwarding remain unverified. Native HTTP/high-port startup guards
 remain required; host Docker routing is not a containment substitute.
@@ -1375,7 +1371,7 @@ What it proves (each observation is recorded in the result message):
 
 What it does **not** prove:
 
-- Hosted providers (`cloudflare`, `cloudflare-containers`, `vercel`) are never
+- Hosted providers (`cloudflare-containers`, `aws-ec2`) are never
   exercised; only the local Docker sandbox and the local Worker are.
 - Real hosted preview domains and production cookie scoping are not covered (the
   local stack uses `*.localhost`, so the preview host and the worker host share

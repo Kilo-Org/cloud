@@ -32,7 +32,7 @@ Production reads runtime secrets only from STS.
 ## Session access invalidation credentials
 
 Web calls `POST /internal/session-access/invalidate` with an STS service token in
-`Authorization: Bearer` (`SESSION_INGEST_SENDER_AUTH=sts`, `src/session-access-invalidate-auth.ts`).
+`Authorization: Bearer` (`src/session-access-invalidate-auth.ts`).
 The shared `X-Internal-Secret` is no longer accepted on this route; the cloud-agent session routes
 authenticate the Cloud Agent Next service binding in production.
 
@@ -76,7 +76,11 @@ for it. The scoped arm is advertised only when the receiver can verify the route
 Production requires the Cloud Agent Next service binding with `props: { caller: 'cloud-agent-next' }` on `/internal/cloud-agent/v1/*` and `/internal/session/:sessionId/export`. The scoped session routes also require the user JWT. Local development can use the shared key.
 
 Every `SessionIngestRPC` method requires the same service binding caller props, including in
-local development.
+local development, and verifies an optional trailing `session-ingest:rpc.cloud-agent` STS service
+token (audience `session-ingest`, workload `cloud-agent-next`) gated by
+`SESSION_INGEST_RPC_AUTH_MODE` (`expand` default while absent; empty or unrecognized values fail
+closed as unavailable). Keep `expand` until `cloud-agent-next` sends tokens on all RPC calls and
+the sibling `/internal/session/:sessionId/export` fetch route is gated, then switch to `enforce`.
 
 ## Session export (authenticated)
 

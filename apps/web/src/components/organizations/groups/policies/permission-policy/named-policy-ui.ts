@@ -1,7 +1,4 @@
-import {
-  NAMED_POLICY_EXECUTION_OSES,
-  type NamedPolicyDocument,
-} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import { type NamedPolicyV2Document } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
@@ -9,7 +6,8 @@ export const namedPolicyKindLabels = {
 } as const;
 
 export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
-export type NamedPolicyEditorValue = NamedPolicyDocument & {
+export type NamedPolicyEditorValue = NamedPolicyV2Document & {
+  schema_version: 2;
   name: string;
   restrictToOrganization?: boolean;
 };
@@ -20,8 +18,24 @@ export function newNamedPolicy(
 ): NamedPolicyEditorValue {
   const name = nextPolicyName(kind, policies);
   return kind === 'agent_permissions'
-    ? { kind, name, document: namedPolicyDefaults.agent_permissions }
-    : { kind, name, document: namedPolicyDefaults.client_configuration };
+    ? {
+        kind,
+        name,
+        schema_version: 2,
+        document: {
+          shell: {
+            allowed_shells: ['bash', 'powershell', 'zsh'],
+            fallback: 'ask',
+            rules: [],
+          },
+        },
+      }
+    : {
+        kind,
+        name,
+        schema_version: 2,
+        document: {},
+      };
 }
 
 export const clientConfigurationFields = [
@@ -72,11 +86,3 @@ function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string
   while (names.has(`${normalizedBase} ${index}`)) index += 1;
   return `${base} ${index}`;
 }
-
-const namedPolicyDefaults = {
-  agent_permissions: {
-    tools: {},
-    by_os: Object.fromEntries(NAMED_POLICY_EXECUTION_OSES.map(os => [os, { tools: {} }])),
-  },
-  client_configuration: {},
-} satisfies Record<NamedPolicyKind, NamedPolicyDocument['document']>;

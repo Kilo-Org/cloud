@@ -53,6 +53,7 @@ function envWith(
   return {
     requests,
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
         mintTokens: async () => ({
           status: 'ok' as const,

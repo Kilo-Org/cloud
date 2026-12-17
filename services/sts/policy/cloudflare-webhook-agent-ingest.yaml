@@ -15,3 +15,4 @@ scopes:
   - cloud-agent-next:balance.bypass
   - uts:token-exchange
   - uts:work-grant.revoke
+  - kilo-chat:messages.post-as-user

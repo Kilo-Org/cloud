@@ -5,7 +5,7 @@ import { getTenantConnection } from '../dos/TenantConnectionDO';
 import { createConnectionTicket, resolveConnectionTicket } from '../dos/connection-ticket';
 import type { Env } from '../env';
 import type { KiloJwtAuthVariables } from '../middleware/kilo-jwt-auth';
-import { liveRosterEnabled, readInterruptFence } from '../services/live-roster';
+import { readInterruptFence } from '../services/live-roster';
 import { rosterSelectionSchema } from '../types/tenant-roster';
 
 const ticketPath = '/sessions/active/scoped/interrupt-ticket';
@@ -21,7 +21,6 @@ export const tenantInterruptApi = new Hono<{ Bindings: Env; Variables: KiloJwtAu
 
 tenantInterruptApi.post(ticketPath, async c => {
   c.header('cache-control', 'no-store');
-  if (!liveRosterEnabled(c.env)) return c.notFound();
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
   const parsed = interruptTicketRequestSchema.safeParse(await c.req.json().catch(() => undefined));
@@ -58,7 +57,6 @@ tenantInterruptApi.post(ticketPath, async c => {
 
 tenantInterruptApi.post(dispatchPath, async c => {
   c.header('cache-control', 'no-store');
-  if (!liveRosterEnabled(c.env)) return c.notFound();
   const session = c.get('utsSession');
   if (c.get('userBearer') !== 'uts' || !session) return c.json({ error: 'Unauthorized' }, 401);
   const parsed = interruptRequestSchema.safeParse(await c.req.json().catch(() => undefined));

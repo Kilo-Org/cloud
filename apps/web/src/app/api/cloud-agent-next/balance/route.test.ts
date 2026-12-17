@@ -107,4 +107,75 @@ describe('scoped continuation balance', () => {
     expect(balance).not.toHaveBeenCalled();
     expect(auth).not.toHaveBeenCalled();
   });
+
+  it('dispatches the user and session lookups concurrently', async () => {
+    verified(['sso']);
+    let resolveUser!: (value: User) => void;
+    let resolveSession!: (value: { kiloSessionId: string; worktreeId: string }) => void;
+    jest.mocked(findUserById).mockReturnValue(
+      new Promise<User>(resolve => {
+        resolveUser = resolve;
+      })
+    );
+    jest.mocked(queryPersonalRuntimeControlTarget).mockReturnValue(
+      new Promise(resolve => {
+        resolveSession = resolve;
+      })
+    );
+
+    const responsePromise = POST(request());
+    await new Promise<void>(resolve => setImmediate(resolve));
+
+    expect(findUserById).toHaveBeenCalledWith(user.id);
+    expect(queryPersonalRuntimeControlTarget).toHaveBeenCalledTimes(1);
+
+    resolveUser(user as User);
+    resolveSession({ kiloSessionId: 'test-session', worktreeId: 'test-worktree' });
+    balance.mockResolvedValue({ balance: 1 });
+
+    expect((await responsePromise).status).toBe(204);
+  });
+
+  it('returns 401 before 403 when the user is blocked and the session is missing', async () => {
+    verified(['sso']);
+    jest.mocked(findUserById).mockResolvedValue({
+      id: user.id,
+      blocked_at: '2026-01-01T00:00:00.000Z',
+      blocked_reason: 'abuse',
+    } as unknown as User);
+    jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue(null);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(balance).not.toHaveBeenCalled();
+  });
+
+  it('returns 403 when the session is missing for a valid user', async () => {
+    verified(['sso']);
+    jest.mocked(findUserById).mockResolvedValue(user as User);
+    jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue(null);
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(balance).not.toHaveBeenCalled();
+  });
+
+  it('returns 402 when the balance is depleted', async () => {
+    verified(['sso']);
+    jest.mocked(findUserById).mockResolvedValue(user as User);
+    jest.mocked(queryPersonalRuntimeControlTarget).mockResolvedValue({
+      kiloSessionId: 'test-session',
+      worktreeId: 'test-worktree',
+    });
+    balance.mockResolvedValue({ balance: 0 });
+
+    const response = await POST(request());
+
+    expect(response.status).toBe(402);
+    expect(balance).toHaveBeenCalledWith(undefined, user);
+  });
 });

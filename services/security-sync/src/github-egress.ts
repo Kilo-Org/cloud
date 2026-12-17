@@ -35,8 +35,7 @@ export async function gitHubEgressFetchForOrganization(
     db,
   });
   if (route === 'direct') return null;
-  const brokerProof = stsBrokerProof(env);
-  return brokerProof === undefined
-    ? createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId)
-    : createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId, { brokerProof });
+  return createWorkerGitHubEgressFetch(env, GITHUB_EGRESS_CALLER, organizationId, {
+    brokerProof: stsBrokerProof(env),
+  });
 }

@@ -60,7 +60,6 @@ type TestBindings = {
   NEXTAUTH_SECRET_RAW?: string;
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
-  SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
   SESSION_SYNC?: Fetcher;
 };
 
@@ -214,13 +213,9 @@ describe('session access invalidation route', () => {
     );
   });
 
-  it.each([
-    { roster: 'on', allSessions: undefined },
-    { roster: 'off', allSessions: undefined },
-    { roster: 'on', allSessions: true },
-  ] as const)(
-    'refuses a viewer that reconnects during revocation ($roster, allSessions=$allSessions)',
-    async ({ roster, allSessions }) => {
+  it.each([{ allSessions: undefined }, { allSessions: true }] as const)(
+    'refuses a viewer that reconnects during revocation (allSessions=$allSessions)',
+    async ({ allSessions }) => {
       const organizationId = '11111111-1111-4111-8111-111111111111';
       const childOrganizationId = '22222222-2222-4222-8222-222222222222';
       const cachedOrganizationId = allSessions ? childOrganizationId : organizationId;
@@ -244,7 +239,7 @@ describe('session access invalidation route', () => {
       vi.mocked(getSessionAccessCacheDO).mockReturnValue(
         cache as unknown as ReturnType<typeof getSessionAccessCacheDO>
       );
-      const env = { ...defaultEnv, SESSION_INGEST_LIVE_ROSTER: roster };
+      const env = defaultEnv;
       let resumed: AccessibleKiloSession | null | undefined;
       const closeViewerSockets = vi.fn(async () => {
         resumed = await resolveAccessibleKiloSession(env as unknown as Env, {
@@ -284,18 +279,14 @@ describe('session access invalidation route', () => {
 
       expect(res.status).toBe(204);
       expect(resumed).toBeNull();
-      if (roster === 'off') {
-        expect(update).not.toHaveBeenCalled();
-      } else {
-        expect(closeViewerSockets).toHaveBeenCalledBefore(update);
-        const condition = where.mock.calls[0]?.[0];
-        if (!condition) throw new Error('Expected a roster cleanup predicate');
-        expect(new PgDialect().sqlToQuery(condition).params).toEqual(
-          allSessions
-            ? ['usr_removed', organizationId, organizationId]
-            : ['usr_removed', organizationId]
-        );
-      }
+      expect(closeViewerSockets).toHaveBeenCalledBefore(update);
+      const condition = where.mock.calls[0]?.[0];
+      if (!condition) throw new Error('Expected a roster cleanup predicate');
+      expect(new PgDialect().sqlToQuery(condition).params).toEqual(
+        allSessions
+          ? ['usr_removed', organizationId, organizationId]
+          : ['usr_removed', organizationId]
+      );
       if (allSessions) {
         expect(cache.invalidateAll).toHaveBeenCalledOnce();
         expect(cache.invalidateOrganization).not.toHaveBeenCalled();

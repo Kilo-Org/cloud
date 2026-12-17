@@ -127,6 +127,7 @@ beforeEach(() => {
   sqlite = opened.sqlite;
   db = opened.db;
   bindings = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     BENCH_DB: db,
     KILO_WEB_API_BASE_URL: GATEWAY,
     INTERNAL_API_SECRET_PROD: { get: async () => SECRET },

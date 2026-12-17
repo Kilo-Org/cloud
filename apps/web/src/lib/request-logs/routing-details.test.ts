@@ -417,7 +417,7 @@ describe('parseRoutingDetails', () => {
     expect(malformed?.enkrypt).toEqual(expectedEnkrypt);
   });
 
-  test('returns the BYOK failover attempts in order', () => {
+  test('returns the route failover attempts in order', () => {
     const attempts = [
       {
         provider_type: 'vercel',
@@ -443,7 +443,7 @@ describe('parseRoutingDetails', () => {
     ).toEqual(attempts);
   });
 
-  test('drops malformed BYOK failover attempts and unreadable optional fields', () => {
+  test('drops malformed route failover attempts and unreadable optional fields', () => {
     const body = JSON.stringify({
       steps: [],
       byok_candidates: [],
@@ -477,7 +477,7 @@ describe('parseRoutingDetails', () => {
     { name: 'missing', value: undefined },
     { name: 'null', value: null },
     { name: 'not an array', value: { outcome: 'served' } },
-  ])('returns no BYOK failover attempts when the field is $name', ({ value }) => {
+  ])('returns no route failover attempts when the field is $name', ({ value }) => {
     const record = JSON.parse(productionRecord) as Record<string, unknown>;
 
     expect(

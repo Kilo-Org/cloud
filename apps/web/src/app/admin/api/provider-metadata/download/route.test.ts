@@ -15,6 +15,7 @@ import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { GET, maxDuration } from './route';
 
 jest.mock('next/server', () => {
@@ -77,18 +78,26 @@ async function insertUsage(rows: UsageRow[], { withMetadata = true } = {}) {
   return inserted;
 }
 
-function createRequest(overrides: Record<string, string> = {}) {
+function createRequest(
+  overrides: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+) {
   const params = new URLSearchParams({
     userId: TEST_USER_ID,
     startDate: '2026-08-01',
     endDate: '2026-08-01',
     ...overrides,
   });
-  return new NextRequest(`http://localhost:3000/admin/api/provider-metadata/download?${params}`);
+  return new NextRequest(`${APP_URL}/admin/api/provider-metadata/download?${params}`, {
+    headers,
+  });
 }
 
-async function download(overrides: Record<string, string> = {}) {
-  const response = await GET(createRequest(overrides));
+async function download(
+  overrides: Record<string, string> = {},
+  headers: Record<string, string> = { 'sec-fetch-site': 'same-origin' }
+) {
+  const response = await GET(createRequest(overrides, headers));
   expect(response.status).toBe(200);
   return unzipSync(new Uint8Array(await response.arrayBuffer()));
 }
@@ -98,6 +107,27 @@ function exportedIds(entries: Record<string, Uint8Array>) {
     .map(name => name.match(/_([0-9a-f-]{36})\.json$/)?.[1])
     .filter(id => id !== undefined);
 }
+
+const crossOriginHeaders: Array<[string, Record<string, string>]> = [
+  ['a cross-site request', { 'sec-fetch-site': 'cross-site' }],
+  ['a same-site request', { 'sec-fetch-site': 'same-site' }],
+  ['a direct request', { 'sec-fetch-site': 'none' }],
+  ['a request with no provenance headers', {}],
+  ['a foreign Origin', { origin: 'https://evil.example' }],
+  ['an opaque Origin', { origin: 'null' }],
+  [
+    'a contradictory app Origin with cross-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'cross-site' },
+  ],
+  [
+    'a contradictory app Origin with same-site fetch metadata',
+    { origin: APP_URL, 'sec-fetch-site': 'same-site' },
+  ],
+  [
+    'a contradictory foreign Origin with same-origin fetch metadata',
+    { origin: 'https://evil.example', 'sec-fetch-site': 'same-origin' },
+  ],
+];
 
 describe('GET /admin/api/provider-metadata/download', () => {
   let admin: User;
@@ -129,6 +159,30 @@ describe('GET /admin/api/provider-metadata/download', () => {
       .where(inArray(microdollar_usage_metadata.id, usageIds));
     await db.delete(microdollar_usage).where(eq(microdollar_usage.kilo_user_id, TEST_USER_ID));
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, [admin.id, plainAdmin.id]));
+  });
+
+  it.each(crossOriginHeaders)(
+    'refuses %s before authentication, data access, or auditing',
+    async (_label, headers) => {
+      mockedGetUserFromAuth.mockClear();
+      const send = jest.spyOn(fakeR2, 'send');
+
+      const response = await GET(createRequest({}, headers));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'Cross-origin request refused' });
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
+      expect(mockedRecordAdminAction).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
+  it('admits a download carrying the app Origin and same-origin fetch metadata', async () => {
+    await insertUsage([{}]);
+
+    const entries = await download({}, { origin: APP_URL, 'sec-fetch-site': 'same-origin' });
+
+    expect(exportedIds(entries)).toHaveLength(1);
   });
 
   it('returns the auth failure without reading rows or auditing', async () => {

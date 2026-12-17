@@ -69,6 +69,8 @@ describe('sandbox runtime readiness', () => {
       },
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -110,6 +112,8 @@ describe('sandbox runtime process inventory', () => {
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -194,6 +198,8 @@ describe('sandbox runtime error redaction', () => {
       },
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -235,6 +241,8 @@ describe('sandbox runtime file and change redaction', () => {
       }),
     } as unknown as PreparationManager;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -314,6 +322,8 @@ describe('sandbox changes', () => {
     } as unknown as PreparationManager;
     const maxDiffBytes = 240;
     const runtime = createSandboxRuntime({
+      controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+      credential: 'launch-credential',
       preparation: { current: preparation },
       workload: {
         uid: process.getuid?.() ?? 0,
@@ -406,6 +416,8 @@ describe('sandbox Linux preparation isolation', () => {
         });
       const preparation = { current: makeManager('initial') };
       const runtime = createSandboxRuntime({
+        controlUrl: 'ws://127.0.0.1:1/sandbox-control/sbx_1',
+        credential: 'launch-credential',
         preparation,
         workload,
         send: frame => frames.push(frame),

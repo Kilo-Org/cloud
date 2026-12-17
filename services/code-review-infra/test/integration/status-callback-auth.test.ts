@@ -75,7 +75,11 @@ describe('status callback credentials', () => {
   it('uses the derived callback token in local development and mints nothing', async () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
-      { CALLBACK_TOKEN_SECRET: SECRET, STS: sts },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        CALLBACK_TOKEN_SECRET: SECRET,
+        STS: sts,
+      },
       ctx,
       REVIEW_ID,
       ATTEMPT_ID,
@@ -88,7 +92,12 @@ describe('status callback credentials', () => {
   it('sends the scoped bearer and a distinct proof for the review attempt', async () => {
     const sts = binding(issued);
     const credential = await statusCallbackCredential(
-      { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production', STS: sts },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        CALLBACK_TOKEN_SECRET: SECRET,
+        ENVIRONMENT: 'production',
+        STS: sts,
+      },
       ctx,
       REVIEW_ID,
       ATTEMPT_ID,
@@ -100,7 +109,10 @@ describe('status callback credentials', () => {
         'X-Code-Review-Attempt-Proof': await proof(),
       },
     });
-    expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [STATUS_CALLBACK_SCOPE] });
+    expect(sts.mintTokens).toHaveBeenCalledWith(
+      { tokens: [STATUS_CALLBACK_SCOPE] },
+      expect.any(String)
+    );
     expect(STATUS_CALLBACK_SCOPE).toEqual({
       audience: 'web',
       scope: 'web:code-review.status-callback',
@@ -115,7 +127,12 @@ describe('status callback credentials', () => {
     const sts = binding(issued);
     await expect(
       statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production', STS: sts },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          CALLBACK_TOKEN_SECRET: SECRET,
+          ENVIRONMENT: 'production',
+          STS: sts,
+        },
         ctx,
         REVIEW_ID,
         ATTEMPT_ID,
@@ -128,6 +145,7 @@ describe('status callback credentials', () => {
   it('a denied mint refuses the write with its closed reason', async () => {
     const write = statusCallbackCredential(
       {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         CALLBACK_TOKEN_SECRET: SECRET,
         ENVIRONMENT: 'production',
         STS: binding(denied),
@@ -147,7 +165,11 @@ describe('status callback credentials', () => {
   it('sts without the STS binding refuses the write', async () => {
     await expect(
       statusCallbackCredential(
-        { CALLBACK_TOKEN_SECRET: SECRET, ENVIRONMENT: 'production' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          CALLBACK_TOKEN_SECRET: SECRET,
+          ENVIRONMENT: 'production',
+        },
         ctx,
         REVIEW_ID,
         ATTEMPT_ID,

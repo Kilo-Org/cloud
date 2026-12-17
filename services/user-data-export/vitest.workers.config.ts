@@ -1,10 +1,17 @@
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
+import { mintBrokerCallerProof } from '@kilocode/sts-contracts';
 import { defineConfig } from 'vitest/config';
 import { testSts } from './src/sts-test-fixture';
 import { workerTestSecrets } from './test/sts-fixture';
 
 export default defineConfig(async () => {
-  const bundle = await testSts(workerTestSecrets).getBundle({});
+  const proof = await mintBrokerCallerProof(
+    'synthetic-user-data-export-test-broker-key',
+    'getBundle',
+    'production',
+    'user-data-export'
+  );
+  const bundle = await testSts(workerTestSecrets).getBundle({}, proof);
   return {
     plugins: [
       cloudflareTest({

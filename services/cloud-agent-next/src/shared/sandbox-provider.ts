@@ -96,21 +96,18 @@ export const PROVIDER_DESCRIPTORS = {
     commitSigningProof: null,
     retired: true,
   },
+  // Vercel BYOC compute is retired. Stored pins, locators and session metadata
+  // still decode; nothing starts new Vercel compute.
   vercel: {
     label: 'Vercel',
     // Vercel reserves 23456 for its runtime.
     reservedPreviewPorts: [23456],
-    // Only the bootstrap shell gets this PATH. The bootstrap starts the supervisor,
-    // and so Kilo, with `RUNTIME_PROCESS_PATH`, so the base snapshot links every
-    // base tool into /usr/local/bin.
-    launchEnv: {
-      PATH: '/usr/local/bin:/vercel/runtimes/node24/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin',
-    },
+    launchEnv: {},
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
-    commitSigningProof: 'runtime-proxy-origin',
-    retired: false,
+    commitSigningProof: null,
+    retired: true,
   },
   'cloudflare-containers': {
     label: 'Cloudflare Containers',
@@ -125,6 +122,19 @@ export const PROVIDER_DESCRIPTORS = {
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;
+
+/** A provider whose runtime is retired: its stored state decodes, but it starts no compute. */
+export type RetiredSandboxProvider = {
+  [
+    Provider in AgentSandboxProvider
+  ]: (typeof PROVIDER_DESCRIPTORS)[Provider]['retired'] extends true ? Provider : never;
+}[AgentSandboxProvider];
+
+export function isRetiredSandboxProvider(
+  provider: AgentSandboxProvider
+): provider is RetiredSandboxProvider {
+  return PROVIDER_DESCRIPTORS[provider].retired;
+}
 
 export function providerUsesOutboundCredentialProxy(provider: AgentSandboxProvider): boolean {
   return PROVIDER_DESCRIPTORS[provider].credentialTransport === 'outbound-proxy';

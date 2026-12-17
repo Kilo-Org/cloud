@@ -610,6 +610,62 @@
       "when": 1797382153615,
       "tag": "0086_validate_personal_grant_sso_proof",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "7",
+      "when": 1797425489804,
+      "tag": "0087_email_mailbox_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "7",
+      "when": 1797428263545,
+      "tag": "0088_mailbox_recovery_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "7",
+      "when": 1797428264955,
+      "tag": "0089_mailbox_recovery_challenge_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1797428266324,
+      "tag": "0090_validate_mailbox_recovery_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 91,
+      "version": "7",
+      "when": 1797449853543,
+      "tag": "0091_e2e_ed25519_attestation_type",
+      "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1797449882831,
+      "tag": "0092_code_attestations_e2e_key_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1797449884344,
+      "tag": "0093_validate_code_attestations_key_shape",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1797458400000,
+      "tag": "0094_org_bot_keys_service_account_and_oidc",
+      "breakpoints": true
     }
   ]
 }

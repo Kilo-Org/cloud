@@ -27,7 +27,6 @@ import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
 import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
 import type { BuildTargetResolution } from '../../src/environment-build/target.js';
-import { vercelSnapshotBaseImage } from '../../src/byoc/vercel-snapshot-compatibility.js';
 import { networkSecretsSchema, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import { networkSecretFixture } from '../helpers/network-secrets.js';
 import { builderSandboxId } from '../../src/environment-build/builder-provider.js';
@@ -152,8 +151,6 @@ async function setup(): Promise<Harness> {
     }),
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
-    publishedSnapshotBase: (target, capturedBase) =>
-      target.provider === 'vercel' ? vercelSnapshotBaseImage(target) : capturedBase,
   };
   await runInDurableObject(stub, async (instance: EnvironmentBuild, state) => {
     const host = instance as unknown as {
@@ -411,29 +408,6 @@ describe('network secrets for environment builds', () => {
         (instance as unknown as { store: BuildStore }).store.build(buildId)?.network_secret_grants
     );
     expect(retained).toBeNull();
-  });
-
-  it('refuses a Vercel builder instead of using environment delivery', async () => {
-    const fixture = await networkSecretFixture();
-    const h = await setup();
-    h.networkSecrets = networkSecretsSchema.parse(fixture.snapshot);
-    h.target = {
-      ok: true,
-      target: {
-        provider: 'vercel',
-        credentialId: '44444444-4444-4444-8444-444444444444',
-        teamId: 'synthetic-team',
-        projectId: 'synthetic-project',
-        runtimeBuildId: 'synthetic-runtime',
-        baseSnapshotId: 'synthetic-base',
-        instance: 'vercel-small',
-      },
-    };
-    expect(await manualBuild(h)).toEqual({
-      status: 'rejected',
-      reason: 'network_secrets_require_cloudflare',
-    });
-    expect(h.launches).toHaveLength(0);
   });
 });
 
@@ -1474,104 +1448,6 @@ describe('environment snapshot resolution', () => {
     });
   });
 
-  it('pins a Vercel target and publishes its base identity', async () => {
-    const harness = await setup();
-    const target = {
-      provider: 'vercel' as const,
-      credentialId: '44444444-4444-4444-8444-444444444444',
-      teamId: 'team-1',
-      projectId: 'project-1',
-      runtimeBuildId: 'runtime-1',
-      baseSnapshotId: 'snap-base',
-      instance: 'vercel-small' as const,
-    };
-    harness.target = { ok: true, target };
-
-    const { auth } = await readyBuild(harness);
-    expect(harness.launches.at(-1)?.allocation).toMatchObject({ provider: 'vercel', target });
-
-    await harness.stub.runnerResult(auth, {
-      outcome: 'ready',
-      commit: 'a'.repeat(40),
-      branch: 'main',
-      setupDurationMs: 1,
-    });
-    await drive(harness);
-
-    await expect(
-      harness.stub.resolveSnapshot({
-        reference: sessionReference(harness, 1),
-        actorUserId: 'user-1',
-        provider: 'vercel',
-      })
-    ).resolves.toMatchObject({
-      reason: 'eligible',
-      snapshot: { provider: 'vercel', baseImage: vercelSnapshotBaseImage(target) },
-    });
-
-    // A session pinned to native containers cannot use the snapshot, and a
-    // rebuild would target Vercel again, so no replacement build is admitted.
-    await expect(
-      harness.stub.resolveSnapshot({
-        reference: sessionReference(harness, 1),
-        actorUserId: 'user-1',
-        provider: 'cloudflare-containers',
-      })
-    ).resolves.toEqual({
-      snapshot: null,
-      reason: 'provider_mismatch',
-      admission: { status: 'skipped', reason: 'unsupported' },
-    });
-    expect((await status(harness)).activeBuild).toBeNull();
-  });
-
-  it('uses a Vercel snapshot from an earlier base in the same account and admits its replacement', async () => {
-    const harness = await setup();
-    const target = {
-      provider: 'vercel' as const,
-      credentialId: '44444444-4444-4444-8444-444444444444',
-      teamId: 'team-1',
-      projectId: 'project-1',
-      runtimeBuildId: 'runtime-1',
-      baseSnapshotId: 'snap-base',
-      instance: 'vercel-small' as const,
-    };
-    harness.target = { ok: true, target };
-    const { auth } = await readyBuild(harness);
-    await harness.stub.runnerResult(auth, {
-      outcome: 'ready',
-      commit: 'a'.repeat(40),
-      branch: 'main',
-      setupDurationMs: 1,
-    });
-    await drive(harness);
-
-    const otherAccount = { ...target, projectId: 'project-2' };
-    harness.target = { ok: true, target: otherAccount };
-    await expect(
-      harness.stub.resolveSnapshot({
-        reference: sessionReference(harness, 1),
-        actorUserId: 'user-1',
-        provider: 'vercel',
-      })
-    ).resolves.toMatchObject({ snapshot: null, reason: 'incompatible' });
-
-    const rebuiltBase = { ...target, runtimeBuildId: 'runtime-2', baseSnapshotId: 'snap-base-2' };
-    harness.target = { ok: true, target: rebuiltBase };
-    await expect(
-      harness.stub.resolveSnapshot({
-        reference: sessionReference(harness, 1),
-        actorUserId: 'user-1',
-        provider: 'vercel',
-      })
-    ).resolves.toMatchObject({
-      reason: 'eligible',
-      snapshot: { revision: 1, stale: 'image', baseImage: vercelSnapshotBaseImage(target) },
-      currentBaseImage: vercelSnapshotBaseImage(rebuiltBase),
-    });
-    expect((await status(harness)).published).toMatchObject({ revision: 1, stale: 'image' });
-  });
-
   it('keeps status readable and the snapshot current while the target cannot be resolved', async () => {
     const harness = await setup();
     const { auth } = await readyBuild(harness);
@@ -1589,7 +1465,7 @@ describe('environment snapshot resolution', () => {
     expect(read.published).toMatchObject({ stale: null });
   });
 
-  it('retries a retryable Vercel builder launch instead of failing the build', async () => {
+  it('retries a retryable builder launch instead of failing the build', async () => {
     const harness = await setup();
     harness.launchError = new BuilderRetryableError('lost');
     const accepted = await manualBuild(harness);

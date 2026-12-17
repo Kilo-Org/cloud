@@ -8,6 +8,7 @@ import {
   CLAIM_TAB_MESSAGE,
   EVAL_TAB_MESSAGE,
   RELEASE_BROWSER_CALLER_MESSAGE,
+  WEB_MCP_DISCOVER_MESSAGE,
 } from '@/src/shared/tab-debugger';
 
 type TabListener = (tabId: number, changeInfo: object, tabInfo: object) => void;
@@ -229,7 +230,7 @@ describe('workflow eval', () => {
     mocks.sendMessage.mockResolvedValueOnce({
       ok: true,
       result: { ok: true, value: 42 },
-      type: 'kilo.tabs.snapshot',
+      type: WEB_MCP_DISCOVER_MESSAGE,
     });
 
     await expect(evalInTab(7, 'return 42;', runCaller)).resolves.toStrictEqual({

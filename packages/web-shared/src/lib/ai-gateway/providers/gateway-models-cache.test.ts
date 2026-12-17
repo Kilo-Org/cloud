@@ -141,8 +141,9 @@ beforeEach(async () => {
   mockWarnExceptInTest.mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   jest.restoreAllMocks();
+  await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
 });
 
 describe('getVercelLanguageModelIds', () => {
@@ -353,7 +354,6 @@ describe('gateway model metadata readers', () => {
         'openai/gpt-4o': textModel('openai/gpt-4o'),
         '~openai/gpt-latest': gatewayModel({
           id: '~openai/gpt-latest',
-          alias_target: { slug: 'openai/gpt-4o' },
           endpoints: [],
         }),
       })
@@ -409,10 +409,13 @@ describe('gateway model metadata readers', () => {
     );
   });
 
-  it('keeps an alias on its previous target until the new target has stored endpoints', async () => {
+  it('keeps a pinned alias available until its new target has stored endpoints', async () => {
     const alias = '~vendor/model-latest';
     const previousTarget = textModel('vendor/model-a');
     const newTarget = textModel('vendor/model-b');
+    await db.insert(ai_gateway_config).values({
+      latest_alias_targets: { aliases: [{ alias, target: previousTarget.id }] },
+    });
     await storeOpenRouterModels([
       { ...textModel(alias), alias_target: { slug: previousTarget.id } },
       previousTarget,
@@ -434,6 +437,12 @@ describe('gateway model metadata readers', () => {
     await expect(isValidOpenRouterModelId(newTarget.id)).resolves.toBe(false);
 
     await storeRows(endpointsRows(OPENROUTER, [newTarget]));
+    await db
+      .update(ai_gateway_config)
+      .set({
+        latest_alias_targets: { aliases: [{ alias, target: newTarget.id }] },
+      })
+      .where(eq(ai_gateway_config.id, 1));
     startNextCacheWindow();
 
     await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(newTarget.id);
@@ -878,21 +887,45 @@ describe('isValidOpenRouterModelId', () => {
     expect(execute).toHaveBeenCalledTimes(2);
   });
 
-  it('resolves an OpenRouter alias from the database catalog', async () => {
+  it('recovers pins after a cold config failure without waiting for a catalog refresh', async () => {
+    const alias = '~vendor/recover-latest';
+    const target = 'vendor/recovered';
+    const cold = await loadColdGatewayModelsCache();
     await storeOpenRouterModels([
-      gatewayModel({
-        id: '~deepseek/deepseek-pro-latest',
-        alias_target: { slug: 'deepseek/deepseek-v4-pro-0813' },
-      }),
-      gatewayModel({ id: 'deepseek/deepseek-v4-pro-0813' }),
+      { ...textModel(alias), alias_target: { slug: target } },
+      textModel(target),
     ]);
-
-    await expect(resolveOpenRouterModelAlias('~deepseek/deepseek-pro-latest')).resolves.toBe(
-      'deepseek/deepseek-v4-pro-0813'
-    );
+    await db
+      .insert(ai_gateway_config)
+      .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+    jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+      throw new Error('temporary read failure');
+    });
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    await expect(cold.isValidOpenRouterModelId(alias)).resolves.toBe(true);
+    clockOffsetMs += FAILURE_BACKOFF_MS + 1;
+    await expect(cold.resolveOpenRouterModelAlias(alias)).resolves.toBe(target);
   });
 
-  it('resolves an OpenRouter alias to its stored target, falling back to the live target', async () => {
+  it.each(['free', 'tee', 'future'])(
+    'keeps a :%s alias routable under its own id despite a stale pin',
+    async suffix => {
+      const alias = `~vendor/model-latest:${suffix}`;
+      const target = 'vendor/model';
+      await storeOpenRouterModels([
+        { ...textModel(alias), alias_target: { slug: target } },
+        textModel(target),
+      ]);
+      await db
+        .insert(ai_gateway_config)
+        .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
+
+      await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
+      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    }
+  );
+
+  it('uses only the stored target and stops resolving the alias when the pin is removed', async () => {
     const alias = '~vendor/pinned-latest';
     await storeOpenRouterModels([
       gatewayModel({ id: alias, alias_target: { slug: 'vendor/pinned-new' } }),
@@ -902,19 +935,15 @@ describe('isValidOpenRouterModelId', () => {
     await db.insert(ai_gateway_config).values({
       latest_alias_targets: { aliases: [{ alias, target: 'vendor/pinned-old' }] },
     });
-    try {
-      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-old');
+    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-old');
 
-      await db
-        .update(ai_gateway_config)
-        .set({ latest_alias_targets: null })
-        .where(eq(ai_gateway_config.id, 1));
-      startNextCacheWindow();
+    await db
+      .update(ai_gateway_config)
+      .set({ latest_alias_targets: null })
+      .where(eq(ai_gateway_config.id, 1));
+    startNextCacheWindow();
 
-      await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe('vendor/pinned-new');
-    } finally {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
-    }
+    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
   });
 
   it('returns an unresolved OpenRouter alias unchanged', async () => {

@@ -83,6 +83,7 @@ async function setup(fetchUpstream: typeof fetch, verifier: AuthDeps['verifier']
     missing: [],
   };
   const testEnv: Env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: {
       getBundle: vi.fn(async () => bundle),

@@ -1,9 +1,10 @@
 import { createExecutionContext } from 'cloudflare:test';
 import type { MintResult } from '@kilocode/sts-contracts';
 import { UTS_SIGN_IN_RESOLVE_SCOPE } from '@kilocode/uts-contracts';
+import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../../src/env';
-import { signInResolver } from '../../src/signin/lazy-import';
+import { signInResolver as createSignInResolver } from '../../src/signin/lazy-import';
 import { config } from '../runtime/test-env';
 
 /**
@@ -13,6 +14,19 @@ import { config } from '../runtime/test-env';
  */
 
 type StsBinding = NonNullable<Env['STS']>;
+
+type SignInResolverArgs = Parameters<typeof createSignInResolver>;
+function signInResolver(
+  binding: SignInResolverArgs[0],
+  config: SignInResolverArgs[1],
+  ctx: SignInResolverArgs[2]
+) {
+  return createSignInResolver(binding, config, ctx, {
+    key: 'synthetic-uts-signin-test-broker-key',
+    caller: 'uts',
+    environment: config.environment,
+  });
+}
 
 /** An STS binding that mints `answer`; its bundle is never read here. */
 function sts(answer: MintResult): StsBinding {
@@ -79,12 +93,47 @@ function clockAt(startedAt: number, elapsedMs: number): void {
 
 afterEach(() => vi.restoreAllMocks());
 
+it('sends bound recovery beside the OAuth body and preserves Web’s explicit acknowledgement', async () => {
+  const accountId = 'original-account';
+  const email = 'person+tag@example.com';
+  const observedAt = new Date().toISOString();
+  const request = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ outcome: 'ready', accountId, mailboxRecovery: true }));
+  const resolve = signInResolver(
+    sts(issued('fixture-token', futureSeconds())),
+    config,
+    createExecutionContext()
+  );
+  expect(await resolve(input, { observedAt, mailboxRecovery: { accountId, email } })).toEqual({
+    outcome: 'ready',
+    accountId,
+    mailboxRecovery: true,
+  });
+  const [, init] = request.mock.calls[0];
+  const headers = new Headers(init?.headers);
+  expect(headers.get('x-uts-resolve-capabilities')).toBe(
+    'mailbox_unverified,bound_mailbox_recovery_v1'
+  );
+  expect(headers.get('x-uts-provider-observed-at')).toBe(observedAt);
+  expect(
+    JSON.parse(
+      Buffer.from(headers.get('x-uts-mailbox-recovery') ?? '', 'base64url').toString('utf8')
+    )
+  ).toEqual({ accountId, email });
+  expect(init?.body).toBe(JSON.stringify(input));
+});
+
 describe('lazy import failures', () => {
   it('logs a missing binding without calling Web', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetches = standIn(() => Response.json({ outcome: 'missing' }));
-    const resolve = signInResolver(undefined, config, createExecutionContext());
+    const proof = vi.fn(() => {
+      throw new Error('proof is required only with a broker binding');
+    });
+    const resolve = createSignInResolver(undefined, config, createExecutionContext(), proof);
     expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    expect(proof).not.toHaveBeenCalled();
     expect(fetches).toEqual([]);
     const [line] = logged(errors);
     expect(line).toMatchObject({

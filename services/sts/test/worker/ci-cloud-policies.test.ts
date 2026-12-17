@@ -503,6 +503,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.read' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -523,6 +524,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
+    mint: { audience: 'web', scope: 'web:operator.write' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -563,7 +565,7 @@ const EXPECTED: Expected[] = [
     workflow: 'reconcile-env-vars.yml',
     events: ['push', 'schedule', 'workflow_dispatch'],
     callers: ['sync-env-vars.yml'],
-    secrets: ['EXPO_TOKEN'],
+    secrets: ['EXPO_TOKEN', 'SENTRY_AUTH_TOKEN'],
     carveOut: false,
   },
 ];

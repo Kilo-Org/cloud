@@ -19,6 +19,7 @@ function keyConfiguration() {
     publicKey,
     privateKey,
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
       STS: testSts({

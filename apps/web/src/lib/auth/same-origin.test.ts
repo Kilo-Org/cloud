@@ -1,4 +1,4 @@
-import { isTrustedFirstPartyDocumentNavigation } from './same-origin';
+import { isSameOriginSubmission, isTrustedFirstPartyDocumentNavigation } from './same-origin';
 
 function navigation(headers: Record<string, string>): Request {
   return new Request('http://localhost:3000/api/auth/uts/start', { headers });
@@ -11,6 +11,96 @@ const trustedHeaders = {
   'sec-fetch-user': '?1',
   referer: 'https://kilo.ai/pricing',
 };
+
+describe('isSameOriginSubmission', () => {
+  function submission(headers: Record<string, string>): Request {
+    return new Request('https://kilo.test/cloud-agent-fork/review-md', {
+      method: 'POST',
+      headers,
+    });
+  }
+
+  it('accepts a host-matching Origin with no Sec-Fetch-Site', () => {
+    expect(
+      isSameOriginSubmission(submission({ origin: 'https://kilo.test', host: 'kilo.test' }))
+    ).toBe(true);
+  });
+
+  it('accepts a host-matching Origin with Sec-Fetch-Site same-origin', () => {
+    expect(
+      isSameOriginSubmission(
+        submission({
+          origin: 'https://kilo.test',
+          host: 'kilo.test',
+          'sec-fetch-site': 'same-origin',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it.each(['none', 'same-site', 'cross-site'])(
+    'refuses a host-matching Origin beside Sec-Fetch-Site %s',
+    fetchSite => {
+      expect(
+        isSameOriginSubmission(
+          submission({
+            origin: 'https://kilo.test',
+            host: 'kilo.test',
+            'sec-fetch-site': fetchSite,
+          })
+        )
+      ).toBe(false);
+    }
+  );
+
+  it('accepts Sec-Fetch-Site same-origin without an Origin', () => {
+    expect(
+      isSameOriginSubmission(submission({ 'sec-fetch-site': 'same-origin', host: 'kilo.test' }))
+    ).toBe(true);
+  });
+
+  it('refuses Sec-Fetch-Site none without an Origin', () => {
+    expect(
+      isSameOriginSubmission(submission({ 'sec-fetch-site': 'none', host: 'kilo.test' }))
+    ).toBe(false);
+  });
+
+  it('refuses a request with neither signal', () => {
+    expect(isSameOriginSubmission(submission({ host: 'kilo.test' }))).toBe(false);
+  });
+
+  it('refuses a mismatched or opaque Origin even with Sec-Fetch-Site same-origin', () => {
+    expect(
+      isSameOriginSubmission(
+        submission({
+          origin: 'https://other.test',
+          host: 'kilo.test',
+          'sec-fetch-site': 'same-origin',
+        })
+      )
+    ).toBe(false);
+    expect(
+      isSameOriginSubmission(
+        submission({
+          origin: 'null',
+          host: 'kilo.test',
+          'sec-fetch-site': 'same-origin',
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('refuses an Origin when no addressed host header is present', () => {
+    expect(
+      isSameOriginSubmission(
+        submission({
+          origin: 'https://kilo.test',
+          'sec-fetch-site': 'same-origin',
+        })
+      )
+    ).toBe(false);
+  });
+});
 
 describe('isTrustedFirstPartyDocumentNavigation', () => {
   it.each([

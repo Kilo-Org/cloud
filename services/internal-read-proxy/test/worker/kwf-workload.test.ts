@@ -99,6 +99,7 @@ async function setup(
     missing: [],
   };
   const testEnv: Env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     DB_REPLICA: {
       connectionString: 'postgres://synthetic:synthetic@127.0.0.1:5432/synthetic',

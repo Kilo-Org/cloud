@@ -12,9 +12,12 @@ import {
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
+  verifyFeedRpcProof,
   type FeedReaderBinding,
+  type FeedRpcOperation,
   type FeedReadsBinding,
   type SignerKeysBinding,
+  type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
@@ -47,6 +50,14 @@ const readers = poolEnv as unknown as {
 const LIST =
   '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
 let listHash: string;
+/** The byte the spied `crypto.getRandomValues` fills for the isolate start-feed choice. */
+let randomByte = 2;
+
+/** Clears isolate state; a random byte of 2 or 3 selects feed 0 or 1 in the selector. */
+function freshIsolateAt(feed: 0 | 1): void {
+  randomByte = feed === 0 ? 2 : 3;
+  resetFeedFailures();
+}
 
 /** Feed object `feed`'s two keys: without them a key set verifies no head. */
 function feedKeysOf(feed: number) {
@@ -140,7 +151,11 @@ async function list(reads: FeedReadsBinding, hash: string) {
 
 beforeEach(async () => {
   listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(LIST)));
-  resetFeedFailures();
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(randomByte);
+    return array;
+  });
+  freshIsolateAt(0);
   resetIsolate();
   await caches.default.delete(feedCacheKey(config, 'head'));
   await caches.default.delete(feedCacheKey(config, `list/${listHash}`));
@@ -172,6 +187,73 @@ describe('head', () => {
       expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
       expect(reads.calls).toEqual(['head 0', 'head 1']);
     }
+  });
+
+  it('selects the start feed from random bytes once per isolate state for head and list', async () => {
+    for (const [byte, feed, changedByte] of [
+      [2, 0, 3],
+      [3, 1, 2],
+    ] as const) {
+      randomByte = byte;
+      resetFeedFailures();
+      await caches.default.delete(feedCacheKey(config, `list/${listHash}`));
+      const reads = feedReads([okHead('head-0'), okHead('head-1')], [okList, okList]);
+      expect(await head(reads.binding)).toMatchObject({
+        status: 'ok',
+        head: named(`head-${String(feed)}`),
+      });
+      // A later random byte must not change the choice of the existing isolate state.
+      randomByte = changedByte;
+      expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+      expect(reads.calls).toEqual([`head ${String(feed)}`, `list ${String(feed)}`]);
+    }
+  });
+
+  it('reads feed 1 first when the isolate starts at feed 1, and fails over to feed 0', async () => {
+    freshIsolateAt(1);
+    const reads = feedReads([okHead('head-0'), okHead('head-1')]);
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(reads.calls).toEqual(['head 1']);
+
+    const stale = okHead('stale', nowSeconds() - FEED_HEAD_MAX_SERVED_AGE_MS / 1000 - 2);
+    for (const first of [failing, unavailable, stale]) {
+      freshIsolateAt(1);
+      const failedOver = feedReads([okHead('head-0'), first]);
+      expect(await head(failedOver.binding)).toMatchObject({
+        status: 'ok',
+        head: named('head-0'),
+      });
+      expect(failedOver.calls).toEqual(['head 1', 'head 0']);
+    }
+  });
+
+  it('skips a failed start feed for 30 seconds, then starts at it again', async () => {
+    const t0 = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(t0);
+    freshIsolateAt(1);
+    const reads = feedReads([okHead('head-0', Math.floor(t0 / 1000)), failing]);
+    expect(await head(reads.binding)).toMatchObject({ status: 'ok', head: named('head-0') });
+    expect(reads.calls).toEqual(['head 1', 'head 0']);
+
+    clock.mockReturnValue(t0 + FEED_FAILED_OBJECT_MS - 1);
+    const skippedAt = t0 + FEED_FAILED_OBJECT_MS - 1;
+    const again = feedReads([
+      okHead('head-0', Math.floor(skippedAt / 1000)),
+      okHead('head-1', Math.floor(skippedAt / 1000)),
+    ]);
+    expect(await head(again.binding)).toMatchObject({ status: 'ok', head: named('head-0') });
+    expect(again.calls).toEqual(['head 0']);
+
+    // Past both the 30s failed-object backoff and the 5s L1 head TTL of the read above.
+    const retryAt = t0 + FEED_FAILED_OBJECT_MS + 5_000;
+    clock.mockReturnValue(retryAt);
+    const retried = feedReads([
+      okHead('head-0', Math.floor(retryAt / 1000)),
+      okHead('head-1', Math.floor(retryAt / 1000)),
+    ]);
+    expect(await head(retried.binding)).toMatchObject({ status: 'ok', head: named('head-1') });
+    expect(retried.calls).toEqual(['head 1']);
   });
 
   it('gives feed 0 one second, then reads feed 1', async () => {
@@ -266,6 +348,23 @@ describe('list', () => {
     const reads = feedReads([], [wrong, okList]);
     expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
     expect(reads.calls).toEqual(['list 0', 'list 1']);
+  });
+
+  it('reads feed 1 first when the isolate starts at feed 1, and fails over to feed 0', async () => {
+    freshIsolateAt(1);
+    const reads = feedReads([], [okList, okList]);
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(reads.calls).toEqual(['list 1']);
+
+    const wrong = async () => ({ status: 'ok', list: '{"other":true}' });
+    const unavailableList = async () => ({ status: 'unavailable' });
+    for (const first of [wrong, unavailableList]) {
+      freshIsolateAt(1);
+      await caches.default.delete(feedCacheKey(config, `list/${listHash}`));
+      const failedOver = feedReads([], [okList, first]);
+      expect(await list(failedOver.binding, listHash)).toMatchObject({ status: 'ok' });
+      expect(failedOver.calls).toEqual(['list 1', 'list 0']);
+    }
   });
 
   it('answers not_found only when both objects hold no such list, and nothing for a bad hash', async () => {
@@ -367,6 +466,136 @@ describe('combined head and list', () => {
     await waitOnExecutionContext(ctx);
     return read;
   }
+
+  const rpcKey = '0123456789abcdef0123456789abcdef';
+  const sid = '00000000-0000-4000-8000-000000000001';
+
+  function pairwiseRpcFixture(key?: string) {
+    const signerKeys = vi.fn<SignerKeysBinding['signerKeys']>(async () => keySetAnswer());
+    const head = vi.fn<FeedReadsBinding['head']>(async () => okHead('proof-head')());
+    const list = vi.fn<FeedReadsBinding['list']>(async (_feed, hash) => okList(hash));
+    const status = vi.fn<WidgetGrantReadsBinding['status']>(async () => ({
+      status: 'ok',
+      revoked: [sid],
+    }));
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      ...(key === undefined ? {} : { UTS_FEED_RPC_HMAC_KEY: key }),
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: { head, list },
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    };
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    return { env, ctx, reader: new FeedReader(ctx, env), signerKeys, head, list, status };
+  }
+
+  it.each(['configured', 'absent'])(
+    'preserves the bootstrap and widget reads with a %s feed RPC key',
+    async mode => {
+      const key = mode === 'configured' ? rpcKey : undefined;
+      const fixture = pairwiseRpcFixture(key);
+      const read = await serveBootstrap(fixture.env, readConfig(fixture.env), fixture.ctx);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(new TextDecoder().decode(read.list)).toBe(LIST);
+      expect(await fixture.reader.widgetRevocations([sid], { held: true })).toEqual({
+        status: 'ok',
+        revoked: [sid],
+      });
+      await waitOnExecutionContext(fixture.ctx);
+
+      async function check(
+        operation: FeedRpcOperation,
+        calls: readonly unknown[][],
+        legacyArgs: readonly unknown[]
+      ) {
+        if (key === undefined) {
+          expect(calls).toEqual([legacyArgs]);
+        } else {
+          expect(calls).toHaveLength(1);
+          const args = calls[0] ?? [];
+          expect(args.slice(0, -1)).toEqual(legacyArgs);
+          expect(
+            await verifyFeedRpcProof(
+              [key],
+              {
+                ...operation,
+                environment: 'development',
+                caller: 'uts-feed-local',
+              },
+              args.at(-1)
+            )
+          ).toBe(true);
+        }
+      }
+
+      await check({ entrypoint: 'SignerKeys', method: 'jwks' }, fixture.signerKeys.mock.calls, [
+        { feeds: true },
+      ]);
+      await check({ entrypoint: 'FeedReads', method: 'head' }, fixture.head.mock.calls, [
+        0,
+        { list: true },
+      ]);
+      await check({ entrypoint: 'FeedReads', method: 'list' }, fixture.list.mock.calls, [
+        0,
+        listHash,
+      ]);
+      await check({ entrypoint: 'WidgetGrantReads', method: 'status' }, fixture.status.mock.calls, [
+        [sid],
+        { held: true },
+      ]);
+    }
+  );
+
+  it('mints another proof when a later widget read crosses the acceptance window', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(210_000);
+    const fixture = pairwiseRpcFixture(rpcKey);
+    const target = {
+      entrypoint: 'WidgetGrantReads',
+      method: 'status',
+      environment: 'development',
+      caller: 'uts-feed-local',
+    } as const;
+    expect(await fixture.reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [sid] });
+    const first = fixture.status.mock.calls[0]?.[2];
+    clock.mockReturnValue(270_000);
+    expect(await fixture.reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [sid] });
+    const next = fixture.status.mock.calls[1]?.[2];
+    expect(await verifyFeedRpcProof([rpcKey], target, first)).toBe(false);
+    expect(await verifyFeedRpcProof([rpcKey], target, first, 210_000)).toBe(true);
+    expect(await verifyFeedRpcProof([rpcKey], target, next)).toBe(true);
+    await waitOnExecutionContext(fixture.ctx);
+  });
+
+  it('answers unavailable without contacting the mint Worker when the feed RPC key is malformed', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const badValue = 'fixture-bad-key';
+    const fixture = pairwiseRpcFixture(badValue);
+    const config = readConfig(fixture.env);
+    expect(await fixture.reader.jwks()).toMatchObject({ status: 'unavailable' });
+    expect(await serveHead(fixture.env.UTS_FEED_READS, config, fixture.ctx)).toEqual({
+      status: 'unavailable',
+    });
+    expect(await serveList(fixture.env.UTS_FEED_READS, config, listHash, fixture.ctx)).toEqual({
+      status: 'unavailable',
+    });
+    expect(await fixture.reader.widgetRevocations([sid])).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(fixture.signerKeys).not.toHaveBeenCalled();
+    expect(fixture.head).not.toHaveBeenCalled();
+    expect(fixture.list).not.toHaveBeenCalled();
+    expect(fixture.status).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts_feed.feed_rpc.misconfigured_key',
+        name: 'UTS_FEED_RPC_HMAC_KEY',
+        length: badValue.length,
+      })
+    );
+    expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining(badValue));
+    await waitOnExecutionContext(fixture.ctx);
+  });
 
   it('answers a cold bootstrap from the combined head and list, with no list round trip', async () => {
     const reads = feedReads([okHeadWithList('head-0')], [okList]);

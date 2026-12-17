@@ -2,7 +2,6 @@ import { withTimeout } from '@kilocode/worker-utils';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { awsRequestCode } from '../../byoc/aws-errors.js';
-import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
 import { assertContainerAccountAvailable } from '../../container-account-admission.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
 import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
@@ -18,7 +17,6 @@ import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
 import {
   ProviderCreationError,
   ProviderSnapshotCreationError,
-  SandboxNetworkPolicyError,
   snapshotStartsDuringCreate,
   type ProviderCreateIntent,
   type ProviderLaunchOptions,
@@ -26,7 +24,7 @@ import {
   type ProviderStartSource,
 } from '../../sandbox-control/provider.js';
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
-import { RetiredSandboxProviderError } from '../../sandbox-control/retired-cloudflare-provider.js';
+import { RetiredSandboxProviderError } from '../../sandbox-control/retired-provider.js';
 import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-release-loader.js';
 import {
   newSandboxHarness,
@@ -34,7 +32,6 @@ import {
   type StartupCohortContext,
 } from '../../sandbox-control/startup-selection.js';
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
-import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
@@ -189,7 +186,7 @@ export type LaunchOwners = SnapshotStartOwners & {
   >;
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
   stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
-  prepare: Pick<WorkspacePrepareState, 'authorizes' | 'authorizesClone'>;
+  prepare: Pick<WorkspacePrepareState, 'authorizes'>;
   teardown: RetainedWorkspaceReleaseState;
   routes: {
     /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
@@ -475,7 +472,7 @@ export async function runCreate(
           !restoringRetainedDisk &&
           intent.snapshot?.kind !== 'workspace' &&
           selectedLaunch?.selection?.source !== 'workspace' &&
-          !owners.prepare.authorizesClone(workspace.allocationGeneration)
+          !owners.prepare.authorizes(workspace.allocationGeneration)
         ) {
           throw new ProviderCreationError('invalid_configuration');
         }
@@ -753,14 +750,6 @@ export async function runCreate(
       }
       if (error instanceof SnapshotStartFailureError) {
         await failSnapshotStart(platform, db, owners, allocationId, error);
-        return;
-      }
-      if (
-        error instanceof ByocVercelProviderError ||
-        error instanceof VercelScmContainmentError ||
-        error instanceof SandboxNetworkPolicyError
-      ) {
-        await owners.routes.failCreation(allocationId, false, error.reason);
         return;
       }
       const launchFailure =

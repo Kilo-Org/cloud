@@ -179,6 +179,7 @@ function activeRow(expiresInMs?: number, owner: TestOwner = { type: 'user', id: 
 
 function service() {
   return new BitbucketAuthorizationService({
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     HYPERDRIVE: { connectionString: 'postgres://test' },
     BITBUCKET_CLIENT_ID: 'client-id',
     STS: testSts({

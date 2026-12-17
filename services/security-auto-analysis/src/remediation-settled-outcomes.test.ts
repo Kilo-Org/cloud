@@ -1230,6 +1230,7 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
 
     const result = await processRemediationAttempt({
       env: {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },

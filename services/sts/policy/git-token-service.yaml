@@ -42,3 +42,4 @@ secrets:
 scopes:
   - github-egress-rest:git-token-service
   - github-egress-git:git-token-service
+  - uts-feed:revocation.read

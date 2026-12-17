@@ -436,6 +436,7 @@ describe('worktree deletion PostgreSQL membership boundary', () => {
 function sessionSyncWrapper() {
   const calls: { url: string; body: unknown }[] = [];
   const envWithSync = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...env,
     STS: {
       mintTokens: async () => ({

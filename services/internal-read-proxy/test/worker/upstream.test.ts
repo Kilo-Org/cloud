@@ -435,6 +435,7 @@ function bundleWith(secret: string | null): BundleResult {
 describe('readRequiredProxySecret', () => {
   it('returns the value, not_configured, and unavailable for present, missing, and failing bundles', async () => {
     const withBundle = (getBundle: () => Promise<BundleResult>): Env => ({
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens: vi.fn(async () => {
@@ -488,6 +489,7 @@ describe('fetchWebEligibility', () => {
       })),
     }));
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens,
@@ -531,7 +533,11 @@ describe('fetchWebEligibility', () => {
     });
     expect(
       await fetchWebEligibility(
-        { ...env, STS: { mintTokens, getBundle: vi.fn(async () => bundleWith(null)) } },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...env,
+          STS: { mintTokens, getBundle: vi.fn(async () => bundleWith(null)) },
+        },
         config,
         'subject-1',
         waitUntil,
@@ -556,6 +562,7 @@ describe('fetchWebEligibility', () => {
       })),
     }));
     const testEnv: Env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...env,
       STS: {
         mintTokens,

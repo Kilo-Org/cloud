@@ -447,7 +447,7 @@ function GroupsPageContent({
                     <button
                       type="button"
                       className="focus-visible:ring-ring absolute inset-0 z-0 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset disabled:cursor-default"
-                      disabled={!canManage || !writesEnabled}
+                      disabled={!canManage || !writesEnabled || !policy.compatible}
                       aria-label={`Edit ${policy.name}`}
                       onClick={() =>
                         drawer.open({
@@ -469,6 +469,7 @@ function GroupsPageContent({
                           {policy.attachments.length
                             ? `${policy.attachments.length} ${policy.attachments.length === 1 ? 'attachment' : 'attachments'}`
                             : 'Unlinked'}
+                          {!policy.compatible && ` · Inactive schema ${policy.schema_version}`}
                         </p>
                       </div>
                     </div>

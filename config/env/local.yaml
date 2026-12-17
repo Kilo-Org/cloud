@@ -374,15 +374,6 @@ vars:
         as: SESSION_INGEST_WS_URL
         only: [dev]
 
-  LOCAL_MOBILE_APPSFLYER_DEV_KEY:
-    description: Public client-side AppsFlyer SDK key bundled into the mobile app binary.
-    allowPublicName: Public mobile SDK attribution key bundled into iOS/Android client binaries.
-    dev: jnoVs6KzXanpbKrqXckPu9
-    targets:
-      - target: local:mobile
-        as: APPSFLYER_DEV_KEY
-        only: [dev]
-
   LOCAL_MOBILE_APPSFLYER_APP_ID:
     description: Public Apple App Store numeric app ID for AppsFlyer attribution.
     dev: '6761193135'

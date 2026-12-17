@@ -12,6 +12,7 @@ import {
 } from './allocation.js';
 import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { runCreate, type LaunchOwners } from './launch.js';
+import { revokeStaleWorkspaceScmGrant } from './workspace-scm.js';
 import type { Platform } from './platform.js';
 import {
   renewProviderLease,
@@ -227,7 +228,7 @@ export async function applyAllocationEvent(
     pinned !== null &&
     PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
   ) {
-    // Vercel retains stopped names. Pin a unique physical name before create,
+    // Some providers retain stopped names. Pin a unique physical name before create,
     // so retries and reconstruction address this allocation's exact resource.
     await owners.provider.bind({
       ...pinned,
@@ -235,6 +236,8 @@ export async function applyAllocationEvent(
     });
   }
   await owners.allocation.commit(state, previous);
+  // Every stop and every new allocation ends the repository access issued to the old one.
+  revokeStaleWorkspaceScmGrant(platform, db, state);
   // A confirmed stop leaves the provider's disk retained. Schedule its release
   // now: every stop path ends here, so this is the one place that observes it.
   // The release is cleanup, so a failure here must not fail the transition.

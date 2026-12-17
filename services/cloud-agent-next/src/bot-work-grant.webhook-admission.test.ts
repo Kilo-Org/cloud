@@ -1,0 +1,87 @@
+import { STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION } from '@kilocode/sts-contracts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Env } from './types.js';
+import { authorizeBotSession, type BotGrantBinding } from './bot-work-grant.js';
+
+const readStsToken = vi.hoisted(() => vi.fn());
+vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
+  ...(await importOriginal()),
+  readStsToken,
+}));
+
+const source = {
+  scope: 'cloud-agent-next:webhook.personal.execute',
+  subject: 'user-id',
+  organizationId: null,
+  grantId: '11111111-1111-4111-8111-111111111111',
+  requestId: '22222222-2222-4222-8222-222222222222',
+  target: 'user/user-id/trigger-id',
+} as BotGrantBinding;
+const sessionId = 'workspace_33333333-3333-4333-8333-333333333333';
+const dispatch = { source, cloudAgentSessionId: sessionId, phase: 'prepare' };
+
+function envWith(sts: unknown, allowed: boolean) {
+  const authorizeDispatch = vi.fn(async () => allowed);
+  // Only the bindings the webhook admission branch reads; ENVIRONMENT 'test' stops the
+  // request before the later UTS call so each test observes the dispatch alone.
+  const env = {
+    ENVIRONMENT: 'test',
+    STS: sts,
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+    WEBHOOK_RUNTIME_ADMISSION: { authorizeDispatch },
+  } as unknown as Env;
+  return { env, authorizeDispatch };
+}
+
+beforeEach(() => readStsToken.mockReset());
+
+describe('webhook runtime admission sender', () => {
+  it('passes the minted STS token to authorizeDispatch', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'webhook-admission-token' });
+    const sts = { mintTokens: vi.fn() };
+    const { env, authorizeDispatch } = envWith(sts, true);
+    const ctx = { waitUntil: vi.fn() };
+
+    await expect(
+      authorizeBotSession({ env, ctx, binding: source, sessionId, phase: 'prepare' })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    expect(readStsToken).toHaveBeenCalledWith(
+      sts,
+      STS_WEBHOOK_AGENT_INGEST_RUNTIME_ADMISSION,
+      ctx,
+      expect.objectContaining({ brokerProof: expect.anything() })
+    );
+    expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(dispatch, 'webhook-admission-token');
+  });
+
+  it('refuses a denied dispatch with the token attached', async () => {
+    readStsToken.mockResolvedValue({ kind: 'token', token: 'webhook-admission-token' });
+    const { env, authorizeDispatch } = envWith({ mintTokens: vi.fn() }, false);
+
+    await expect(
+      authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(dispatch, 'webhook-admission-token');
+  });
+
+  it('fails unavailable without dispatching when the token cannot be minted', async () => {
+    readStsToken.mockResolvedValue({ kind: 'unavailable', reason: 'token_unavailable' });
+    const { env, authorizeDispatch } = envWith({ mintTokens: vi.fn() }, true);
+
+    await expect(
+      authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(authorizeDispatch).not.toHaveBeenCalled();
+  });
+
+  it('dispatches without auth when no STS binding is configured', async () => {
+    const { env, authorizeDispatch } = envWith(undefined, true);
+
+    await expect(
+      authorizeBotSession({ env, binding: source, sessionId, phase: 'prepare' })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(readStsToken).not.toHaveBeenCalled();
+    expect(authorizeDispatch).toHaveBeenCalledExactlyOnceWith(dispatch, undefined);
+  });
+});

@@ -21,6 +21,11 @@ export const LATEST_ALIAS_TARGET_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 
 export type LatestAliasTargets = ReadonlyMap<string, LatestAliasTarget>;
 
+// OpenRouter's target slug can omit the variant (:free, :tee, etc.). Let it resolve those ids.
+export function canPinAlias(alias: string): boolean {
+  return isLatestAliasId(alias) && !alias.includes(':');
+}
+
 /**
  * Throws on an invalid stored config, so the cached getter keeps its last valid value. Accepts a
  * transaction client so a caller can read the alias targets in the same snapshot as the pool
@@ -46,27 +51,24 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
   { name: 'latestAliasTargets' }
 );
 
-/**
- * Points every listed alias with a stored target at that target. An alias without a stored target,
- * or whose stored target is not in the map, keeps the target the gateway reports.
- */
+/** Only a usable stored pin replaces an alias. Raw upstream targets are for sync only. */
 export function applyLatestAliasTargets(
   models: GatewayModelMap,
   targets: LatestAliasTargets
 ): GatewayModelMap {
-  if (targets.size === 0) return models;
   const result: GatewayModelMap = { ...models };
-  for (const [alias, { target }] of targets) {
-    const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
-    if (!model?.alias_target || !Object.hasOwn(models, target)) continue;
-    if (model.alias_target.slug === target) continue;
-    result[alias] = { ...model, alias_target: { ...model.alias_target, slug: target } };
+  for (const [alias, model] of Object.entries(models)) {
+    if (!isLatestAliasId(alias)) continue;
+    const pin = canPinAlias(alias) ? targets.get(alias)?.target : undefined;
+    const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
+    if (model.alias_target?.slug === target) continue;
+    result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
   }
   return result;
 }
 
 /**
- * The stored targets after a refresh of the gateway's live alias targets. A new alias takes its
+ * The stored targets for unsuffixed aliases after a refresh. A new alias takes its
  * live target at once. An alias with a stored target switches to a new live target once that
  * target is `LATEST_ALIAS_TARGET_MIN_AGE_MS` old, counted from its `created` time or, when that is
  * unknown, from when the switch was first seen; until then the switch is kept as `pending`. An
@@ -85,11 +87,9 @@ export function updateLatestAliasTargets(params: {
 }): LatestAliasTarget[] {
   const { previous, models, createdAtMs, nowMs } = params;
   const entries: LatestAliasTarget[] = [];
-  const aliases = new Set([
-    ...Object.keys(models).filter(isLatestAliasId),
-    ...[...previous.keys()].filter(isLatestAliasId),
-  ]);
+  const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
+    if (!canPinAlias(alias)) continue;
     const stored = previous.get(alias);
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target?.slug;

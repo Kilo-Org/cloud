@@ -355,4 +355,69 @@ describe('GET /api/integrations/google/connect', () => {
     expect(stateArg).toBeDefined();
     expect(stateArg).not.toHaveProperty('returnTo');
   });
+
+  test('refuses org-scoped token starting personal flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/api/integrations/google/connect') as never);
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedRequireKiloClawAccess).not.toHaveBeenCalled();
+    expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
+    expect(mockedGetActiveInstance).not.toHaveBeenCalled();
+    expect(mockedGetActiveOrgInstance).not.toHaveBeenCalled();
+    expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGoogleOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses org-scoped token starting flow for another organization', async () => {
+    const otherOrgId = '00000000-0000-0000-0000-000000000001';
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(`/api/integrations/google/connect?organizationId=${otherOrgId}`) as never
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
+    expect(mockedCreateGoogleOAuthState).not.toHaveBeenCalled();
+  });
+
+  test('admits org-scoped token targeting its own organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORG_ID.toUpperCase(),
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest(`/api/integrations/google/connect?organizationId=${ORG_ID}`) as never
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe(
+      'https://accounts.google.com/o/oauth2/v2/auth?x=1'
+    );
+    expect(mockedCreateGoogleOAuthState).toHaveBeenCalledWith(
+      expect.objectContaining({ owner: { type: 'org', id: ORG_ID } }),
+      USER_ID
+    );
+  });
 });

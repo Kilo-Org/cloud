@@ -1,4 +1,5 @@
 import { stsBrokerProof, type Env, type ProxyConfig } from './env';
+import { stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
@@ -77,20 +78,26 @@ export type AuthDeps = {
   ) => Promise<WebEligibilityResult>;
 };
 
-const cachedVerifiers = new WeakMap<object, Map<string, Verifier<false>>>();
+const cachedVerifiers = new WeakMap<
+  ReturnType<typeof feedReaderSources>,
+  Map<string, Verifier<false>>
+>();
 
 export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<false> | null {
   if (env.UTS_FEED === undefined) return null;
   const utsIssuer = UTS_ENDPOINTS[config.environment].issuer;
   const key = `${config.environment}:${config.stsIssuer}:${utsIssuer}`;
-  let byKey = cachedVerifiers.get(env.UTS_FEED);
+  const sources = feedReaderSources(
+    env.UTS_FEED,
+    stsFeedAuthFromEnv(env, config.environment, 'internal-read-proxy')
+  );
+  let byKey = cachedVerifiers.get(sources);
   if (byKey === undefined) {
     byKey = new Map();
-    cachedVerifiers.set(env.UTS_FEED, byKey);
+    cachedVerifiers.set(sources, byKey);
   }
   let verifier = byKey.get(key);
   if (verifier === undefined) {
-    const sources = feedReaderSources(env.UTS_FEED);
     verifier = createVerifier({
       audience: INTERNAL_READ_PROXY_AUDIENCE,
       environment: config.environment,

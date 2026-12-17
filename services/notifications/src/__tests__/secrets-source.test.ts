@@ -50,6 +50,8 @@ function storeSecret(value: string) {
   return { secret: { get } as SecretsStoreSecret, get };
 }
 
+const BROKER_KEY = 'synthetic-notifications-test-broker-key';
+
 /** Both sources populated, so each test proves which one a read in `workerEnv` used. */
 function bothSources(
   workerEnv: string | undefined,
@@ -62,6 +64,7 @@ function bothSources(
   const env = {
     WORKER_ENV: workerEnv,
     STS: sts.binding,
+    STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
     NEXTAUTH_SECRET: nextAuth.secret,
     INTERNAL_API_SECRET: internal.secret,
     EXPO_ACCESS_TOKEN: expo.secret,
@@ -108,7 +111,11 @@ describe('readNotificationsSecret', () => {
     async (name, binding) => {
       const store = storeSecret(`store-${binding}`);
       const sts = stsBinding(okBundle({ [name]: `bundle-${name}` }));
-      const env = { [binding]: store.secret, STS: sts.binding };
+      const env = {
+        [binding]: store.secret,
+        STS: sts.binding,
+        STS_BROKER_CALLER_HMAC_KEY: BROKER_KEY,
+      };
 
       const development = { ...env, WORKER_ENV: 'development' };
       expect(await readNotificationsSecret(development, name, lifetime())).toBe(`store-${binding}`);

@@ -58,7 +58,7 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       auth: { kiloSessionId: target.kiloSessionId },
       workspace: {
         ...(worktreeId === null ? {} : { worktreeId }),
-        sandboxProvider: 'vercel',
+        sandboxProvider: 'cloudflare-containers',
         sandboxId: 'ses-0123456789abcdef',
       },
     })
@@ -114,7 +114,6 @@ function fixture(worktreeId: string | null = target.worktreeId) {
       },
       {
         ENVIRONMENT: 'development',
-        USER_BEARER_ACCEPT: 'legacy-and-uts',
         UTS_FEED: signed.feed,
         NEXTAUTH_SECRET: { get: legacySecret },
         KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:3000',

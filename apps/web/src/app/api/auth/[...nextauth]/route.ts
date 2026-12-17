@@ -5,6 +5,10 @@ const nextAuthHttpHandler: typeof NextAuthHttpHandler = async (...args) =>
   (await import('@/lib/user/next-auth-options')).nextAuthHttpHandler(...args);
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  issuesNextAuthSession,
+  withAfterSignInAttributionProof,
+} from '@/lib/auth/after-sign-in-attribution-proof-response';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   hasScopedOAuthAttempt,
@@ -168,10 +172,6 @@ async function replacingStaleUtsSession(
     retryAfterSeconds,
   });
 }
-
-const issuesNextAuthSession = (response: Response) =>
-  response.status < 400 &&
-  response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue');
 
 /**
  * The NextAuth sign-in, entry and session exactly as before, wherever `UTS_BROWSER_SESSIONS` does
@@ -369,7 +369,10 @@ async function handlerInner(
  * header rules exclude callback paths (their HTML pages own strict values), so the route sets
  * these itself whenever the response did not already; body and status never change.
  */
-async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+async function handleRequest(
+  request: NextRequest,
+  context: { params: Promise<{ nextauth: string[] }> }
+) {
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
   if (action === 'session' && nextauth.length !== 1) {
@@ -443,6 +446,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     }
   }
   return answer;
+}
+
+async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
+  return withAfterSignInAttributionProof(request, () => handleRequest(request, context));
 }
 
 export { handler as GET, handler as POST };

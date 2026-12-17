@@ -66,6 +66,7 @@ afterEach(() => {
 
 function env(vars: Record<string, string | undefined> = {}) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ENVIRONMENT: 'production',
     // The production deployment's STS settings: without both, `sts-only` cannot build a verifier
     // and answers 500.
@@ -141,7 +142,11 @@ describe('environment', () => {
   it('does not read the shared secret for a refused STS token', async () => {
     const sts = { getBundle: jest.fn() };
     const response = await call(
-      { ...env(), STS: sts as unknown as HonoContext['Bindings']['STS'] },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: sts as unknown as HonoContext['Bindings']['STS'],
+      },
       '/admin/attribution-events',
       { authorization: 'Bearer not-a-jwt' }
     );

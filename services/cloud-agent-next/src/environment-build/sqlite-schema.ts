@@ -79,7 +79,7 @@ export const builds = sqliteTable(
     capture_result: text('capture_result'),
     /**
      * JSON of non-secret provider reconciliation markers for a builder whose
-     * provider keeps no per-build record of its own (Vercel). Null for native.
+     * provider keeps no per-build record of its own (AWS EC2). Null for native.
      */
     provider_state: text('provider_state'),
     /** JSON of a V2 build: the commit and branch each repository was cloned at, for display. */

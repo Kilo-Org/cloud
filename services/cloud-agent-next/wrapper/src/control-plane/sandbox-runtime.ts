@@ -8,6 +8,7 @@ import type {
 import { SandboxPrepareError, type PreparationManager } from './prepare.js';
 import { SandboxExec } from './sandbox-exec.js';
 import { SandboxFiles, pinWorkspaceDirectory } from './sandbox-files.js';
+import { SandboxTerminals, type SandboxTerminalResult } from './sandbox-terminals.js';
 import { separatesFromWrapper, type WorkloadIdentity } from './workload-identity.js';
 
 export type SandboxRuntime = {
@@ -19,8 +20,13 @@ export type SandboxRuntime = {
   resume(): void;
   /** Aborts uploads whose connection can no longer complete them. */
   disconnected(): void;
-  /** True while a process can still write to the workspace. */
+  /** True while a process or terminal can still write to the workspace. */
   busy(): boolean;
+  /**
+   * True while the workspace needs compute: preparation, a live process, or terminal input or
+   * output within the activity window. An idle open terminal is busy but not active.
+   */
+  active(): boolean;
   shutdown(): Promise<void>;
 };
 
@@ -32,6 +38,11 @@ export type SandboxRuntimeOptions = {
   allowUnseparatedIdentityForTest?: boolean;
   send: (frame: ControlPlaneWrapperFrame) => void;
   log?: (message: string) => void;
+  /** The wrapper's control URL; terminal dial-back URLs derive from it. */
+  controlUrl: string;
+  /** The signed launch credential that admits a terminal dial-back. */
+  credential: string;
+  proxyUrl?: string;
   /** Largest decoded diff the changes call returns. */
   maxDiffBytes?: number;
 };
@@ -52,6 +63,26 @@ function result(requestId: string, ok: boolean, value: unknown): ControlPlaneSan
       };
 }
 
+const notPrepared: SandboxTerminalResult = {
+  ok: false,
+  code: 'not_ready',
+  message: 'The workspace is not prepared',
+  retryable: true,
+};
+
+function terminalResult(
+  requestId: string,
+  reply: SandboxTerminalResult
+): ControlPlaneSandboxResultFrame {
+  return reply.ok
+    ? result(requestId, true, { ok: true })
+    : result(requestId, false, {
+        code: reply.code,
+        message: reply.message,
+        retryable: reply.retryable,
+      });
+}
+
 /**
  * The workspace-first runtime: preparation without a chat, durable processes
  * and workspace files. It is created lazily from the first `sandbox.prepare`
@@ -61,6 +92,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
   let directory: string | null = null;
   let exec: SandboxExec | null = null;
   let files: SandboxFiles | null = null;
+  let terminals: SandboxTerminals | null = null;
   let prepared: { directory: string; roots: readonly string[] } | null = null;
   let preparing: Promise<ControlPlaneSandboxResultFrame> | null = null;
 
@@ -92,6 +124,17 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
             ...(exit.outputGaps === undefined ? {} : { outputGaps: exit.outputGaps }),
           });
         },
+        log: options.log,
+      });
+      terminals = new SandboxTerminals({
+        workload: options.workload,
+        ...(options.allowUnseparatedIdentityForTest
+          ? { allowUnseparatedIdentityForTest: true }
+          : {}),
+        resolveCwd: input => pinWorkspaceDirectory(directoryValue, input),
+        controlUrl: options.controlUrl,
+        credential: options.credential,
+        ...(options.proxyUrl === undefined ? {} : { proxyUrl: options.proxyUrl }),
         log: options.log,
       });
       files = new SandboxFiles({
@@ -161,7 +204,7 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
     handle(frame) {
       switch (frame.type) {
         case 'sandbox.prepare': {
-          if (preparing !== null || (exec?.liveProcesses ?? 0) > 0) {
+          if (preparing !== null || (exec?.liveProcesses ?? 0) > 0 || (terminals?.live ?? 0) > 0) {
             options.send(
               result(frame.requestId, false, {
                 code: 'busy',
@@ -343,6 +386,62 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
           options.send(runtime.files.endWrite(frame));
           return true;
         }
+        case 'sandbox.terminal.create': {
+          const current = prepared !== null ? terminals : null;
+          options.send(
+            terminalResult(frame.requestId, current === null ? notPrepared : current.create(frame))
+          );
+          return true;
+        }
+        case 'sandbox.terminal.connect': {
+          const current = prepared !== null ? terminals : null;
+          if (current === null) {
+            options.send(terminalResult(frame.requestId, notPrepared));
+            return true;
+          }
+          void current.connect(frame).then(
+            reply => options.send(terminalResult(frame.requestId, reply)),
+            () =>
+              options.send(
+                terminalResult(frame.requestId, {
+                  ok: false,
+                  code: 'unavailable',
+                  message: 'The terminal transport failed',
+                  retryable: true,
+                })
+              )
+          );
+          return true;
+        }
+        case 'sandbox.terminal.close_all': {
+          void (terminals?.closeAll() ?? Promise.resolve()).then(
+            () => options.send(terminalResult(frame.requestId, { ok: true })),
+            () =>
+              options.send(
+                terminalResult(frame.requestId, {
+                  ok: false,
+                  code: 'unavailable',
+                  message: 'The terminals did not close',
+                  retryable: true,
+                })
+              )
+          );
+          return true;
+        }
+        case 'sandbox.terminal.close': {
+          options.send(
+            terminalResult(
+              frame.requestId,
+              terminals?.close(frame.terminalId) ?? {
+                ok: false,
+                code: 'not_found',
+                message: 'The terminal does not exist',
+                retryable: false,
+              }
+            )
+          );
+          return true;
+        }
         default:
           return false;
       }
@@ -370,13 +469,17 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
       }
     },
     disconnected: () => files?.abortAll(),
-    busy: () => preparing !== null || (exec?.liveProcesses ?? 0) > 0,
+    busy: () => preparing !== null || (exec?.liveProcesses ?? 0) > 0 || (terminals?.live ?? 0) > 0,
+    active: () =>
+      preparing !== null || (exec?.liveProcesses ?? 0) > 0 || terminals?.recentlyActive() === true,
     async shutdown() {
       prepared = null;
       await preparing?.catch(() => undefined);
       prepared = null;
       await exec?.abortAll();
       exec = null;
+      await terminals?.abortAll();
+      terminals = null;
       files?.abortAll();
       files = null;
       directory = null;

@@ -366,6 +366,7 @@ function methodsWith(
     startEmail: record('startEmail', implementation.startEmail),
     settleEmailStart: implementation.settleEmailStart ?? (async () => undefined),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
+    readRecoveryDeadline: record('readRecoveryDeadline', implementation.readRecoveryDeadline),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
     readEmailLink: record('readEmailLink', implementation.readEmailLink),
@@ -864,7 +865,7 @@ describe('provider routes', () => {
       else
         expect(resolve).toHaveBeenCalledExactlyOnceWith(
           { provider, subject: 'unknown-subject', emailHint: email },
-          { providerClientId: undefined, observedAt: expect.any(String) }
+          { providerClientId: undefined, observedAt: expect.any(String), mailboxRecovery: 'offer' }
         );
     }
   );
@@ -3869,7 +3870,15 @@ describe('email routes', () => {
     );
   });
 
-  it.each(['', 'GHJK-BCDF'])('keeps device flow across tabs (%j)', async code => {
+  it.each([
+    { code: '', answer: 'acknowledged', status: 303 },
+    { code: 'GHJK-BCDF', answer: 'acknowledged', status: 303 },
+    { code: '', answer: 'old_web', status: 503 },
+    { code: '', answer: 'wrong_owner', status: 409 },
+    { code: '', answer: 'outage', status: 503 },
+    { code: '', answer: 'missing', status: 409 },
+    { code: '', answer: 'reset', status: 409 },
+  ])('binds device recovery across tabs ($answer, $code)', async ({ code, answer, status }) => {
     const deviceFlow = newContinuation('CCCCDDDD');
     const otherFlow = newContinuation('GHJKBCDF');
     const deviceCookies = `${cookiePair(otherFlow.cookie)}; ${cookiePair(deviceFlow.cookie)}`;
@@ -3877,7 +3886,8 @@ describe('email routes', () => {
     const mail: SignInEmail[] = [];
     const session = signedIn();
     let stored = '';
-    const { methods } = methodsWith(
+    let sealed: string | undefined;
+    const harness = methodsWith(
       {
         readFlow: async () => ({
           intent: 'sign_in',
@@ -3889,28 +3899,57 @@ describe('email routes', () => {
         localSignInOwner: async () => undefined,
         startEmail: async input => {
           stored = input.returnTo;
+          sealed = input.recovery?.sealed;
           return {
             outcome: 'stored',
             id: '11111111-1111-4111-8111-111111111111',
             withCode: true,
-            expiresAt: new Date(Date.now() + 600_000),
+            expiresAt: input.recovery?.expiresAt ?? new Date(Date.now() + 600_000),
           };
         },
         completeEmailLink: async input =>
-          input.binderHash === null && input.otherBrowser
-            ? { outcome: 'signed_in', returnTo: stored, signedIn: session }
-            : { outcome: 'invalid_link' },
+          input.binderHash === null || sealed === undefined
+            ? { outcome: 'invalid_link' }
+            : {
+                outcome: 'redeemed_email',
+                returnTo: stored,
+                email,
+                turnstilePassed: true,
+                mailboxRecovery: sealed,
+              },
+        finishResolvedEmail: async input =>
+          answer === 'reset'
+            ? { outcome: 'link_required', returnTo: input.proof.returnTo }
+            : input.expectedAccount === session.accountId
+              ? { outcome: 'signed_in', returnTo: input.proof.returnTo, signedIn: session }
+              : { outcome: 'account_missing', returnTo: input.proof.returnTo },
       },
       mail
     );
 
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: session.accountId })
+      .mockResolvedValueOnce(
+        answer === 'outage'
+          ? { outcome: 'retry' }
+          : answer === 'missing'
+            ? { outcome: 'missing' }
+            : {
+                outcome: 'ready',
+                accountId: answer === 'wrong_owner' ? 'different-account' : session.accountId,
+                ...(answer === 'old_web' ? {} : { mailboxRecovery: true }),
+              }
+      );
+    const create = vi.fn<NonNullable<SignInMethods['create']>>();
+    const methods = { ...harness.methods, resolve, create };
     const state = 'S'.repeat(43);
     const binderName = flowCookieName(await sha256(state));
     const callback = await finishFlow(
       new Request(`${ISSUER}/signin/oauth/google/callback`, {
         headers: { Cookie: `${binderName}=${'B'.repeat(43)}; ${deviceCookies}` },
       }),
-      { ...methods, resolve: async () => ({ outcome: 'mailbox_unverified' }) },
+      methods,
       'google',
       state,
       async () => ({
@@ -3927,13 +3966,20 @@ describe('email routes', () => {
     expect(callback.status).toBe(409);
     expect(callback.headers.get('Location')).toBeNull();
     const recovery = await callback.text();
-    expect(recovery).toContain('action="/signin/email/start"');
+    expect(recovery).toContain('action="/signin/email/recovery/start"');
     expect(recovery).not.toContain('id="email-device-code"');
     expect(recovery).not.toMatch(/CCCC-?DDDD|continuation=/i);
     const returnTo = /name="return_to" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
     expect(returnTo).toBe(deviceFlow.location);
+    const selector = /name="mailbox_recovery" value="([^"]+)"/.exec(recovery)?.[1] ?? '';
+    const recoveryCookie = setCookies(callback).find(value =>
+      value.startsWith('__Host-uts_recovery_')
+    );
+    expect(selector).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(recoveryCookie).toContain(`__Host-uts_recovery_${selector}=`);
+    expect(recoveryCookie).toContain('; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax');
 
-    const startPath = '/signin/email/start';
+    const startPath = '/signin/email/recovery/start';
     const start = post(
       startPath,
       new URLSearchParams({
@@ -3941,12 +3987,18 @@ describe('email routes', () => {
         route: 'email',
         return_to: returnTo,
         device_code: code,
+        mailbox_recovery: selector,
       }).toString(),
       ISSUER,
       '192.0.2.12'
     );
-    start.headers.set('Cookie', deviceCookies);
-    expect((await handleEmailRequest(start, startPath, methods))?.status).toBe(200);
+    start.headers.set('Cookie', `${deviceCookies}; ${cookiePair(recoveryCookie ?? '')}`);
+    const started = (await handleEmailRequest(start, startPath, methods)) ?? new Response();
+    expect(started.status).toBe(200);
+    expect(setCookies(started)).toContain(
+      `__Host-uts_recovery_${selector}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+    const emailBinder = setCookies(started).find(value => !value.includes('Max-Age=0'));
     expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
     expect(stored).not.toMatch(/CCCC-?DDDD/i);
     const linkPath = '/signin/email/link';
@@ -3955,15 +4007,41 @@ describe('email routes', () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(link.href).toBe(`${ISSUER}${linkPath}#t=${token}`);
 
-    const confirmed = await handleEmailRequest(
-      post(
-        linkPath,
-        new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
-      ),
+    const otherBrowser = post(
       linkPath,
-      methods
+      new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
     );
-    expect(confirmed?.status).toBe(303);
+    expect((await handleEmailRequest(otherBrowser, linkPath, methods))?.status).toBe(400);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const confirmation = post(linkPath, new URLSearchParams({ step: 'confirm', token }).toString());
+    confirmation.headers.set('Cookie', cookiePair(emailBinder ?? ''));
+    const confirmed = await handleEmailRequest(confirmation, linkPath, methods);
+    expect(confirmed?.status).toBe(status);
+    expect(create).not.toHaveBeenCalled();
+    expect(resolve).toHaveBeenLastCalledWith(
+      { provider: 'google', subject: 'g-1' },
+      { observedAt: expect.any(String), mailboxRecovery: { accountId: session.accountId, email } }
+    );
+    if (answer === 'acknowledged' || answer === 'reset') {
+      expect(
+        harness.calls.find(call => call.method === 'finishResolvedEmail')?.input
+      ).toMatchObject({
+        expectedAccount: session.accountId,
+        recoveryObservedAt: resolve.mock.calls[1][1]?.observedAt,
+      });
+    }
+    if (status !== 303) {
+      expect(confirmed?.headers.get('Location')).toBeNull();
+      const html = await confirmed?.text();
+      expect(html).toContain('Start again with your original sign-in provider.');
+      if (status === 503) {
+        expect(confirmed?.headers.get('Retry-After')).toBe('2');
+        expect(html).toContain('Sign-in is temporarily unavailable.');
+        expect(html).toContain('href="/device" class="back-link"');
+        expect(html).not.toContain('Try again in a moment');
+      }
+      return;
+    }
     const location = confirmed?.headers.get('Location') ?? '';
     expect(location).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
     expect(location).not.toBe(deviceFlow.location);
@@ -4290,8 +4368,58 @@ describe('email routes', () => {
     expect(input).toMatchObject({
       binderHashes: [await sha256(binder)],
       unboundReturnTo: '/device',
+      purpose: 'sign_in',
     });
   });
+
+  it.each(['12-34', '123456'])(
+    'shows recovery timing only to the bound browser after code %s',
+    async code => {
+      const path = '/signin/email/recovery/code';
+      const expiresAt = new Date('2026-12-16T13:42:35.000Z');
+      const binder = 'B'.repeat(43);
+      const binderHash = Buffer.from(await sha256(binder));
+      const { methods, calls } = methodsWith({
+        readRecoveryDeadline: async ({ binderHashes }) =>
+          binderHashes.some(hash => binderHash.equals(hash)) ? expiresAt : undefined,
+        verifyEmailCode: async ({ binderHashes, purpose }) => {
+          expect(purpose).toBe('mailbox_recovery');
+          const bound = binderHashes.some(hash => binderHash.equals(hash));
+          return {
+            outcome: 'invalid_code',
+            entriesLeft: 4,
+            returnTo: '/signin/done',
+            bound,
+            ...(bound ? { recoveryDeadline: expiresAt } : {}),
+          };
+        },
+      });
+      for (const cookie of [binder, 'C'.repeat(43), null]) {
+        const request = post(
+          path,
+          new URLSearchParams({ email: 'a@example.com', code }).toString()
+        );
+        if (cookie !== null)
+          request.headers.set('Cookie', `__Host-uts_email_0011223344556677=${cookie}`);
+        const response = await handleEmailRequest(request, path, methods);
+        expect(response?.status).toBe(400);
+        const html = await response?.text();
+        expect(html).toContain(`action="${path}" id="email-code-form"`);
+        if (cookie === binder) {
+          expect(html).toContain('Both work in this browser until 13:42:35 UTC');
+          expect(html).not.toContain('Both work for 10 minutes');
+        } else {
+          expect(html).not.toContain('13:42:35 UTC');
+          expect(html).not.toContain('in this browser');
+        }
+      }
+      expect(calls.map(call => call.method)).toEqual(
+        code === '12-34'
+          ? ['readRecoveryDeadline', 'readRecoveryDeadline']
+          : ['verifyEmailCode', 'verifyEmailCode', 'verifyEmailCode']
+      );
+    }
+  );
 
   it('re-renders the code entry inline for a malformed code, and strips spaces and hyphens', async () => {
     const seen: string[] = [];

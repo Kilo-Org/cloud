@@ -22,6 +22,13 @@ GitLab `webhook_events_v2` rows at `YYYY/MM/DD/<id>.json` (UTC `created_at`).
 - Until the bucket and its access key are configured, rows store the payload
   and headers instead. Readers check the row first and handle `NoSuchKey`.
 
+## Organization model access
+
+Omit `model_allow_list` for unrestricted organizations so catalog changes
+require no settings writes. An absent list inherits the catalog minus legacy
+denials; `[]` denies all. Pin current access when enabling `disable_new_models`.
+Provider and group policies still apply.
+
 ## Client Server State
 
 For React client-side server state, use the existing tRPC and React Query stack rather than custom fetch or cache state.

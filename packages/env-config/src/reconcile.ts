@@ -1,11 +1,17 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { computeReconcilePlan, ProtectedVarConflictError, type ReconcilePlan } from './diff';
 import { loadManifest, type LoadedManifest, type ResolvedTarget } from './load';
 import { loadStsSecretNames, runSecretGuard, type SecretGuardViolation } from './guard';
 import { spliceEnvironmentCatalog } from './adapters/docs';
-import { applyEasPlan, readEasProductionPlainVars, type EasManagedRecord } from './adapters/eas';
+import {
+  applyEasPlan,
+  readEasPlainVars,
+  type EasApplyState,
+  type EasTargetScope,
+} from './adapters/eas';
 import { applyGithubPlan, readGithubVariables, validateGithubPlan } from './adapters/github';
 import type { HttpRetryOptions } from './adapters/http';
 import {
@@ -13,7 +19,11 @@ import {
   readVercelProductionPlainVars,
   type VercelManagedRecord,
 } from './adapters/vercel';
-import { readWranglerVarEntries, updateWranglerVars } from './adapters/wrangler';
+import {
+  readWranglerRawVars,
+  readWranglerVarEntries,
+  updateWranglerVars,
+} from './adapters/wrangler';
 import type { RepoVisibility, TargetId } from './schema';
 
 export type FileSyncChange = {
@@ -127,7 +137,6 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
   const sortedEntries = [...target.production.entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([key, item]) => [key, item.value]);
-  const sortedManualKeys = [...target.manual.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const sortedDefinition = Object.fromEntries(
     Object.entries(target.definition).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   );
@@ -136,7 +145,6 @@ export function hashTargetProductionVars(manifest: LoadedManifest, targetId: Tar
       JSON.stringify({
         definition: sortedDefinition,
         production: sortedEntries,
-        manual: sortedManualKeys,
       })
     )
     .digest('hex');
@@ -205,24 +213,40 @@ export function syncTrackedFiles(options: {
     seenDestinations.set(destKey, target.id);
 
     const buffer = loadBuffer(absPath, fileKey, false);
+    const jsonKeys = new Set<string>();
+    for (const [key, item] of target.production.entries()) {
+      if (item.json) jsonKeys.add(key);
+    }
+
     const entries = readWranglerVarEntries(buffer.current, target.definition.wranglerEnv);
+    const rawVars = readWranglerRawVars(buffer.current, target.definition.wranglerEnv);
     const current = new Map<string, string>();
-    const nonStringKeys = new Set<string>();
+    const forceUpdateKeys = new Set<string>();
     for (const [key, entry] of entries.entries()) {
       current.set(key, entry.value);
-      if (!entry.isStringLiteral) {
-        nonStringKeys.add(key);
+      if (!jsonKeys.has(key) && !entry.isStringLiteral) {
+        forceUpdateKeys.add(key);
       }
     }
 
-    const desired = desiredProductionMap(target);
-    const manualKeys = new Set(target.manual.keys());
+    const rawDesired = desiredProductionMap(target);
+    const desired = new Map<string, string>();
+    for (const [key, value] of rawDesired.entries()) {
+      if (jsonKeys.has(key)) {
+        const matches = isDeepStrictEqual(rawVars.get(key), JSON.parse(value));
+        if (!matches) {
+          forceUpdateKeys.add(key);
+        }
+        desired.set(key, matches && current.has(key) ? (current.get(key) ?? value) : value);
+      } else {
+        desired.set(key, value);
+      }
+    }
     const plan = computeReconcilePlan({
       targetId: target.id,
       desired,
       current,
-      manualKeys,
-      forceUpdateKeys: nonStringKeys,
+      forceUpdateKeys,
     });
 
     if (!plan.hasChanges) {
@@ -237,9 +261,9 @@ export function syncTrackedFiles(options: {
 
     const updated = updateWranglerVars(
       buffer.current,
-      desired,
+      rawDesired,
       target.definition.wranglerEnv,
-      manualKeys
+      jsonKeys
     );
     const changed = updated !== buffer.current;
     buffer.current = updated;
@@ -308,10 +332,9 @@ type PreparedRemoteTarget =
     }
   | {
       kind: 'eas';
-      target: ResolvedTarget;
-      scope: { projectId: string };
+      scope: EasTargetScope;
       plan: ReconcilePlan;
-      records: Map<string, EasManagedRecord>;
+      state: EasApplyState;
       deps: { expoToken: string; apiUrl?: string; allowDelete?: boolean; retry?: HttpRetryOptions };
     };
 
@@ -329,8 +352,6 @@ export async function reconcileRemoteTargets(options: {
   auth: RemoteAuthConfig;
   targetFilter?: ReadonlySet<string>;
   kindFilter?: ReadonlySet<'github-repo' | 'github-env' | 'vercel' | 'eas'>;
-  /** Caller-enforced control-plane keys that are never modified or pruned regardless of manifest. */
-  protectedKeys?: ReadonlySet<string>;
 }): Promise<ReconcilePlan[]> {
   const prepared: PreparedRemoteTarget[] = [];
 
@@ -342,13 +363,6 @@ export async function reconcileRemoteTargets(options: {
     if (options.kindFilter && !options.kindFilter.has(def.kind)) continue;
 
     const desired = desiredProductionMap(target);
-    const manualKeys = new Set(target.manual.keys());
-    if (options.protectedKeys) {
-      for (const key of options.protectedKeys) {
-        desired.delete(key);
-        manualKeys.add(key);
-      }
-    }
 
     if (def.kind === 'github-repo' || def.kind === 'github-env') {
       const token = options.auth.githubToken;
@@ -365,7 +379,6 @@ export async function reconcileRemoteTargets(options: {
         targetId: target.id,
         desired,
         current,
-        manualKeys,
       });
       prepared.push({ kind: 'github', target, scope: def, plan, deps });
       continue;
@@ -386,7 +399,6 @@ export async function reconcileRemoteTargets(options: {
         targetId: target.id,
         desired,
         current,
-        manualKeys,
         skippedSecrets: skippedProtected,
       });
       prepared.push({ kind: 'vercel', target, scope: def, plan, records, deps });
@@ -404,15 +416,14 @@ export async function reconcileRemoteTargets(options: {
         allowDelete: options.auth.allowEasPrune,
         retry: options.auth.retry,
       };
-      const { current, records, skippedProtected } = await readEasProductionPlainVars(def, deps);
+      const state = await readEasPlainVars(def, deps);
       const plan = computeReconcilePlan({
         targetId: target.id,
         desired,
-        current,
-        manualKeys,
-        skippedSecrets: skippedProtected,
+        current: state.current,
+        skippedSecrets: state.skippedProtected,
       });
-      prepared.push({ kind: 'eas', target, scope: def, plan, records, deps });
+      prepared.push({ kind: 'eas', scope: def, plan, state, deps });
     }
   }
 
@@ -440,7 +451,7 @@ export async function reconcileRemoteTargets(options: {
       } else if (item.kind === 'vercel') {
         await applyVercelPlan(item.scope, item.plan, item.records, item.deps);
       } else {
-        await applyEasPlan(item.scope, item.plan, item.records, item.deps);
+        await applyEasPlan(item.scope, item.plan, item.state, item.deps);
       }
     }
   }

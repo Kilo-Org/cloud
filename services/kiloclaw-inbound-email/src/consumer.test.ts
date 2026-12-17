@@ -108,6 +108,7 @@ describe('handleQueue in production', () => {
     const legacyGet = vi.fn(async () => 'legacy-key');
     const fetchMock = vi.fn(async (_request: Request) => response);
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
       KILOCLAW_PLATFORM_AUTH: 'legacy',
       STS: { getBundle, mintTokens },

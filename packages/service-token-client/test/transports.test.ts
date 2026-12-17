@@ -16,6 +16,9 @@ import {
 } from '../src/worker';
 
 const BROKER_KEY = 'o11y-broker-key-that-is-long-enough-0123456789';
+const PROOF = {
+  brokerProof: { key: BROKER_KEY, caller: 'o11y', environment: 'production' },
+} as const;
 
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
@@ -70,10 +73,10 @@ describe('createWorkerServiceTokens', () => {
       ...issued(request),
       [Symbol.dispose]: dispose,
     }));
-    const tokens = createWorkerServiceTokens({ mintTokens });
+    const tokens = createWorkerServiceTokens({ mintTokens }, PROOF);
 
     expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
-    expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] });
+    expect(mintTokens).toHaveBeenCalledWith({ tokens: [WEB] }, expect.any(String));
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
@@ -81,7 +84,7 @@ describe('createWorkerServiceTokens', () => {
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
       const mintTokens = vi.fn(async () => answer as unknown as MintResult);
-      const tokens = createWorkerServiceTokens({ mintTokens });
+      const tokens = createWorkerServiceTokens({ mintTokens }, PROOF);
 
       const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
       expect(error).toBeInstanceOf(ServiceTokenError);
@@ -95,14 +98,14 @@ describe('createWorkerServiceTokens', () => {
 
   it('reuses one client for one binding and keeps separate bindings apart', () => {
     const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
-    const first = workerServiceTokensFor(binding);
-    expect(workerServiceTokensFor(binding)).toBe(first);
-    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens })).not.toBe(first);
+    const first = workerServiceTokensFor(binding, PROOF);
+    expect(workerServiceTokensFor(binding, PROOF)).toBe(first);
+    expect(workerServiceTokensFor({ mintTokens: binding.mintTokens }, PROOF)).not.toBe(first);
   });
 
-  it('sends a caller proof the contracts verifier accepts when configured', async () => {
-    const calls: Array<[MintRequest, string | undefined]> = [];
-    const mintTokens = vi.fn(async (request: MintRequest, proof?: string) => {
+  it('sends a caller proof the contracts verifier accepts', async () => {
+    const calls: Array<[MintRequest, string]> = [];
+    const mintTokens = vi.fn(async (request: MintRequest, proof: string) => {
       calls.push([request, proof]);
       return issued(request);
     });
@@ -123,20 +126,6 @@ describe('createWorkerServiceTokens', () => {
     await expect(
       verifyBrokerCallerProof(BROKER_KEY, 'mintTokens', 'production', 'o11y', calls[0][1])
     ).resolves.toBe(true);
-  });
-
-  it('sends no proof argument while unconfigured', async () => {
-    const mintTokens = vi.fn<(request: MintRequest, proof?: string) => Promise<MintResult>>(
-      async request => issued(request)
-    );
-    const tokens = createWorkerServiceTokens(
-      { mintTokens },
-      { brokerProof: brokerProofFromEnv({}, 'o11y', 'production') }
-    );
-
-    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
-    expect(mintTokens.mock.calls[0]).toHaveLength(1);
-    expect(mintTokens.mock.calls[0][1]).toBeUndefined();
   });
 
   it('throws at construction on a malformed broker key', () => {

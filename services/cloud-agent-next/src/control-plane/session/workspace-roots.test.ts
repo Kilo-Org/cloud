@@ -55,6 +55,7 @@ function metadata(options: {
   launchBranch?: string;
   observedBranch?: string;
   autoBranch?: boolean;
+  expectedHeadSha?: string;
   base?: { baseBranch: string; baseSha: string };
 }) {
   const omitGeneratedBranch = options.autoBranch === false;
@@ -80,6 +81,9 @@ function metadata(options: {
       type: 'github',
       repo: 'acme/api',
       upstreamBranch: options.launchBranch,
+      ...(options.expectedHeadSha === undefined
+        ? {}
+        : { expectedHeadSha: options.expectedHeadSha }),
       ...options.base,
     },
     ...(omitGeneratedBranch ? { finalization: { autoBranch: false } } : {}),
@@ -331,6 +335,16 @@ describe('registration route spec of a V2 session', () => {
     expect(registration.spec.git?.url).toBe(LAUNCH_GIT.url);
     // A root is a repository checkout and holds no credential.
     expect(JSON.stringify(registration.spec.roots)).not.toMatch(/token/i);
+  });
+
+  it('carries the expected head commit onto the route spec', () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const registration = buildControlPlaneSessionRegistration(
+      metadata({ launchBranch: 'refs/pull/42/head', expectedHeadSha }),
+      selection
+    );
+    expect(registration.spec.branch).toBe('refs/pull/42/head');
+    expect(registration.spec.expectedHeadSha).toBe(expectedHeadSha);
   });
 
   it('puts a one-repository V2 session at its repository directory', () => {

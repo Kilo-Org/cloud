@@ -98,7 +98,12 @@ describe('the login rotation switch', () => {
     };
     const settings = rotationSettings(on, readConfig(on));
     if (settings.status !== 'on') throw new Error('expected rotation settings');
-    const credentials = rotationCredentials(settings.credentials, createExecutionContext());
+    const credentials = rotationCredentials(
+      settings.credentials,
+      createExecutionContext(),
+      on,
+      'development'
+    );
     await expect(credentials.readLoginSeed('uts_app_b')).resolves.toEqual({
       status: 'present',
       value: 'second',

@@ -1,4 +1,8 @@
-import { createUtsUserGate, type UtsUserGateConfig } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  stsFeedAuthFromEnv,
+  type UtsUserGateConfig,
+} from '@kilocode/worker-uts-auth';
 import {
   developmentScopeEntry,
   SESSION_INGEST_ACTIVE_SESSIONS_READ_SCOPE,
@@ -118,7 +122,11 @@ export const developmentUserGate = createUtsUserGate({
 });
 
 export function userBearerEnv(env: Env) {
-  return { environment: env.WORKER_ENV, feed: env.UTS_FEED };
+  return {
+    environment: env.WORKER_ENV,
+    feed: env.UTS_FEED,
+    feedAuth: stsFeedAuthFromEnv(env, env.WORKER_ENV, 'session-ingest'),
+  };
 }
 
 /**

@@ -13398,41 +13398,6 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "vercel"
-                            },
-                            "account": {
-                              "type": "string",
-                              "const": "byoc"
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "account"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "instanceType": {
-                          "type": "string",
-                          "enum": [
-                            "small",
-                            "large"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "provider",
-                        "instanceType"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "provider": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string",
                               "const": "cloudflare-containers"
                             },
                             "account": {
@@ -13467,8 +13432,6 @@
                   "enum": [
                     "cloudflare-containers-standard-3",
                     "cloudflare-containers-standard-4",
-                    "vercel-small",
-                    "vercel-large",
                     "aws-ec2-4g",
                     "aws-ec2-8g",
                     "aws-ec2-8g-4vcpu",
@@ -14204,41 +14167,6 @@
                           "properties": {
                             "id": {
                               "type": "string",
-                              "const": "vercel"
-                            },
-                            "account": {
-                              "type": "string",
-                              "const": "byoc"
-                            }
-                          },
-                          "required": [
-                            "id",
-                            "account"
-                          ],
-                          "additionalProperties": false
-                        },
-                        "instanceType": {
-                          "type": "string",
-                          "enum": [
-                            "small",
-                            "large"
-                          ]
-                        }
-                      },
-                      "required": [
-                        "provider",
-                        "instanceType"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "provider": {
-                          "type": "object",
-                          "properties": {
-                            "id": {
-                              "type": "string",
                               "const": "cloudflare-containers"
                             },
                             "account": {
@@ -14273,8 +14201,6 @@
                   "enum": [
                     "cloudflare-containers-standard-3",
                     "cloudflare-containers-standard-4",
-                    "vercel-small",
-                    "vercel-large",
                     "aws-ec2-4g",
                     "aws-ec2-8g",
                     "aws-ec2-8g-4vcpu",
@@ -15668,8 +15594,6 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
@@ -15771,8 +15695,6 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
@@ -16288,8 +16210,6 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
@@ -17493,8 +17413,6 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
@@ -27450,41 +27368,6 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "vercel"
-                                },
-                                "account": {
-                                  "type": "string",
-                                  "const": "byoc"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "account"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "instanceType": {
-                              "type": "string",
-                              "enum": [
-                                "small",
-                                "large"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "provider",
-                            "instanceType"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
                                   "const": "cloudflare-containers"
                                 },
                                 "account": {
@@ -27519,8 +27402,6 @@
                       "enum": [
                         "cloudflare-containers-standard-3",
                         "cloudflare-containers-standard-4",
-                        "vercel-small",
-                        "vercel-large",
                         "aws-ec2-4g",
                         "aws-ec2-8g",
                         "aws-ec2-8g-4vcpu",
@@ -28262,41 +28143,6 @@
                               "properties": {
                                 "id": {
                                   "type": "string",
-                                  "const": "vercel"
-                                },
-                                "account": {
-                                  "type": "string",
-                                  "const": "byoc"
-                                }
-                              },
-                              "required": [
-                                "id",
-                                "account"
-                              ],
-                              "additionalProperties": false
-                            },
-                            "instanceType": {
-                              "type": "string",
-                              "enum": [
-                                "small",
-                                "large"
-                              ]
-                            }
-                          },
-                          "required": [
-                            "provider",
-                            "instanceType"
-                          ],
-                          "additionalProperties": false
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "provider": {
-                              "type": "object",
-                              "properties": {
-                                "id": {
-                                  "type": "string",
                                   "const": "cloudflare-containers"
                                 },
                                 "account": {
@@ -28331,8 +28177,6 @@
                       "enum": [
                         "cloudflare-containers-standard-3",
                         "cloudflare-containers-standard-4",
-                        "vercel-small",
-                        "vercel-large",
                         "aws-ec2-4g",
                         "aws-ec2-8g",
                         "aws-ec2-8g-4vcpu",
@@ -29798,7 +29642,734 @@
                         "minLength": 1,
                         "maxLength": 80
                       },
-                      "document": {},
+                      "document": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "unrestricted_mode": {
+                                "type": "string",
+                                "enum": [
+                                  "allow",
+                                  "deny"
+                                ]
+                              },
+                              "tools": {},
+                              "mcp_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "server": {
+                                          "type": "object",
+                                          "properties": {
+                                            "url": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "url"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "custom_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "source": {
+                                          "type": "string",
+                                          "enum": [
+                                            "plugin",
+                                            "project"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "shell": {
+                                "type": "object",
+                                "properties": {
+                                  "allowed_shells": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "bash",
+                                        "powershell",
+                                        "zsh"
+                                      ]
+                                    }
+                                  },
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "allowed_shells",
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "by_os": {
+                                "type": "object",
+                                "properties": {
+                                  "linux": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "macos": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "windows": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "disable_auto_approve": {
+                                "type": "boolean"
+                              },
+                              "disable_telemetry": {
+                                "type": "boolean"
+                              },
+                              "hide_session_dollar_values": {
+                                "type": "boolean"
+                              },
+                              "disable_client_byok": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
                       "restrictToOrganization": {
                         "type": "boolean"
                       },
@@ -29836,7 +30407,734 @@
                         "minLength": 1,
                         "maxLength": 80
                       },
-                      "document": {},
+                      "document": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "unrestricted_mode": {
+                                "type": "string",
+                                "enum": [
+                                  "allow",
+                                  "deny"
+                                ]
+                              },
+                              "tools": {},
+                              "mcp_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "server": {
+                                          "type": "object",
+                                          "properties": {
+                                            "url": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "url"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "custom_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "source": {
+                                          "type": "string",
+                                          "enum": [
+                                            "plugin",
+                                            "project"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "shell": {
+                                "type": "object",
+                                "properties": {
+                                  "allowed_shells": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "bash",
+                                        "powershell",
+                                        "zsh"
+                                      ]
+                                    }
+                                  },
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "allowed_shells",
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "by_os": {
+                                "type": "object",
+                                "properties": {
+                                  "linux": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "macos": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "windows": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "disable_auto_approve": {
+                                "type": "boolean"
+                              },
+                              "disable_telemetry": {
+                                "type": "boolean"
+                              },
+                              "hide_session_dollar_values": {
+                                "type": "boolean"
+                              },
+                              "disable_client_byok": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
                       "restrictToOrganization": {
                         "type": "boolean"
                       },
@@ -30853,7 +32151,734 @@
                         "minLength": 1,
                         "maxLength": 80
                       },
-                      "document": {},
+                      "document": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "unrestricted_mode": {
+                                "type": "string",
+                                "enum": [
+                                  "allow",
+                                  "deny"
+                                ]
+                              },
+                              "tools": {},
+                              "mcp_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "server": {
+                                          "type": "object",
+                                          "properties": {
+                                            "url": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "url"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "custom_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "source": {
+                                          "type": "string",
+                                          "enum": [
+                                            "plugin",
+                                            "project"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "shell": {
+                                "type": "object",
+                                "properties": {
+                                  "allowed_shells": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "bash",
+                                        "powershell",
+                                        "zsh"
+                                      ]
+                                    }
+                                  },
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "allowed_shells",
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "by_os": {
+                                "type": "object",
+                                "properties": {
+                                  "linux": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "macos": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "windows": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "disable_auto_approve": {
+                                "type": "boolean"
+                              },
+                              "disable_telemetry": {
+                                "type": "boolean"
+                              },
+                              "hide_session_dollar_values": {
+                                "type": "boolean"
+                              },
+                              "disable_client_byok": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
                       "restrictToOrganization": {
                         "type": "boolean"
                       },
@@ -30891,7 +32916,734 @@
                         "minLength": 1,
                         "maxLength": 80
                       },
-                      "document": {},
+                      "document": {
+                        "anyOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "unrestricted_mode": {
+                                "type": "string",
+                                "enum": [
+                                  "allow",
+                                  "deny"
+                                ]
+                              },
+                              "tools": {},
+                              "mcp_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "server": {
+                                          "type": "object",
+                                          "properties": {
+                                            "url": {
+                                              "type": "string"
+                                            }
+                                          },
+                                          "required": [
+                                            "url"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "custom_tools": {
+                                "type": "object",
+                                "properties": {
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        },
+                                        "source": {
+                                          "type": "string",
+                                          "enum": [
+                                            "plugin",
+                                            "project"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "shell": {
+                                "type": "object",
+                                "properties": {
+                                  "allowed_shells": {
+                                    "maxItems": 3,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "enum": [
+                                        "bash",
+                                        "powershell",
+                                        "zsh"
+                                      ]
+                                    }
+                                  },
+                                  "fallback": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "ask",
+                                      "deny"
+                                    ]
+                                  },
+                                  "rules": {
+                                    "maxItems": 100,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "pattern": {
+                                          "type": "string"
+                                        },
+                                        "action": {
+                                          "type": "string",
+                                          "enum": [
+                                            "allow",
+                                            "ask",
+                                            "deny"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "pattern",
+                                        "action"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "allowed_shells",
+                                  "fallback",
+                                  "rules"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "by_os": {
+                                "type": "object",
+                                "properties": {
+                                  "linux": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "macos": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  },
+                                  "windows": {
+                                    "type": "object",
+                                    "properties": {
+                                      "unrestricted_mode": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      },
+                                      "tools": {},
+                                      "mcp_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "server": {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "url": {
+                                                      "type": "string"
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "url"
+                                                  ],
+                                                  "additionalProperties": false
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "custom_tools": {
+                                        "type": "object",
+                                        "properties": {
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                },
+                                                "source": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "plugin",
+                                                    "project"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "shell": {
+                                        "type": "object",
+                                        "properties": {
+                                          "allowed_shells": {
+                                            "maxItems": 3,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "enum": [
+                                                "bash",
+                                                "powershell",
+                                                "zsh"
+                                              ]
+                                            }
+                                          },
+                                          "fallback": {
+                                            "type": "string",
+                                            "enum": [
+                                              "allow",
+                                              "ask",
+                                              "deny"
+                                            ]
+                                          },
+                                          "rules": {
+                                            "maxItems": 100,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "object",
+                                              "properties": {
+                                                "pattern": {
+                                                  "type": "string"
+                                                },
+                                                "action": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "allow",
+                                                    "ask",
+                                                    "deny"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "pattern",
+                                                "action"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          }
+                                        },
+                                        "required": [
+                                          "allowed_shells",
+                                          "fallback",
+                                          "rules"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "additionalProperties": false
+                              }
+                            },
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "disable_auto_approve": {
+                                "type": "boolean"
+                              },
+                              "disable_telemetry": {
+                                "type": "boolean"
+                              },
+                              "hide_session_dollar_values": {
+                                "type": "boolean"
+                              },
+                              "disable_client_byok": {
+                                "type": "boolean"
+                              }
+                            },
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
                       "restrictToOrganization": {
                         "type": "boolean"
                       },
@@ -37899,6 +40651,255 @@
     ],
     "searchBlob": "organizations.securityAuditLog.list List an organization's security audit log entries with filtering by action, actor, resource, and time range. organizations securityauditlog list organizationid before after action actoremail resourcetype resourceid fuzzysearch starttime endtime organizationId before after action actorEmail resourceType resourceId fuzzySearch startTime endTime"
   },
+  "organizations.serviceAccounts.create": {
+    "path": "organizations.serviceAccounts.create",
+    "kind": "mutation",
+    "summary": "Create a new inference-only service account for an organization with optional daily and monthly USD limits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dailyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monthlyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "name"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "create",
+      "organizationid",
+      "name",
+      "description",
+      "dailylimitusd",
+      "monthlylimitusd"
+    ],
+    "searchBlob": "organizations.serviceAccounts.create Create a new inference-only service account for an organization with optional daily and monthly USD limits. organizations serviceaccounts create organizationid name description dailylimitusd monthlylimitusd organizationId name description dailyLimitUsd monthlyLimitUsd"
+  },
+  "organizations.serviceAccounts.delete": {
+    "path": "organizations.serviceAccounts.delete",
+    "kind": "mutation",
+    "summary": "Soft-delete an organization service account, blocking its backing bot user while preserving billing history.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "delete",
+      "organizationid",
+      "serviceaccountid"
+    ],
+    "searchBlob": "organizations.serviceAccounts.delete Soft-delete an organization service account, blocking its backing bot user while preserving billing history. organizations serviceaccounts delete organizationid serviceaccountid organizationId serviceAccountId"
+  },
+  "organizations.serviceAccounts.list": {
+    "path": "organizations.serviceAccounts.list",
+    "kind": "query",
+    "summary": "List active service accounts for an organization with daily and monthly spend limits and usage.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "list",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.serviceAccounts.list List active service accounts for an organization with daily and monthly spend limits and usage. organizations serviceaccounts list organizationid organizationId"
+  },
+  "organizations.serviceAccounts.setStatus": {
+    "path": "organizations.serviceAccounts.setStatus",
+    "kind": "mutation",
+    "summary": "Suspend or reactivate an organization service account.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "active",
+            "suspended"
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId",
+        "status"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "setstatus",
+      "organizationid",
+      "serviceaccountid",
+      "status"
+    ],
+    "searchBlob": "organizations.serviceAccounts.setStatus Suspend or reactivate an organization service account. organizations serviceaccounts setstatus organizationid serviceaccountid status organizationId serviceAccountId status"
+  },
+  "organizations.serviceAccounts.update": {
+    "path": "organizations.serviceAccounts.update",
+    "kind": "mutation",
+    "summary": "Update a service account name, description, or daily and monthly USD limits.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "serviceAccountId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "description": {
+          "anyOf": [
+            {
+              "type": "string",
+              "maxLength": 500
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dailyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "monthlyLimitUsd": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId",
+        "serviceAccountId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "serviceaccounts",
+      "update",
+      "organizationid",
+      "serviceaccountid",
+      "name",
+      "description",
+      "dailylimitusd",
+      "monthlylimitusd"
+    ],
+    "searchBlob": "organizations.serviceAccounts.update Update a service account name, description, or daily and monthly USD limits. organizations serviceaccounts update organizationid serviceaccountid name description dailylimitusd monthlylimitusd organizationId serviceAccountId name description dailyLimitUsd monthlyLimitUsd"
+  },
   "organizations.settings.clearOrganizationAutoRoute": {
     "path": "organizations.settings.clearOrganizationAutoRoute",
     "kind": "mutation",
@@ -39542,58 +42543,6 @@
     ],
     "searchBlob": "organizations.usageStats Get an organization's usage totals (cost, requests, tokens) over the last 30 days. organizations usagestats organizationid organizationId"
   },
-  "organizations.vercelCompute.getEnrollment": {
-    "path": "organizations.vercelCompute.getEnrollment",
-    "kind": "query",
-    "summary": "Get the organization's BYOC Vercel compute enrollment state, including whether the organization is enrolled.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      },
-      "required": [
-        "organizationId"
-      ]
-    },
-    "tags": [
-      "organizations",
-      "vercelcompute",
-      "getenrollment",
-      "organizationid"
-    ],
-    "searchBlob": "organizations.vercelCompute.getEnrollment Get the organization's BYOC Vercel compute enrollment state, including whether the organization is enrolled. organizations vercelcompute getenrollment organizationid organizationId"
-  },
-  "organizations.vercelCompute.getStatus": {
-    "path": "organizations.vercelCompute.getStatus",
-    "kind": "query",
-    "summary": "Get the organization's BYOC Vercel compute status: setup progress, setup and upgrade errors, runtime build and snapshot identity, and whether a newer runtime is available.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      },
-      "required": [
-        "organizationId"
-      ]
-    },
-    "tags": [
-      "organizations",
-      "vercelcompute",
-      "getstatus",
-      "organizationid"
-    ],
-    "searchBlob": "organizations.vercelCompute.getStatus Get the organization's BYOC Vercel compute status: setup progress, setup and upgrade errors, runtime build and snapshot identity, and whether a newer runtime is available. organizations vercelcompute getstatus organizationid organizationId"
-  },
   "organizations.withMembers": {
     "path": "organizations.withMembers",
     "kind": "query",
@@ -40105,12 +43054,12 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
-                "aws-ec2-16g"
+                "aws-ec2-16g",
+                "vercel-small",
+                "vercel-large"
               ]
             },
             {
@@ -40363,12 +43312,12 @@
               "enum": [
                 "cloudflare-containers-standard-3",
                 "cloudflare-containers-standard-4",
-                "vercel-small",
-                "vercel-large",
                 "aws-ec2-4g",
                 "aws-ec2-8g",
                 "aws-ec2-8g-4vcpu",
-                "aws-ec2-16g"
+                "aws-ec2-16g",
+                "vercel-small",
+                "vercel-large"
               ]
             },
             {
@@ -47871,28 +50820,6 @@
       "context_json"
     ],
     "searchBlob": "userFeedback.create Submit user feedback or a bug report to the Kilo team along with context about the app area and source it came from. userfeedback create feedback_text feedback_for feedback_batch source context_json feedback_text feedback_for feedback_batch source context_json"
-  },
-  "vercelCompute.getEnrollment": {
-    "path": "vercelCompute.getEnrollment",
-    "kind": "query",
-    "summary": "Check whether an organization is enrolled in customer-paid Vercel compute (bring your own Vercel account) and can use the integration.",
-    "inputSchema": {},
-    "tags": [
-      "vercelcompute",
-      "getenrollment"
-    ],
-    "searchBlob": "vercelCompute.getEnrollment Check whether an organization is enrolled in customer-paid Vercel compute (bring your own Vercel account) and can use the integration. vercelcompute getenrollment"
-  },
-  "vercelCompute.getStatus": {
-    "path": "vercelCompute.getStatus",
-    "kind": "query",
-    "summary": "Get the current Vercel compute setup status for an organization, including setup progress, errors, connected team and project, runtime version, and whether a runtime upgrade is available.",
-    "inputSchema": {},
-    "tags": [
-      "vercelcompute",
-      "getstatus"
-    ],
-    "searchBlob": "vercelCompute.getStatus Get the current Vercel compute setup status for an organization, including setup progress, errors, connected team and project, runtime version, and whether a runtime upgrade is available. vercelcompute getstatus"
   },
   "webhookTriggers.capabilities": {
     "path": "webhookTriggers.capabilities",

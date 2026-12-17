@@ -107,8 +107,8 @@ const userManagementItems: MenuItem[] = [
     icon: () => <Clock />,
   },
   {
-    title: () => 'Internal Bot Users',
-    url: '/admin/internal-bot-users',
+    title: () => 'Bot Users',
+    url: '/admin/bot-users',
     icon: () => <Bot />,
   },
   {

@@ -19,20 +19,14 @@ import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
 import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
-import { enrolledByocVercelOwner } from '../byoc/vercel-owner.js';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
-import {
-  ByocCredentialResolverError,
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
-} from '../byoc/vercel-credential-resolver.js';
 import type { Env } from '../types.js';
 import { V1Failure, forbidden, invalid } from './errors.js';
 
 /** The caller of one `/v1` request, after both auth ports agree on it. */
 export type V1Principal = { userId: string; orgId: string | null };
 
-export type V1Provider = 'aws-ec2' | 'vercel' | 'kilo-managed';
+export type V1Provider = 'aws-ec2' | 'kilo-managed';
 export type V1Size = 'small' | 'medium' | 'large';
 
 /** A resolved, admitted placement: the concrete allocation and the binding it runs on. */
@@ -54,10 +48,6 @@ export const PROVIDER_SIZES: Readonly<
     small: 'aws-ec2-4g',
     medium: 'aws-ec2-8g',
     large: 'aws-ec2-16g',
-  },
-  vercel: {
-    small: 'vercel-small',
-    large: 'vercel-large',
   },
   'kilo-managed': {
     small: 'cloudflare-containers-standard-3',
@@ -179,10 +169,9 @@ function byocOwner(principal: V1Principal): ByocOwner {
  */
 async function byocEntitlement(
   env: Env,
-  principal: V1Principal,
-  provider: 'aws-ec2' | 'vercel'
+  principal: V1Principal
 ): Promise<{ credentialId: string; owner: ByocOwner } | null> {
-  const key = `${env.ENVIRONMENT}:${provider}:${principal.orgId ?? `user:${principal.userId}`}`;
+  const key = `${env.ENVIRONMENT}:aws-ec2:${principal.orgId ?? `user:${principal.userId}`}`;
   const cached = entitlementCache.get(key);
   if (cached !== undefined && Date.now() - cached.at < ENTITLEMENT_TTL_MS) {
     return cached.credentialId === null
@@ -191,17 +180,8 @@ async function byocEntitlement(
   }
   try {
     const owner = byocOwner(principal);
-    let credentialId: string | null = null;
-    if (provider === 'aws-ec2') {
-      const connection = await fetchAwsByocConnection(env, owner);
-      credentialId = connection.setupStatus === 'ready' ? connection.credentialId : null;
-    } else {
-      const enrollment =
-        principal.orgId === null
-          ? await fetchByocVercelEnrollmentForUser(env, principal.userId)
-          : await fetchByocVercelEnrollment(env, principal.orgId);
-      credentialId = enrollment.setupStatus === 'ready' ? enrollment.credentialId : null;
-    }
+    const connection = await fetchAwsByocConnection(env, owner);
+    const credentialId = connection.setupStatus === 'ready' ? connection.credentialId : null;
     entitlementCache.delete(key);
     if (entitlementCache.size >= ENTITLEMENT_CACHE_LIMIT) {
       const oldest = entitlementCache.keys().next();
@@ -228,20 +208,16 @@ function byocUnknownFailure(): V1Failure {
 
 /** A lookup failure a retry can fix: the connection state is unknown, not absent. */
 function byocLookupUnknown(error: unknown): boolean {
-  return (
-    (error instanceof ByocAwsProviderError && error.retryable) ||
-    error instanceof ByocCredentialResolverError
-  );
+  return error instanceof ByocAwsProviderError && error.retryable;
 }
 
 /** A provider listing omits a provider whose connection state is unknown right now. */
 async function byocReady(
   env: Env,
-  principal: V1Principal,
-  provider: 'aws-ec2' | 'vercel'
+  principal: V1Principal
 ): Promise<{ credentialId: string; owner: ByocOwner } | null> {
   try {
-    return await byocEntitlement(env, principal, provider);
+    return await byocEntitlement(env, principal);
   } catch {
     return null;
   }
@@ -306,7 +282,7 @@ export async function resolvePlacement(
     }
     return { provider, allocation, binding: { kind: 'cloudflare-containers' } };
   }
-  const byoc = await byocEntitlement(env, principal, provider);
+  const byoc = await byocEntitlement(env, principal);
   if (byoc === null) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
       reason: 'byoc_not_ready',
@@ -346,13 +322,13 @@ async function defaultPlacement(
 ): Promise<DefaultPlacement> {
   let unknown = false;
   let entitled = false;
-  for (const provider of ['aws-ec2', 'vercel', 'kilo-managed'] as const) {
+  for (const provider of ['aws-ec2', 'kilo-managed'] as const) {
     let isEntitled: boolean;
     if (provider === 'kilo-managed') {
       isEntitled = await managedComputePaid(env, principal);
     } else {
       try {
-        isEntitled = (await byocEntitlement(env, principal, provider)) !== null;
+        isEntitled = (await byocEntitlement(env, principal)) !== null;
       } catch (error) {
         if (!(error instanceof V1Failure)) throw error;
         // Only a provider that could serve the size makes the answer retryable; an unknown
@@ -375,10 +351,8 @@ export async function entitledProviders(
   principal: V1Principal
 ): Promise<Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }>> {
   const providers: Array<{ provider: V1Provider; persistence: 'durable' | 'ephemeral' }> = [];
-  if (await byocReady(env, principal, 'aws-ec2'))
+  if (await byocReady(env, principal))
     providers.push({ provider: 'aws-ec2', persistence: 'durable' });
-  if (await byocReady(env, principal, 'vercel'))
-    providers.push({ provider: 'vercel', persistence: 'ephemeral' });
   if (await managedComputePaid(env, principal))
     providers.push({ provider: 'kilo-managed', persistence: 'durable' });
   return providers;
@@ -555,19 +529,13 @@ async function checkWorkspacePlacement(
       ? { ok: true }
       : { ok: false, reason: 'managed_compute_not_paid' };
   }
-  if (binding.kind === 'aws-ec2' || binding.kind === 'vercel') {
-    const credentialId =
-      binding.kind === 'aws-ec2'
-        ? binding.source.credentialId
-        : binding.source.kind === 'byoc'
-          ? binding.source.credentialId
-          : null;
-    const ready =
-      credentialId === null ? null : await byocEntitlement(env, principal, binding.kind);
-    return ready !== null && ready.credentialId === credentialId
+  if (binding.kind === 'aws-ec2') {
+    const ready = await byocEntitlement(env, principal);
+    return ready !== null && ready.credentialId === binding.source.credentialId
       ? { ok: true }
       : { ok: false, reason: 'byoc_not_ready' };
   }
+  // Vercel, Cloudflare and the legacy kinds are retired: they never start compute.
   return { ok: false, reason: 'workspace_binding_retired' };
 }
 
@@ -616,8 +584,8 @@ export async function admitLiveEnvironmentBuildTarget(
   if (target.provider === 'aws-ec2' && enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined) {
     return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
   }
-  if (target.provider === 'vercel' && enrolledByocVercelOwner(env, owner) === undefined) {
-    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  if (target.provider === 'vercel') {
+    return { ok: false, reason: 'provider_retired', retryable: false };
   }
   try {
     await admitEnvironmentBuildTarget(env, principal, target);
@@ -657,7 +625,15 @@ export async function admitEnvironmentBuildTarget(
     }
     return;
   }
-  const byoc = await byocEntitlement(env, principal, target.provider);
+  if (target.provider === 'vercel') {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'builder_provider_retired',
+      provider: target.provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw forbidden('provider_retired', 'Vercel compute has been retired');
+  }
+  const byoc = await byocEntitlement(env, principal);
   if (byoc === null || byoc.credentialId !== target.credentialId) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', {
       reason: 'builder_byoc_not_ready',

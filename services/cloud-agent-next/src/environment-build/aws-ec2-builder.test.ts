@@ -158,6 +158,7 @@ function fixture(clean: boolean, secrets: { bundleSecret?: string; legacySecret?
   const env = {
     AWS_STACK_PROXY: { getByName: () => ({ revoke }) },
     RUNTIME_RELEASE_DESCRIPTOR: 'test-release',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
     ...(secrets.bundleSecret === undefined
       ? {}
       : { ENVIRONMENT: 'production', STS: stsBinding(secrets.bundleSecret) }),

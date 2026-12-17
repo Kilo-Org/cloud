@@ -31,7 +31,10 @@ type WorkerUnderTest<N extends string> = {
     | { source: 'legacy'; read: (env: Record<string, string>, name: N) => Promise<string> }
     | {
         source: 'sts';
-        read: (env: { STS: { getBundle(): Promise<BundleResult> } }, name: N) => Promise<string>;
+        read: (
+          env: { STS: { getBundle(): Promise<BundleResult> }; STS_BROKER_CALLER_HMAC_KEY: string },
+          name: N
+        ) => Promise<string>;
       };
 };
 
@@ -82,7 +85,13 @@ async function proveWorker<N extends string>(worker: WorkerUnderTest<N>): Promis
       binding = name;
       const bundle = testBundle(worker.workload, { [name]: `sentinel:${name}` });
       await expect(
-        worker.reader.read({ STS: { getBundle: async () => bundle } }, name)
+        worker.reader.read(
+          {
+            STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+            STS: { getBundle: async () => bundle },
+          },
+          name
+        )
       ).resolves.toBe(`sentinel:${name}`);
     } else {
       const sentinelFor = (candidate: string) => `sentinel:${candidate}`;

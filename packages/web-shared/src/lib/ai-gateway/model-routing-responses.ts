@@ -148,6 +148,15 @@ export function efficientPoolBlockedResponse() {
   );
 }
 
+export function freeAliasTargetMismatchResponse() {
+  const error =
+    'The requested free alias points to a paid model. Please choose another free model.';
+  return NextResponse.json(
+    { error, error_type: ProxyErrorType.invalid_request, message: error },
+    { status: 400 }
+  );
+}
+
 export function unavailableModelResponse() {
   const error = 'The requested model is currently unavailable. Please choose a different model.';
   return NextResponse.json(

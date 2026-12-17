@@ -283,12 +283,6 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     /^\/internal\/security-remediation-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && remediationCallbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security remediation Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const attemptId = remediationCallbackMatch[1];
     if (!attemptId) {
       return Response.json({ error: 'Missing remediation attempt id' }, { status: 400 });
@@ -339,12 +333,6 @@ async function handleFetch(request: Request, env: Env, ctx?: ExecutionContext): 
     /^\/internal\/security-analysis-callback\/([0-9a-fA-F-]+)$/
   );
   if (request.method === 'POST' && callbackMatch) {
-    if (env.SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED === 'false') {
-      return Response.json(
-        { error: 'Security analysis Worker callback ingress is disabled' },
-        { status: 503 }
-      );
-    }
     const findingId = callbackMatch[1];
     if (!findingId) {
       return Response.json({ error: 'Missing finding id' }, { status: 400 });

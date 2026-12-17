@@ -83,6 +83,7 @@ function makeEnv(
   configNamespace = makeConfigNamespace([errorConfig], [ttfbConfig])
 ): Env {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ALERT_CONFIG_DO: configNamespace,
     O11Y_ALERT_STATE: kv,
     O11Y_CF_ACCOUNT_ID: 'test-account',

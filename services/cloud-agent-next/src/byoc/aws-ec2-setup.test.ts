@@ -25,6 +25,7 @@ import {
 } from './aws-ec2-setup.js';
 import { assertAwsEc2Stack } from './aws-ec2-stack.js';
 import { AwsSetupError, ByocAwsProviderError } from './aws-errors.js';
+import { ALL_ORGANIZATIONS } from './owner.js';
 
 const configuration = { roleArn: 'arn:aws:iam::123456789012:role/kilo-controller-x' };
 const byocConfiguration = {
@@ -169,6 +170,7 @@ describe('awsEc2StackVerificationFailure', () => {
     const bundle = (secret?: string) =>
       ({
         ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
         STS: {
           getBundle: async () => ({
             status: 'ok',
@@ -195,9 +197,17 @@ describe('awsEc2StackVerificationFailure', () => {
   });
 });
 
-describe('awsEc2SetupEnrollment over the STS bundle', () => {
+describe('AWS EC2 setup in production', () => {
   const owner = { userId: 'owner-1' };
   const sha = 'a'.repeat(64);
+  const nextAmi = 'ami-00000000000000002';
+  const nextRelease = {
+    format: 1,
+    templateVersion: 2,
+    imageId: nextAmi,
+    proxyImageId: nextAmi,
+    template: { bucket: 'kilo-releases', key: `${sha}/template.json`, sha256: sha },
+  };
   const withoutBootstrap = {
     AWS_BYOC_KILO_ROLE_ARN: { value: 'arn:aws:iam::999999999999:role/kilo', version: 1 },
     AWS_EC2_BYOC_RELEASE: {
@@ -224,6 +234,7 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
     ({
       ENVIRONMENT: 'production',
       BYOC_AWS_IDS: owner.userId,
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       STS: {
         getBundle: async () => ({
           status: 'ok',
@@ -246,6 +257,60 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
     });
   });
 
+  it('uses the Wrangler release and preserves the previous host image alongside it', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: nextRelease,
+    });
+  });
+
+  it('keeps verification available when the Wrangler release names an unapproved image', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: ['ami-00000000000000003'], release: nextRelease },
+    };
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: true,
+      available: false,
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},ami-00000000000000003`);
+  });
+
+  it('rejects a partial Wrangler config even when the legacy bundle is complete', async () => {
+    const env = { ...bundleEnv(granted), AWS_EC2_BYOC_CONFIG: { release: nextRelease } };
+    await expect(awsEc2ApprovedImages(env)).rejects.toMatchObject({
+      code: 'byoc_aws_setup_unavailable',
+    });
+  });
+
+  it('uses Wrangler approvals when the legacy list is absent from an available bundle', async () => {
+    const env = {
+      ...bundleEnv({}),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: nextRelease },
+    };
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(nextAmi);
+  });
+
+  it('restores the legacy offer without dropping the new host approval', async () => {
+    const oldAmi = 'ami-0123456789abcdef0';
+    const env = {
+      ...bundleEnv(granted),
+      AWS_EC2_BYOC_CONFIG: { approvedHostAmiIds: [nextAmi], release: 'legacy' },
+    };
+    const binding = { owner, credentialId: crypto.randomUUID(), generation: crypto.randomUUID() };
+    await expect(createAwsEc2SetupIntent(env, binding, '123456789012')).resolves.toMatchObject({
+      release: { imageId: oldAmi },
+    });
+    await expect(awsEc2ApprovedImages(env)).resolves.toBe(`${oldAmi},${nextAmi}`);
+  });
+
   it('reports an enrolled owner with no granted bootstrap principal as unavailable', async () => {
     await expect(awsEc2SetupEnrollment(bundleEnv(withoutBootstrap), owner)).resolves.toEqual({
       enrolled: true,
@@ -263,6 +328,21 @@ describe('awsEc2SetupEnrollment over the STS bundle', () => {
         owner
       )
     ).resolves.toEqual({ enrolled: true, available: false });
+  });
+
+  it('enrolls any organization under an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(
+      awsEc2SetupEnrollment(env, { organizationId: '11111111-1111-4111-8111-111111111111' })
+    ).resolves.toEqual({ enrolled: true, available: true });
+  });
+
+  it('keeps a personal account out of an organization-only allowlist', async () => {
+    const env = { ...bundleEnv(granted), BYOC_AWS_IDS: ALL_ORGANIZATIONS } as Env;
+    await expect(awsEc2SetupEnrollment(env, owner)).resolves.toEqual({
+      enrolled: false,
+      available: false,
+    });
   });
 });
 
@@ -618,11 +698,15 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toBeUndefined();
   });
 
-  it('refuses an update when the release does not include the connected account', async () => {
+  it('updates a stack whose account is not in the legacy release customerAccounts list', async () => {
     const f = sealedConnectedFixture(2, { releaseCustomers: ['999999999999'] });
-    await expect(
-      createAwsEc2SetupService(f.env).updateInstructions(f.binding, f.envelope, f.roleArn)
-    ).rejects.toMatchObject({ code: 'byoc_aws_account_not_enabled' });
+    const result = await createAwsEc2SetupService(f.env).updateInstructions(
+      f.binding,
+      f.envelope,
+      f.roleArn
+    );
+    expect(awsUpdateInstructionsSchema.safeParse(result).success).toBe(true);
+    expect(result.accountId).toBe('123456789012');
   });
 
   it('reports a drifted pinned egress allocation with the actionable error', async () => {

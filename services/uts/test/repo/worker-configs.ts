@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
+  FEED_DEPLOYMENTS,
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
@@ -13,7 +14,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { FEED_DEPLOYMENTS } from '../../src/env';
 import { IMPORT_HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
 
 export const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');

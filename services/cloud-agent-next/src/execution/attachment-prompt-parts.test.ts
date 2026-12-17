@@ -57,6 +57,7 @@ function stsEnv(secrets: Record<string, string>, missing: string[] = []): Env {
     }),
     ENVIRONMENT: 'production',
     STS: { getBundle, mintTokens: vi.fn() },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   } as Env;
 }
 

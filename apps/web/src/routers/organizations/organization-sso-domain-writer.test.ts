@@ -798,12 +798,11 @@ describe('SSO domain authority writer contract', () => {
       signalHeld(rows[0].pid);
       await release;
     });
-    const previous = [process.env.UTS_WEB_AUTHORITY_OUTBOX, process.env.UTS_WEB_AUTHORITY_SCRUB];
+    const previous = process.env.UTS_BROWSER_SESSIONS;
     let first: Promise<unknown> | undefined;
     let second: Promise<unknown> | undefined;
     try {
-      process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
-      process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
+      process.env.UTS_BROWSER_SESSIONS = 'on';
       const pid = await held;
       first = deleteDirectoryOrganization(blockedDirectory);
       void first.catch(() => undefined);
@@ -831,11 +830,8 @@ describe('SSO domain authority writer contract', () => {
     } finally {
       releaseHeld();
       await Promise.allSettled([holder, first, second]);
-      const [outbox, scrub] = previous;
-      if (outbox === undefined) delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-      else process.env.UTS_WEB_AUTHORITY_OUTBOX = outbox;
-      if (scrub === undefined) delete process.env.UTS_WEB_AUTHORITY_SCRUB;
-      else process.env.UTS_WEB_AUTHORITY_SCRUB = scrub;
+      if (previous === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previous;
     }
   });
 

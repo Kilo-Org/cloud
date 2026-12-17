@@ -1575,6 +1575,27 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('persists upstream_error for a prepareSession 500 Authentication unavailable callback', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          errorMessage:
+            'prepareSession failed (500): {"error":{"message":"Authentication unavailable","code":-32603,"data":{"code":"INTERNAL_SERVER_ERROR","httpStatus":500,"path":"prepareSession"}}}',
+          terminalReason: 'upstream_error',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'upstream_error' })
+      );
+    });
+
     it('accepts sandbox_error terminalReason', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
 

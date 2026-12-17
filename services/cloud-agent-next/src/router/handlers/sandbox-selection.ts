@@ -6,10 +6,7 @@ import {
   type SandboxSelectionCapabilities,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
-import {
-  getSandboxSelectionCapabilities,
-  resolveVercelSelectionReadiness,
-} from '../../sandbox-selection.js';
+import { getSandboxSelectionCapabilities } from '../../sandbox-selection.js';
 import { resolveSavedSandboxAllocation } from '../../session/sandbox-allocation-resolution.js';
 import { cloudAgentAllocationOffersReadProcedure } from '../auth.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -56,16 +53,9 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
     }
     const owner = { userId, orgId: organizationId };
     const capability = input.capability;
-    const readiness = await resolveVercelSelectionReadiness(
-      ctx.env,
-      owner,
-      capability,
-      ctx.executionCtx
-    );
     const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
       ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
       ...(capability ? { capability } : {}),
-      ...readiness,
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
     });
     // A review choice never reads Cloud Agent saved settings: the picker only
@@ -80,7 +70,6 @@ export const getSandboxSelectionOptions = cloudAgentAllocationOffersReadProcedur
       ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
       owner,
       repositoryType,
-      readiness,
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }
         : {}),

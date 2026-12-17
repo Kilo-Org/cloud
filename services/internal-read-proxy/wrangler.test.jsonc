@@ -12,6 +12,7 @@
     "traces": { "enabled": false },
   },
   "vars": {
+    "STS_BROKER_CALLER_HMAC_KEY": "synthetic-sts-worker-test-broker-key",
     "ENVIRONMENT": "development",
     "DO_JURISDICTION": "none",
     "STS_ISSUER": "http://localhost:8825",

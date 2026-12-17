@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+  VERCEL_RUNTIME_RETIRED_MESSAGE,
   CurrentSessionMetadataSchema,
   DEVCONTAINER_RETIRED_MESSAGE,
   getEffectiveCredentialContainment,
@@ -12,7 +13,6 @@ import {
   requiresContainmentSandbox,
   retiredRuntimeMessage,
   serializeSessionMetadata,
-  updateProviderRuntime,
 } from './session-metadata.js';
 
 const callbackTarget = {
@@ -912,6 +912,28 @@ describe('session metadata boundary', () => {
     });
     expect(retiredRuntimeMessage(retiredProvider)).toBe(CLOUDFLARE_RUNTIME_RETIRED_MESSAGE);
 
+    const retiredVercel = parseSessionMetadata({
+      metadataSchemaVersion: 2,
+      identity: {
+        sessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        userId: 'user_retired',
+      },
+      auth: {},
+      workspace: {
+        sandboxId: 'ses-abcdef',
+        sandboxProvider: 'vercel',
+        sandboxAllocation: 'vercel-large',
+        sandboxProviderBinding: {
+          kind: 'vercel',
+          source: { kind: 'byoc', organizationId: 'org-1', credentialId: 'credential-1' },
+        },
+        providerRuntime: { provider: 'vercel', sessionId: 'vercel-session-1' },
+      },
+      lifecycle: { version: 1, timestamp: 1 },
+    });
+    expect(getSandboxProvider(retiredVercel)).toBe('vercel');
+    expect(retiredRuntimeMessage(retiredVercel)).toBe(VERCEL_RUNTIME_RETIRED_MESSAGE);
+
     const activeProvider = parseSessionMetadata({
       metadataSchemaVersion: 2,
       identity: {
@@ -985,55 +1007,30 @@ describe('session metadata boundary', () => {
     expect(getSandboxProvider(parseSessionMetadata(current))).toBe('vercel');
   });
 
-  it('persists one immutable Vercel session locator and mutable wrapper lease', () => {
-    const metadata = parseSessionMetadata({
-      metadataSchemaVersion: 2,
-      identity: { sessionId: 'agent_vercel_runtime', userId: 'user_vercel_runtime' },
-      auth: {},
-      workspace: {
-        sandboxId: 'ses-abcdef',
-        sandboxProvider: 'vercel',
-      },
-      lifecycle: { version: 1, timestamp: 1 },
-    });
-
-    const runtimeLocator = {
+  it('still decodes a stored Vercel session locator', () => {
+    const providerRuntime = {
       provider: 'vercel' as const,
       sessionId: 'session-1',
       projectId: 'project-1',
       snapshotId: 'snapshot-1',
       runtimeBuildId: 'build-1',
       runtime: 'node24' as const,
-    };
-    const located = updateProviderRuntime(metadata, runtimeLocator);
-    const launched = updateProviderRuntime(located, {
-      ...runtimeLocator,
       wrapper: {
         launchId: 'launch-1',
         commandId: 'command-1',
         instanceId: 'instance-1',
         instanceGeneration: 2,
       },
+    };
+    const metadata = parseSessionMetadata({
+      metadataSchemaVersion: 2,
+      identity: { sessionId: 'agent_vercel_runtime', userId: 'user_vercel_runtime' },
+      auth: {},
+      workspace: { sandboxId: 'ses-abcdef', sandboxProvider: 'vercel', providerRuntime },
+      lifecycle: { version: 1, timestamp: 1 },
     });
 
-    expect(serializeSessionMetadata(launched).workspace?.providerRuntime).toEqual({
-      ...runtimeLocator,
-      wrapper: {
-        launchId: 'launch-1',
-        commandId: 'command-1',
-        instanceId: 'instance-1',
-        instanceGeneration: 2,
-      },
-    });
-    expect(updateProviderRuntime(launched, runtimeLocator).workspace?.providerRuntime).toEqual(
-      runtimeLocator
-    );
-    expect(() =>
-      updateProviderRuntime(located, { ...runtimeLocator, sessionId: 'session-2' })
-    ).toThrow('Vercel session ID is immutable');
-    expect(() =>
-      updateProviderRuntime(located, { ...runtimeLocator, runtimeBuildId: 'build-2' })
-    ).toThrow('Vercel runtimeBuildId is immutable');
+    expect(serializeSessionMetadata(metadata).workspace?.providerRuntime).toEqual(providerRuntime);
   });
 
   it('rejects provider runtime mismatches and devcontainers', () => {
@@ -1464,6 +1461,25 @@ describe('session metadata boundary', () => {
       platform: 'github',
       upstreamBranch: 'refs/pull/4273/head',
     });
+  });
+
+  it('parses and serializes the GitHub expected head commit', () => {
+    const expectedHeadSha = '0123456789abcdef0123456789abcdef01234567';
+    const current = {
+      metadataSchemaVersion: 2 as const,
+      identity: { sessionId: 'agent_review_head', userId: 'user_123' },
+      auth: {},
+      repository: {
+        type: 'github' as const,
+        repo: 'acme/repo',
+        upstreamBranch: 'refs/pull/42/head',
+        expectedHeadSha,
+      },
+      lifecycle: { version: 1, timestamp: 1 },
+    };
+
+    expect(parseSessionMetadata(current)).toEqual(current);
+    expect(serializeSessionMetadata(current)).toEqual(current);
   });
 
   it('normalizes current git URL repository metadata written without a type', () => {

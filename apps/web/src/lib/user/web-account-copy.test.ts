@@ -112,7 +112,6 @@ it.each([
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: environment,
       UTS_BROWSER_SESSIONS: 'off',
-      UTS_WEB_AUTHORITY_OUTBOX: 'off',
     });
     jest.mocked(stsServiceToken).mockClear();
     const user = await insertTestUser();

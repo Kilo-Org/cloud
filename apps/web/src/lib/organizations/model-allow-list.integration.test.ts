@@ -7,6 +7,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import {
+  MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
   classifyModelAccessLists,
   computeModelAllowList,
   lockSnapshotPublication,
@@ -58,6 +59,37 @@ function reconcile(
     deadline: options.deadline ?? Number.POSITIVE_INFINITY,
     batchSize: options.batchSize,
   });
+}
+
+async function insertEnterpriseOrgs(count: number): Promise<string[]> {
+  const ids = Array.from(
+    { length: count },
+    (_, index) => `00000000-0000-4000-8000-${(index + 1).toString(16).padStart(12, '0')}`
+  );
+  await db.insert(organizations).values(
+    ids.map(id => ({
+      id,
+      name: `Reconcile Enterprise ${id}`,
+      plan: 'enterprise' as const,
+      settings: { disable_new_models: true },
+    }))
+  );
+  return ids;
+}
+
+function reconcileTimeoutEvents(warn: { mock: { calls: unknown[][] } }) {
+  return warn.mock.calls
+    .map(call => {
+      try {
+        return JSON.parse(String(call[0])) as Record<string, unknown>;
+      } catch {
+        return null;
+      }
+    })
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        entry !== null && entry.event === 'model_allow_list_reconcile_chunk_timeout'
+    );
 }
 
 describe('reconcileModelAllowLists', () => {
@@ -569,6 +601,174 @@ describe('reconcileModelAllowLists', () => {
     expect((await settingsOf(other.id)).model_allow_list).toBeUndefined();
 
     expect(await reconcile(snapshotId)).toEqual({ updatedCount: 2, status: 'complete' });
+  }, 30_000);
+
+  test('commits each write chunk separately so a locked row does not hold the whole batch', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const lockedId = orgIds[orgIds.length - 1];
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    const writer = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${lockedId} FOR UPDATE`);
+      signalLocked();
+      await release;
+    });
+    await locked;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(await reconcile(snapshotId)).toEqual({
+        updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        status: 'lock_timeout',
+      });
+      expect(reconcileTimeoutEvents(warn)).toEqual([
+        {
+          event: 'model_allow_list_reconcile_chunk_timeout',
+          timeout: 'lock_timeout',
+          organizations: 1,
+        },
+      ]);
+      for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+        expect((await settingsOf(id)).model_allow_list).toEqual(fullList);
+      }
+      expect((await settingsOf(lockedId)).model_allow_list).toBeUndefined();
+    } finally {
+      warn.mockRestore();
+      allowRelease();
+    }
+    await writer;
+
+    expect(await reconcile(snapshotId)).toEqual({ updatedCount: 1, status: 'complete' });
+    expect((await settingsOf(lockedId)).model_allow_list).toEqual(fullList);
+  }, 30_000);
+
+  test('releases a waiting KEY SHARE check when a stalled chunk UPDATE times out', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const stalledId = orgIds[0];
+    const nextChunkId = orgIds[orgIds.length - 1];
+
+    await db.execute(
+      sql.raw(`
+      CREATE OR REPLACE FUNCTION test_model_allow_list_reconcile_stall()
+      RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        PERFORM pg_sleep(12);
+        RETURN NEW;
+      END
+      $$
+    `)
+    );
+    await db.execute(
+      sql.raw(`
+      CREATE TRIGGER test_model_allow_list_reconcile_stall
+      BEFORE UPDATE ON organizations
+      FOR EACH ROW
+      WHEN (NEW.id = '${stalledId}'::uuid)
+      EXECUTE FUNCTION test_model_allow_list_reconcile_stall()
+    `)
+    );
+
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const reconciling = reconcile(snapshotId);
+    try {
+      let stalled = false;
+      for (let attempt = 0; attempt < 500 && !stalled; attempt++) {
+        const { rows } = await db.execute<{ waiting: boolean }>(sql`
+          SELECT EXISTS (
+            SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database()
+              AND wait_event = 'PgSleep'
+              AND query LIKE '%UPDATE "organizations"%'
+          ) AS waiting
+        `);
+        stalled = rows[0]?.waiting ?? false;
+        if (!stalled) await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      expect(stalled).toBe(true);
+
+      const keyShareStartedAt = performance.now();
+      await db.transaction(async tx => {
+        await tx.execute(sql`SET LOCAL lock_timeout = '10s'`);
+        await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${stalledId} FOR KEY SHARE`);
+      });
+      expect(performance.now() - keyShareStartedAt).toBeLessThan(10_000);
+
+      expect(await reconciling).toEqual({ updatedCount: 1, status: 'statement_timeout' });
+      expect(reconcileTimeoutEvents(warn)).toEqual([
+        {
+          event: 'model_allow_list_reconcile_chunk_timeout',
+          timeout: 'statement_timeout',
+          organizations: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        },
+      ]);
+      for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+        expect((await settingsOf(id)).model_allow_list).toBeUndefined();
+      }
+      expect((await settingsOf(nextChunkId)).model_allow_list).toEqual(fullList);
+    } finally {
+      warn.mockRestore();
+      await reconciling.catch(() => undefined);
+      await db.execute(
+        sql.raw(`DROP TRIGGER IF EXISTS test_model_allow_list_reconcile_stall ON organizations`)
+      );
+      await db.execute(sql.raw(`DROP FUNCTION IF EXISTS test_model_allow_list_reconcile_stall()`));
+    }
+
+    expect(await reconcile(snapshotId)).toEqual({
+      updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+      status: 'complete',
+    });
+    for (const id of orgIds.slice(0, MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE)) {
+      expect((await settingsOf(id)).model_allow_list).toEqual(fullList);
+    }
+  }, 30_000);
+
+  test('stops before locking organization rows when a newer snapshot publishes between chunks', async () => {
+    const snapshotId = await storeSnapshot();
+    const orgIds = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 1);
+    const blockedId = orgIds[orgIds.length - 1];
+
+    const { promise: locked, resolve: signalLocked } = Promise.withResolvers<void>();
+    const { promise: release, resolve: allowRelease } = Promise.withResolvers<void>();
+    const holder = db.transaction(async tx => {
+      await tx.execute(sql`SELECT 1 FROM organizations WHERE id = ${blockedId} FOR UPDATE`);
+      signalLocked();
+      await release;
+    });
+    await locked;
+
+    const realTransaction = db.transaction.bind(db);
+    let transactionCalls = 0;
+    const intercept = jest.spyOn(db, 'transaction').mockImplementation((run, config) => {
+      transactionCalls += 1;
+      if (transactionCalls === 2) {
+        return db
+          .insert(modelsByProvider)
+          .values({
+            data: {
+              providers: [],
+              total_providers: 0,
+              total_models: 0,
+              generated_at: '2026-01-02T00:00:00Z',
+            },
+          })
+          .then(() => realTransaction(run, config));
+      }
+      return realTransaction(run, config);
+    });
+    try {
+      expect(await reconcile(snapshotId)).toEqual({
+        updatedCount: MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        status: 'superseded',
+      });
+      expect((await settingsOf(blockedId)).model_allow_list).toBeUndefined();
+    } finally {
+      intercept.mockRestore();
+      allowRelease();
+      await holder;
+    }
   }, 30_000);
 
   test('preserves a disable_new_models list initialized while the batch waited for the row lock', async () => {

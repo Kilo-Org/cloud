@@ -201,6 +201,7 @@ describe('policy files', () => {
       return policy.secrets;
     };
     for (const workload of [
+      'kwf-e2e-runner',
       'kwf-publisher',
       'kwf-fixer-launcher',
       'kwf-scanner',
@@ -209,6 +210,56 @@ describe('policy files', () => {
       'ci-kwf-infra-drift',
     ]) {
       expect(secretsOf(workload), workload).toBeDefined();
+    }
+    expect(secretsOf('kwf-e2e-runner')).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePolicy = policies.get('production', 'kwf-e2e-runner');
+    if (e2ePolicy === null) throw new Error('kwf-e2e-runner: missing production policy');
+    expect(e2ePolicy.localOnlySecrets).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    const e2ePath = bundleFolder(e2ePolicy).path;
+    expect(e2ePath).toBe('/workloads/kwf-e2e-runner');
+    const sharedOnly: FolderCopy = {
+      entries: e2ePolicy.secrets.map(name => ({
+        path: '/shared',
+        name,
+        value: `/shared:${name}`,
+        id: `/shared/${name}`,
+        version: 1,
+      })),
+      refused: [],
+    };
+    const e2eResolved = resolveWorkloadSecrets(
+      e2ePath,
+      e2ePolicy.secrets,
+      { entries: [], refused: [] },
+      sharedOnly,
+      e2ePolicy.aliases,
+      e2ePolicy.localOnlySecrets
+    );
+    expect(e2eResolved.secrets).toEqual({});
+    expect(e2eResolved.missing).toEqual([
+      'KWF_E2E_WEB_PASSKEY_JSON',
+      'KWF_E2E_EXT_PASSKEY_JSON',
+      'KWF_E2E_MOBILE_ATTESTATION_PRIVATE_KEY_PEM',
+    ]);
+    for (const forbidden of [
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_GITHUB_WEBHOOK_SECRET',
+      'KWF_EVGENY_REVIEW_SECRET',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]) {
+      expect(
+        secretsOf('kwf-e2e-runner'),
+        `kwf-e2e-runner must not hold ${forbidden}`
+      ).not.toContain(forbidden);
     }
     expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
     expect(secretsOf('kwf-publisher')).toEqual([
@@ -261,12 +312,12 @@ describe('policy files', () => {
       checks: 'read',
       statuses: 'read',
     };
-    const expected: Record<string, Record<string, string>> = {
-      'kwf-scanner': readPermissions,
-      'kwf-fixer-launcher': fixerPermissions,
-      'kwf-fixer': fixerPermissions,
+    const expected: Record<string, { maxPerHour: number; permissions: Record<string, string> }> = {
+      'kwf-scanner': { maxPerHour: 60, permissions: readPermissions },
+      'kwf-fixer-launcher': { maxPerHour: 120, permissions: fixerPermissions },
+      'kwf-fixer': { maxPerHour: 240, permissions: fixerPermissions },
     };
-    for (const [workload, permissions] of Object.entries(expected)) {
+    for (const [workload, { maxPerHour, permissions }] of Object.entries(expected)) {
       const policy = policies.get('production', workload);
       if (policy === null) throw new Error(`${workload}: missing production policy`);
       expect(githubAppTokenGrants(policy), workload).toEqual(
@@ -275,7 +326,7 @@ describe('policy files', () => {
           installation: 'kwf-readonly',
           repositories: [repository],
           permissions: ciRepos[repository] ? { actions: 'read', ...permissions } : permissions,
-          maxPerHour: 30,
+          maxPerHour,
         }))
       );
     }
@@ -307,7 +358,7 @@ describe('policy files', () => {
         permissions: ciRepos[repository]
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
-        maxPerHour: 30,
+        maxPerHour: 60,
       }))
     );
   });

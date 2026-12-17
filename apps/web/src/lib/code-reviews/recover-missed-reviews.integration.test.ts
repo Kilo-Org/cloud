@@ -3,6 +3,7 @@
 // rotation across runs, the health filter, and the unaddressable count.
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   fetchOpenPullRequests: async () => [] as OpenPullRequest[],
+  fetchOpenPullRequestByNumber: async () => null,
 }));
 
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({

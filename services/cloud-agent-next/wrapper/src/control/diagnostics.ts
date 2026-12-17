@@ -217,9 +217,8 @@ export function createControlDiagnostics(options: Options): ControlDiagnostics {
         lastUploadFailureSample = undefined;
         uploadFailures = 0;
       }
-      // The Sandbox SDK and Vercel control-plane wrapper share this module and
-      // keep the per-attempt console line; only the native gate switches it to
-      // the projector.
+      // Other wrapper launchers share this module and keep the per-attempt
+      // console line; only the native gate switches it to the projector.
       if (!options.projector?.enabled) console.error(JSON.stringify(record));
     } catch {
       return;

@@ -136,7 +136,7 @@ export type ResponseUsageContext = Pick<
 
 export type ResponseUsage = {
   cost?: number;
-  opencode?: { list_cost: number };
+  opencode?: { billing_source?: string; list_cost?: number };
   is_byok?: boolean | null;
   cost_details?: { upstream_inference_cost?: number | null };
   market_cost?: number;

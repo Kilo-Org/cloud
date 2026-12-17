@@ -77,8 +77,7 @@ async function importAccount(body: object) {
 
 const fixtureIds: string[] = [];
 async function fixture({ github = false, collision = true } = {}) {
-  process.env.UTS_WEB_AUTHORITY_SCRUB = 'on';
-  process.env.UTS_WEB_AUTHORITY_OUTBOX = 'on';
+  process.env.UTS_BROWSER_SESSIONS = 'on';
   const user = await insertTestUserAndGoogleAuth({
     google_user_email: `${randomUUID()}@gmail.com`,
   });
@@ -231,8 +230,18 @@ function receiverState(receiver: Receiver) {
   );
 }
 
+async function settleScimSessionEndPredecessor(queued: Fixture['queued']) {
+  const [predecessor] = await queued();
+  expect(predecessor).toMatchObject({
+    kind: 'end-browser-sessions',
+    body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+  });
+  await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+}
+
 async function retryingMailbox({ conflicting, move, queued }: Fixture) {
   await move(conflicting);
+  await settleScimSessionEndPredecessor(queued);
   await expect(drain()).resolves.toMatchObject({ claimed: 1, retry: 1 });
   const [row] = await queued();
   if (!row) throw new Error('missing retrying mailbox');
@@ -329,14 +338,10 @@ async function postAppleConsentRevoked(sub: string) {
 }
 
 proof('signed Web authority mailbox retries', () => {
-  const flags = ['UTS_WEB_AUTHORITY_OUTBOX', 'UTS_WEB_AUTHORITY_SCRUB'] as const;
-  const originals = flags.map(flag => process.env[flag]);
+  const browserSessions = process.env.UTS_BROWSER_SESSIONS;
   afterEach(async () => {
-    flags.forEach((flag, i) => {
-      const original = originals[i];
-      if (original === undefined) delete process.env[flag];
-      else process.env[flag] = original;
-    });
+    if (browserSessions === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+    else process.env.UTS_BROWSER_SESSIONS = browserSessions;
     for (const id of fixtureIds.splice(0)) {
       await db.delete(outbox).where(eq(outbox.subject, id));
       await db.delete(versions).where(eq(versions.subject, id));
@@ -348,6 +353,7 @@ proof('signed Web authority mailbox retries', () => {
     async timing => {
       const { user, conflicting, correction, move, queued, receiver } = await fixture();
       await move(conflicting);
+      await settleScimSessionEndPredecessor(queued);
       const [first] = await queued();
       if (!first) throw new Error('missing first move');
       expect(
@@ -362,10 +368,19 @@ proof('signed Web authority mailbox retries', () => {
         await withWebAuthorityWriter(tx => advanceUserAuthorityVersion(tx, user.id));
         expect((await queued())[0]).toMatchObject({ operation_id: first.operation_id });
         await move(correction);
+        await settleScimSessionEndPredecessor(queued);
         expect((await queued())[0]).toMatchObject({
           kind: 'email',
           body: { primary_email: correction },
         });
+      }
+      if (timing === 'before') {
+        const [predecessor] = await queued();
+        expect(predecessor).toMatchObject({
+          kind: 'end-browser-sessions',
+          body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+        });
+        await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
       }
       await expect(drain()).resolves.toMatchObject({ done: 1 });
       expect(receiver(mailbox)).toBe(correction);
@@ -384,6 +399,7 @@ proof('signed Web authority mailbox retries', () => {
         VALUES (:'subject', sha256(convert_to(gen_random_uuid()::text, 'UTF8')), now(), '{sso}',
           now() + interval '1 hour', now() + interval '1 day');`);
       await move(conflicting);
+      await settleScimSessionEndPredecessor(queued);
       await expect(drain()).resolves.toMatchObject({ retry: 1 });
       const [first] = await queued();
       if (!first) throw new Error('missing retrying mailbox');
@@ -451,6 +467,7 @@ proof('signed Web authority mailbox retries', () => {
       const { user, conflicting, correction, holder, move, queued, due, receiver } =
         await fixture();
       await move(conflicting);
+      await settleScimSessionEndPredecessor(queued);
       const [first] = await queued();
       if (!first) throw new Error('missing first move');
       const received = Promise.withResolvers<void>();
@@ -487,6 +504,10 @@ proof('signed Web authority mailbox retries', () => {
       if (timing === 'expired') expect(await dispatch).toMatchObject({ expired: 1 });
       expect(await queued()).toMatchObject([
         { operation_id: first.operation_id, body: { mailbox_replay_only: true }, attempts: 2 },
+        {
+          kind: 'end-browser-sessions',
+          body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+        },
         { kind: 'email', body: { primary_email: correction }, attempts: 0 },
       ]);
       expect(receiver(mailbox)).toBe(user.google_user_email);
@@ -504,6 +525,8 @@ proof('signed Web authority mailbox retries', () => {
       await expect(drain()).resolves.toMatchObject({ done: 1 });
       expect(receiver(mailbox)).toBe(conflicting);
       await expect(drain()).resolves.toMatchObject({ done: 1 });
+      expect(receiver(mailbox)).toBe(conflicting);
+      await expect(drain()).resolves.toMatchObject({ done: 1 });
       expect(receiver(mailbox)).toBe(correction);
     }
   );
@@ -513,6 +536,7 @@ proof('signed Web authority mailbox retries', () => {
       collision: false,
     });
     await move(conflicting);
+    await settleScimSessionEndPredecessor(queued);
     const [first] = await queued();
     if (!first) throw new Error('missing first move');
     const realFetch = globalThis.fetch;
@@ -531,7 +555,14 @@ proof('signed Web authority mailbox retries', () => {
       intercept.mockRestore();
     }
     await move(correction);
-    expect(await queued()).toHaveLength(2);
+    expect(await queued()).toMatchObject([
+      { operation_id: first.operation_id },
+      {
+        kind: 'end-browser-sessions',
+        body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+      },
+      { kind: 'email', body: { primary_email: correction } },
+    ]);
     expect(receiver(mailbox)).toBe(conflicting);
     await due(first.operation_id);
     await expect(
@@ -544,6 +575,9 @@ proof('signed Web authority mailbox retries', () => {
         return send(row);
       })
     ).resolves.toMatchObject({ done: 1 });
+    expect(receiver(mailbox)).toBe(conflicting);
+    await expect(drain()).resolves.toMatchObject({ done: 1 });
+    expect(receiver(mailbox)).toBe(conflicting);
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     expect(receiver(mailbox)).toBe(correction);
   });
@@ -551,6 +585,7 @@ proof('signed Web authority mailbox retries', () => {
   it('reserves the mailbox retry while a security lease is held and sends security effects in order', async () => {
     const { user, conflicting, move, queued, due } = await fixture();
     await move(conflicting);
+    await settleScimSessionEndPredecessor(queued);
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     const [first] = await queued();
     if (!first) throw new Error('missing retrying mailbox');
@@ -589,8 +624,9 @@ proof('signed Web authority mailbox retries', () => {
   });
 
   it('does not bypass a queued unblock, or reorder security effects behind it', async () => {
-    const { user, conflicting, correction, move } = await fixture();
+    const { user, conflicting, correction, move, queued } = await fixture();
     await move(conflicting);
+    await settleScimSessionEndPredecessor(queued);
     await expect(drain()).resolves.toMatchObject({ retry: 1 });
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
@@ -605,6 +641,7 @@ proof('signed Web authority mailbox retries', () => {
     for (const [kind, expectedBody] of [
       ['unblock', { reason: 'access_unblock' }],
       ['end-browser-sessions', { reason: 'staff_signout' }],
+      ['end-browser-sessions', { reason: 'scim_mailbox_move' }],
       ['email', { primary_email: correction }],
     ] as const) {
       await expect(
@@ -645,6 +682,7 @@ proof('signed Web authority mailbox retries', () => {
       token_hash: refreshHash,
       expires_at: new Date(Date.now() + 60_000).toISOString(),
     });
+    const first = await retryingMailbox(f);
     const { browser, mobile, pat } = receiverCredentials(receiver);
     const active = {
       browser: 'active',
@@ -655,7 +693,6 @@ proof('signed Web authority mailbox retries', () => {
       providers: ['apple', 'google'],
     };
     expect(receiverState(receiver)).toEqual(active);
-    const first = await retryingMailbox(f);
 
     await postAppleConsentRevoked(sub);
     expect(
@@ -740,6 +777,7 @@ proof('signed Web authority mailbox retries', () => {
     async (action, kind, reason, pepper, feedKind) => {
       const f = await fixture();
       const { user, queued, receiver } = f;
+      const first = await retryingMailbox(f);
       const { browser, pat } = receiverCredentials(receiver);
       const active = {
         browser: 'active',
@@ -750,7 +788,6 @@ proof('signed Web authority mailbox retries', () => {
         providers: ['google'],
       };
       expect(receiverState(receiver)).toEqual(active);
-      const first = await retryingMailbox(f);
 
       const admin = await insertTestUser({ is_admin: true });
       const caller = await createSessionCallerForUser(admin.id);
@@ -785,8 +822,8 @@ proof('signed Web authority mailbox retries', () => {
   it('keeps a queued unblock ahead of an explicit session revocation', async () => {
     const f = await fixture();
     const { user, correction, move, queued, receiver } = f;
-    const { browser } = receiverCredentials(receiver);
     const first = await retryingMailbox(f);
+    const { browser } = receiverCredentials(receiver);
     await withWebAuthorityWriter(tx =>
       enqueueUserAuthority(
         tx,
@@ -811,6 +848,15 @@ proof('signed Web authority mailbox retries', () => {
     expect(receiverState(receiver)).toMatchObject({ browser: 'active' });
     await deliverAndReadReceipt(f, signout, [['session', browser]]);
     expect(receiverState(receiver)).toMatchObject({ browser: 'staff_signout' });
+    expect(await queued()).toMatchObject([
+      {
+        kind: 'end-browser-sessions',
+        body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+      },
+      { kind: 'email', body: { primary_email: correction } },
+    ]);
+    await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+    expect(receiver(mailbox)).toBe(user.google_user_email);
     await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
     expect(receiver(mailbox)).toBe(correction);
     expect(await queued()).toEqual([]);

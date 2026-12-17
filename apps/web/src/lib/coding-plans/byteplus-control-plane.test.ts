@@ -1,12 +1,11 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-access',
-}));
-
 import {
   getBytePlusSeatUsage,
   listBytePlusSeatsByUsername,
   BytePlusControlPlaneError,
 } from '@/lib/coding-plans/byteplus-control-plane';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+const originalRead = globalThis.__kilocodeServerSecretRead;
 
 const FIXED_NOW = new Date('2026-08-06T12:13:14.000Z');
 
@@ -43,6 +42,7 @@ function listPayload(overrides: Record<string, unknown> = {}) {
 }
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = originalRead;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -51,12 +51,25 @@ describe('BytePlus control-plane client', () => {
   beforeEach(() => {
     jest.replaceProperty(process, 'env', {
       ...process.env,
+      BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-access',
       BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-secret',
     });
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
   });
 
-  it('creates a deterministic canonical request and signs fixed provider settings', async () => {
+  it('signs the canonical request with both credentials from the same STS snapshot', async () => {
+    process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'legacy-access';
+    process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'legacy-secret';
+    const credentials: Record<string, string> = {
+      BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-access',
+      BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-secret',
+    };
+    installServerSecretRead(
+      Object.assign(async () => 'wrong-snapshot', {
+        fromSts: (name: string) => Object.hasOwn(credentials, name),
+        many: async (names: readonly string[]) => names.map(name => credentials[name]),
+      })
+    );
     const request = jest.spyOn(global, 'fetch').mockResolvedValue(jsonResponse(listPayload()));
 
     const result = await listBytePlusSeatsByUsername({

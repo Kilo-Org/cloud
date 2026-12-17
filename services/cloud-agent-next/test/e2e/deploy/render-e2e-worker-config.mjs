@@ -362,7 +362,6 @@ export function buildE2eWorkerConfig(sourceConfig, overrides) {
   }
   // Production service bindings are not copied, so the E2E Worker has no UTS feed to authorize a
   // UTS bearer against.
-  delete vars.USER_BEARER_ACCEPT;
   config.vars = vars;
 
   config.secrets_store_secrets = [structuredClone(E2E_SIGNING_SECRET)];

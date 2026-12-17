@@ -31,9 +31,9 @@ function fixture(response: Response) {
   vi.stubGlobal('fetch', fetchStub);
   return {
     env: {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
       STS: { mintTokens },
       SESSION_INGEST_WORKER_URL: SESSION_INGEST_PRODUCTION_ORIGIN,
-      SECURITY_ANALYSIS_RESULT_READ_AUTH: 'sts',
     },
     mintTokens,
     fetchStub,
@@ -87,19 +87,12 @@ it('refuses a command-derived restart marked for scoped reads without falling ba
   expect(fetchStub).not.toHaveBeenCalled();
 });
 
-it('keeps a scoped attempt on STS after disabling selection for new attempts', async () => {
-  const { env, readLegacy } = fixture(Response.json({ text: 'Scoped result' }));
-  env.SECURITY_ANALYSIS_RESULT_READ_AUTH = 'legacy';
-  await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
-  expect(readLegacy).not.toHaveBeenCalled();
-});
-
 it('reads just the scoped result using the private proof at the registered receiver', async () => {
   const { env, readLegacy, fetchStub, mintTokens } = fixture(
     Response.json({ text: 'Scoped result' })
   );
   await expect(fetchAnalysisResult(env, target, true, readLegacy)).resolves.toBe('Scoped result');
-  expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] });
+  expect(mintTokens).toHaveBeenCalledWith({ tokens: [scope] }, expect.any(String));
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
     expect.objectContaining({ body: JSON.stringify(target), redirect: 'manual' })

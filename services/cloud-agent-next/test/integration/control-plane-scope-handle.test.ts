@@ -39,7 +39,6 @@ import { sessionDoName } from '../../src/session-identity.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
 import { hostedLeaseTransitionId } from '../../src/session-sync-hosted-lifecycle.js';
-import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
 
@@ -176,7 +175,7 @@ function metadata(input: {
       workspacePath: `/workspace/${directory}`,
       branchName: 'kilo/test-branch',
       sandboxId: input.sandboxId,
-      sandboxProvider: 'vercel' as AgentSandboxProvider,
+      sandboxProvider: 'cloudflare-containers',
     },
     lifecycle: { version: 1, timestamp: 1 },
   });
@@ -248,7 +247,6 @@ function createProvider(): FakeProvider {
     async logs() {
       return '';
     },
-    async applyContainedCredentials() {},
   };
   return provider;
 }
@@ -297,10 +295,7 @@ async function createSession(input: {
       turn: { type: 'prompt', prompt: 'hello' },
       agent: { mode: 'code', model: 'test/model' },
     },
-    sandboxSelection: {
-      provider: 'vercel',
-      byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-    },
+    sandboxSelection: { provider: 'cloudflare-containers' },
     ...(input.seal ? { runtimeAuthorizationSeal: input.seal } : {}),
   });
   return sessionStub;
@@ -338,7 +333,7 @@ async function createSharedScope(
   const sandboxId = await generateSandboxId(creatorId);
   const provider = createProvider();
   const sandbox = await installSandbox(sandboxId, provider);
-  const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+  const origin = await fakeRuntimeProxyOrigin(sandboxId);
 
   const memberIds = [creatorId];
   for (let index = 1; index < memberCount; index += 1) memberIds.push(newSessionId());
@@ -934,7 +929,7 @@ describe('SandboxControlV2 scope-handle resolution', () => {
     );
     await setAuthorizationState(creator!.stub, 'revoked');
     const otherSandboxId = await generateSandboxId(newSessionId());
-    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId, 'vercel');
+    const otherOrigin = await fakeRuntimeProxyOrigin(otherSandboxId);
 
     for (const proof of [undefined, otherOrigin]) {
       expect(await resolveHandle(sandbox, creator!.handle, proof)).toEqual({ type: 'denied' });
@@ -1427,10 +1422,7 @@ describe('hosted precreate recovery', () => {
         worktreeId: scope.worktreeId,
       }),
       runtimeAuthorizationSeal: auth.seal,
-      sandboxSelection: {
-        provider: 'vercel' as const,
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
 
     const first = await runInDurableObject(stub, async (instance, state) => {
@@ -1502,10 +1494,7 @@ describe('hosted precreate recovery', () => {
         worktreeId: scope.worktreeId,
       }),
       runtimeAuthorizationSeal: auth.seal,
-      sandboxSelection: {
-        provider: 'vercel' as const,
-        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
-      },
+      sandboxSelection: { provider: 'cloudflare-containers' as const },
     };
     return { kiloId, stub, input };
   }

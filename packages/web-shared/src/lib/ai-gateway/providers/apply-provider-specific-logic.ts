@@ -47,6 +47,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { freeAliasTargetMismatchResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import type { NextResponse } from 'next/server';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   repairChatCompletionsTools,
@@ -269,7 +271,7 @@ export async function applyProviderSpecificLogic({
   taskId,
   isNonTrialEnterprise,
   dataRegion,
-}: ApplyProviderSpecificLogicInput) {
+}: ApplyProviderSpecificLogicInput): Promise<NextResponse | void> {
   // A user's own gateway key bills their account, so Kilo's routing preferences
   // do not override what the request and their account ask for, and the
   // gateway's paid server features bill that account rather than Kilo's.
@@ -281,16 +283,19 @@ export async function applyProviderSpecificLogic({
   // the two raw inputs.
   const payer: RequestPayer =
     userByok === null ? 'kilo' : usesUserGatewayKey ? 'user_gateway' : 'user_byok';
-  // The model the gateway serves and bills is a `~` alias's target, so the free class and the
-  // request rewrite read that id.
   const servedModel = await resolveOpenRouterModelAlias(requestedModel);
+  const isFree = await isFreeModel(requestedModel);
+  // The alias cache can refresh between admission and an upstream attempt, including failover.
+  if (isFree && servedModel !== requestedModel && !(await isFreeModel(servedModel))) {
+    return freeAliasTargetMismatchResponse();
+  }
 
   removeModelsFallback(requestedModel, requestToMutate);
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
   // runs them on that account's key.
-  if ((await isFreeModel(servedModel)) || payer === 'user_byok') {
-    removePaidServerFeatures(provider, servedModel, requestToMutate, userId);
+  if (isFree || payer === 'user_byok') {
+    removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
 
@@ -409,7 +414,7 @@ export async function applyProviderSpecificLogic({
     // user's account pays and the provider routing settings still apply.
     // The inference region pins only a route Kilo pays for; a user's own key is exempt.
     await applyVercelSettings(
-      requestedModel,
+      isFree ? servedModel : requestedModel,
       requestToMutate,
       payer === 'user_gateway' ? null : userByok,
       payer === 'kilo' ? dataRegion : null

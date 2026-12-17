@@ -2263,7 +2263,6 @@ export async function syncOwner(params: {
   trigger?: 'scheduled' | 'manual';
   actor?: { id: string; email?: string | null; name?: string | null };
   repoFullName?: string;
-  notificationMaterializationEnabled?: boolean;
   budgetMs?: number;
   chunkIndex?: number;
   /**
@@ -2451,10 +2450,8 @@ export async function syncOwner(params: {
   let incompleteFailures = 0;
   let exhaustedBudget = false;
   let nextRepo: string | null = null;
-  const notificationPolicy = params.notificationMaterializationEnabled
-    ? config.notificationPolicy
-    : null;
-  const notificationRecipientUserIds = notificationPolicy
+  const notificationPolicy = config.notificationPolicy;
+  const notificationRecipientUserIds = notificationPolicy?.new_finding_notifications_enabled
     ? await resolveNotificationRecipientUserIds(database, owner)
     : [];
 

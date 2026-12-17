@@ -49,6 +49,7 @@ export async function GET(request: Request) {
         reviews_retried: summary.reviewsRetried,
         retries_exhausted: summary.retriesExhausted,
         skipped_retry_refused: summary.skippedRetryRefused,
+        skipped_retry_spend: summary.skippedRetrySpend,
         skipped_existing: summary.skippedExisting,
         skipped_active_review: summary.skippedActiveReview,
         unaddressable_repositories: summary.unaddressableRepositories,

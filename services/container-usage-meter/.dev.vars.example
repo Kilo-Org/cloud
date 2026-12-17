@@ -14,6 +14,3 @@ CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
 # This selects the independent local payer list above, not the production STS list.
 # @override
 WORKER_ENV=development
-
-# @override
-WEB_INTERNAL_AUTH=sts

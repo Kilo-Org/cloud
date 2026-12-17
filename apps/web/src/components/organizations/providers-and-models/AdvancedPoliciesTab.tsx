@@ -55,6 +55,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
   const newModelsMutation = useMutation(
     trpc.organizations.settings.updateNewModelsPolicy.mutationOptions(mutationCallbacks)
   );
+  const newModelsEnabled = !settings.disable_new_models;
 
   return (
     <div className="space-y-6">
@@ -62,8 +63,7 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
         <CardHeader>
           <CardTitle>New models</CardTitle>
           <CardDescription>
-            Control whether models that become available to your organization can be used right
-            away.
+            Choose when members can use new models from enabled providers.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -71,19 +71,19 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
             <div className="flex min-h-11 items-center gap-3">
               <Switch
                 id={`${id}-new-models`}
-                checked={settings.disable_new_models}
+                checked={newModelsEnabled}
                 disabled={!canEdit || newModelsMutation.isPending}
                 aria-describedby={`${id}-new-models-help`}
                 onCheckedChange={checked =>
-                  newModelsMutation.mutate({ organizationId, disable_new_models: checked })
+                  newModelsMutation.mutate({ organizationId, disable_new_models: !checked })
                 }
               />
-              <Label htmlFor={`${id}-new-models`}>Disable new models by default</Label>
+              <Label htmlFor={`${id}-new-models`}>Enable new models by default</Label>
             </div>
             <p id={`${id}-new-models-help`} className="text-muted-foreground ml-12 text-sm">
-              {settings.disable_new_models
-                ? 'Models that become available, such as newly released models or models an enabled provider starts serving, are added to the disabled models on the Models tab and recorded in the audit log. Enable them on the Models tab.'
-                : 'Models that become available from enabled providers can be used right away. Turn this on to disable them until an admin enables them on the Models tab.'}
+              {newModelsEnabled
+                ? 'Members can use new models as soon as a provider offers them.'
+                : 'Members can use new models once an admin enables them on the Models tab. Kilo records each new model in the audit log.'}
             </p>
           </div>
         </CardContent>

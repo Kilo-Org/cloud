@@ -23,7 +23,7 @@ export function getWebCopyRpId(): string {
 export function isUtsAccountImportScrubEnabled(
   env: Readonly<Record<string, string | undefined>> = process.env
 ): boolean {
-  return webAccountCopyEnabled(env) || env.UTS_ACCOUNT_IMPORT_SCRUB === 'on';
+  return webAccountCopyEnabled(env);
 }
 
 /** The live outbox drain scope, or null when the scheduled drain is off or misconfigured. */

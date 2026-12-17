@@ -39,7 +39,12 @@ function stsBinding(bundle = okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' })) {
 describe('readKiloChatSecret', () => {
   it.each(NAMES)('reads %s from the bundle', async name => {
     const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-    expect(await readKiloChatSecret({ STS: sts.binding }, name)).toBe('bundle-value');
+    expect(
+      await readKiloChatSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        name
+      )
+    ).toBe('bundle-value');
     expect(sts.getBundle).toHaveBeenCalledOnce();
   });
 
@@ -66,33 +71,45 @@ describe('readKiloChatSecret', () => {
     }
   );
 
-  it.each([undefined, ''])('reads the local broker unsigned with key %j', async key => {
+  it.each([undefined, ''])('refuses the local broker read with no key (%j)', async key => {
     const sts = stsBinding();
     await expect(
       readKiloChatSecret(
         { STS: sts.binding, WORKER_ENV: 'development', STS_BROKER_CALLER_HMAC_KEY: key },
         'NEXTAUTH_SECRET'
       )
-    ).resolves.toBe('bundle-nexauth');
-    expect(sts.getBundle.mock.calls[0]).toHaveLength(1);
+    ).rejects.toThrow('STS_BROKER_CALLER_HMAC_KEY is missing');
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 
   it('refuses a name the bundle does not serve', async () => {
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
     await expect(
-      readKiloChatSecret({ STS: sts.binding }, 'NEXTAUTH_SECRET')
+      readKiloChatSecret(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS: sts.binding },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
   });
 
   it('fails closed without the STS binding', async () => {
     await expect(
-      readKiloChatSecret({ NEXTAUTH_SECRET: 'unused-local-value' }, 'NEXTAUTH_SECRET')
+      readKiloChatSecret(
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: 'unused-local-value',
+        },
+        'NEXTAUTH_SECRET'
+      )
     ).rejects.toThrow(/STS service binding is missing/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nexauth' }));
-    const env = { STS: sts.binding };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+    };
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(await readKiloChatSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nexauth');
     expect(sts.getBundle).toHaveBeenCalledOnce();
@@ -114,7 +131,11 @@ describe('readKiloChatInternalApiSecret', () => {
   it('refuses every other profile without reading the STS bundle', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
     await expect(
-      readKiloChatInternalApiSecret({ STS: sts.binding, INTERNAL_API_SECRET: 'plain' })
+      readKiloChatInternalApiSecret({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: sts.binding,
+        INTERNAL_API_SECRET: 'plain',
+      })
     ).rejects.toThrow(/local secret profile/);
     expect(sts.getBundle).not.toHaveBeenCalled();
   });

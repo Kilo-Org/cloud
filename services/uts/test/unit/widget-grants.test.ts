@@ -1,5 +1,6 @@
+import { FEED_DEPLOYMENTS } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { FEED_DEPLOYMENTS, readConfig, type Env } from '../../src/env';
+import { readConfig, type Env } from '../../src/env';
 import { WidgetGrantReads } from '../../src/widget-grants';
 import { env } from '../runtime/test-env';
 

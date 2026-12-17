@@ -60,14 +60,28 @@ describe('runtimeProxyOriginProof', () => {
         }),
     };
     expect(
-      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: paused }, 'sandbox-1')
+      await runtimeProxyOriginProof(
+        {
+          SECRETS_SOURCE: 'sts',
+          STS: paused,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        },
+        'sandbox-1'
+      )
     ).toBeNull();
     const denied = {
       getBundle: () =>
         Promise.resolve({ status: 'denied' as const, reason: 'identity_rejected' as const }),
     };
     expect(
-      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: denied }, 'sandbox-1')
+      await runtimeProxyOriginProof(
+        {
+          SECRETS_SOURCE: 'sts',
+          STS: denied,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        },
+        'sandbox-1'
+      )
     ).toBeNull();
 
     expect(failures).toEqual([

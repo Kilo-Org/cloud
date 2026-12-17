@@ -1,5 +1,5 @@
 import { browser } from '#imports';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import { getTabListQueryKey } from '@/src/shared/side-panel-query-options';
@@ -50,9 +50,12 @@ export const getActiveTabId = async (tabsApi: TabsQueryApi): Promise<number | un
   }
 };
 
+const TAB_EVENTS_DEBOUNCE_MS = 100;
+
 let rememberedSelectedTabId: number | null = null;
 
 export const useTabDebugger = () => {
+  const queryClient = useQueryClient();
   const [inspectableTabs, setInspectableTabs] = useState<InspectableTab[]>([]);
   const [selectedTabId, setSelectedTabId] = useState<number | undefined>(
     rememberedSelectedTabId ?? undefined
@@ -66,7 +69,10 @@ export const useTabDebugger = () => {
     refetch,
   } = useQuery({
     queryFn: async () => {
-      const response = await sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE });
+      const [response, activeTabId] = await Promise.all([
+        sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
+        getActiveTabId(browser.tabs),
+      ]);
 
       if (!response.ok) {
         throw new Error(response.error);
@@ -76,13 +82,65 @@ export const useTabDebugger = () => {
         throw new Error('Extension background returned the wrong response.');
       }
 
-      const activeTabId = await getActiveTabId(browser.tabs);
-
       return { activeTabId, tabs: response.tabs };
     },
     queryKey: getTabListQueryKey(),
-    refetchInterval: 2000,
   });
+
+  useEffect(() => {
+    const tabsApi = browser.tabs;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const invalidateTabs = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+
+      timer = setTimeout(() => {
+        timer = null;
+        void queryClient.invalidateQueries({ queryKey: getTabListQueryKey() });
+      }, TAB_EVENTS_DEBOUNCE_MS);
+    };
+
+    const handleUpdated = (
+      _tabId: number,
+      changeInfo: {
+        readonly status?: string | undefined;
+        readonly title?: string | undefined;
+        readonly url?: string | undefined;
+      }
+    ) => {
+      if (
+        changeInfo.url !== undefined ||
+        changeInfo.title !== undefined ||
+        changeInfo.status !== undefined
+      ) {
+        invalidateTabs();
+      }
+    };
+
+    tabsApi?.onCreated?.addListener(invalidateTabs);
+    tabsApi?.onRemoved?.addListener(invalidateTabs);
+    tabsApi?.onActivated?.addListener(invalidateTabs);
+    tabsApi?.onReplaced?.addListener(invalidateTabs);
+    tabsApi?.onAttached?.addListener(invalidateTabs);
+    tabsApi?.onDetached?.addListener(invalidateTabs);
+    tabsApi?.onUpdated?.addListener(handleUpdated);
+
+    return () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+
+      tabsApi?.onCreated?.removeListener(invalidateTabs);
+      tabsApi?.onRemoved?.removeListener(invalidateTabs);
+      tabsApi?.onActivated?.removeListener(invalidateTabs);
+      tabsApi?.onReplaced?.removeListener(invalidateTabs);
+      tabsApi?.onAttached?.removeListener(invalidateTabs);
+      tabsApi?.onDetached?.removeListener(invalidateTabs);
+      tabsApi?.onUpdated?.removeListener(handleUpdated);
+    };
+  }, [queryClient]);
 
   const tabs = data?.tabs;
   const activeTabId = data?.activeTabId;

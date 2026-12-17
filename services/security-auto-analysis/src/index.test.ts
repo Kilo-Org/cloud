@@ -397,18 +397,6 @@ describe('security analysis callback ingress', () => {
     expect(response.status).toBe(401);
   });
 
-  it('rejects callbacks while Worker callback ingress routing is paused', async () => {
-    const response = await worker.fetch(
-      new Request(
-        `https://security-auto-analysis/internal/security-analysis-callback/${FINDING_ID}`,
-        { method: 'POST' }
-      ),
-      { SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: 'false' } as CloudflareEnv
-    );
-
-    expect(response.status).toBe(503);
-  });
-
   it('accepts authenticated callbacks by enqueuing durable Worker finalization', async () => {
     const queued: MessageSendRequest<unknown>[][] = [];
     const response = await worker.fetch(

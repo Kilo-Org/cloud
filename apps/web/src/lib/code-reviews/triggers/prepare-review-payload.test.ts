@@ -1123,6 +1123,31 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
   });
 
+  it('omits a retired Vercel compute choice so follow-ups can reuse the session', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, organizationIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: {
+        config: { ...baseAgentConfig, sandbox_allocation: 'vercel-small' },
+      },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).not.toHaveProperty('sandboxAllocation');
+    expect(payload.sessionInput).not.toHaveProperty('githubIntegrationId');
+    expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
+  });
+
   it('pins a delegated GitHub review to its agent-only organization link', async () => {
     const installationId = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const [installation] = await db
@@ -1218,13 +1243,13 @@ describe('prepareReviewPayload', () => {
     const payload = await prepareReviewPayload({
       reviewId: review.id,
       owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
-      agentConfig: { config: { ...baseAgentConfig, sandbox_allocation: 'vercel-large' } },
+      agentConfig: { config: { ...baseAgentConfig, sandbox_allocation: 'aws-ec2-8g' } },
       platform: 'gitlab',
     });
 
     expect(payload.sessionInput).toMatchObject({
       platform: 'gitlab',
-      sandboxAllocation: 'vercel-large',
+      sandboxAllocation: 'aws-ec2-8g',
     });
   });
 
@@ -1587,6 +1612,37 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('envVars');
     expect(payload.sessionInput).not.toHaveProperty('gitlabCodeReviewTokenRef');
     expect(payload.sessionInput).not.toHaveProperty('gitlabMergeRequestIid');
+  });
+
+  it('carries a valid GitHub head SHA and omits an invalid one', async () => {
+    const headSha = '0123456789abcdef0123456789abcdef01234567';
+    const [validReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { pr_number: 1236, head_sha: headSha }))
+      .returning({ id: cloud_agent_code_reviews.id });
+    if (!validReview) throw new Error('Expected inserted review');
+
+    const validPayload = await prepareReviewPayload({
+      reviewId: validReview.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+    expect(validPayload.sessionInput.githubExpectedHeadSha).toBe(headSha);
+
+    const [invalidReview] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id, { pr_number: 1237, head_sha: 'not-a-sha' }))
+      .returning({ id: cloud_agent_code_reviews.id });
+    if (!invalidReview) throw new Error('Expected inserted review');
+
+    const invalidPayload = await prepareReviewPayload({
+      reviewId: invalidReview.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+    expect(invalidPayload.sessionInput).not.toHaveProperty('githubExpectedHeadSha');
   });
 
   it('does not continue previous cloud-agent sessions for GitHub pull-ref reviews', async () => {

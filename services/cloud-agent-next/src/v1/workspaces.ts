@@ -54,7 +54,12 @@ import {
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import { SANDBOX_ERROR_CODES, type SandboxErrorCode, type SandboxInfo } from './schemas.js';
+import {
+  FINAL_SANDBOX_ERROR_CODES,
+  SANDBOX_ERROR_CODES,
+  type SandboxErrorCode,
+  type SandboxInfo,
+} from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
 
 /**
@@ -209,9 +214,19 @@ export function requireRunning(handle: SandboxHandle, code = 'sandbox_not_runnin
   if (handle.status === 'running') return;
   if (handle.runtime?.workspace?.lastError === 'quota_exceeded') throw quotaExceeded();
   throw new V1Failure(409, code, 'The sandbox is not running', {
-    retryable: true,
+    retryable: failedStart(handle)?.final !== true,
     details: { sandbox: sandboxInfo(handle.row, handle.runtime) },
   });
+}
+
+/**
+ * The public reason a failed start reports, and whether it is final: a final reason fails every
+ * later request the same way, so no request is worth retrying.
+ */
+function failedStart(handle: SandboxHandle): { reason: string | null; final: boolean } | null {
+  if (handle.status !== 'failed') return null;
+  const reason = publicErrorCode(handle.runtime?.workspace?.lastError ?? null);
+  return { reason, final: reason !== null && FINAL_SANDBOX_ERROR_CODES.has(reason) };
 }
 
 /**
@@ -221,14 +236,13 @@ export function requireRunning(handle: SandboxHandle, code = 'sandbox_not_runnin
  */
 export function startOutcome(handle: SandboxHandle): SandboxHandle | null {
   if (handle.status === 'running') return handle;
-  if (handle.status === 'failed') {
+  const failure = failedStart(handle);
+  if (failure !== null) {
+    const { reason, final } = failure;
     throw new V1Failure(409, 'sandbox_start_failed', 'The sandbox did not start', {
-      retryable: true,
-      retryAfterSeconds: 2,
-      details: {
-        reason: publicErrorCode(handle.runtime?.workspace?.lastError ?? null),
-        sandbox: sandboxInfo(handle.row, handle.runtime),
-      },
+      retryable: !final,
+      ...(final ? {} : { retryAfterSeconds: 2 }),
+      details: { reason, sandbox: sandboxInfo(handle.row, handle.runtime) },
     });
   }
   if (handle.runtime?.workspace?.lastError === 'quota_exceeded') requireRunning(handle);
@@ -448,14 +462,13 @@ export async function createSandbox(
     Array.isArray(prior?.runtimeLocations) ? prior.runtimeLocations[0] : undefined
   );
   const registeredProvider = adopted === null && location.success ? location.data.provider : null;
+  if (registeredProvider === 'vercel') throw retiredWorkspace();
   const pinnedProvider =
     registeredProvider === 'aws'
       ? 'aws-ec2'
       : registeredProvider === 'cloudflare-containers'
         ? 'kilo-managed'
-        : registeredProvider === 'vercel'
-          ? 'vercel'
-          : undefined;
+        : undefined;
 
   let layers: SandboxLayers | null = null;
   let revision: number;
@@ -532,7 +545,7 @@ export async function createSandbox(
         resolveSandboxLayers(sandboxLayerDeps(env, auth), {
           worktreeId,
           placement: {
-            provider: spec.provider,
+            provider: adoptedProvider(spec),
             allocation: sandboxAllocationSchema.parse(spec.allocation),
             binding: SandboxProviderBindingSchema.parse(spec.providerBinding),
           },
@@ -768,12 +781,18 @@ async function gitCredential(
   }
 }
 
-export function internalWorktreeProvider(
-  provider: V1Provider
-): 'aws' | 'vercel' | 'cloudflare-containers' {
-  if (provider === 'aws-ec2') return 'aws';
-  if (provider === 'vercel') return 'vercel';
-  return 'cloudflare-containers';
+export function internalWorktreeProvider(provider: V1Provider): 'aws' | 'cloudflare-containers' {
+  return provider === 'aws-ec2' ? 'aws' : 'cloudflare-containers';
+}
+
+/** The provider of an adopted workspace. A workspace on retired Vercel compute starts nothing. */
+export function adoptedProvider(spec: Pick<WorkspaceSpecPayload, 'provider'>): V1Provider {
+  if (spec.provider === 'vercel') throw retiredWorkspace();
+  return spec.provider;
+}
+
+function retiredWorkspace(): V1Failure {
+  return forbidden('workspace_not_programmable', 'This workspace ran on retired Vercel compute');
 }
 
 function quotaExceeded(): V1Failure {
@@ -961,7 +980,7 @@ async function rebuiltWake(
     resolveSandboxLayers(sandboxLayerDeps(env, auth), {
       worktreeId,
       placement: {
-        provider: pinnedSpec.provider,
+        provider: adoptedProvider(pinnedSpec),
         allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
         binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
       },

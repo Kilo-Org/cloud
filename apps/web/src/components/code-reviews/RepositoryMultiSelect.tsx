@@ -21,6 +21,7 @@ export type RepositoryMultiSelectProps<TId extends RepositoryId = number> = {
   selectedIds: TId[];
   onSelectionChange: (selectedIds: TId[]) => void;
   renderRepositoryAccessory?: (repository: Repository<TId>) => React.ReactNode;
+  disabled?: boolean;
 };
 
 export function RepositoryMultiSelect<TId extends RepositoryId = number>({
@@ -28,6 +29,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   selectedIds,
   onSelectionChange,
   renderRepositoryAccessory,
+  disabled = false,
 }: RepositoryMultiSelectProps<TId>) {
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -39,6 +41,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   }, [repositories, searchQuery]);
 
   const handleToggle = (repoId: TId) => {
+    if (disabled) return;
     const newSelection = selectedIds.includes(repoId)
       ? selectedIds.filter(id => id !== repoId)
       : [...selectedIds, repoId];
@@ -47,10 +50,12 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
   };
 
   const handleSelectAll = () => {
+    if (disabled) return;
     onSelectionChange(repositories.map(repo => repo.id));
   };
 
   const handleDeselectAll = () => {
+    if (disabled) return;
     onSelectionChange([]);
   };
 
@@ -66,6 +71,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
           placeholder="Search repositories..."
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
+          disabled={disabled}
           className="pl-9"
         />
       </div>
@@ -76,7 +82,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
           size="sm"
           variant="outline"
           onClick={handleSelectAll}
-          disabled={isAllSelected}
+          disabled={disabled || isAllSelected}
           className="text-xs"
         >
           Select All
@@ -86,7 +92,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
           size="sm"
           variant="outline"
           onClick={handleDeselectAll}
-          disabled={isNoneSelected}
+          disabled={disabled || isNoneSelected}
           className="text-xs"
         >
           Deselect All
@@ -115,6 +121,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
                     id={`repo-${repo.id}`}
                     checked={isChecked}
                     onCheckedChange={() => handleToggle(repo.id)}
+                    disabled={disabled}
                   />
                   <label
                     htmlFor={`repo-${repo.id}`}

@@ -97,7 +97,11 @@ describe('AWS BYOC configuration in the STS bundle', () => {
 
   /** A production env whose current bundle version the test publishes, as a fresh isolate would. */
   const bundleEnv = (bundle: Bundle) => {
-    const env: CloudAgentNextSecretsEnv = { ENVIRONMENT: 'production', STS: binding(bundle) };
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      STS: binding(bundle),
+    };
     return { env, publish: (next: Bundle | 'unreachable') => void (env.STS = binding(next)) };
   };
 
@@ -223,6 +227,7 @@ describe('AWS BYOC configuration in the STS bundle', () => {
     const served = [first, second];
     const env: CloudAgentNextSecretsEnv = {
       ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
       // Every read is a fresh client, so the next read after the key would already answer
       // another bundle version: a second read on the miss assumes a snapshot other than the key.
       get STS() {

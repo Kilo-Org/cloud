@@ -1,0 +1,213 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  isValidOidcSubjectPattern,
+  matchOidcExtraClaims,
+  matchOidcSubject,
+} from '../../src/oidc-exchange/match';
+import {
+  clearOidcJwksCache,
+  fetchIssuerJwks,
+  isAllowedOidcHttpsUrl,
+  type JwkKey,
+} from '../../src/oidc-exchange/ssrf-jwks';
+import { verifyExternalOidcJwt } from '../../src/oidc-exchange/verify-jwt';
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function jsonToBase64Url(value: unknown): string {
+  return bytesToBase64Url(new TextEncoder().encode(JSON.stringify(value)));
+}
+
+describe('OIDC subject glob and extra claims matching', () => {
+  it('matches exact subjects and bounded wildcards without backtracking', () => {
+    expect(
+      matchOidcSubject('repo:acme/app:ref:refs/heads/main', 'repo:acme/app:ref:refs/heads/main')
+    ).toBe(true);
+    expect(
+      matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:acme/evals:ref:refs/heads/main')
+    ).toBe(true);
+    expect(
+      matchOidcSubject('repo:acme/*:ref:refs/heads/main', 'repo:other/evals:ref:refs/heads/main')
+    ).toBe(false);
+    expect(matchOidcSubject('a*b*c*d*e', 'a111b222c333d444e')).toBe(true);
+  });
+
+  it('rejects patterns with leading wildcards, >4 wildcards, control chars, or oversized subjects', () => {
+    expect(isValidOidcSubjectPattern('*')).toBe(false);
+    expect(isValidOidcSubjectPattern('*acme')).toBe(false);
+    expect(matchOidcSubject('*acme', 'my-acme')).toBe(false);
+    expect(isValidOidcSubjectPattern('a*b*c*d*e*f')).toBe(false);
+    expect(matchOidcSubject('a*b*c*d*e*f', 'abcdef')).toBe(false);
+    expect(isValidOidcSubjectPattern('repo:acme\nmain')).toBe(false);
+    expect(isValidOidcSubjectPattern('')).toBe(false);
+    expect(matchOidcSubject('a*c', 'a*xc')).toBe(true);
+    expect(matchOidcSubject('repo:acme/*', `repo:acme/${'x'.repeat(1025)}`)).toBe(false);
+  });
+
+  it('matches exact string extra claims without type coercion', () => {
+    expect(
+      matchOidcExtraClaims(
+        { environment: 'prod', repository_owner_id: '123' },
+        { environment: 'prod', repository_owner_id: '123' }
+      )
+    ).toBe(true);
+    expect(matchOidcExtraClaims({ repository_owner_id: '123' }, { repository_owner_id: 123 })).toBe(
+      false
+    );
+    expect(matchOidcExtraClaims(null, { anything: 'ok' })).toBe(true);
+  });
+});
+
+describe('SSRF-safe OIDC URL validation and JWKS fetching', () => {
+  afterEach(() => clearOidcJwksCache());
+
+  it('accepts public HTTPS URLs and rejects private/IP/http/credential/internal URLs', () => {
+    expect(isAllowedOidcHttpsUrl('https://token.actions.githubusercontent.com')).not.toBeNull();
+    expect(isAllowedOidcHttpsUrl('http://token.actions.githubusercontent.com')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://127.0.0.1/jwks')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://[::1]/jwks')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://localhost/jwks')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://metadata.google.internal')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://user:pass@example.com')).toBeNull();
+    expect(isAllowedOidcHttpsUrl('https://example.com:8443')).toBeNull();
+  });
+
+  it('fetches discovery + JWKS and caches per issuer', async () => {
+    let calls = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      calls += 1;
+      const s = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url;
+      if (s.endsWith('/.well-known/openid-configuration')) {
+        return new Response(JSON.stringify({ jwks_uri: 'https://idp.example.com/jwks.json' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ keys: [{ kty: 'RSA', kid: 'k1' }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }) as typeof fetch;
+
+    const first = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 1_000 });
+    expect(first.keys).toHaveLength(1);
+    expect(calls).toBe(2);
+
+    const second = await fetchIssuerJwks('https://idp.example.com', { fetcher, now: () => 2_000 });
+    expect(second.keys).toHaveLength(1);
+    expect(calls).toBe(2);
+  });
+
+  it('rejects a discovery document pointing jwks_uri to an internal/IP host', async () => {
+    const fetcher = (async () =>
+      new Response(JSON.stringify({ jwks_uri: 'https://169.254.169.254/jwks' }), {
+        status: 200,
+      })) as typeof fetch;
+
+    await expect(fetchIssuerJwks('https://evil.example.com', { fetcher })).rejects.toThrow(
+      /public HTTPS URL/
+    );
+  });
+
+  it('refuses HTTP 3xx redirects on discovery or JWKS fetch', async () => {
+    const fetcher = (async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://169.254.169.254/latest/meta-data' },
+      })) as typeof fetch;
+
+    await expect(fetchIssuerJwks('https://redirect.example.com', { fetcher })).rejects.toThrow(
+      /refused redirect HTTP 302/
+    );
+  });
+});
+
+describe('External OIDC JWT verification (ES256)', () => {
+  it('verifies a valid ES256 JWT and rejects wrong audience, expired token, or tampered payload', async () => {
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'test-es256';
+    publicJwk.use = 'sig';
+
+    const now = 1_800_000_000;
+    const header = { alg: 'ES256', kid: 'test-es256', typ: 'JWT' };
+    const payload = {
+      iss: 'https://token.actions.githubusercontent.com',
+      sub: 'repo:acme/evals:ref:refs/heads/main',
+      aud: 'https://auth.kilo.ai',
+      exp: now + 300,
+      iat: now,
+    };
+
+    const signingInput = `${jsonToBase64Url(header)}.${jsonToBase64Url(payload)}`;
+    const sigBuffer = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const jwt = `${signingInput}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+
+    const verified = await verifyExternalOidcJwt(
+      jwt,
+      { keys: [publicJwk] },
+      {
+        issuer: 'https://token.actions.githubusercontent.com',
+        audience: 'https://auth.kilo.ai',
+        nowSeconds: now,
+      }
+    );
+    expect(verified?.payload.sub).toBe('repo:acme/evals:ref:refs/heads/main');
+
+    // Wrong audience
+    expect(
+      await verifyExternalOidcJwt(
+        jwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://token.actions.githubusercontent.com',
+          audience: 'https://wrong.example.com',
+          nowSeconds: now,
+        }
+      )
+    ).toBeNull();
+
+    // Expired
+    expect(
+      await verifyExternalOidcJwt(
+        jwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://token.actions.githubusercontent.com',
+          audience: 'https://auth.kilo.ai',
+          nowSeconds: now + 400,
+        }
+      )
+    ).toBeNull();
+
+    // Tampered payload
+    const tamperedPayload = jsonToBase64Url({
+      ...payload,
+      sub: 'repo:attacker/repo:ref:refs/heads/main',
+    });
+    const tamperedJwt = `${jsonToBase64Url(header)}.${tamperedPayload}.${bytesToBase64Url(new Uint8Array(sigBuffer))}`;
+    expect(
+      await verifyExternalOidcJwt(
+        tamperedJwt,
+        { keys: [publicJwk] },
+        {
+          issuer: 'https://token.actions.githubusercontent.com',
+          audience: 'https://auth.kilo.ai',
+          nowSeconds: now,
+        }
+      )
+    ).toBeNull();
+  });
+});

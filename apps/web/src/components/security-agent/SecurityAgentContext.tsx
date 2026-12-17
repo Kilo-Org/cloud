@@ -11,6 +11,8 @@ import {
 } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { SecurityFinding } from '@kilocode/db/schema';
+import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { SecurityRemediationAdmissionRejectionReason } from '@kilocode/worker-utils/security-remediation-policy';
 import {
   getSecurityCommandFailureMessage,
@@ -39,6 +41,7 @@ import {
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
   isOrg: boolean;
+  canViewAuditReport: boolean;
 
   // Permission & config state
   hasIntegration: boolean;
@@ -172,6 +175,13 @@ type SecurityAgentContextValue = {
 };
 
 const SecurityAgentContext = createContext<SecurityAgentContextValue | null>(null);
+
+export function canViewSecurityAgentAuditReport(
+  isOrg: boolean,
+  organizationRole: OrganizationRole | undefined
+): boolean {
+  return !isOrg || canManageOrganizationBilling(organizationRole);
+}
 
 export function useSecurityAgent() {
   const ctx = use(SecurityAgentContext);
@@ -416,6 +426,7 @@ export function getSecurityAgentCommandGitHubError(
 
 type SecurityAgentProviderProps = {
   organizationId?: string;
+  organizationRole?: OrganizationRole;
   children: React.ReactNode;
 };
 
@@ -584,11 +595,13 @@ function invalidateSecurityAgentQueryScopesForOwner(
 }
 
 function useSecurityAgentProviderValue(
-  organizationId: string | undefined
+  organizationId: string | undefined,
+  organizationRole: OrganizationRole | undefined
 ): SecurityAgentContextValue {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const isOrg = !!organizationId;
+  const canViewAuditReport = canViewSecurityAgentAuditReport(isOrg, organizationRole);
 
   const [providerState, dispatchProviderState] = useReducer(
     securityAgentProviderReducer,
@@ -1464,6 +1477,7 @@ function useSecurityAgentProviderValue(
     () => ({
       organizationId,
       isOrg,
+      canViewAuditReport,
       hasIntegration,
       hasPermission,
       integrationId,
@@ -1528,6 +1542,7 @@ function useSecurityAgentProviderValue(
     [
       organizationId,
       isOrg,
+      canViewAuditReport,
       hasIntegration,
       hasPermission,
       integrationId,
@@ -1577,7 +1592,11 @@ function useSecurityAgentProviderValue(
   return value;
 }
 
-export function SecurityAgentProvider({ organizationId, children }: SecurityAgentProviderProps) {
-  const value = useSecurityAgentProviderValue(organizationId);
+export function SecurityAgentProvider({
+  organizationId,
+  organizationRole,
+  children,
+}: SecurityAgentProviderProps) {
+  const value = useSecurityAgentProviderValue(organizationId, organizationRole);
   return <SecurityAgentContext.Provider value={value}>{children}</SecurityAgentContext.Provider>;
 }

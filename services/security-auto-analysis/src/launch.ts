@@ -32,7 +32,6 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
-import { resultReadSelector } from './session-result.js';
 import type { AnalysisMode, AutoAnalysisFailureCode, SecurityFindingAnalysis } from './types.js';
 
 export class InsufficientCreditsError extends Error {
@@ -277,7 +276,7 @@ export async function startSecurityAnalysis(
 
     // The pending write follows admission, and the caller's start-failed
     // transition releases the reservation this write records.
-    const selector = resultReadSelector(params.env);
+    const selector = params.env.ENVIRONMENT === 'production' ? 'sts' : undefined;
     const pending = await setFindingPending(
       params.db,
       params.lifecycleClaim,
@@ -400,6 +399,9 @@ export async function startSecurityAnalysis(
       githubToken: params.githubToken,
       kilocodeOrganizationId: finding.owned_by_organization_id ?? undefined,
       createdOnPlatform: 'security-agent',
+      // Security Agent analysis reads source files. Skip large LFS payloads during clone;
+      // `git lfs pull` can still fetch content when needed.
+      envVars: { GIT_LFS_SKIP_SMUDGE: '1' },
       callbackTarget,
       // A finding with a repository ID binds the sandbox credentials to that ID for the whole
       // session, so a later rename or reused name cannot redirect them.

@@ -120,6 +120,10 @@ beforeEach(async () => {
   listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(LIST)));
   issuedAt = Math.floor(Date.now() / 1000) - 3;
   head = makeHead(issuedAt, listHash);
+  vi.spyOn(crypto, 'getRandomValues').mockImplementation(array => {
+    if (array instanceof Uint8Array) array.fill(2);
+    return array;
+  });
   resetFeedFailures();
   resetFeedVerifier();
   resetIsolate();

@@ -10032,6 +10032,18 @@ export const security_agent_commands = pgTable(
       table.created_at.desc()
     ),
     index('idx_security_agent_commands_status_updated').on(table.status, table.updated_at),
+    index('idx_security_agent_commands_org_active_created')
+      .on(table.owned_by_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
+    index('idx_security_agent_commands_user_active_created')
+      .on(table.owned_by_user_id, table.created_at.desc().nullsFirst())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
     index('idx_security_agent_commands_finding_created').on(
       table.finding_id,
       table.created_at.desc()

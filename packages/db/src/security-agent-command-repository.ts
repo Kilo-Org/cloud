@@ -249,7 +249,9 @@ export async function listActiveSecurityAgentCommandsForOwner(
   return db
     .select()
     .from(security_agent_commands)
-    .where(and(ownerWhere(owner), inArray(security_agent_commands.status, ['accepted', 'running'])))
+    .where(
+      and(ownerWhere(owner), sql`${security_agent_commands.status} IN ('accepted', 'running')`)
+    )
     .orderBy(desc(security_agent_commands.created_at))
     .limit(limit);
 }
@@ -295,19 +297,26 @@ export async function reconcileStaleSecurityAgentCommands(
   return { staleAccepted, staleRunning };
 }
 
+export const DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT = 1000;
+
 export async function deleteRetainedSecurityAgentCommands(
   db: SecurityAgentCommandDb,
-  terminalBefore: Date
+  terminalBefore: Date,
+  limit = DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT
 ): Promise<number> {
-  const deleted = await db
-    .delete(security_agent_commands)
-    .where(
-      and(
-        inArray(security_agent_commands.status, ['succeeded', 'failed', 'no_op']),
-        lt(security_agent_commands.updated_at, terminalBefore.toISOString())
-      )
-    )
-    .returning({ id: security_agent_commands.id });
+  if (!Number.isInteger(limit) || limit <= 0) {
+    throw new RangeError('limit must be a positive integer');
+  }
+  const result = await db.delete(security_agent_commands).where(
+    sql`${security_agent_commands.id} IN (
+        SELECT ${security_agent_commands.id}
+        FROM ${security_agent_commands}
+        WHERE ${security_agent_commands.status} IN ('succeeded', 'failed', 'no_op')
+          AND ${security_agent_commands.updated_at} < ${terminalBefore.toISOString()}::timestamptz
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      )`
+  );
 
-  return deleted.length;
+  return result.rowCount ?? 0;
 }

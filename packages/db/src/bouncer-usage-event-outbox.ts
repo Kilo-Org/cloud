@@ -100,7 +100,7 @@ export async function claimDueBouncerUsageEvents(
       FROM ${bouncer_usage_event_outbox}
       WHERE ${bouncer_usage_event_outbox.status} = 'pending'
         AND coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
+      ORDER BY coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

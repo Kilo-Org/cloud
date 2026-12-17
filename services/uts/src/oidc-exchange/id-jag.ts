@@ -135,7 +135,7 @@ export async function exchangeIdJagAssertion(params: {
   if (request.dpop.status === 'missing') {
     return refusal('invalid_dpop_proof', 'a DPoP proof is required for an ID-JAG with cnf.jkt');
   }
-  if (request.dpop.status === 'invalid') {
+  if (request.dpop.status !== 'valid') {
     return refusal('invalid_dpop_proof', `the DPoP proof is invalid: ${request.dpop.reason}`);
   }
   const proofJkt = Buffer.from(request.dpop.proof.jkt).toString('base64url');

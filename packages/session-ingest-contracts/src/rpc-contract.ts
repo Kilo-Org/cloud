@@ -1693,96 +1693,136 @@ export const getSessionMessagesPageInputSchema = z
   .superRefine((params, ctx) => refineMessageCursor(params.cursor, 'cursor', ctx));
 
 export type SessionIngestRpcMethods = {
-  publishCloudAgentSessionStatus: (params: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  publishCloudAgentSessionStatus: (
+    params: PublishCloudAgentSessionStatusParams,
+    auth?: unknown
+  ) => Promise<void>;
   publishCloudAgentSessionLiveState: (
-    params: PublishCloudAgentSessionLiveStateParams
+    params: PublishCloudAgentSessionLiveStateParams,
+    auth?: unknown
   ) => Promise<void>;
   recordCloudAgentSessionHarness: (
-    params: RecordCloudAgentSessionHarnessParams
+    params: RecordCloudAgentSessionHarnessParams,
+    auth?: unknown
   ) => Promise<boolean>;
   beginCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorktreeDeletionState>;
   inspectCloudAgentWorktreeDeletion: (
-    params: BeginCloudAgentWorktreeDeletionParams
+    params: BeginCloudAgentWorktreeDeletionParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorktreeDeletionState>;
   retireCloudAgentWorktreeIfSoleMember: (
-    params: RetireCloudAgentWorktreeIfSoleMemberParams
+    params: RetireCloudAgentWorktreeIfSoleMemberParams,
+    auth?: unknown
   ) => Promise<RetireCloudAgentWorktreeIfSoleMemberResult>;
   recordCloudAgentWorktreeCleanup: (
-    params: RecordCloudAgentWorktreeCleanupParams
+    params: RecordCloudAgentWorktreeCleanupParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorktreeDeletionState>;
   completeCloudAgentWorktreeDeletion: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   deleteCloudAgentWorktreeContent: (
-    params: CloudAgentWorktreeDeletionParams
+    params: CloudAgentWorktreeDeletionParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorktreeDeletionResult>;
   canDestroyCloudAgentWorktreeSandbox: (
-    params: CanDestroyCloudAgentWorktreeSandboxParams
+    params: CanDestroyCloudAgentWorktreeSandboxParams,
+    auth?: unknown
   ) => Promise<CanDestroyCloudAgentWorktreeSandboxResult>;
   createSessionForCloudAgent: (
-    params: CreateSessionForCloudAgentParams
+    params: CreateSessionForCloudAgentParams,
+    auth?: unknown
   ) => Promise<CreateSessionForCloudAgentResult>;
   registerCloudAgentWorkspace: (
-    params: RegisterCloudAgentWorkspaceParams
+    params: RegisterCloudAgentWorkspaceParams,
+    auth?: unknown
   ) => Promise<RegisterCloudAgentWorkspaceResult>;
   setGeneratedTitleForCloudAgent: (
-    params: SetGeneratedTitleForCloudAgentParams
+    params: SetGeneratedTitleForCloudAgentParams,
+    auth?: unknown
   ) => Promise<{ applied: boolean }>;
-  canGenerateTitleForCloudAgent: (params: CanGenerateTitleForCloudAgentParams) => Promise<boolean>;
-  deleteSessionForCloudAgent: (params: DeleteSessionForCloudAgentParams) => Promise<void>;
+  canGenerateTitleForCloudAgent: (
+    params: CanGenerateTitleForCloudAgentParams,
+    auth?: unknown
+  ) => Promise<boolean>;
+  deleteSessionForCloudAgent: (
+    params: DeleteSessionForCloudAgentParams,
+    auth?: unknown
+  ) => Promise<void>;
   deleteHostedWorkspaceSession: (
-    params: DeleteHostedWorkspaceSessionParams
+    params: DeleteHostedWorkspaceSessionParams,
+    auth?: unknown
   ) => Promise<DeleteHostedWorkspaceSessionResult>;
   assertHostedWorkspaceSessionDeletable: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: unknown
   ) => Promise<AssertHostedWorkspaceSessionDeletableResult>;
   prepareManagedPersonalSessionDelete: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: unknown
   ) => Promise<Pick<ManagedPersonalSessionDeleteParams, 'generation'>>;
   confirmManagedPersonalSessionTeardown: (
-    params: ManagedPersonalSessionDeleteParams
+    params: ManagedPersonalSessionDeleteParams,
+    auth?: unknown
   ) => Promise<void>;
   eraseManagedPersonalSession: (
-    params: AssertHostedWorkspaceSessionDeletableParams
+    params: AssertHostedWorkspaceSessionDeletableParams,
+    auth?: unknown
   ) => Promise<void>;
   resolveCloudAgentRootSessionForKiloSession: (
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: unknown
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   getCloudAgentRootSessionSnapshot: (
-    params: GetCloudAgentRootSessionSnapshotParams
+    params: GetCloudAgentRootSessionSnapshotParams,
+    auth?: unknown
   ) => Promise<GetCloudAgentRootSessionSnapshotResult>;
   listCloudAgentRootSessions: (
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: unknown
   ) => Promise<CloudAgentRootSessionsPage>;
   listCloudAgentWorkspaces: (
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorkspacesPage>;
   getCloudAgentWorkspace: (
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: unknown
   ) => Promise<GetCloudAgentWorkspaceResult>;
   resolveTenantCloudAgentRootSession: (
     organizationId: HostedTenantOrganizationId,
-    params: ResolveCloudAgentRootSessionForKiloSessionParams
+    params: ResolveCloudAgentRootSessionForKiloSessionParams,
+    auth?: unknown
   ) => Promise<ResolveCloudAgentRootSessionForKiloSessionResult>;
   listTenantCloudAgentRootSessions: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentRootSessionsParams
+    params: ListCloudAgentRootSessionsParams,
+    auth?: unknown
   ) => Promise<CloudAgentRootSessionsPage>;
   listTenantCloudAgentWorkspaces: (
     organizationId: HostedTenantOrganizationId,
-    params: ListCloudAgentWorkspacesParams
+    params: ListCloudAgentWorkspacesParams,
+    auth?: unknown
   ) => Promise<CloudAgentWorkspacesPage>;
   getTenantCloudAgentWorkspace: (
     organizationId: HostedTenantOrganizationId,
-    params: GetCloudAgentWorkspaceParams
+    params: GetCloudAgentWorkspaceParams,
+    auth?: unknown
   ) => Promise<GetCloudAgentWorkspaceResult>;
   getCloudAgentWorkspaceStatus: (
-    params: GetCloudAgentWorkspaceStatusParams
+    params: GetCloudAgentWorkspaceStatusParams,
+    auth?: unknown
   ) => Promise<GetCloudAgentWorkspaceStatusResult>;
   getCloudAgentRootSessionMessages: (
-    params: GetCloudAgentRootSessionMessagesParams
+    params: GetCloudAgentRootSessionMessagesParams,
+    auth?: unknown
   ) => Promise<GetCloudAgentRootSessionMessagesResult>;
-  getSessionMessages: (params: GetSessionMessagesParams) => Promise<GetSessionMessagesResult>;
+  getSessionMessages: (
+    params: GetSessionMessagesParams,
+    auth?: unknown
+  ) => Promise<GetSessionMessagesResult>;
 };

@@ -3,8 +3,9 @@ import { z } from 'zod';
 /**
  * The authentication context class references (`acr`, OIDC Core 1.0 section 2, RFC 9470) UTS
  * honors in `acr_values` and states in its tokens. Two ordered levels: `aal1` is any sign-in;
- * `aal2` is a phishing-resistant one (a passkey sign-in or a passkey step-up of the session), the
- * level a step-up challenge asks for.
+ * `aal2` is a sign-in whose `amr` holds `passkey`. At `/authorize` only a passkey sign-in reaches
+ * `aal2`, so an account whose organization enforces SSO cannot reach it there; a BFF session
+ * exchange whose handle holds a passkey step-up states `aal2` too.
  */
 export const UTS_ACR_AAL1 = 'urn:kilocode:acr:aal1';
 export const UTS_ACR_AAL2 = 'urn:kilocode:acr:aal2';

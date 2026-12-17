@@ -26,11 +26,11 @@ describe('RFC 9470 step-up challenge', () => {
     });
   });
 
-  it('asks the staff step-up for a passkey level within its window', async () => {
+  it('keeps the staff step-up refusal to max_age only, since an /authorize level never clears it', async () => {
     const response = stepUpRequired();
     expect(response.status).toBe(401);
     expect(response.headers.get('WWW-Authenticate')).toBe(
-      'Bearer error="insufficient_user_authentication", error_description="this scope needs a passkey check within the last 10 minutes", acr_values="urn:kilocode:acr:aal2", max_age="600"'
+      'Bearer error="insufficient_user_authentication", error_description="this scope needs a passkey check within the last 10 minutes", max_age="600"'
     );
     expect(await response.json()).toEqual({
       error: 'insufficient_user_authentication',

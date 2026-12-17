@@ -242,15 +242,17 @@ export type FakeFeed = {
   sharded: boolean;
   /** Serve wrong bytes for every shard hash. */
   tamperShard: boolean;
-  /** Real delay per `source.list` call, so a test can tell parallel fetches from sequential. */
+  /** Real delay per `source.list` or `source.lists` call. */
   listDelayMs: number;
   mode: SourceMode;
   gate: Gate | null;
   /** Head fetches. */
   calls: number;
-  /** List fetches. */
+  /** Single list fetches (`source.list`). */
   listsSent: number;
-  /** Every hash passed to `source.list`, in call order. */
+  /** Batched list fetches (`source.lists`), each with its requested hashes in call order. */
+  listBatches: string[][];
+  /** Every hash passed to `source.list` or `source.lists`, in call order. */
   listFetches: string[];
   /** The shard hashes the latest signed head names, in shard order; empty until one is signed. */
   shardHashes: string[];
@@ -316,6 +318,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
     gate: null,
     calls: 0,
     listsSent: 0,
+    listBatches: [],
     listFetches: [],
     shardHashes: [],
     wholeHash: '',
@@ -369,6 +372,22 @@ export function fakeFeed(signer: Issuer): FakeFeed {
         return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
           ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
           : bytes;
+      },
+      async lists(hashes) {
+        fake.listBatches.push([...hashes]);
+        for (const hash of hashes) fake.listFetches.push(hash);
+        if (fake.listDelayMs > 0) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, fake.listDelayMs);
+          await promise;
+        }
+        return hashes.map(hash => {
+          const bytes = served.get(hash);
+          if (bytes === undefined) throw new Error('unknown list hash');
+          return fake.tamperList || (fake.tamperShard && fake.shardHashes.includes(hash))
+            ? encodeList({ ...emptyList(), revokedSids: new Set(['x']) })
+            : bytes;
+        });
       },
     },
   };

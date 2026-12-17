@@ -1,9 +1,13 @@
 import {
   FEED_INLINE_LIST_MAX_BYTES,
+  FEED_LISTS_MAX_TOTAL_BYTES,
+  FeedListHashesSchema,
+  UTS_FEED_LIST_BODY_LIMIT,
   type FeedHeadOptions,
   type FeedPublicKeys,
   type FeedReadsHead,
   type FeedReadsList,
+  type FeedReadsLists,
 } from '@kilocode/uts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -110,7 +114,7 @@ type Settled = Exclude<Phase, { status: 'loading' }>;
  *   backfill, and only while that backfill started under 30 seconds ago (`FeedLedger`).
  *
  * Workers RPC exposes every public method, so the only public members are the RPC methods
- * `publicKeys`, `head`, `list` and `publish` and the platform's `alarm`.
+ * `publicKeys`, `head`, `list`, `lists` and `publish` and the platform's `alarm`.
  */
 export class UtsFeedDO extends DurableObject<Env> {
   /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -121,6 +125,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     retryable(this.prototype.publicKeys);
     retryable(this.prototype.head);
     retryable(this.prototype.list);
+    retryable(this.prototype.lists);
   }
   /* oxlint-enable typescript/unbound-method */
 
@@ -219,6 +224,39 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (this.#settled().status === 'refused') return { status: 'misconfigured' };
     const list = this.#ledger.list(listHash, Date.now());
     return list === null ? { status: 'not_found' } : { status: 'ok', list: list.text };
+  }
+
+  /**
+   * Several lists by hash in one call, answering one entry per requested hash in order: a
+   * sharded refresh reads all its changed shard lists with one object call instead of one per
+   * hash. Each list is the same in-memory ledger lookup `list` serves.
+   */
+  async lists(listHashes: unknown, auth?: string): Promise<FeedReadsLists> {
+    const gate = await this.#checkAuth('lists', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
+    if (this.#settled().status === 'refused') return { status: 'misconfigured' };
+    const parsed = FeedListHashesSchema.safeParse(listHashes);
+    if (!parsed.success) return { status: 'misconfigured' };
+    const now = Date.now();
+    const lists: Array<{ status: 'ok'; list: string } | { status: 'not_found' }> = [];
+    let totalBytes = 0;
+    for (const hash of parsed.data) {
+      const list = this.#ledger.list(hash, now);
+      if (list === null) {
+        lists.push({ status: 'not_found' });
+        continue;
+      }
+      // Bound each list and the whole batch before building the answer; a repeated hash must
+      // not make the object return the same large list many times.
+      totalBytes += list.bytes;
+      if (list.bytes > UTS_FEED_LIST_BODY_LIMIT || totalBytes > FEED_LISTS_MAX_TOTAL_BYTES) {
+        return { status: 'too_large' };
+      }
+      lists.push({ status: 'ok', list: list.text });
+    }
+    return { status: 'ok', lists };
   }
 
   /**

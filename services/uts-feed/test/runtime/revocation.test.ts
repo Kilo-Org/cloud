@@ -2,12 +2,15 @@ import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from '
 import {
   decodeBase64Url,
   encodeBase64Url,
+  FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_READS_LIST_MAX_LENGTH,
   feedKid,
   feedListHash,
+  feedReaderSources,
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_LIST_BODY_LIMIT,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
@@ -37,6 +40,7 @@ import {
   resetFeedFailures,
   serveHead,
   serveList,
+  serveLists,
   type HeadRead,
 } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
@@ -85,8 +89,60 @@ function feedReads(heads: Answer[], lists: Array<(hash: string) => Promise<unkno
       if (answer === undefined) throw new Error(`no feed ${feed}`);
       return await answer(hash);
     },
+    lists: async (feed, hashes) => {
+      calls.push(`lists ${feed}`);
+      const answer = lists[feed];
+      if (answer === undefined) throw new Error(`no feed ${feed}`);
+      const entries: Array<{ status: 'ok'; list: string } | { status: 'not_found' }> = [];
+      for (const hash of hashes) {
+        const entry = await answer(hash);
+        if (
+          typeof entry !== 'object' ||
+          entry === null ||
+          !('status' in entry) ||
+          (entry.status !== 'ok' && entry.status !== 'not_found')
+        ) {
+          return entry;
+        }
+        entries.push(
+          entry.status === 'ok' && 'list' in entry && typeof entry.list === 'string'
+            ? { status: 'ok', list: entry.list }
+            : { status: 'not_found' }
+        );
+      }
+      return { status: 'ok', lists: entries };
+    },
   };
   return { binding, calls };
+}
+
+/** A FeedReads binding whose `lists` objects answer as the given batch functions, counting calls. */
+function batchReads(feeds: Array<(hashes: readonly string[]) => Promise<unknown>>) {
+  const calls: string[] = [];
+  const batchCalls: Array<{ feed: number; hashes: string[] }> = [];
+  const listCalls: Array<{ feed: number; hash: string }> = [];
+  const binding: FeedReadsBinding = {
+    head: async () => ({ status: 'unavailable' }),
+    list: async (feed, hash) => {
+      calls.push(`list ${feed}`);
+      listCalls.push({ feed, hash });
+      const answer = feeds[feed];
+      if (answer === undefined) throw new Error(`no feed ${feed}`);
+      const batch = (await answer([hash])) as
+        | { status: 'ok'; lists: Array<{ status: 'ok'; list: string } | { status: 'not_found' }> }
+        | { status: 'unavailable' | 'misconfigured' | 'refused' };
+      if (batch.status !== 'ok') return batch;
+      return batch.lists[0] ?? { status: 'not_found' as const };
+    },
+    lists: async (feed, hashes) => {
+      calls.push(`lists ${feed}`);
+      batchCalls.push({ feed, hashes: [...hashes] });
+      const answer = feeds[feed];
+      if (answer === undefined) throw new Error(`no feed ${feed}`);
+      return await answer(hashes);
+    },
+  };
+  return { binding, calls, batchCalls, listCalls };
 }
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -147,6 +203,25 @@ async function list(reads: FeedReadsBinding, hash: string) {
   const read = await serveList(reads, config, hash, ctx);
   await waitOnExecutionContext(ctx);
   return read;
+}
+
+async function lists(reads: FeedReadsBinding, hashes: readonly string[]) {
+  const ctx = createExecutionContext();
+  const read = await serveLists(reads, config, hashes, ctx);
+  await waitOnExecutionContext(ctx);
+  return read;
+}
+
+/** One list text and its hash, distinct per `name`. */
+async function listEntry(name: string, sid = `g-${name}`) {
+  const text = JSON.stringify({
+    revoked_before: {},
+    revoked_sids: [sid],
+    revoked_kids: [],
+    revoked_pat_ids: [],
+    blocked_accounts: [],
+  });
+  return { text, hash: await feedListHash(new Uint8Array(new TextEncoder().encode(text))) };
 }
 
 beforeEach(async () => {
@@ -405,6 +480,468 @@ describe('list', () => {
   });
 });
 
+describe('lists', () => {
+  it('serves a full 16-shard batch in one feed-object RPC, verifying and caching every list', async () => {
+    const entries = await Promise.all(
+      Array.from({ length: 16 }, (_, index) => listEntry(String(index)))
+    );
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({ status: 'ok', list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    const hashes = entries.map(entry => entry.hash);
+    const first = await lists(reads.binding, hashes);
+    if (first.status !== 'ok') throw new Error(first.status);
+    expect(first.lists).toHaveLength(16);
+    first.lists.forEach((entry, index) => {
+      if (entry.status !== 'ok') throw new Error(entry.status);
+      expect(new TextDecoder().decode(entry.bytes)).toBe(entries[index]?.text);
+    });
+    // One batched object RPC for all 16 hashes instead of one single-list call per shard.
+    expect(reads.calls).toEqual(['lists 0']);
+    expect(reads.batchCalls).toEqual([{ feed: 0, hashes }]);
+    // Every verified list is cached in the isolate: the same batch read makes no object call.
+    expect(await lists(reads.binding, hashes)).toMatchObject({ status: 'ok' });
+    expect(reads.calls).toEqual(['lists 0']);
+  });
+
+  it('issues at most two object RPCs for a refresh batch when the first object fails', async () => {
+    const entries = await Promise.all(
+      Array.from({ length: 16 }, (_, index) =>
+        listEntry(`fallback-${index}`, `g-fallback-${index}`)
+      )
+    );
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = batchReads([
+      async () => ({ status: 'unavailable' }),
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({ status: 'ok', list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    const result = await lists(
+      reads.binding,
+      entries.map(entry => entry.hash)
+    );
+    if (result.status !== 'ok') throw new Error(result.status);
+    expect(result.lists).toHaveLength(16);
+    expect(reads.calls).toEqual(['lists 0', 'lists 1']);
+  });
+
+  it('retries a mismatched shard batch on the other object and refuses unverified bytes', async () => {
+    const entries = await Promise.all([
+      listEntry('mismatch-0', 'g-mismatch-0'),
+      listEntry('mismatch-1', 'g-mismatch-1'),
+      listEntry('mismatch-2', 'g-mismatch-2'),
+      listEntry('mismatch-3', 'g-mismatch-3'),
+    ]);
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const hashes = entries.map(entry => entry.hash);
+    const wrongHash = hashes[1] ?? '';
+    const reads = batchReads([
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(hash => ({
+          status: 'ok',
+          list:
+            hash === wrongHash
+              ? JSON.stringify({ v: 1, entries: ['tampered'] })
+              : (served.get(hash) ?? ''),
+        })),
+      }),
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(hash => ({ status: 'ok', list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    const result = await lists(reads.binding, hashes);
+    if (result.status !== 'ok') throw new Error(result.status);
+    // The three verified lists came from feed 0; the mismatched hash alone was retried on feed 1.
+    expect(reads.calls).toEqual(['lists 0', 'list 1']);
+    expect(reads.batchCalls).toEqual([{ feed: 0, hashes }]);
+    expect(reads.listCalls).toEqual([{ feed: 1, hash: wrongHash }]);
+    const retried = result.lists[1];
+    if (retried?.status !== 'ok') throw new Error('mismatched hash not served');
+    expect(new TextDecoder().decode(retried.bytes)).toBe(served.get(wrongHash));
+    // Hashes tampered on both objects are never served.
+    resetFeedFailures();
+    const tampered = batchReads([
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(() => ({
+          status: 'ok',
+          list: JSON.stringify({ v: 1, entries: ['tampered'] }),
+        })),
+      }),
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(() => ({
+          status: 'ok',
+          list: JSON.stringify({ v: 1, entries: ['tampered'] }),
+        })),
+      }),
+    ]);
+    const fresh = [
+      await listEntry('tampered-only-0', 'g-tampered-only-0'),
+      await listEntry('tampered-only-1', 'g-tampered-only-1'),
+    ];
+    expect(
+      await lists(
+        tampered.binding,
+        fresh.map(entry => entry.hash)
+      )
+    ).toEqual({
+      status: 'unavailable',
+    });
+    expect(tampered.calls).toEqual(['lists 0', 'lists 1']);
+  });
+
+  it('answers not_found per hash only when every object lacks that list', async () => {
+    const known = await listEntry('known-batch', 'g-known-batch');
+    const missingHash = 'B'.repeat(43);
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash =>
+          hash === known.hash ? { status: 'ok', list: known.text } : { status: 'not_found' }
+        ),
+      }),
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(() => ({ status: 'not_found' })),
+      }),
+    ]);
+    const result = await lists(reads.binding, [known.hash, missingHash]);
+    if (result.status !== 'ok') throw new Error(result.status);
+    expect(result.lists[0]?.status).toBe('ok');
+    expect(result.lists[1]).toEqual({ status: 'not_found' });
+    expect(reads.calls).toEqual(['lists 0', 'list 1']);
+    // Feed 1 is asked only for the hash feed 0 did not hold.
+    expect(reads.listCalls).toEqual([{ feed: 1, hash: missingHash }]);
+
+    resetFeedFailures();
+    const broken = batchReads([
+      async () => ({ status: 'unavailable' }),
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(() => ({ status: 'not_found' })),
+      }),
+    ]);
+    // One object failed while the other answered not_found: not_found is not proven, so unavailable.
+    expect(await lists(broken.binding, [missingHash])).toEqual({ status: 'unavailable' });
+
+    resetFeedFailures();
+    const misconfigured = batchReads([
+      async () => ({ status: 'misconfigured' }),
+      async () => ({ status: 'misconfigured' }),
+    ]);
+    expect(await lists(misconfigured.binding, [missingHash])).toEqual({
+      status: 'misconfigured',
+    });
+
+    // An invalid hash answers not_found without reading an object.
+    const unused = batchReads([]);
+    expect(await lists(unused.binding, ['not-a-hash'])).toEqual({
+      status: 'ok',
+      lists: [{ status: 'not_found' }],
+    });
+    expect(unused.calls).toEqual([]);
+  });
+
+  it('shares one object fill between concurrent batch and single list misses', async () => {
+    const first = await listEntry('shared-batch-0', 'g-shared-batch-0');
+    const second = await listEntry('shared-batch-1', 'g-shared-batch-1');
+    const served = new Map([
+      [first.hash, first.text],
+      [second.hash, second.text],
+    ]);
+    const { promise: started, resolve: markStarted } = Promise.withResolvers<void>();
+    const { promise: release, resolve: unblock } = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    const binding: FeedReadsBinding = {
+      head: async () => ({ status: 'unavailable' }),
+      list: async () => {
+        calls.push('list');
+        return { status: 'not_found' };
+      },
+      lists: async (_feed, hashes) => {
+        calls.push(`lists ${hashes.length}`);
+        markStarted();
+        await release;
+        return {
+          status: 'ok',
+          lists: hashes.map(hash => {
+            const text = served.get(hash);
+            return text === undefined
+              ? { status: 'not_found' as const }
+              : { status: 'ok' as const, list: text };
+          }),
+        };
+      },
+    };
+    const ctxA = createExecutionContext();
+    const batch = serveLists(binding, config, [first.hash, second.hash], ctxA);
+    await started;
+    const ctxB = createExecutionContext();
+    const single = serveList(binding, config, first.hash, ctxB);
+    unblock();
+    const [batchRead, singleRead] = await Promise.all([batch, single]);
+    await Promise.all([waitOnExecutionContext(ctxA), waitOnExecutionContext(ctxB)]);
+    expect(batchRead.status).toBe('ok');
+    expect(singleRead).toMatchObject({ status: 'ok' });
+    expect(calls).toEqual(['lists 2']);
+  });
+
+  it('serves a large valid batch through the RPC transport and refuses over-budget reads', async () => {
+    const bigText = (pad: string) =>
+      JSON.stringify({
+        revoked_before: {},
+        revoked_sids: [pad],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [],
+      });
+    const eightAndHalfMiB = Math.ceil(8.5 * 1024 * 1024);
+    const largeTexts = [bigText('a'.repeat(eightAndHalfMiB)), bigText('b'.repeat(eightAndHalfMiB))];
+    const largeHashes = await Promise.all(
+      largeTexts.map(
+        async text => await feedListHash(new Uint8Array(new TextEncoder().encode(text)))
+      )
+    );
+    const largeServed = new Map(largeTexts.map((text, index) => [largeHashes[index]!, text]));
+    const large = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({ status: 'ok', list: largeServed.get(hash) ?? '' })),
+      }),
+    ]);
+    const readerCtx = Object.assign(createExecutionContext(), {
+      props: { caller: 'session-ingest' },
+    });
+    const reader = new FeedReader(readerCtx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: large.binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    const rpc: FeedReaderBinding = {
+      head: (options, auth) => reader.head(options, auth),
+      list: (hash, auth) => reader.list(hash, auth),
+      lists: (hashes, auth) => reader.lists(hashes, auth),
+      bootstrap: (options, auth) => reader.bootstrap(options, auth),
+      jwks: (options, auth) => reader.jwks(options, auth),
+    };
+    const valid = await feedReaderSources(rpc).feed.lists(
+      largeHashes,
+      new AbortController().signal
+    );
+    await waitOnExecutionContext(readerCtx);
+    const total = valid.reduce((sum, bytes) => sum + bytes.byteLength, 0);
+    // Two 8.5 MiB lists: each is under the single-list bound, and the batch is over the old
+    // single-list body cap but within the RPC batch budget.
+    expect(total).toBeGreaterThan(UTS_FEED_LIST_BODY_LIMIT);
+    expect(total).toBeLessThanOrEqual(FEED_LISTS_MAX_TOTAL_BYTES);
+    expect(large.calls).toEqual(['lists 0']);
+
+    resetFeedFailures();
+    const repeatedText = bigText('c'.repeat(3 * 1024 * 1024));
+    const repeatedHash = await feedListHash(new Uint8Array(new TextEncoder().encode(repeatedText)));
+    const repeated = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(() => ({ status: 'ok' as const, list: repeatedText })),
+      }),
+    ]);
+    const oversized = await lists(
+      repeated.binding,
+      Array.from({ length: 16 }, () => repeatedHash)
+    );
+    expect(oversized).toEqual({ status: 'too_large' });
+    // The repeated hash was read once from the object and never assembled sixteen times.
+    expect(repeated.calls).toEqual(['list 0']);
+    expect(repeated.listCalls).toEqual([{ feed: 0, hash: repeatedHash }]);
+  });
+
+  it('bounds stalled zone-cache bodies and keeps the secondary feed after a primary timeout', async () => {
+    const entries = [
+      await listEntry('stalled', 'g-stalled'),
+      await listEntry('secondary', 'g-secondary'),
+    ];
+    const hashes = entries.map(entry => entry.hash);
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              return new Promise(() => undefined);
+            },
+          })
+        )
+    );
+    const reads = batchReads([
+      () => new Promise(() => undefined),
+      async requested => ({
+        status: 'ok',
+        lists: requested.map(hash => ({ status: 'ok' as const, list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    try {
+      const pending = lists(reads.binding, hashes);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await pending;
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      expect(
+        result.lists.map(entry =>
+          entry.status === 'ok' ? new TextDecoder().decode(entry.bytes) : entry.status
+        )
+      ).toEqual([entries[0]?.text, entries[1]?.text]);
+      expect(matchSpy).toHaveBeenCalledTimes(1);
+      expect(reads.calls).toEqual(['lists 0', 'lists 1']);
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to authoritative reads when a cache exception occurs under a reduced budget', async () => {
+    const padLength = UTS_FEED_LIST_BODY_LIMIT - 256;
+    const bigText = JSON.stringify({
+      revoked_before: {},
+      revoked_sids: ['x'.repeat(padLength)],
+      revoked_kids: [],
+      revoked_pat_ids: [],
+      blocked_accounts: [],
+    });
+    const bigBytes = new Uint8Array(new TextEncoder().encode(bigText));
+    const bigHash = await feedListHash(bigBytes);
+    const smallText = JSON.stringify({ v: 1, entries: ['small-d'] });
+    const smallHash = await feedListHash(new Uint8Array(new TextEncoder().encode(smallText)));
+    expect(bigBytes.byteLength).toBeLessThanOrEqual(UTS_FEED_LIST_BODY_LIMIT);
+    expect(FEED_LISTS_MAX_TOTAL_BYTES - bigBytes.byteLength).toBeLessThan(UTS_FEED_LIST_BODY_LIMIT);
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      if (url.endsWith(`/list/${bigHash}`)) return new Response(bigText);
+      if (url.endsWith(`/list/${smallHash}`)) throw new Error('cache unavailable');
+      return undefined;
+    });
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash =>
+          hash === smallHash
+            ? { status: 'ok' as const, list: smallText }
+            : { status: 'ok' as const, list: bigText }
+        ),
+      }),
+    ]);
+    try {
+      const result = await lists(reads.binding, [bigHash, smallHash]);
+      expect(result.status).toBe('ok');
+      if (result.status !== 'ok') throw new Error(result.status);
+      const [first, second] = result.lists;
+      if (first?.status !== 'ok' || second?.status !== 'ok') throw new Error('missing lists');
+      expect(first.bytes.byteLength).toBe(bigBytes.byteLength);
+      expect(new TextDecoder().decode(second.bytes)).toBe(smallText);
+      expect(matchSpy).toHaveBeenCalledTimes(2);
+      expect(reads.calls).toEqual(['list 0']);
+      expect(reads.listCalls).toEqual([{ feed: 0, hash: smallHash }]);
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('still refuses an oversized batch of distinct zone-cache hits after authoritative fallback', async () => {
+    const padLength = Math.floor(FEED_LISTS_MAX_TOTAL_BYTES / 4) + 1024;
+    const textFor = (char: string) =>
+      JSON.stringify({
+        revoked_before: {},
+        revoked_sids: [char.repeat(padLength)],
+        revoked_kids: [],
+        revoked_pat_ids: [],
+        blocked_accounts: [],
+      });
+    const entries: Array<{ char: string; hash: string; text: string }> = [];
+    for (const char of ['a', 'b', 'c', 'd']) {
+      const text = textFor(char);
+      entries.push({
+        char,
+        hash: await feedListHash(new Uint8Array(new TextEncoder().encode(text))),
+        text,
+      });
+    }
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      const entry = entries.find(item => url.endsWith(`/list/${item.hash}`));
+      return entry === undefined ? undefined : new Response(entry.text);
+    });
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({
+          status: 'ok' as const,
+          list: entries.find(entry => entry.hash === hash)?.text ?? '',
+        })),
+      }),
+    ]);
+    try {
+      expect(
+        await lists(
+          reads.binding,
+          entries.map(entry => entry.hash)
+        )
+      ).toEqual({
+        status: 'too_large',
+      });
+      expect(reads.calls).toEqual(['list 0']);
+      expect(reads.listCalls).toEqual([{ feed: 0, hash: entries[3]?.hash }]);
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs one structured event when a batch fill throws unexpectedly', async () => {
+    const entries = [
+      await listEntry('fill-fail-0', 'g-fill-fail-0'),
+      await listEntry('fill-fail-1', 'g-fill-fail-1'),
+    ];
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    const reads = batchReads([
+      async hashes => ({
+        status: 'ok',
+        lists: hashes.map(hash => ({ status: 'ok', list: served.get(hash) ?? '' })),
+      }),
+    ]);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        if (pending.length > 0) throw new Error('waitUntil failed');
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    const hashes = entries.map(entry => entry.hash);
+    expect(await serveLists(reads.binding, config, hashes, ctx)).toEqual({
+      status: 'unavailable',
+    });
+    const logged = errorSpy.mock.calls.map(call => String(call[0]));
+    expect(logged.filter(line => line.includes('uts_feed.lists.fill_failed'))).toHaveLength(1);
+    expect(logged.join('\n')).not.toContain(hashes[0]!);
+    expect(logged.join('\n')).not.toContain(hashes[1]!);
+  });
+});
+
 describe('combined head and list', () => {
   it('asks for the list beside the head on a miss, verifies it, and caches it for serveList', async () => {
     const reads = feedReads([okHeadWithList('head-0')], [okList]);
@@ -474,6 +1011,12 @@ describe('combined head and list', () => {
     const signerKeys = vi.fn<SignerKeysBinding['signerKeys']>(async () => keySetAnswer());
     const head = vi.fn<FeedReadsBinding['head']>(async () => okHead('proof-head')());
     const list = vi.fn<FeedReadsBinding['list']>(async (_feed, hash) => okList(hash));
+    const lists = vi.fn<FeedReadsBinding['lists']>(async (_feed, hashes) => ({
+      status: 'ok',
+      lists: hashes.map(hash =>
+        hash === listHash ? { status: 'ok' as const, list: LIST } : { status: 'not_found' as const }
+      ),
+    }));
     const status = vi.fn<WidgetGrantReadsBinding['status']>(async () => ({
       status: 'ok',
       revoked: [sid],
@@ -482,12 +1025,12 @@ describe('combined head and list', () => {
       UTS_ENVIRONMENT: 'development',
       ...(key === undefined ? {} : { UTS_FEED_RPC_HMAC_KEY: key }),
       UTS_MINT: { signerKeys },
-      UTS_FEED_READS: { head, list },
+      UTS_FEED_READS: { head, list, lists },
       UTS_WIDGET_GRANTS: { status },
       CF_VERSION_METADATA: VERSION,
     };
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
-    return { env, ctx, reader: new FeedReader(ctx, env), signerKeys, head, list, status };
+    return { env, ctx, reader: new FeedReader(ctx, env), signerKeys, head, list, lists, status };
   }
 
   it.each(['configured', 'absent'])(
@@ -833,6 +1376,52 @@ describe('routes', () => {
     expect((await get('/revocation/list/x', reads)).status).toBe(404);
   });
 
+  it('serve a batched list read over HTTPS as NDJSON with one line per hash', async () => {
+    const reads = feedReads([okHead()], [okList, okList]);
+    const missing = 'B'.repeat(43);
+    const response = await get(`/revocation/lists?hashes=${listHash},${missing}`, reads.binding);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('application/x-ndjson');
+    expect(await response.text()).toBe(`${LIST}\nnull`);
+    // Both hashes are resolved together, feed 0 answering the known list and not holding the other.
+    expect(reads.calls).toContain('lists 0');
+    expect((await get('/revocation/lists?hashes=not-a-hash', reads.binding)).status).toBe(404);
+    expect((await get('/revocation/lists', reads.binding)).status).toBe(404);
+    const down = await get(
+      `/revocation/lists?hashes=${'C'.repeat(43)}`,
+      feedReads([failing, failing]).binding
+    );
+    expect(down.status).toBe(503);
+    expect(down.headers.get('Retry-After')).toBe('5');
+  });
+
+  it('refuses an oversized batched list response with 413 before building it', async () => {
+    const bigText = JSON.stringify({
+      revoked_before: {},
+      revoked_sids: ['route-overflow-'.repeat(200_000)],
+      revoked_kids: [],
+      revoked_pat_ids: [],
+      blocked_accounts: [],
+    });
+    const bigHash = await feedListHash(new Uint8Array(new TextEncoder().encode(bigText)));
+    const calls: string[] = [];
+    const reads: FeedReadsBinding = {
+      head: async () => ({ status: 'unavailable' }),
+      list: async (feed, hash) => {
+        calls.push(`list ${feed}`);
+        return hash === bigHash ? { status: 'ok', list: bigText } : { status: 'not_found' };
+      },
+      lists: async () => {
+        throw new Error('single repeated hash uses the single-list RPC');
+      },
+    };
+    const hashes = Array.from({ length: 16 }, () => bigHash).join(',');
+    const response = await get(`/revocation/lists?hashes=${hashes}`, reads);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: 'payload_too_large' });
+    expect(calls).toEqual(['list 0']);
+  });
+
   it('answer 503 with a 5-second wait when no object answers', async () => {
     const response = await get('/revocation/head', feedReads([failing, failing]).binding);
     expect(response.status).toBe(503);
@@ -844,6 +1433,7 @@ describe('routes', () => {
     for (const path of [
       '/revocation/head',
       `/revocation/list/${listHash}`,
+      `/revocation/lists?hashes=${listHash}`,
       '/revocation/bootstrap',
     ]) {
       const response = await get(path, reads.binding, 'production');
@@ -981,6 +1571,31 @@ describe('FeedReader entrypoint', () => {
     const head = await reader.head();
     expect(head).toMatchObject({ status: 'ok', head: named('headoffeed') });
     expect(await reader.list(listHash)).toMatchObject({ status: 'ok' });
+    expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers lists() with one entry per requested hash and refuses a malformed batch', async () => {
+    const reads = feedReads([okHead()], [okList, okList]);
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-ingest' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: reads.binding,
+      CF_VERSION_METADATA: VERSION,
+    });
+    const answer = await reader.lists([listHash, 'B'.repeat(43), 'not-a-hash']);
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(answer.lists).toHaveLength(3);
+    const first = answer.lists[0];
+    if (first?.status !== 'ok') throw new Error('known list not served');
+    expect(new TextDecoder().decode(first.list)).toBe(LIST);
+    expect(answer.lists[1]).toEqual({ status: 'not_found' });
+    expect(answer.lists[2]).toEqual({ status: 'not_found' });
+    expect(await reader.lists([])).toEqual({ status: 'refused' });
+    expect(await reader.lists(Array.from({ length: 17 }, () => listHash))).toEqual({
+      status: 'refused',
+    });
     await waitOnExecutionContext(ctx);
   });
 
@@ -1002,6 +1617,7 @@ describe('FeedReader entrypoint', () => {
         CF_VERSION_METADATA: { ...VERSION, id: `reader-limited-${environment}-${caller}` },
       });
       expect(await reader.head()).toMatchObject({ status: 'ok' });
+      expect(await reader.lists([listHash])).toMatchObject({ status: 'ok' });
       expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
         status: 'refused',
       });
@@ -1204,8 +1820,13 @@ describe('FeedReader entrypoint', () => {
       UTS_FEED_READS: objects.binding,
       CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
     });
-    for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
-      const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
+    for (const method of ['jwks', 'head', 'list', 'lists', 'bootstrap'] as const) {
+      const answer =
+        method === 'list'
+          ? await reader.list(listHash)
+          : method === 'lists'
+            ? await reader.lists([listHash])
+            : await reader[method]();
       expect(answer).toEqual({ status: 'refused' });
       expect(warn).toHaveBeenCalledWith(
         JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })

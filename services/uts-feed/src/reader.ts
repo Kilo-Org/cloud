@@ -4,8 +4,10 @@ import type {
   FeedReaderHead,
   FeedReaderJwks,
   FeedReaderList,
+  FeedReaderLists,
 } from '@kilocode/uts-contracts';
 import {
+  FEED_SHARD_COUNT,
   FeedListHashSchema,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_WIDGET_SCOPE,
@@ -19,7 +21,13 @@ import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env } from './env';
 import { verifyFeedToken } from './https-auth';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
-import { FEED_RETRY_AFTER_SECONDS, inlineHeldListBytes, serveHead, serveList } from './revocation';
+import {
+  FEED_RETRY_AFTER_SECONDS,
+  inlineHeldListBytes,
+  serveHead,
+  serveList,
+  serveLists,
+} from './revocation';
 import { callWithFeedRpcProof, timedRpcCall } from './rpc';
 
 /**
@@ -76,12 +84,13 @@ const PRODUCTION_READERS: Record<string, true> = {
 };
 
 // Verifier-only callers (`kilo-ai-attribution` and `sts` across every environment) read the key
-// set, the feed head and list, and the bootstrap, and nothing else. Widget-grant revocation status
+// set, the feed head, lists and the bootstrap, and nothing else. Widget-grant revocation status
 // is never part of their contract, so they are restricted before non-production fallback admission.
 const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,
   head: true,
   list: true,
+  lists: true,
   bootstrap: true,
 };
 const VERIFIER_ONLY_CALLERS: Record<string, true> = {
@@ -129,6 +138,9 @@ function askedForIncompleteSigners(options: unknown): boolean {
  * without the inline list is what every earlier reader release parses.
  */
 const HeldListHashOptionsSchema = z.object({ heldListHash: FeedListHashSchema.optional() });
+
+/** The batched list read's input: one to `FEED_SHARD_COUNT` hash strings; each is checked per entry. */
+const ListHashesInputSchema = z.array(z.string()).min(1).max(FEED_SHARD_COUNT);
 
 function askedHeldListHash(options: unknown): string | undefined {
   return HeldListHashOptionsSchema.safeParse(options).data?.heldListHash;
@@ -266,6 +278,32 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     );
     if (read.status === 'ok') return { status: 'ok', list: read.bytes };
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
+  }
+
+  async lists(listHashes: unknown, auth?: unknown): Promise<FeedReaderLists> {
+    const gate = await this.#gate('lists', UTS_FEED_READ_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
+    const parsed = ListHashesInputSchema.safeParse(listHashes);
+    if (!parsed.success) return { status: 'refused' };
+    const read = await serveLists(
+      this.env.UTS_FEED_READS,
+      readConfig(this.env),
+      parsed.data,
+      this.ctx,
+      undefined,
+      this.#caller()
+    );
+    if (read.status === 'too_large') return { status: 'too_large' };
+    if (read.status !== 'ok') return UNAVAILABLE;
+    return {
+      status: 'ok',
+      lists: read.lists.map(entry =>
+        entry.status === 'ok'
+          ? { status: 'ok' as const, list: entry.bytes }
+          : { status: 'not_found' as const }
+      ),
+    };
   }
 
   async widgetRevocations(sids: unknown, options?: unknown, auth?: unknown): Promise<unknown> {

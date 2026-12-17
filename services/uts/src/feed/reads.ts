@@ -1,12 +1,14 @@
 import {
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   UtsFeedIndexSchema,
   withRpcResult,
   type FeedHeadOptions,
   type FeedReadsBinding,
   type FeedReadsHead,
   type FeedReadsList,
+  type FeedReadsLists,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
@@ -27,7 +29,9 @@ type Refused = { status: 'refused' };
  * error. The result is validated against its contract and copied out of the RPC result, which is
  * then disposed. A call that fails until its deadline is `unavailable`.
  */
-export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
+export async function feedCall<
+  Schema extends z.ZodType<FeedReadsHead | FeedReadsList | FeedReadsLists>,
+>(
   env: Env,
   config: UtsConfig,
   ctx: ExecutionContext,
@@ -35,7 +39,7 @@ export async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedRead
   feed: unknown,
   schema: Schema,
   name: string,
-  method: 'head' | 'list',
+  method: 'head' | 'list' | 'lists',
   call: (stub: DurableObjectStub<UtsFeedDO>, auth: string) => Promise<unknown>,
   feedAuth?: unknown
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
@@ -113,6 +117,21 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       'uts.feed_reads.list',
       'list',
       (stub, doAuth) => stub.list(listHash, doAuth),
+      auth
+    );
+  }
+
+  async lists(feed: unknown, listHashes: unknown, auth?: unknown): Promise<FeedReadsLists> {
+    return await feedCall(
+      this.env,
+      readConfig(this.env),
+      this.ctx,
+      this.ctx.props,
+      feed,
+      FeedReadsListsSchema,
+      'uts.feed_reads.list',
+      'lists',
+      (stub, doAuth) => stub.lists(listHashes, doAuth),
       auth
     );
   }

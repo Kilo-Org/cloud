@@ -964,6 +964,10 @@ describe('POST /api/v1/chat/completions bearer audiences', () => {
               await readFeedToken();
               return transport.revocation.list(hash, signal);
             },
+            lists: async (hashes, signal) => {
+              await readFeedToken();
+              return transport.revocation.lists(hashes, signal);
+            },
           },
           scopeRegistry,
           prewarmFeedToken: waitUntil => waitUntil(readFeedToken()),

@@ -131,6 +131,13 @@ async function feed(revokedSids: readonly string[]) {
       if (bytes === undefined) throw new Error('no such list');
       return bytes;
     },
+    async lists(hashes) {
+      return hashes.map(hash => {
+        const bytes = lists.get(hash);
+        if (bytes === undefined) throw new Error('no such list');
+        return bytes;
+      });
+    },
   };
   const signers = await keySet();
   const jwks = { keys: [...signers.keys, { ...exported, kid, alg: 'EdDSA', use: 'sig' }] };

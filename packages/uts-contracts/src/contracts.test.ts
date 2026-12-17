@@ -76,12 +76,16 @@ import {
   disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_LISTS_MAX_TOTAL_BYTES,
   FEED_READS_LIST_MAX_LENGTH,
   FEED_SHARD_COUNT,
   FeedHeadPayloadSchema,
+  FeedListHashesSchema,
   FeedReaderHeadSchema,
+  FeedReaderListsSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  FeedReadsListsSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
@@ -93,11 +97,13 @@ import {
   UTS_FEED_HEAD_AGE_HEADER,
   UTS_FEED_HEAD_PATH,
   UTS_FEED_HTTPS_WORKLOADS,
+  UTS_FEED_LISTS_PATH,
   UTS_FEED_LIST_PATH_PREFIX,
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
   UTS_FEED_WIDGET_SCOPE,
+  UTS_FEED_LIST_BODY_LIMIT,
   withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
@@ -533,6 +539,7 @@ describe('revocation feed shapes', () => {
     expect(FEED_HEAD_TYPE).toBe('kilo-feed-head+jwt');
     expect(UTS_FEED_HEAD_PATH).toBe('/revocation/head');
     expect(UTS_FEED_LIST_PATH_PREFIX).toBe('/revocation/list/');
+    expect(UTS_FEED_LISTS_PATH).toBe('/revocation/lists');
     expect(UTS_BOOTSTRAP_PATH).toBe('/revocation/bootstrap');
     expect(UTS_FEED_READER_ENTRYPOINT).toBe('FeedReader');
     expect(UTS_FEED_READS_ENTRYPOINT).toBe('FeedReads');
@@ -634,6 +641,98 @@ describe('revocation feed shapes', () => {
     expect(FeedReadsListSchema.safeParse({ status: 'ok', list: '' }).success).toBe(false);
   });
 
+  it('accepts a batched list answer only with one entry per hash within the shard bound', () => {
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(
+      FeedReadsListsSchema.parse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: atBound }, { status: 'not_found' }],
+      })
+    ).toEqual({
+      status: 'ok',
+      lists: [{ status: 'ok', list: atBound }, { status: 'not_found' }],
+    });
+    expect(FeedReadsListsSchema.safeParse({ status: 'ok', lists: [] }).success).toBe(false);
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: Array.from({ length: FEED_SHARD_COUNT + 1 }, () => ({ status: 'not_found' })),
+      }).success
+    ).toBe(false);
+    expect(
+      FeedReaderListsSchema.parse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: new Uint8Array([1]) }, { status: 'not_found' }],
+      })
+    ).toMatchObject({ status: 'ok' });
+    expect(
+      FeedListHashesSchema.safeParse(Array.from({ length: FEED_SHARD_COUNT }, () => THUMBPRINT))
+        .success
+    ).toBe(true);
+    expect(FeedListHashesSchema.safeParse([]).success).toBe(false);
+    expect(FeedListHashesSchema.safeParse(['not-a-hash']).success).toBe(false);
+  });
+
+  it('bounds each batched list and the whole batch for both list answer shapes', () => {
+    // The batch budget leaves room for RPC message framing inside Cloudflare's 32 MiB limit.
+    expect(FEED_LISTS_MAX_TOTAL_BYTES).toBeLessThan(32 * 1024 * 1024);
+    expect(FEED_LISTS_MAX_TOTAL_BYTES).toBeGreaterThan(UTS_FEED_LIST_BODY_LIMIT);
+    expect(FeedReadsListsSchema.parse({ status: 'too_large' })).toEqual({ status: 'too_large' });
+    expect(FeedReaderListsSchema.parse({ status: 'too_large' })).toEqual({ status: 'too_large' });
+    const tenMiB = 'x'.repeat(10 * 1024 * 1024);
+    // Two 10 MiB lists total 20 MiB: each is under the per-list bound and the batch is under
+    // the 32 MiB aggregate budget.
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiB },
+          { status: 'ok', list: tenMiB },
+        ],
+      }).success
+    ).toBe(true);
+    // Three 11 MiB lists total 33 MiB, over the aggregate budget.
+    const elevenMiBText = 'x'.repeat(11 * 1024 * 1024);
+    expect(
+      FeedReadsListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: elevenMiBText },
+          { status: 'ok', list: elevenMiBText },
+          { status: 'ok', list: elevenMiBText },
+        ],
+      }).success
+    ).toBe(false);
+    // The FeedReader bytes shape applies the same per-list and aggregate bounds.
+    const tenMiBChunk = new Uint8Array(10 * 1024 * 1024);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiBChunk },
+          { status: 'ok', list: tenMiBChunk },
+        ],
+      }).success
+    ).toBe(true);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [{ status: 'ok', list: new Uint8Array(UTS_FEED_LIST_BODY_LIMIT + 1) }],
+      }).success
+    ).toBe(false);
+    const elevenMiBChunk = new Uint8Array(11 * 1024 * 1024);
+    expect(
+      FeedReaderListsSchema.safeParse({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: elevenMiBChunk },
+          { status: 'ok', list: elevenMiBChunk },
+          { status: 'ok', list: elevenMiBChunk },
+        ],
+      }).success
+    ).toBe(false);
+  });
+
   it('hash and encode list bytes as base64url without padding', async () => {
     // RFC 6234 test vector: SHA-256 of "abc".
     expect(await feedListHash(new TextEncoder().encode('abc'))).toBe(
@@ -726,6 +825,153 @@ describe('revocation feed shapes', () => {
     }
   });
 
+  it('reads several lists in one FeedReader.lists call and falls back to single list reads', async () => {
+    const signal = new AbortController().signal;
+    const bytesA = new TextEncoder().encode('{"a":1}');
+    const bytesB = new TextEncoder().encode('{"b":2}');
+    const otherHash = 'B'.repeat(43);
+    const asked: unknown[][] = [];
+    const batchBinding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async (...args: unknown[]) => {
+        asked.push(args);
+        return {
+          status: 'ok',
+          lists: [
+            { status: 'ok', list: bytesA },
+            { status: 'not_found' },
+            { status: 'ok', list: bytesB },
+          ],
+        };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    // One batched call carries every hash; a not_found entry rejects like a single list read.
+    const batch = feedReaderSources(batchBinding);
+    await expect(batch.feed.lists([THUMBPRINT, otherHash, 'C'.repeat(43)], signal)).rejects.toThrow(
+      'not_found'
+    );
+    expect(asked).toEqual([[[THUMBPRINT, otherHash, 'C'.repeat(43)]]]);
+    // Every present entry is copied out of the RPC result in request order.
+    const allOk = feedReaderSources({
+      ...batchBinding,
+      lists: async () => ({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: bytesA },
+          { status: 'ok', list: bytesB },
+        ],
+      }),
+    });
+    const lists = await allOk.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists).toEqual([bytesA, bytesB]);
+    expect(lists[0]).not.toBe(bytesA);
+
+    // A plain binding without `lists` answers through single list reads.
+    const listCalls: string[] = [];
+    const served = new Map([
+      [THUMBPRINT, bytesA],
+      [otherHash, bytesB],
+    ]);
+    const plain: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async hash => {
+        listCalls.push(hash);
+        const bytes = served.get(hash);
+        return bytes === undefined ? { status: 'not_found' } : { status: 'ok', list: bytes };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    expect(await feedReaderSources(plain).feed.lists([THUMBPRINT, otherHash], signal)).toEqual([
+      bytesA,
+      bytesB,
+    ]);
+    expect(listCalls).toEqual([THUMBPRINT, otherHash]);
+    // A Worker RPC stub exposes every property as a function; an older feed Worker rejects the
+    // method, and the caller falls back to single list reads.
+    listCalls.length = 0;
+    const older: FeedReaderBinding = {
+      ...plain,
+      lists: async () => {
+        throw new Error('The RPC receiver does not implement the method "lists"');
+      },
+    };
+    expect(await feedReaderSources(older).feed.lists([THUMBPRINT], signal)).toEqual([bytesA]);
+    expect(listCalls).toEqual([THUMBPRINT]);
+    // Other errors are not a deploy skew and propagate.
+    await expect(
+      feedReaderSources({
+        ...plain,
+        lists: async () => {
+          throw new Error('batched lists failed');
+        },
+      }).feed.lists([THUMBPRINT], signal)
+    ).rejects.toThrow('batched lists failed');
+  });
+
+  it('cancels sibling reads and stops queued reads when a fallback batch fails', async () => {
+    const signal = new AbortController().signal;
+    const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);
+    const started: string[] = [];
+    const { promise: allStarted, resolve: markAllStarted } = Promise.withResolvers<void>();
+    const { promise: releaseSiblings, resolve: unblockSiblings } = Promise.withResolvers<void>();
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async hash => {
+        started.push(hash);
+        if (started.length === 4) markAllStarted();
+        await allStarted;
+        if (hash === hashes[0]) throw new Error('first list read failed');
+        await releaseSiblings;
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    const pending = feedReaderSources(binding).feed.lists(hashes, signal);
+    await expect(pending).rejects.toThrow('first list read failed');
+    // Resolve the sibling reads after the failure and let their continuations run: the first
+    // bounded wave ran, and no queued read started.
+    unblockSiblings();
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    expect(started.sort()).toEqual(hashes.slice(0, 4).sort());
+  });
+
+  it('carries a large valid batch and size refusals through the RPC list transport', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const tenMiBA = new Uint8Array(10 * 1024 * 1024);
+    const tenMiBB = new Uint8Array(10 * 1024 * 1024).fill(1);
+    const large = feedReaderSources({
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async () => ({
+        status: 'ok',
+        lists: [
+          { status: 'ok', list: tenMiBA },
+          { status: 'ok', list: tenMiBB },
+        ],
+      }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // Two 10 MiB lists: each is under the per-list bound and the batch is over the old
+    // single-list body cap but within the RPC batch budget.
+    const lists = await large.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists.map(list => list.byteLength)).toEqual([tenMiBA.byteLength, tenMiBB.byteLength]);
+    const refused = feedReaderSources({
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'not_found' }),
+      lists: async () => ({ status: 'too_large' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    await expect(refused.feed.lists([THUMBPRINT, otherHash], signal)).rejects.toThrow('too_large');
+  });
+
   it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
     const signal = new AbortController().signal;
     const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
@@ -781,6 +1027,10 @@ describe('revocation feed shapes', () => {
         calls.push(['list', ...args]);
         return { status: 'ok', list: bytes };
       },
+      lists: async (...args: unknown[]) => {
+        calls.push(['lists', ...args]);
+        return { status: 'ok', lists: [{ status: 'ok', list: bytes }] };
+      },
       bootstrap: async (...args: unknown[]) => {
         calls.push(['bootstrap', ...args]);
         return {
@@ -800,12 +1050,14 @@ describe('revocation feed shapes', () => {
     await authed.feed.head(signal);
     await authed.feed.head(signal, 'held-hash');
     await authed.feed.list('some-hash', signal);
+    await authed.feed.lists(['some-hash'], signal);
     await authed.bootstrap(signal);
     await authed.jwks(signal);
     expect(calls).toEqual([
       ['head', undefined, 'sts-token-1'],
       ['head', { heldListHash: 'held-hash' }, 'sts-token-1'],
       ['list', 'some-hash', 'sts-token-1'],
+      ['lists', ['some-hash'], 'sts-token-1'],
       ['bootstrap', { incompleteSigners: true }, 'sts-token-1'],
       ['jwks', { incompleteSigners: true }, 'sts-token-1'],
     ]);
@@ -814,12 +1066,14 @@ describe('revocation feed shapes', () => {
     const legacy = feedReaderSources(binding);
     await legacy.feed.head(signal);
     await legacy.feed.list('some-hash', signal);
+    await legacy.feed.lists(['some-hash'], signal);
     const undef = feedReaderSources(binding, async () => undefined);
     await undef.feed.head(signal);
     await undef.jwks(signal);
     expect(calls).toEqual([
       ['head'],
       ['list', 'some-hash'],
+      ['lists', ['some-hash']],
       ['head'],
       ['jwks', { incompleteSigners: true }],
     ]);
@@ -1109,6 +1363,111 @@ describe('revocation feed shapes', () => {
       async () => new Response('', { status: 503 })
     );
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
+  });
+
+  it('reads several lists over HTTPS in one request and falls back to single reads on 404', async () => {
+    const bytesA = new TextEncoder().encode('{"a":1}');
+    const bytesB = new TextEncoder().encode('{"b":2}');
+    const otherHash = 'B'.repeat(43);
+    const text = new TextDecoder();
+    const requests: string[] = [];
+    const batch = httpsFeedSources('https://feed.example/', async url => {
+      requests.push(url);
+      return new Response(`${text.decode(bytesA)}\n${text.decode(bytesB)}`);
+    });
+    const signal = new AbortController().signal;
+    expect(await batch.feed.lists([THUMBPRINT, otherHash], signal)).toEqual([bytesA, bytesB]);
+    expect(requests).toEqual([
+      `https://feed.example/revocation/lists?hashes=${THUMBPRINT},${otherHash}`,
+    ]);
+    // A null line is not_found for that hash.
+    const missing = httpsFeedSources('https://feed.example', async () => new Response('null'));
+    await expect(missing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('not_found');
+    // A wrong number of lines is not a valid batch answer.
+    const short = httpsFeedSources('https://feed.example', async () => new Response('{}'));
+    await expect(short.feed.lists([THUMBPRINT, otherHash], signal)).rejects.toThrow();
+    // An earlier feed Worker answers 404: the client reads the hashes one by one.
+    const single: string[] = [];
+    const fallback = httpsFeedSources('https://feed.example', async url => {
+      single.push(url);
+      if (url.includes('/revocation/lists')) return new Response('null', { status: 404 });
+      if (url.endsWith(`/revocation/list/${THUMBPRINT}`)) return new Response(bytesA);
+      if (url.endsWith(`/revocation/list/${otherHash}`)) return new Response(bytesB);
+      return new Response('no', { status: 503 });
+    });
+    expect(await fallback.feed.lists([THUMBPRINT, otherHash], signal)).toEqual([bytesA, bytesB]);
+    expect(single[0]).toBe(
+      `https://feed.example/revocation/lists?hashes=${THUMBPRINT},${otherHash}`
+    );
+    expect(single.slice(1).sort()).toEqual(
+      [
+        `https://feed.example/revocation/list/${THUMBPRINT}`,
+        `https://feed.example/revocation/list/${otherHash}`,
+      ].sort()
+    );
+    // An unavailable or malformed batched answer fails without per-hash fallback.
+    const failing = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response('', { status: 503 })
+    );
+    await expect(failing.feed.lists([THUMBPRINT], signal)).rejects.toThrow('HTTP 503');
+  });
+
+  it('cancels sibling HTTPS reads and stops queued reads when a fallback batch fails', async () => {
+    const signal = new AbortController().signal;
+    const hashes = Array.from({ length: 6 }, (_, index) => `${String(index)}${'A'.repeat(42)}`);
+    const siblingSignals: AbortSignal[] = [];
+    const requested: string[] = [];
+    const { promise: allStarted, resolve: markAllStarted } = Promise.withResolvers<void>();
+    const fetcher = async (url: string, init: { signal: AbortSignal }) => {
+      requested.push(url);
+      if (url.includes('/revocation/lists')) return new Response('null', { status: 404 });
+      siblingSignals.push(init.signal);
+      if (requested.length === 5) markAllStarted();
+      if (url.endsWith(`/revocation/list/${hashes[0]}`)) {
+        await allStarted;
+        return new Response('', { status: 500 });
+      }
+      return await new Promise<never>((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    };
+    const pending = httpsFeedSources('https://feed.example', fetcher).feed.lists(hashes, signal);
+    await expect(pending).rejects.toThrow('HTTP 500');
+    await Promise.resolve();
+    expect(requested).toHaveLength(5);
+    expect(siblingSignals).toHaveLength(4);
+    expect(siblingSignals.every(sibling => sibling.aborted)).toBe(true);
+  });
+
+  it('applies per-list and aggregate byte limits to a batched HTTPS answer', async () => {
+    const signal = new AbortController().signal;
+    const otherHash = 'B'.repeat(43);
+    const thirdHash = 'C'.repeat(43);
+    const nineMiB = 'a'.repeat(9 * 1024 * 1024);
+    // Two 9 MiB lists total 18 MiB: each is under the per-list bound and the batch is within
+    // the aggregate budget, though over the old single-list body cap.
+    const large = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response(`${nineMiB}\n${nineMiB}`)
+    );
+    const lists = await large.feed.lists([THUMBPRINT, otherHash], signal);
+    expect(lists.map(list => list.byteLength)).toEqual([nineMiB.length, nineMiB.length]);
+    // One list over the per-list bound is refused.
+    const perList = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response('x'.repeat(UTS_FEED_LIST_BODY_LIMIT + 1))
+    );
+    await expect(perList.feed.lists([THUMBPRINT], signal)).rejects.toThrow('list body limit');
+    // Three 11 MiB lists exceed the aggregate budget while each is under the per-list bound.
+    const elevenMiB = 'b'.repeat(11 * 1024 * 1024);
+    const oversized = httpsFeedSources(
+      'https://feed.example',
+      async () => new Response(`${elevenMiB}\n${elevenMiB}\n${elevenMiB}`)
+    );
+    await expect(oversized.feed.lists([THUMBPRINT, otherHash, thirdHash], signal)).rejects.toThrow(
+      'exceeds'
+    );
   });
 
   it('refuses an oversized HTTPS feed body and cancels its stream', async () => {

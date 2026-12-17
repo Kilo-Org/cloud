@@ -369,10 +369,9 @@ describe('starting a pinned environment or profile workspace', () => {
         setupCommands: ['pnpm install'],
         branch: 'main',
       }),
+      // The Sandbox DO issues the repository's placeholder; the Worker sends no Git token.
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
     });
-    // The Sandbox DO issues the repository's placeholder; the Worker sends no Git token.
-    expect(wake.mock.calls[1]?.[0]).not.toHaveProperty('credentials.git');
-    expect(wake.mock.calls[1]?.[0]).not.toHaveProperty('credentials.gitCredentials');
   });
 
   it('rebuilds the preparation when a fresh disk needs the workspace layers', async () => {
@@ -413,6 +412,31 @@ describe('starting a pinned environment or profile workspace', () => {
         sessionId: `workspace_${workspaceId.slice('worktree_'.length)}`,
         networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
       },
+    });
+  });
+
+  it('clears the network secrets a profile dropped when it rebuilds the preparation', async () => {
+    // The pinned profile no longer has a network secret, so the rebuilt layers carry none.
+    vi.mocked(resolveSandboxLayers).mockResolvedValue(layers());
+    const wake = vi
+      .fn()
+      .mockResolvedValueOnce({
+        generation: '',
+        preparing: false,
+        error: { code: 'layers_required', message: 'Needs its layers', retryable: true },
+      })
+      .mockResolvedValueOnce({ generation: 'generation-4', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-4',
+      status: 'starting',
+    });
+
+    // Credentials with no secrets make the Sandbox DO replace the old network-secret grants with
+    // none. Without them, the alias of the dropped secret would stay usable.
+    expect(wake).toHaveBeenNthCalledWith(2, {
+      spec: expect.objectContaining({ env: { API_URL: 'https://api.example.com' } }),
+      credentials: { sessionId: `workspace_${workspaceId.slice('worktree_'.length)}` },
     });
   });
 

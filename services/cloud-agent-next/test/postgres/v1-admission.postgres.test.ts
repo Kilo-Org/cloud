@@ -368,11 +368,11 @@ it('resolves the repository default branch for a create without a branch', async
   // The first chat carries the catalog branch, and the Sandbox DO refuses a chat whose branch
   // differs from the prepared checkout.
   expect(row.git_branch).toBe('trunk');
-  expect(prepare).toHaveBeenCalledExactlyOnceWith(
-    sandboxId,
-    expect.objectContaining({ spec: expect.objectContaining({ branch: 'trunk' }) })
-  );
   // The token read the default branch only: the Sandbox DO issues the clone's placeholder.
+  expect(prepare).toHaveBeenCalledExactlyOnceWith(sandboxId, {
+    spec: expect.objectContaining({ branch: 'trunk' }),
+    credentials: { sessionId: `workspace_${row.worktree_id.slice('worktree_'.length)}` },
+  });
   expect(JSON.stringify(prepare.mock.calls[0]?.[1])).not.toContain('fixture-git-value');
   expect(summaries.get(sandboxId)?.workspace?.spec.repositories).toEqual([
     { fullName: 'o/r', branch: 'trunk' },

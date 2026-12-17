@@ -297,7 +297,7 @@ function preparePlanFor(input: {
   worktreeId: string;
   layers: SandboxLayers;
   specRevision: number;
-}): { spec: SandboxPrepareSpec; credentials?: SandboxPrepareCredentials } {
+}): { spec: SandboxPrepareSpec; credentials: SandboxPrepareCredentials } {
   const sessionId = `workspace_${input.worktreeId.slice('worktree_'.length)}` as const;
   const layers = input.layers;
   const [launch] = layers.repositories;
@@ -328,10 +328,9 @@ function preparePlanFor(input: {
       ? {}
       : { networkSecrets: layers.networkSecrets }),
   };
-  return {
-    spec,
-    ...(Object.keys(credentials).length === 1 ? {} : { credentials }),
-  };
+  // Always sent, even with no secrets: the Sandbox DO then replaces the network-secret grants with
+  // none, so a secret the profile dropped does not stay usable after a rebuild.
+  return { spec, credentials };
 }
 
 /**

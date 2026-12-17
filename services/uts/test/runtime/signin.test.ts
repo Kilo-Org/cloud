@@ -2938,9 +2938,9 @@ describe('one-time tickets', () => {
     ).toEqual({ status: 'unavailable' });
   });
 
-  it('read the caller from the binding props of the TicketRedeemer entrypoint', async () => {
-    // An unlisted caller is refused before the identity store is touched; the listed one passes
-    // the caller check and reaches the store, which the test pool cannot connect to.
+  it('refuses tokenless TicketRedeemer calls for both unlisted and listed binding props', async () => {
+    // Both unlisted callers and listed callers without an STS service token are refused before
+    // the identity store is touched.
     expect(
       await env.OTHER_REDEEMER.redeem(randomCredential(), 'kilo-chat', 'stream', null)
     ).toEqual({ status: 'refused' });
@@ -2950,7 +2950,7 @@ describe('one-time tickets', () => {
       'stream',
       null
     );
-    expect(['unavailable', 'failed']).toContain(listed.status);
+    expect(listed).toEqual({ status: 'refused' });
   });
 
   it('are not redeemable over the internet', async () => {

@@ -92,7 +92,10 @@ describe('GET /admin/api/users/[id]/referrals', () => {
   });
 
   it('enforces admin auth before any database query', async () => {
-    const denied = NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const denied = NextResponse.json(
+      { success: false as const, error: 'Unauthorized' },
+      { status: 401 }
+    );
     mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: denied });
     const selectSpy = jest.spyOn(readDb, 'select');
 

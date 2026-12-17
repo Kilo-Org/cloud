@@ -1,201 +1,129 @@
-import { generateKeyPairSync, sign as nodeSign, type KeyObject } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildGitCommitSshSigPreimage,
   sshEd25519PublicKeyFromSpkiDer,
 } from '@kilocode/encryption/ssh-signing';
-import {
-  createGitHubCommitSignerFromEnv,
-  KmsCommitSigningError,
-} from './github-commit-signing-kms.js';
-import { testSts } from './sts-test-fixture';
+import { createGitHubCommitSignerFromEnv } from './github-commit-signing-kms.js';
 
 const ACCOUNT = '111122223333';
 const KEY_ARN = `arn:aws:kms:us-east-1:${ACCOUNT}:key/11111111-2222-4333-8444-555555555555`;
-const ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/kilo-test-signing-signer`;
-const CREDENTIALS = JSON.stringify({
-  accessKeyId: 'TESTACCESSKEY000002',
-  secretAccessKey: 'synthetic-bootstrap-secret',
-});
-
-function assumeRoleXml() {
-  return `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIASESSIONEXAMPLE02</AccessKeyId><SecretAccessKey>syntheticsessionsecret</SecretAccessKey><SessionToken>syntheticsessiontoken</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`;
-}
-
-function envWithSecrets(values: Record<string, string>) {
-  return {
-    WORKER_ENV: 'production',
-    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-    STS: testSts(values),
-  } as never;
-}
-
-function makeFetch(pair: { privateKey: KeyObject }, seen: Array<Record<string, unknown>>) {
-  return async (request: Request): Promise<Response> => {
-    if (request.url.startsWith('https://sts.')) {
-      return new Response(assumeRoleXml(), { status: 200 });
-    }
-    const target = request.headers.get('x-amz-target');
-    const body = JSON.parse(await request.text()) as Record<string, unknown>;
-    seen.push(body);
-    if (target === 'TrentService.Sign') {
-      const message = Buffer.from(String(body.Message), 'base64');
-      const signature = nodeSign(null, message, pair.privateKey);
-      return Response.json({
-        KeyId: KEY_ARN,
-        Signature: Buffer.from(signature).toString('base64'),
-        SigningAlgorithm: 'ED25519_SHA_512',
-      });
-    }
-    return Response.json({ __type: 'InvalidAction' }, { status: 400 });
-  };
-}
-
 const pair = generateKeyPairSync('ed25519');
+const commitBytes = new TextEncoder().encode(
+  'tree 0123456789abcdef0123456789abcdef01234567\n\nbody\n'
+);
+const publicKey = await sshEd25519PublicKeyFromSpkiDer(
+  pair.publicKey.export({ type: 'spki', format: 'der' })
+);
+const input = { keyArn: KEY_ARN, publicKey, commitBytes };
 
-function delay(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('aborted'));
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      'abort',
-      () => {
-        clearTimeout(timer);
-        reject(new Error('aborted'));
-      },
-      { once: true }
-    );
+function signer(fetch: AwsCredentialBinding['fetch']) {
+  return createGitHubCommitSignerFromEnv({
+    GITHUB_COMMIT_SIGNING_KMS: { fetch },
+    GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID: ACCOUNT,
+    GITHUB_COMMIT_SIGNING_KMS_REGION: 'us-east-1',
   });
 }
 
-describe('git-token-service KMS signer configuration (simulated STS and KMS)', () => {
-  it('assumes the signer role, signs the SSHSIG preimage, and returns valid armor', async () => {
-    const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
-    const publicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
-    const seen: Array<Record<string, unknown>> = [];
-    const signer = await createGitHubCommitSignerFromEnv(
-      envWithSecrets({
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: CREDENTIALS,
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
-      }),
-      undefined,
-      makeFetch(pair, seen)
+describe('Cloudflare AWS binding for commit signing', () => {
+  it('sends only the hashed Sign request through the binding and verifies the result', async () => {
+    const requests: Request[] = [];
+    const service = signer(async request => {
+      if (!(request instanceof Request)) throw new Error('expected a request');
+      requests.push(request.clone());
+      const { Message } = await request.json<{ Message: string }>();
+      return Response.json({
+        KeyId: KEY_ARN,
+        Signature: sign(null, Buffer.from(Message, 'base64'), pair.privateKey).toString('base64'),
+        SigningAlgorithm: 'ED25519_SHA_512',
+      });
+    });
+    expect(await service.signCommit(input)).toContain('-----BEGIN SSH SIGNATURE-----');
+    expect(requests).toHaveLength(1);
+    const [request] = requests;
+    expect(request.url).toBe('https://kms.us-east-1.amazonaws.com/');
+    expect(request.method).toBe('POST');
+    expect(request.redirect).toBe('manual');
+    expect(request.headers.get('x-amz-target')).toBe('TrentService.Sign');
+    expect(request.headers.has('authorization')).toBe(false);
+    expect(request.headers.has('x-amz-security-token')).toBe(false);
+    const body = await request.text();
+    expect(request.headers.get('x-amz-content-sha256')).toBe(
+      createHash('sha256').update(body).digest('hex')
     );
-    const commit = new TextEncoder().encode(
-      'tree 0123456789abcdef0123456789abcdef01234567\n\nbody\n'
-    );
-    const armor = await signer.signCommit({ keyArn: KEY_ARN, publicKey, commitBytes: commit });
-    expect(armor).toContain('-----BEGIN SSH SIGNATURE-----');
-    expect(seen).toHaveLength(1);
-    expect(seen[0]).toEqual({
+    expect(JSON.parse(body)).toEqual({
       KeyId: KEY_ARN,
-      Message: Buffer.from(await buildGitCommitSshSigPreimage(commit)).toString('base64'),
+      Message: Buffer.from(await buildGitCommitSshSigPreimage(commitBytes)).toString('base64'),
       MessageType: 'RAW',
       SigningAlgorithm: 'ED25519_SHA_512',
     });
   });
 
-  it('fails closed with signing_unavailable when the signer secrets are missing', async () => {
-    const error = await createGitHubCommitSignerFromEnv(envWithSecrets({})).catch(value => value);
-    expect(error).toBeInstanceOf(KmsCommitSigningError);
-    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
+  it('fails closed without a binding', () => {
+    expect(() => createGitHubCommitSignerFromEnv({})).toThrow('signing_unavailable');
   });
 
-  it('maps revoked credentials to a fixed signing_unavailable error', async () => {
-    const revokedCredentials = JSON.stringify({
-      accessKeyId: 'TESTACCESSKEY000003',
-      secretAccessKey: 'synthetic-bootstrap-secret',
-    });
-    const fetch = async (request: Request): Promise<Response> => {
-      expect(request.url.startsWith('https://sts.')).toBe(true);
-      return new Response(JSON.stringify({ __type: 'AccessDeniedException' }), {
-        status: 403,
-        headers: { 'content-type': 'application/x-amz-json-1.1' },
-      });
-    };
-    const error = await createGitHubCommitSignerFromEnv(
-      envWithSecrets({
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: revokedCredentials,
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
-      }),
-      undefined,
-      fetch
-    ).catch(value => value);
-    expect(error).toBeInstanceOf(KmsCommitSigningError);
-    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
-    expect((error as Error).message).not.toContain('synthetic');
-  });
-
-  it('aborts a delayed STS response at the shared deadline with a typed error', async () => {
-    const deadlineCredentials = JSON.stringify({
-      accessKeyId: 'TESTACCESSKEY000004',
-      secretAccessKey: 'synthetic-bootstrap-secret',
-    });
-    const fetch = async (request: Request): Promise<Response> => {
-      await delay(500, request.signal);
-      return new Response(assumeRoleXml(), { status: 200 });
-    };
-    const started = Date.now();
-    const error = await createGitHubCommitSignerFromEnv(
-      envWithSecrets({
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: deadlineCredentials,
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
-      }),
-      undefined,
-      fetch,
-      AbortSignal.timeout(40)
-    ).catch(value => value);
-    expect(error).toBeInstanceOf(KmsCommitSigningError);
-    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
-    expect((error as KmsCommitSigningError).errorCode).toBe('KmsDeadlineExceeded');
-    expect(Date.now() - started).toBeLessThan(500);
-  });
-
-  it('bounds role assumption and KMS signing under one abort deadline', async () => {
-    const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
-    const publicKey = await sshEd25519PublicKeyFromSpkiDer(new Uint8Array(spki));
-    const deadlineCredentials = JSON.stringify({
-      accessKeyId: 'TESTACCESSKEY000005',
-      secretAccessKey: 'synthetic-bootstrap-secret',
-    });
-    const controller = new AbortController();
-    let kmsRequestStarted = false;
-    const fetch = async (request: Request): Promise<Response> => {
-      if (request.url.startsWith('https://sts.')) {
-        return new Response(assumeRoleXml(), { status: 200 });
-      }
-      kmsRequestStarted = true;
-      expect(request.signal.aborted).toBe(false);
-      controller.abort();
-      throw request.signal.reason;
-    };
-    const signer = await createGitHubCommitSignerFromEnv(
-      envWithSecrets({
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS: deadlineCredentials,
-        GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN: ROLE_ARN,
-      }),
-      undefined,
-      fetch,
-      controller.signal
+  it.each(['', '   ', 'invalid-region'])('rejects invalid region %j at setup', region => {
+    expect(() =>
+      createGitHubCommitSignerFromEnv({
+        GITHUB_COMMIT_SIGNING_KMS: { fetch: vi.fn() },
+        GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID: ACCOUNT,
+        GITHUB_COMMIT_SIGNING_KMS_REGION: region,
+      })
+    ).toThrow(
+      expect.objectContaining({
+        reason: 'signing_unavailable',
+        errorCode: 'KmsConfigurationUnavailable',
+      })
     );
-    const error = await signer
-      .signCommit(
-        {
-          keyArn: KEY_ARN,
-          publicKey,
-          commitBytes: new TextEncoder().encode(
-            'tree 0123456789abcdef0123456789abcdef01234567\n\nbody\n'
-          ),
-        },
-        { signal: controller.signal }
-      )
-      .catch(value => value);
-    expect(error).toBeInstanceOf(KmsCommitSigningError);
-    expect((error as KmsCommitSigningError).reason).toBe('signing_unavailable');
-    expect(kmsRequestStarted).toBe(true);
-    expect((error as KmsCommitSigningError).errorCode).toBe('KmsDeadlineExceeded');
+  });
+
+  it('trims the configured account and region before checking key scope', async () => {
+    const service = createGitHubCommitSignerFromEnv({
+      GITHUB_COMMIT_SIGNING_KMS: {
+        fetch: async () => Response.json({ __type: 'DisabledException' }, { status: 400 }),
+      },
+      GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID: ` ${ACCOUNT} `,
+      GITHUB_COMMIT_SIGNING_KMS_REGION: 'us-east-1\n',
+    });
+    await expect(service.signCommit(input)).rejects.toMatchObject({
+      errorCode: 'DisabledException',
+    });
+  });
+
+  it.each([
+    KEY_ARN.replace(ACCOUNT, '999988887777'),
+    KEY_ARN.replace('us-east-1', 'eu-west-1'),
+    'alias/key',
+  ])('refuses out-of-scope key %s before federation', async keyArn => {
+    const fetch = vi.fn();
+    await expect(signer(fetch).signCommit({ ...input, keyArn })).rejects.toMatchObject({
+      reason: 'key_unavailable',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('discards claims in binding failures', async () => {
+    const error = await signer(async () => {
+      throw new Error('aws_assume_role_denied private-claims');
+    })
+      .signCommit(input)
+      .catch((value: unknown) => value);
+    expect(error).toMatchObject({ reason: 'signing_unavailable', errorCode: 'SigningFailed' });
+    expect(String(error)).not.toContain('private-claims');
+    expect(JSON.stringify(error)).not.toContain('private-claims');
+  });
+
+  it.each([
+    ['DisabledException', 'key_unavailable'],
+    ['AccessDeniedException', 'signing_unavailable'],
+  ])('maps %s without including provider messages', async (code, reason) => {
+    const service = signer(async () =>
+      Response.json({ __type: code, message: 'private' }, { status: 400 })
+    );
+    const error = await service.signCommit(input).catch((value: unknown) => value);
+    expect(error).toMatchObject({ reason, errorCode: code });
+    expect(String(error)).not.toContain('private');
+    expect(JSON.stringify(error)).not.toContain('private');
   });
 });

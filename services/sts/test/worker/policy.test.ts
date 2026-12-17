@@ -2134,9 +2134,15 @@ describe('dual-accept grants of the shipped policies', () => {
     });
   });
 
-  it('grants exactly the production Web secrets the reader enrolls', () => {
+  it('grants the enrolled Web secrets and the previous signing release grants', () => {
     const granted = policyIndex.get('production', 'web')?.secrets ?? [];
-    expect([...granted].sort()).toEqual([...WEB_PRODUCTION_SECRET_NAMES].sort());
+    expect([...granted].sort()).toEqual(
+      [
+        ...WEB_PRODUCTION_SECRET_NAMES,
+        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
+        'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
+      ].sort()
+    );
   });
 
   it('grants exactly the production Gateway secrets the reader enrolls', () => {

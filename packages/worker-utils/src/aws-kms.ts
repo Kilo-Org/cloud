@@ -1,8 +1,10 @@
 import { z } from 'zod';
+import { sha256Hex } from './sha256';
 import {
   AwsRequestError,
   awsRegion,
   createAwsClient,
+  checkAwsResponse,
   readAwsResponse,
   type AwsCredentials,
   type AwsFetch,
@@ -110,33 +112,28 @@ export type KmsPublicKey = {
   signingAlgorithms: string[];
 };
 
-export type AwsKmsClientOptions = {
-  credentials: AwsCredentials;
-  fetch?: AwsFetch;
-};
+export type AwsKmsClientOptions =
+  | { credentials: AwsCredentials; fetch?: AwsFetch }
+  | { federatedFetch: AwsFetch };
 
-/**
- * Minimal AWS KMS JSON client for Ed25519 signing key lifecycle and signing.
- * It never logs or embeds request bodies or AWS response text in errors.
- */
+/** AWS signs through either the temporary Web session or the Worker binding. */
 export function createAwsKmsClient(options: AwsKmsClientOptions) {
-  const fetcher = options.fetch;
-  const clients = new Map<string, ReturnType<typeof createAwsClient>>();
-
-  function clientFor(region: string) {
-    const regionValue = awsRegion(region);
-    let client = clients.get(regionValue);
-    if (!client) {
-      client = createAwsClient({
-        credentials: options.credentials,
-        region: regionValue,
+  async function request(region: string, init: RequestInit & { body: string }) {
+    const url = `https://kms.${awsRegion(region)}.amazonaws.com/`;
+    if ('credentials' in options) {
+      return createAwsClient({
+        ...options,
+        region,
         service: 'kms',
-        fetch: fetcher,
         readErrorCode: readKmsErrorCode,
-      });
-      clients.set(regionValue, client);
+      }).request(url, init);
     }
-    return { client, region: regionValue };
+    // Cloudflare streams non-S3 bodies and requires the digest of the exact payload.
+    const request = new Request(url, { ...init, redirect: 'manual' });
+    request.headers.set('x-amz-content-sha256', await sha256Hex(init.body));
+    request.signal.throwIfAborted();
+    const response = await options.federatedFetch(request);
+    return checkAwsResponse(response, readKmsErrorCode);
   }
 
   async function call(
@@ -145,8 +142,7 @@ export function createAwsKmsClient(options: AwsKmsClientOptions) {
     body: Record<string, unknown>,
     signal?: AbortSignal
   ): Promise<unknown> {
-    const { client, region: regionValue } = clientFor(region);
-    const response = await client.request(`https://kms.${regionValue}.amazonaws.com/`, {
+    const response = await request(region, {
       method: 'POST',
       headers: {
         'content-type': KMS_CONTENT_TYPE,

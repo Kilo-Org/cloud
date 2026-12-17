@@ -121,35 +121,19 @@ function availableKiloAccount(db: Pick<WorkerDb, 'select'>, userId: string) {
 }
 
 export type GitHubUserAuthorizationDependencies = {
-  /** Test seam: a simulated KMS commit signer or a lazy factory for it. */
-  kmsCommitSigner?: KmsCommitSigner | ((signal: AbortSignal) => Promise<KmsCommitSigner>);
+  /** Test seam: a simulated KMS commit signer. */
+  kmsCommitSigner?: KmsCommitSigner;
   /** Test seam: override the shared KMS deadline budget (defaults to 10 seconds). */
   kmsSignBudgetMs?: number;
 };
 
 export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle {
-  private cachedKmsCommitSigner: KmsCommitSigner | undefined;
-
   constructor(
     env: GitHubUserAuthorizationEnv,
     ctx?: SecretsExecutionContext,
     private readonly dependencies?: GitHubUserAuthorizationDependencies
   ) {
     super(env, ctx);
-  }
-
-  private async resolveKmsCommitSigner(signal: AbortSignal): Promise<KmsCommitSigner> {
-    const provided = this.dependencies?.kmsCommitSigner;
-    if (provided !== undefined) {
-      return typeof provided === 'function' ? provided(signal) : provided;
-    }
-    this.cachedKmsCommitSigner ??= await createGitHubCommitSignerFromEnv(
-      this.env,
-      this.ctx,
-      undefined,
-      signal
-    );
-    return this.cachedKmsCommitSigner;
   }
 
   async selectUserAuthorization(params: {
@@ -409,7 +393,8 @@ export class GitHubUserAuthorizationService extends GitHubAppCredentialLifecycle
     );
     const deadline = AbortSignal.timeout(kmsBudgetMs);
     try {
-      const kmsSigner = await this.resolveKmsCommitSigner(deadline);
+      const kmsSigner =
+        this.dependencies?.kmsCommitSigner ?? createGitHubCommitSignerFromEnv(this.env);
       const signature = await kmsSigner.signCommit(
         {
           keyArn: authorization.signing_key_kms_key_arn,

@@ -1,3 +1,7 @@
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { github_signing_key_cleanups } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
+import { GET } from '@/app/api/cron/cleanup-github-signing-keys/route';
 import { generateKeyPairSync } from 'node:crypto';
 import { sshEd25519PublicKeyFromSpkiDer } from '@kilocode/encryption/ssh-signing';
 import { GitHubSigningKeyKmsError, createGitHubSigningKeyManager } from './signing-key-kms';
@@ -7,30 +11,23 @@ const REGION = 'us-east-1';
 const KEY_ARN = `arn:aws:kms:${REGION}:${ACCOUNT}:key/11111111-2222-4333-8444-555555555555`;
 const ROLE_ARN = `arn:aws:iam::${ACCOUNT}:role/kilo-test-signing-key-admin`;
 
-const mockReadServerSecrets = jest.fn(async () => [
-  JSON.stringify({
-    accessKeyId: 'TESTACCESSKEY000001',
-    secretAccessKey: 'synthetic-secret',
-  }),
-  ROLE_ARN,
-]);
-const mockGetEnvVariable = jest.fn((name: string) =>
-  name === 'GITHUB_COMMIT_SIGNING_KMS_REGION' ? REGION : undefined
-);
+const mockToken = jest.fn(async () => 'invocation-identity');
+jest.mock('@vercel/oidc', () => ({ getVercelOidcToken: () => mockToken() }));
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
-  readServerSecrets: () => mockReadServerSecrets(),
-}));
-
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: (name: string) => mockGetEnvVariable(name),
-}));
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    GITHUB_COMMIT_SIGNING_KMS_REGION: REGION,
+    GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN: ROLE_ARN,
+    CRON_SECRET: 'cron-test',
+  });
+});
 
 const pair = generateKeyPairSync('ed25519');
 const publicDer = pair.publicKey.export({ type: 'spki', format: 'der' });
 
 function assumeRoleXml() {
-  return `<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleResult><Credentials><AccessKeyId>ASIASESSIONEXAMPLE01</AccessKeyId><SecretAccessKey>syntheticsessionsecret</SecretAccessKey><SessionToken>syntheticsessiontoken</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>`;
+  return `<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><AssumeRoleWithWebIdentityResult><Credentials><AccessKeyId>ASIASESSIONEXAMPLE01</AccessKeyId><SecretAccessKey>syntheticsessionsecret</SecretAccessKey><SessionToken>syntheticsessiontoken</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleWithWebIdentityResult></AssumeRoleWithWebIdentityResponse>`;
 }
 
 function makeFetch(
@@ -39,23 +36,129 @@ function makeFetch(
   const calls: Array<{ target: string; body: Record<string, unknown> }> = [];
   const fetch = jest.fn(async (request: Request) => {
     if (request.url.startsWith('https://sts.')) {
-      calls.push({ target: 'sts', body: {} });
-      return new Response(assumeRoleXml(), { status: 200 });
+      expect(request.url).toBe('https://sts.us-east-1.amazonaws.com/');
+      expect(request.method).toBe('POST');
+      expect(request.redirect).toBe('error');
+      expect(request.headers.has('authorization')).toBe(false);
+      const body = Object.fromEntries(new URLSearchParams(await request.text()));
+      expect(body).toMatchObject({
+        Action: 'AssumeRoleWithWebIdentity',
+        RoleArn: ROLE_ARN,
+        WebIdentityToken: 'invocation-identity',
+        DurationSeconds: '900',
+      });
+      calls.push({ target: 'sts', body });
+      return new Response(
+        assumeRoleXml().replace(
+          '2099-01-01T00:00:00Z',
+          new Date(Date.now() + 900_000).toISOString()
+        ),
+        { status: 200 }
+      );
     }
+    expect(request.headers.get('x-amz-security-token')).toBe('syntheticsessiontoken');
+    expect(request.headers.get('authorization')).toContain('AWS4-HMAC-SHA256');
     const target = request.headers.get('x-amz-target') ?? '';
     const body = JSON.parse(await request.text()) as Record<string, unknown>;
     calls.push({ target, body });
     const result = handler(target, body);
     return result instanceof Response ? result : Response.json(result);
   });
-  return { calls, fetch: fetch as unknown as (request: Request) => Promise<Response> };
+  return { calls, fetch };
 }
 
 afterEach(() => {
+  jest.restoreAllMocks();
   jest.clearAllMocks();
 });
 
 describe('Web KMS signing key manager (simulated STS and KMS)', () => {
+  it('rejects missing roles and unavailable invocation identities before STS', async () => {
+    delete process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN;
+    expect(() => createGitHubSigningKeyManager()).toThrow('InvalidKeyAdminRole');
+    process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = ROLE_ARN;
+    mockToken.mockRejectedValueOnce(new Error('private claims'));
+    const fetch = jest.fn();
+    await expect(createGitHubSigningKeyManager({ fetch }).createKey()).rejects.toMatchObject({
+      code: 'OidcTokenUnavailable',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps cleanup retryable on STS denial or malformed and expired credentials', async () => {
+    const fetch = jest
+      .fn()
+      .mockResolvedValueOnce(new Response('private claims', { status: 403 }))
+      .mockResolvedValueOnce(new Response('invalid'))
+      .mockResolvedValueOnce(new Response(assumeRoleXml().replace('2099', '2000')));
+    const manager = createGitHubSigningKeyManager({ fetch });
+    for (const code of [
+      'WebIdentityRejected',
+      'WebIdentityExchangeFailed',
+      'InvalidCredentialsResponse',
+    ]) {
+      await expect(manager.scheduleKeyDeletion(KEY_ARN)).rejects.toMatchObject({ code });
+    }
+    expect(mockToken).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('shares a session within a cleanup batch and renews before expiration', async () => {
+    const { calls, fetch } = makeFetch(() => ({}));
+    const manager = createGitHubSigningKeyManager({ fetch });
+    await manager.scheduleKeyDeletion(KEY_ARN);
+    await manager.scheduleKeyDeletion(KEY_ARN);
+    const now = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 850_000);
+    try {
+      await manager.scheduleKeyDeletion(KEY_ARN);
+    } finally {
+      now.mockRestore();
+    }
+    expect(mockToken).toHaveBeenCalledTimes(2);
+    expect(calls.map(c => c.target)).toEqual([
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+      'TrentService.ScheduleKeyDeletion',
+      'sts',
+      'TrentService.ScheduleKeyDeletion',
+    ]);
+  });
+
+  it('retries an unconfigured cleanup through the scheduled handler with a fresh identity', async () => {
+    const request = new Request('https://example.com/', {
+      headers: { authorization: 'Bearer cron-test' },
+    });
+    const { calls, fetch } = makeFetch(() => ({}));
+    const transport = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      if (!(input instanceof Request)) throw new Error('expected Request');
+      return fetch(input);
+    });
+    const key = eq(github_signing_key_cleanups.kms_key_arn, KEY_ARN);
+    const due = new Date(0).toISOString();
+    try {
+      await db
+        .insert(github_signing_key_cleanups)
+        .values({ kms_key_arn: KEY_ARN, reason: 'removed', next_attempt_at: due });
+      delete process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN;
+      await expect((await GET(request)).json()).resolves.toMatchObject({ summary: { failed: 1 } });
+      const [row] = await db.select().from(github_signing_key_cleanups).where(key);
+      expect(row.attempts).toBe(1);
+      expect(Date.parse(row.next_attempt_at)).toBeGreaterThan(Date.now());
+      expect(mockToken).not.toHaveBeenCalled();
+      process.env.GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN = ROLE_ARN;
+      await db.update(github_signing_key_cleanups).set({ next_attempt_at: due }).where(key);
+      await expect((await GET(request)).json()).resolves.toMatchObject({
+        summary: { scheduled: 1 },
+      });
+      expect(calls.map(call => call.target)).toEqual(['sts', 'TrentService.ScheduleKeyDeletion']);
+      expect(calls[1].body).toEqual({ KeyId: KEY_ARN, PendingWindowInDays: 7 });
+      await expect(db.select().from(github_signing_key_cleanups).where(key)).resolves.toEqual([]);
+    } finally {
+      transport.mockRestore();
+      await db.delete(github_signing_key_cleanups).where(key);
+    }
+  });
+
   it('creates a tagged Ed25519 key and returns only the ARN and SSH public key', async () => {
     const { calls, fetch } = makeFetch((target, body) => {
       if (target === 'TrentService.CreateKey') {
@@ -171,5 +274,9 @@ describe('Web KMS signing key manager (simulated STS and KMS)', () => {
         'arn:aws:kms:us-east-1:999988887777:key/11111111-2222-4333-8444-555555555555'
       )
     ).rejects.toMatchObject({ code: 'KmsKeyNotAllowed' });
+    await expect(
+      manager.scheduleKeyDeletion(KEY_ARN.replace(REGION, 'eu-west-1'))
+    ).rejects.toMatchObject({ code: 'KmsKeyNotAllowed' });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

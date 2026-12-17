@@ -3389,6 +3389,13 @@
       "when": 1797465914566,
       "tag": "0483_organization_paid_seat_coverage",
       "breakpoints": true
+    },
+    {
+      "idx": 484,
+      "version": "7",
+      "when": 1797479626255,
+      "tag": "0484_github_branch_prs_webhook_and_pending_review_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -10,21 +10,29 @@ import {
   loadMigrations,
   type Migration,
 } from '../../scripts/migrator';
-import { authorizationCodes, refreshGrants, thirdPartyGrantFamilies } from '../../src/db/tables';
+import {
+  authorizationCodes,
+  deviceCodes,
+  refreshGrants,
+  thirdPartyGrantFamilies,
+} from '../../src/db/tables';
 
 const ACCOUNT_EXPIRES = 'authorization_codes_account_expires_idx';
 const REFRESH_REVOKED = 'refresh_grants_account_revoked_idx';
 const THIRD_PARTY_REVOKED = 'third_party_grant_families_account_revoked_idx';
+const DEVICE_ACCOUNT_APPROVED = 'device_codes_account_approved_idx';
 
 const STATEMENTS = [
   `CREATE INDEX CONCURRENTLY "${ACCOUNT_EXPIRES}" ON "uts"."authorization_codes" USING btree ("account_id","expires_at");`,
   `CREATE INDEX CONCURRENTLY "${REFRESH_REVOKED}" ON "uts"."refresh_grants" USING btree ("account_id","revoked_at" DESC NULLS FIRST) WHERE (revoked_at IS NOT NULL);`,
   `CREATE INDEX CONCURRENTLY "${THIRD_PARTY_REVOKED}" ON "uts"."third_party_grant_families" USING btree ("account_id","revoked_at" DESC NULLS FIRST) WHERE (revoked_at IS NOT NULL);`,
 ];
+const DEVICE_STATEMENT = `CREATE INDEX CONCURRENTLY "${DEVICE_ACCOUNT_APPROVED}" ON "uts"."device_codes" USING btree ("account_id","approved_at" DESC NULLS FIRST) WHERE (approved_at IS NOT NULL);`;
 const QUALIFIED: Record<string, string> = {
   [ACCOUNT_EXPIRES]: `"uts"."${ACCOUNT_EXPIRES}"`,
   [REFRESH_REVOKED]: `"uts"."${REFRESH_REVOKED}"`,
   [THIRD_PARTY_REVOKED]: `"uts"."${THIRD_PARTY_REVOKED}"`,
+  [DEVICE_ACCOUNT_APPROVED]: `"uts"."${DEVICE_ACCOUNT_APPROVED}"`,
 };
 const isBuild = (text: string) => STATEMENTS.some(statement => text.trim() === statement);
 
@@ -77,6 +85,15 @@ async function migration0099(): Promise<Migration> {
   return migration;
 }
 
+async function migration0107(): Promise<Migration> {
+  const migrations = await loadMigrations();
+  const migration = migrations.find(({ name }) =>
+    name.startsWith('drizzle/0107_device_codes_account_approved_idx.sql')
+  );
+  if (!migration) throw new Error('0107 migration is missing from the Drizzle manifest');
+  return migration;
+}
+
 function indexConfig(
   table: Parameters<typeof getTableConfig>[0],
   name: string
@@ -125,6 +142,66 @@ describe('issuance limit indexes', () => {
       expect(config.where).toBeDefined();
       expect(new PgDialect().sqlToQuery(config.where!).sql).toBe('(revoked_at IS NOT NULL)');
     }
+  });
+
+  it('declares the account/approved partial index on device_codes', () => {
+    const config = indexConfig(deviceCodes, DEVICE_ACCOUNT_APPROVED);
+    expect(config.unique).toBe(false);
+    expect(config.method).toBe('btree');
+    expect(columns(config)).toEqual([
+      { name: 'account_id', option: 0 },
+      { name: 'approved_at', option: 3 },
+    ]);
+    expect(config.where).toBeDefined();
+    expect(new PgDialect().sqlToQuery(config.where!).sql).toBe('(approved_at IS NOT NULL)');
+  });
+
+  it('ships the device_codes index as a single concurrent migration in the Drizzle journal', async () => {
+    const journal = JSON.parse(
+      await readFile(path.join(DRIZZLE_DIR, 'meta', '_journal.json'), 'utf8')
+    ) as {
+      entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
+    };
+    const entry = journal.entries.find(({ idx }) => idx === 107);
+    expect(entry).toMatchObject({
+      idx: 107,
+      version: '7',
+      tag: '0107_device_codes_account_approved_idx',
+      breakpoints: true,
+    });
+    const previous = journal.entries.find(({ idx }) => idx === 106);
+    expect(entry!.when).toBeGreaterThan(previous!.when);
+    const sql = await readFile(path.join(DRIZZLE_DIR, `${entry!.tag}.sql`), 'utf8');
+    expect(sql.split('--> statement-breakpoint')).toHaveLength(1);
+    expect(sql.trim()).toBe(DEVICE_STATEMENT);
+    const migration = await migration0107();
+    expect(migration.checksum).toMatch(/^[0-9a-f]+$/);
+  });
+
+  it('runs the device_codes index build outside a transaction and rebuilds an INVALID index', async () => {
+    const migration = await migration0107();
+
+    const fresh = fakeClient();
+    await applyMigrations(fresh.client, [migration]);
+    expect(fresh.queries.some(query => query.text === 'BEGIN')).toBe(false);
+    expect(fresh.queries.some(query => query.text.trim() === DEVICE_STATEMENT)).toBe(true);
+    expect(fresh.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const validRun = fakeClient({ valid: { [QUALIFIED[DEVICE_ACCOUNT_APPROVED]]: true } });
+    await applyMigrations(validRun.client, [migration]);
+    expect(validRun.queries.some(query => query.text.trim() === DEVICE_STATEMENT)).toBe(false);
+    expect(validRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
+
+    const invalidRun = fakeClient({ valid: { [QUALIFIED[DEVICE_ACCOUNT_APPROVED]]: false } });
+    await applyMigrations(invalidRun.client, [migration]);
+    const drop = invalidRun.queries.findIndex(
+      query =>
+        query.text === `DROP INDEX CONCURRENTLY IF EXISTS ${QUALIFIED[DEVICE_ACCOUNT_APPROVED]}`
+    );
+    const create = invalidRun.queries.findIndex(query => query.text.trim() === DEVICE_STATEMENT);
+    expect(drop).toBeGreaterThan(-1);
+    expect(create).toBeGreaterThan(drop);
+    expect(invalidRun.applied).toEqual([{ name: migration.name, checksum: migration.checksum }]);
   });
 
   it('ships a concurrent-index-only migration in the Drizzle journal', async () => {

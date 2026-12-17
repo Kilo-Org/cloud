@@ -750,6 +750,13 @@
       "when": 1797518600009,
       "tag": "0106_authorization_codes_nonce_access",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797518600010,
+      "tag": "0107_device_codes_account_approved_idx",
+      "breakpoints": true
     }
   ]
 }

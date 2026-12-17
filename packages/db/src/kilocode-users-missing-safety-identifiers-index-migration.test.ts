@@ -62,12 +62,12 @@ describe('kilocode_users missing safety identifiers partial index', () => {
       sql: `"kilocode_users"."openrouter_upstream_safety_identifier" IS NOT NULL`,
       params: [],
     });
-    expect(
-      indexes.get('UQ_kilocode_users_openrouter_downstream_safety_identifier')?.where
-    ).toEqual({
-      sql: `"kilocode_users"."openrouter_downstream_safety_identifier" IS NOT NULL`,
-      params: [],
-    });
+    expect(indexes.get('UQ_kilocode_users_openrouter_downstream_safety_identifier')?.where).toEqual(
+      {
+        sql: `"kilocode_users"."openrouter_downstream_safety_identifier" IS NOT NULL`,
+        params: [],
+      }
+    );
     expect(indexes.get('UQ_kilocode_users_vercel_downstream_safety_identifier')?.where).toEqual({
       sql: `"kilocode_users"."vercel_downstream_safety_identifier" IS NOT NULL`,
       params: [],

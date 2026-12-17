@@ -49,6 +49,8 @@ export type AttestationGateDeps = {
   settings: AttestationSettings;
   decode: PlayDecode;
   store: AttestationAccess;
+  /** Ends a request session's held store connection before external HTTP calls. */
+  releaseStore?: () => void;
   /** The codes whose attestation this isolate verifies now. */
   inFlight: Set<string>;
   now: () => number;
@@ -128,6 +130,7 @@ export function attestationService(
       settings: policy.settings,
       decode: policy.decode,
       store,
+      releaseStore: store.release,
       inFlight,
       now: Date.now,
     },
@@ -466,6 +469,10 @@ async function runGate(
       );
     }
   };
+  const releaseStore = (): void => {
+    deps.releaseStore?.();
+    deps.store.release?.();
+  };
   let result: SettleInput['result'];
   try {
     // The budget is reserved, and its transaction committed, before Google is asked; it is never
@@ -480,6 +487,8 @@ async function runGate(
         'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
       });
     }
+    // Google's decode is an external HTTP call: never hold the store connection across it.
+    if (proof.type === 'play_integrity') releaseStore();
     result = settledResult(
       await verifyProof(
         proof,
@@ -491,6 +500,7 @@ async function runGate(
     );
   } catch (error) {
     // The original error answers, whatever the release does.
+    releaseStore();
     await release();
     throw error;
   }

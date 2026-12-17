@@ -1,10 +1,10 @@
 import { storage } from '#imports';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
 import { MAX_MEMORY_NOTE_LENGTH } from '@/src/shared/agent-memories';
 import type { PendingAgentMemoryDraft } from '@/src/shared/agent-memories';
-import { applyApprovalDecision, pendingApprovalAtom } from './pending-approval';
+import { applyApprovalDecision, settlePendingApproval } from './pending-approval';
 import {
   buildDraftSelectionPreview,
   classifySaveError,
@@ -26,7 +26,7 @@ const primaryButtonClass =
 
 export const PendingMemorySaveCard = (): JSX.Element | null => {
   const { isLoaded, loadError, memories, pendingDraft, reload } = useAgentMemories();
-  const [approvalEntry, setApprovalEntry] = useAtom(pendingApprovalAtom);
+  const store = useStore();
   const settingsDialogOpen = useAtomValue(settingsDialogOpenAtom);
   const setSettingsOpen = useSetAtom(settingsDialogOpenAtom);
   const [saveError, setSaveError] = useState<string | undefined>();
@@ -36,27 +36,19 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const lastDraftKeyRef = useRef<string | null>(null);
   const noteTextareaRef = useRef<HTMLTextAreaElement>(null);
   const focusedDraftKeyRef = useRef<string | null>(null);
-  const settledRef = useRef(false);
 
   useEffect(() => {
     if (pendingDraft === undefined) {
       lastDraftKeyRef.current = null;
       focusedDraftKeyRef.current = null;
-      settledRef.current = false;
       return;
     }
 
     const draftKey = `${pendingDraft.createdAt}:${pendingDraft.text}`;
-    if (lastDraftKeyRef.current !== null && lastDraftKeyRef.current !== draftKey) {
+    if (lastDraftKeyRef.current !== draftKey) {
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
       setFullOutcome(false);
-      settledRef.current = false;
-    } else if (lastDraftKeyRef.current === null) {
-      setSaveError(undefined);
-      setNote(pendingDraft.note ?? '');
-      setFullOutcome(false);
-      settledRef.current = false;
     }
 
     lastDraftKeyRef.current = draftKey;
@@ -90,12 +82,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   }, [pendingDraft, showsDraftForm]);
 
   const handleCancel = (): void => {
-    // Settle the atom first if one exists for memory kind.
-    if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-      settledRef.current = true;
-      approvalEntry.settle({ status: 'rejected' });
-      setApprovalEntry(undefined);
-    }
+    settlePendingApproval(store, 'memory', { status: 'rejected' });
     // ApplyApprovalDecision for reject clears the draft.
     if (pendingDraft !== undefined) {
       void applyApprovalDecision(storage, 'memory', pendingDraft, false);
@@ -128,12 +115,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
       const outcome = await applyApprovalDecision(storage, 'memory', finalDraft, true);
 
       if (outcome.status === 'approved') {
-        // Settle the atom if one exists.
-        if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
+        settlePendingApproval(store, 'memory', outcome);
         setSaveError(undefined);
         setNote('');
         setFullOutcome(false);
@@ -143,11 +125,7 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
       if (outcome.status === 'failed') {
         // The draft stays in storage, but the tool caller needs the failure.
-        if (approvalEntry !== undefined && approvalEntry.kind === 'memory' && !settledRef.current) {
-          settledRef.current = true;
-          approvalEntry.settle(outcome);
-          setApprovalEntry(undefined);
-        }
+        settlePendingApproval(store, 'memory', outcome);
 
         // Only true store-full outcomes set the full view; generic failures stay retryable.
         if (outcome.reason === 'Memory store is full.') {

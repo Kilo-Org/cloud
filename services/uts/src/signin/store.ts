@@ -27,7 +27,13 @@ import {
   type PersonalDomainSsoMode,
   type PersonalGrantSso,
 } from '../grants/personal-sso';
-import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  type IdentityStore,
+  type IdentityStoreRun,
+  type IdentityStoreSession,
+  type WaitUntil,
+  withIdentityStore,
+} from '../db/client';
 import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
 import type { DpopProof } from '../oauth/dpop';
@@ -496,17 +502,22 @@ export type SignInPorts = {
   personalDomainSsoMode?: PersonalDomainSsoMode;
 };
 
-/** Each call opens one identity-store connection for its work and closes it in the background. */
+/**
+ * Each call opens one identity-store connection for its work and closes it in the background,
+ * unless the request session is in a reuse scope, where sequential operations share its client.
+ */
 export function signInAccess(
   connectionString: string,
   context: WaitUntil,
   sso: SsoAuthority | null,
-  ports: SignInPorts = {}
+  ports: SignInPorts = {},
+  session?: IdentityStoreSession
 ): SignInAccess {
-  return work =>
-    withIdentityStore(connectionString, context, store =>
-      work(identityStoreSignIn(store, sso, ports))
-    );
+  const run: IdentityStoreRun =
+    session === undefined
+      ? work => withIdentityStore(connectionString, context, work)
+      : session.access;
+  return work => run(store => work(identityStoreSignIn(store, sso, ports)));
 }
 
 /** Every sign-in statement over one identity-store connection. */

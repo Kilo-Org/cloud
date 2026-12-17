@@ -178,8 +178,10 @@ describe('authorization endpoint', () => {
       authorize,
       oauthDeps(fakeGrants().access, { attestation: { kind: 'refused', problems: [] } })
     );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('unauthorized_client');
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('unauthorized_client');
+    expect(location.searchParams.get('iss')).toBeTruthy();
   });
 
   it('refuses kilo-mobile where the config is incomplete, naming no value', async () => {
@@ -189,8 +191,10 @@ describe('authorization endpoint', () => {
         attestation: { kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] },
       })
     );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('unauthorized_client');
+    expect(response.status).toBe(302);
+    const location = new URL(response.headers.get('Location') ?? '');
+    expect(location.searchParams.get('error')).toBe('unauthorized_client');
+    expect(location.searchParams.get('error_description')).not.toContain('ATTEST_PLAY_INTEGRITY');
   });
 
   it('hands kilo-mobile to the sign-in where attestation is verified', async () => {

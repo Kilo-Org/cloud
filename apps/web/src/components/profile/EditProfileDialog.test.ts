@@ -33,6 +33,7 @@ jest.mock('@/components/ui/dialog', () => ({
 type EditProfileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  displayName?: string | null;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubLinkedViaOAuth: boolean;
@@ -134,12 +135,14 @@ describe('EditProfileDialog validation', () => {
   function mountDialog(
     dom: { container: HTMLElement },
     options: {
+      displayName?: string | null;
       githubLinkedViaOAuth?: boolean;
       linkedinUrl?: string;
       githubUrl?: string;
     } = {}
   ) {
     const {
+      displayName = 'Ada Lovelace',
       githubLinkedViaOAuth = false,
       linkedinUrl = 'not-a-url',
       githubUrl = 'not-a-url',
@@ -150,6 +153,7 @@ describe('EditProfileDialog validation', () => {
         React.createElement(EditProfileDialog, {
           open: true,
           onOpenChange: () => undefined,
+          displayName,
           linkedinUrl,
           githubUrl,
           githubLinkedViaOAuth,
@@ -325,5 +329,51 @@ describe('EditProfileDialog validation', () => {
 
     const ids = Array.from(dom.container.querySelectorAll('[id]')).map(element => element.id);
     expect(ids).toEqual([...new Set(ids)]);
+  });
+
+  it('validates edited display names and sends display_name only when changed', () => {
+    const dom = installDom();
+    cleanup = dom.cleanup;
+    mountDialog(dom, {
+      displayName: 'ddupeyron',
+      linkedinUrl: 'https://linkedin.com/in/example',
+      githubUrl: 'https://github.com/example',
+    });
+
+    const input = dom.container.querySelector('#display-name') as HTMLInputElement | null;
+    if (!input) throw new Error('Display name input missing');
+
+    const setInputValue = (value: string) => {
+      const reactPropsKey = Object.keys(input).find(key => key.startsWith('__reactProps$'));
+      const reactProps = reactPropsKey
+        ? ((input as unknown as Record<string, unknown>)[reactPropsKey] as
+            | { onChange?: (event: { target: { value: string } }) => void }
+            | undefined)
+        : undefined;
+      if (!reactProps?.onChange) throw new Error('React onChange handler missing on input');
+      act(() => {
+        input.value = value;
+        reactProps.onChange?.({ target: { value } });
+      });
+    };
+
+    setInputValue('denis@anaconda.com');
+    pressSave(dom);
+    expect(mockMutate).not.toHaveBeenCalled();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(input.getAttribute('aria-describedby')).toBe('display-name-error');
+    expect(dom.container.querySelector('#display-name-error')?.textContent).toContain('@');
+
+    setInputValue('  Denis Dupeyron  ');
+    pressSave(dom);
+    expect(mockMutate.mock.calls).toStrictEqual([
+      [
+        {
+          display_name: 'Denis Dupeyron',
+          linkedin_url: 'https://linkedin.com/in/example',
+          github_url: 'https://github.com/example',
+        },
+      ],
+    ]);
   });
 });

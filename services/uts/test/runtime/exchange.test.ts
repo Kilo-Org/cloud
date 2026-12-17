@@ -532,7 +532,8 @@ describe('the broker exchange', () => {
     );
     expect(response.status).toBe(status);
     expect(await errorOf(response)).toBe(error);
-    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer');
+    if (status === 401) expect(response.headers.get('WWW-Authenticate')).toBe('Bearer realm="uts"');
+
     if (status === 503) expect(response.headers.get('Retry-After')).not.toBeNull();
     expect(grants.calls).toEqual([]);
   });

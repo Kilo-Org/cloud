@@ -684,7 +684,9 @@ export async function issueBotRuntime(
   );
   if (caller.status === 'unavailable') return temporarilyUnavailable();
   if (caller.status !== 'verified' || caller.workload !== UTS_RUNTIME_DELEGATION_ACTOR) {
-    return oauthError('invalid_client', 401, undefined, { 'WWW-Authenticate': 'Bearer' });
+    return oauthError('invalid_client', 401, undefined, {
+      'WWW-Authenticate': 'Bearer realm="uts"',
+    });
   }
   try {
     const nowMs = deps.now();

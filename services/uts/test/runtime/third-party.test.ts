@@ -1312,6 +1312,25 @@ describe('the consent screen', () => {
     });
   });
 
+  it('names the host of a CIMD client id on the confirm page (CIMD section 10.6)', async () => {
+    const store = fakeStore({ findConsent: async () => CONSENT_ID });
+    const loopback: PendingAuthorization = {
+      ...pending,
+      client: {
+        kind: 'third_party',
+        clientId: CLIENT_ID,
+        name: pending.client.name,
+        redirectKind: 'loopback',
+      },
+      redirectUri: 'http://127.0.0.1:33418/callback',
+    };
+    const shown = await step(store.access)(new Request(authorizeUrl), loopback, session);
+    if (shown.status !== 'interaction') throw new Error('expected the confirm page, not a code');
+    const shownHtml = await shown.response.text();
+    expect(shownHtml).toContain('id="confirm-app"');
+    expect(shownHtml).toContain('Registered at <code>client.example.com</code>');
+  });
+
   it('shows a loopback client with a consent the confirm page on GET too, and approves only its same-origin POST', async () => {
     const store = fakeStore({ findConsent: async () => CONSENT_ID });
     const loopback: PendingAuthorization = {
@@ -2198,6 +2217,18 @@ describe('the apps page', () => {
     expect(html).not.toContain('Withdraw access');
     expect(html).toContain(`You are signed in as ${EMAIL_B}, which is a different account.`);
     expect(html).toContain(`/signin/apps?account=${ACCOUNT_A}`);
+  });
+
+  it('answers another method with 405 and names the allowed methods (RFC 9110 section 15.5.6)', async () => {
+    const page = await handleAppsPage(
+      new Request(APPS_URL, {
+        method: 'PUT',
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps(fakeStore().access)
+    );
+    expect(page.status).toBe(405);
+    expect(page.headers.get('Allow')).toBe('GET, POST');
   });
 
   it('refuses an invalid or repeated account parameter before any statement', async () => {

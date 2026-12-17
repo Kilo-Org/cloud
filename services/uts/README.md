@@ -371,7 +371,7 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `exchangeCode` (`src/grants/codes.ts`) |
 | `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `refreshFirstParty` (`src/grants/first-party-refresh.ts`), `refreshThirdParty` (`src/grants/third-party-refresh.ts`) |
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
-| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 200 like an unknown token and writes a denied row (at most one per grant per minute); an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
+| `POST /revoke` | RFC 7009; revokes the grant or family, writes the feed entry; a token issued to another client answers 400 `invalid_client` and writes a denied row (at most one per grant per minute); unknown, expired or already-revoked tokens answer 200; an access token is `unsupported_token_type` | `revokeRefresh` (`src/grants/third-party-refresh.ts`) |
 | `POST /introspect` | RFC 7662 for refresh credentials, to their own client (first party with a DPoP proof); `active: false` for anything else | `introspectRefresh` (`src/grants/first-party-refresh.ts`) (no audit row) |
 
 A registered public first-party client may authorize up to 48 of its registered scopes through
@@ -601,7 +601,14 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   stale one with `If-None-Match`. The fetch guards:
   - HTTPS on the default port only; no IP literal, single label, `localhost` or private name space;
   - no redirect; 200 or 304 only; a JSON body of at most 8 KiB; 5 seconds in all;
-  - a cache time of `max-age` bounded to 5 minutes to 24 hours (1 hour without one).
+  - a cache time of `s-maxage` or `max-age` bounded to 5 minutes to 24 hours (1 hour without one;
+    `no-store`, `no-cache`, `private` and `max-age=0` clamp to the 5-minute floor).
+
+  `grant_types` and `response_types` keep only the values UTS serves; a document left with no
+  interactive grant or no `code` is refused, as is one whose `token_endpoint_auth_method` is not
+  `none` (unless listed in a valid `token_endpoint_auth_methods_supported` that includes `none`),
+  that lists a shared-secret method in `token_endpoint_auth_methods_supported` or leaves `none` out
+  of it, names both `jwks` and `jwks_uri`, or publishes private key members in `jwks`.
 
   The document must name the same client id. It must not carry a client secret, and every
   redirect URI must be HTTPS, HTTP loopback on `127.0.0.1` or `localhost` (never `[::1]`: the
@@ -1726,10 +1733,12 @@ account's sessions and user credentials and sends the usual sign-in-method notic
 that removes the old email method revokes email-origin sessions and refresh credentials and
 cancels outstanding email-origin device approvals and authorization codes. Other methods keep
 their original cooling-off times. A
-current snapshot with no remaining method after a removal, loss of the strongest required proof
-class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
-Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
-own target-bound Tier A flow.
+current snapshot with no remaining method after a removal, loss of required SSO strength, and
+unproven import provenance require recovery, not another retry or an ordinary unblock. Removing
+a passkey requires recovery only when no usable sign-in method remains: dropping from a passkey
+to a weaker remaining method is accepted without attestation. Current Web removal events attest no
+deliberate downgrade, so a deliberate loss of required SSO strength requires its own target-bound
+Tier A flow.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

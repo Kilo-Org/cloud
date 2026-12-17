@@ -72,6 +72,31 @@ describe('DPoP proof verification', () => {
     expect(await verify(request(host.token))).toEqual({ status: 'invalid', reason: 'htu' });
   });
 
+  it.each(['https://user@uts.kiloapps.io/token', 'https://user:pass@uts.kiloapps.io/token'])(
+    'refuses userinfo in htu: %s',
+    async htu => {
+      expect(await verify(request((await proof({ htu })).token))).toEqual({
+        status: 'invalid',
+        reason: 'htu',
+      });
+    }
+  );
+
+  it('compares htu after RFC 3986 percent-encoding normalization', async () => {
+    // `%74` is the unreserved `t`, so it names the token endpoint.
+    const unreserved = await proof({ htu: 'https://uts.kiloapps.io/%74oken' });
+    expect((await verify(request(unreserved.token))).status).toBe('valid');
+    // Hex case of a reserved triplet does not matter, but the triplet stays encoded.
+    const target = 'https://uts.kiloapps.io/a%2fb';
+    const upper = await proof({ htu: 'https://uts.kiloapps.io/a%2Fb' });
+    expect((await verify(request(upper.token), target)).status).toBe('valid');
+    const decoded = await proof({ htu: 'https://uts.kiloapps.io/a/b' });
+    expect(await verify(request(decoded.token), target)).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
+  });
+
   it.each([
     ['another method', { htm: 'GET' }, 'htm'],
     ['an iat over 60 seconds old', { iat: NOW - 61 }, 'iat'],

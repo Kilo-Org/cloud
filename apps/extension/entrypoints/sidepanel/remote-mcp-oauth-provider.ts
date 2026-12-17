@@ -8,9 +8,8 @@ import type {
 import type { RemoteMcpOAuthState, RemoteMcpServer } from '../../src/shared/remote-mcp';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import {
-  loadRemoteMcpStore,
-  updateRemoteMcpStore,
-  upsertRemoteMcpServer,
+  loadRemoteMcpOAuthState,
+  updateRemoteMcpOAuthState,
 } from '../../src/shared/remote-mcp-storage';
 import {
   buildPublicClientMetadata,
@@ -46,32 +45,13 @@ export const createRemoteMcpOAuthProvider = ({
   const clientMetadata = buildPublicClientMetadata(redirectUrl);
   let authorizationCode: string | undefined = undefined;
 
-  const readOAuthState = async (): Promise<RemoteMcpOAuthState | undefined> => {
-    const store = await loadRemoteMcpStore(storageArea);
-    const current = store.servers.find(candidate => candidate.id === server.id);
-    return current?.auth.type === 'oauth' ? current.auth.oauth : undefined;
-  };
+  const readOAuthState = (): Promise<RemoteMcpOAuthState | undefined> =>
+    loadRemoteMcpOAuthState(storageArea, server.id);
 
   // Merge a partial OAuth state into this server's persisted oauth blob.
   // Passing no patch clears the server's oauth state entirely.
   const updateOAuthState = async (patch?: Partial<RemoteMcpOAuthState>): Promise<void> => {
-    await updateRemoteMcpStore(storageArea, store => {
-      const current = store.servers.find(candidate => candidate.id === server.id);
-      if (current === undefined) {
-        return { result: undefined, store };
-      }
-
-      const existing = current.auth.type === 'oauth' ? current.auth.oauth : undefined;
-      const oauth = patch === undefined ? undefined : { ...existing, ...patch };
-
-      return {
-        result: undefined,
-        store: upsertRemoteMcpServer(store, {
-          ...current,
-          auth: { oauth, type: 'oauth' },
-        }),
-      };
-    });
+    await updateRemoteMcpOAuthState(storageArea, server.id, patch);
   };
 
   return {

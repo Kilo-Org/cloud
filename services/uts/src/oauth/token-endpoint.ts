@@ -113,6 +113,13 @@ export type TokenDeps = {
   grants: GrantsAccess;
   /** The denied rows of refused grants (src/oauth/refusals.ts). */
   refusals: TokenRefusals;
+  /**
+   * Runs a grant handler in the request's identity-store reuse scope so consecutive statements
+   * share one pg.Client. Absent for standalone callers, which open one per statement.
+   */
+  withStoreScope?: <Result>(work: () => Promise<Result>) => Promise<Result>;
+  /** Ends the request's held identity-store connection before an external HTTP or DO RPC call. */
+  releaseStore?: () => void;
   sign: SignerAccess;
   scopes: ScopeRegistry;
   publish: FeedPublish;
@@ -332,6 +339,59 @@ export function tokenSelection(
   return { scopes, resources };
 }
 
+/** The body parameters a client authenticates with (RFC 6749 2.3.1, RFC 7521 section 4.2). */
+const BODY_CLIENT_AUTH_PARAMS = [
+  'client_id',
+  'client_secret',
+  'client_assertion',
+  'client_assertion_type',
+] as const;
+
+/** RFC 6749 section 5.2's `Basic` challenge for a client that tried HTTP Basic authentication. */
+const BASIC_CHALLENGE = 'Basic realm="uts"';
+
+const BASIC_SCHEME = /^basic(?:\s|$)/i;
+
+/** A request that authenticates its client in more than one way (RFC 7521 section 4.2.1). */
+export function multipleClientAuthentication(authorization: string | null = null): Response {
+  if (authorization !== null && BASIC_SCHEME.test(authorization)) {
+    return oauthError('invalid_client', 401, 'use exactly one client authentication method', {
+      'WWW-Authenticate': BASIC_CHALLENGE,
+    });
+  }
+  return oauthError('invalid_client', 400, 'use exactly one client authentication method');
+}
+
+/**
+ * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`,
+ * `/revoke`, `/introspect`) that authenticates other than by `client_id` alone (RFC 6749 sections
+ * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic (alone or
+ * beside body credentials) answers 401 with a `Basic` challenge; another `Authorization` header
+ * beside body credentials, a `client_secret` (every public client, first-party or CIMD, is
+ * `none`), or a client assertion answers 400. Null when the request may go on. The RFC 8693
+ * exchanges carry their caller's `Authorization: Bearer` and never come here.
+ */
+export function publicClientAuthRefusal(request: Request, params: Params): Response | null {
+  const authorization = request.headers.get('Authorization');
+  const bodyAuth = BODY_CLIENT_AUTH_PARAMS.some(name => params.all(name).length > 0);
+  if (authorization !== null) {
+    if (bodyAuth) return multipleClientAuthentication(authorization);
+    return BASIC_SCHEME.test(authorization)
+      ? oauthError('invalid_client', 401, 'client authentication failed', {
+          'WWW-Authenticate': BASIC_CHALLENGE,
+        })
+      : null;
+  }
+  if (
+    params.all('client_secret').length > 0 ||
+    params.all('client_assertion').length > 0 ||
+    params.all('client_assertion_type').length > 0
+  ) {
+    return oauthError('invalid_client', 400, 'public clients authenticate by client_id alone');
+  }
+  return null;
+}
+
 function mintClient(identity: Exclude<ClientIdentity, { kind: 'unknown' }>): MintClient {
   return identity.kind === 'first_party'
     ? { kind: 'first_party', clientId: identity.client.clientId }
@@ -488,13 +548,15 @@ function registeredRefreshMint(minted: Minted, registry: ScopeRegistry): Minted 
 
 /** Signs the minted tokens and answers the token response. */
 export async function completeMint(
-  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion'>,
+  deps: Pick<TokenDeps, 'config' | 'sign' | 'scopes' | 'recordMintCompletion' | 'releaseStore'>,
   client: MintClient,
   grantId: string,
   minted: Minted,
   refresh: { token: string; expiresAt: Date } | null,
   flow: CompletionFlow['flow']
 ): Promise<Response> {
+  // Signing is a Signer DO RPC: never hold the identity-store connection across it.
+  deps.releaseStore?.();
   // Keep old grants usable after a scope disappears, without relaxing any still-registered policy.
   const current = flow === 'refresh_token' ? registeredRefreshMint(minted, deps.scopes) : minted;
   if (current === null) return oauthError('invalid_scope', 400, 'no registered scopes remain');
@@ -544,9 +606,17 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
   if (code instanceof Response) return code;
   let redirectUri: string | null;
   if (identity.kind === 'first_party') {
-    const requiredRedirect = required(params, 'redirect_uri');
-    if (requiredRedirect instanceof Response) return requiredRedirect;
-    redirectUri = requiredRedirect;
+    const redirectParam = params.one('redirect_uri');
+    if (redirectParam.status === 'present') {
+      redirectUri = redirectParam.value;
+    } else if (
+      redirectParam.status === 'absent' &&
+      identity.client.redirect.kind === 'private_use_scheme'
+    ) {
+      redirectUri = identity.client.redirect.uri;
+    } else {
+      return oauthError('invalid_request', 400, 'redirect_uri is required once');
+    }
   } else {
     const redirectParam = params.one('redirect_uri');
     if (redirectParam.status === 'repeated') {
@@ -634,6 +704,8 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     })
   );
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
@@ -726,6 +798,8 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
     });
   }
   if (result.outcome !== 'issued') {
+    // A non-empty publish calls the Feed DO: release the store connection before it.
+    if (result.feedEntries.length > 0) deps.releaseStore?.();
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
@@ -768,20 +842,38 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
     const web = await deps.webClient(request, grantType.value, form.params);
+    const publicClient =
+      grantType.value === UTS_GRANT_TYPES.authorizationCode ||
+      grantType.value === UTS_GRANT_TYPES.refreshToken ||
+      grantType.value === UTS_GRANT_TYPES.deviceCode;
+    const refused =
+      web === null && publicClient ? publicClientAuthRefusal(request, form.params) : null;
     if (web !== null) {
       response = web;
+    } else if (refused !== null) {
+      response = refused;
     } else {
       switch (grantType.value) {
         case UTS_GRANT_TYPES.authorizationCode:
-          response = await exchangeCode(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await exchangeCode(request, form.params, deps)
+              : await deps.withStoreScope(() => exchangeCode(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.refreshToken:
-          response = await refresh(request, form.params, deps);
+          response =
+            deps.withStoreScope === undefined
+              ? await refresh(request, form.params, deps)
+              : await deps.withStoreScope(() => refresh(request, form.params, deps));
           break;
         case UTS_GRANT_TYPES.deviceCode: {
           const device = await deps.deviceCodeGrant();
-          if (device.status === 'served') response = await device.grant(request, form.params);
-          else if (device.status === 'unavailable') response = temporarilyUnavailable();
+          if (device.status === 'served') {
+            response =
+              deps.withStoreScope === undefined
+                ? await device.grant(request, form.params)
+                : await deps.withStoreScope(() => device.grant(request, form.params));
+          } else if (device.status === 'unavailable') response = temporarilyUnavailable();
           else response = oauthError('unsupported_grant_type', 400);
           break;
         }

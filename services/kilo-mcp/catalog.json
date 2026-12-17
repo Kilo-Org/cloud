@@ -50588,6 +50588,11 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
+        "display_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
         "linkedin_url": {
           "anyOf": [
             {
@@ -50615,10 +50620,11 @@
     "tags": [
       "user",
       "updateprofile",
+      "display_name",
       "linkedin_url",
       "github_url"
     ],
-    "searchBlob": "user.updateProfile Update the user's profile links, such as LinkedIn and GitHub. user updateprofile linkedin_url github_url linkedin_url github_url"
+    "searchBlob": "user.updateProfile Update the user's profile links, such as LinkedIn and GitHub. user updateprofile display_name linkedin_url github_url display_name linkedin_url github_url"
   },
   "user.verifyDiscordGuildMembership": {
     "path": "user.verifyDiscordGuildMembership",

@@ -179,6 +179,27 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(await missing.json()).toEqual({ members: [] });
   });
 
+  test('looks up one member by exact email without echoing the address', async () => {
+    const { query: _query, ...rest } = await searchBody();
+
+    const found = await call({ ...rest, email: ` ${colleague.google_user_email.toUpperCase()} ` });
+    expect(found.status).toBe(200);
+    expect(found.headers.get('cache-control')).toBe('no-store');
+    const text = await found.text();
+    expect(text).not.toContain('@');
+    expect(text).not.toContain(colleague.google_user_email);
+    expect(JSON.parse(text)).toEqual({
+      members: [
+        { id: colleague.id, name: 'Jessica Alvarez', image_url: 'https://example.com/jessica.png' },
+      ],
+    });
+
+    const outsider = await insertTestUser({ google_user_name: 'External Person' });
+    const missing = await call({ ...rest, email: outsider.google_user_email });
+    expect(missing.status).toBe(200);
+    expect(await missing.json()).toEqual({ members: [] });
+  });
+
   test('never answers with an email address', async () => {
     const response = await call(await searchBody());
     const text = await response.text();
@@ -190,10 +211,11 @@ describe('POST /api/pages-auth/organization-members', () => {
   test.each([
     ['no body', 'not json'],
     ['a query and a member id', { member_id: 'someone' }],
+    ['a query and an email', { email: 'x@example.com' }],
     ['a one-character query', { query: ' j ' }],
     ['a 101-character query', { query: 'x'.repeat(101) }],
     ['an organization id that is not a uuid', { organization_id: 'org-1' }],
-    ['an extra field', { email: 'x@example.com' }],
+    ['an extra field', { extra: 'x' }],
   ])('refuses %s with 400', async (_label, overrides) => {
     const response = await call(
       typeof overrides === 'string' ? overrides : await searchBody(overrides)
@@ -202,6 +224,16 @@ describe('POST /api/pages-auth/organization-members', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'invalid_request' });
   });
+
+  test.each(['not-an-email', 'user@localhost', 'a b@example.com'])(
+    'refuses malformed email %j with 400',
+    async email => {
+      const { query: _query, ...rest } = await searchBody();
+      const response = await call({ ...rest, email });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+    }
+  );
 
   test.each([
     ['no credential', null, PAGES_DEV],

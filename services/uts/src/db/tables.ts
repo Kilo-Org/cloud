@@ -779,6 +779,9 @@ export const refreshGrants = uts.table(
     index('refresh_grants_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('refresh_grants_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('refresh_grants_device_session_idx').using('btree', table.deviceSessionId),
     uniqueIndex('refresh_grants_live_widget_key')
       .using('btree', table.parentGrantId)
@@ -872,6 +875,9 @@ export const thirdPartyGrantFamilies = uts.table(
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('third_party_grant_families_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt.desc().nullsFirst())
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('third_party_grant_families_client_idx')
       .using('btree', table.clientId)
       .where(sql`(status = 'active'::uts.grant_status)`),
@@ -1406,6 +1412,11 @@ export const authorizationCodes = uts.table(
       .using('btree', table.consentId)
       .where(sql`(consent_id IS NOT NULL)`),
     index('authorization_codes_expires_idx').using('btree', table.expiresAt),
+    index('authorization_codes_account_expires_idx').using(
+      'btree',
+      table.accountId,
+      table.expiresAt
+    ),
     index('authorization_codes_issued_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'issued'::uts.code_status)`),
@@ -3232,6 +3243,9 @@ export const oidcTrustPolicies = uts.table(
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_active_idx')
+      .using('btree', table.orgId, table.createdAt.desc().nullsFirst())
       .where(sql`(status = 'active'::text)`),
     check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
     check(

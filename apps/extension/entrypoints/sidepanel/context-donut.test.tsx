@@ -101,4 +101,33 @@ describe('context donut rendering', () => {
 
     expect(getByLabelText('Context usage: 500 / 1,000 tokens (50%)')).not.toBeNull();
   });
+
+  it('styles the track and progress strokes from CSS theme tokens', () => {
+    const cases = [
+      { contextLength: undefined, expected: 'stroke-status-gray-500', promptTokens: 500 },
+      { contextLength: 0, expected: 'stroke-status-gray-500', promptTokens: 500 },
+      { contextLength: 1000, expected: 'stroke-status-green-500', promptTokens: 500 },
+      { contextLength: 1000, expected: 'stroke-status-yellow-500', promptTokens: 700 },
+      { contextLength: 1000, expected: 'stroke-status-red-500', promptTokens: 900 },
+    ];
+
+    for (const { contextLength, expected, promptTokens } of cases) {
+      const { container, unmount } = render(
+        <ContextDonut
+          contextLength={contextLength}
+          placement="above"
+          promptTokens={promptTokens}
+          sessionCostUsd={SESSION_COST_USD}
+        />
+      );
+      const track = container.querySelector('circle:not([stroke-dasharray])');
+      const progress = container.querySelector('circle[stroke-dasharray]');
+
+      expect(track?.getAttribute('class')).toContain('stroke-surface-background');
+      expect(progress?.getAttribute('class')).toContain(expected);
+      expect(track?.getAttribute('stroke')).toBeNull();
+      expect(progress?.getAttribute('stroke')).toBeNull();
+      unmount();
+    }
+  });
 });

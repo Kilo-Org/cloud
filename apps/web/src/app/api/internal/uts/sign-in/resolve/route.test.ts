@@ -749,6 +749,52 @@ it('refuses an email sign-in for an account with an active deletion request', as
   expect(providers).toEqual([{ provider: 'google' }]);
 });
 
+it.each([
+  [
+    'blocked',
+    { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' },
+    { outcome: 'refused', reason: 'account_blocked' },
+  ],
+  ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, { outcome: 'refused' }],
+] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, object][])(
+  'answers an email sign-in for a %s owner without enrolling the mailbox',
+  async (_label, status, answer) => {
+    const fixture = await seed('google');
+    await db.update(kilocode_users).set(status).where(eq(kilocode_users.id, fixture.id));
+    expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual(
+      answer
+    );
+    expect(mockSend).not.toHaveBeenCalled();
+    expect(await providersOf(fixture.id)).toEqual(['google']);
+  }
+);
+
+it('keeps a provider collision with a blocked owner a plain refusal', async () => {
+  const fixture = await seed('google');
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' })
+    .where(eq(kilocode_users.id, fixture.id));
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    // The collision proves another credential, so it gets no account reason.
+    expect(
+      await (
+        await call(
+          { provider: 'github', subject: randomUUID(), emailHint: fixture.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringContaining('"reason":"collision_account_blocked"')
+    );
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+});
+
 it('refuses an exact provider sign-in for an account with an active deletion request', async () => {
   const fixture = await seed('google');
   await db.insert(user_deletion_requests).values({
@@ -898,6 +944,34 @@ it('commits Web proof and a pending copy before calling UTS, and leaves them on 
     accountId: fixture.id,
   });
 });
+
+it.each([
+  ['credential_recovery_required', { outcome: 'refused', reason: 'recovery_required' }],
+  ['deleted', { outcome: 'refused' }],
+] as const)(
+  'answers a copy UTS refuses with %s so the sign-in page can explain it',
+  async (error, answer) => {
+    const fixture = await seed('google');
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const input of [
+        { provider: 'google', subject: fixture.subject },
+        { provider: 'email', subject: fixture.email },
+      ]) {
+        mockSend.mockImplementationOnce(async () => ({
+          status: 409,
+          retryAfterMs: 0,
+          result: { outcome: 'refused', error },
+        }));
+        expect(await (await call(input)).json()).toEqual(answer);
+      }
+      expect(mockSend).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"reason":"${error}"`));
+    } finally {
+      warn.mockRestore();
+    }
+  }
+);
 
 it('refuses a sign-in whose deletion request lands while UTS imports the copy', async () => {
   const fixture = await seed('google');
@@ -1370,14 +1444,18 @@ it.each([
   ['requesting deletion', { account_deletion_requested_at: daysAgo(2) }],
 ] satisfies [string, Partial<User>][])(
   'refuses to rejoin a WorkOS member that is %s',
-  async (_state, accountStatus) => {
+  async (state, accountStatus) => {
     const input = await seedWorkosSignup();
     const id = await seedDomainAccount(
       input,
       [{ provider: 'workos', subject: input.subject }],
       accountStatus
     );
-    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    expect(await (await call(input)).json()).toEqual(
+      state === 'blocked'
+        ? { outcome: 'refused', reason: 'account_blocked' }
+        : { outcome: 'refused' }
+    );
     expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
     expect(await workosProofOf(id)).toBeNull();
     expect(mockSend).not.toHaveBeenCalled();
@@ -1674,7 +1752,7 @@ it.each([
   ['requesting deletion', { account_deletion_requested_at: daysAgo(2) }],
 ] satisfies [string, Partial<User>][])(
   'refuses a pre-SSO account that is %s before replacing its sign-in methods',
-  async (_state, accountStatus) => {
+  async (state, accountStatus) => {
     const input = await seedWorkosSignup();
     const google = randomUUID();
     const id = await seedDomainAccount(
@@ -1682,7 +1760,11 @@ it.each([
       [{ provider: 'google', subject: google }],
       accountStatus
     );
-    expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
+    expect(await (await call(input)).json()).toEqual(
+      state === 'blocked'
+        ? { outcome: 'refused', reason: 'account_blocked' }
+        : { outcome: 'refused' }
+    );
     expect(await methodsOf(id)).toEqual([{ provider: 'google', subject: google }]);
     expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
     expect(mockSend).not.toHaveBeenCalled();
@@ -1738,7 +1820,7 @@ it.each([
   ['deleted', { blocked_reason: createSoftDeletedBlockedReason() }, 'account_deleted'],
 ] satisfies [string, Partial<typeof kilocode_users.$inferInsert>, string][])(
   'answers the %s status of a member with no WorkOS proof before sending it to SSO',
-  async (_label, status, reason) => {
+  async (label, status, reason) => {
     const { id, input } = await seedWorkosMember();
     // No WorkOS sign-in ran for this member, so the copy refuses it for an unsynced authority;
     // the owner's own row still answers the status first.
@@ -1754,9 +1836,12 @@ it.each([
 
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      expect(await (await call({ provider: 'google', subject: google })).json()).toEqual({
-        outcome: 'refused',
-      });
+      // A blocked account is told so; a deleted one keeps the plain refusal.
+      expect(await (await call({ provider: 'google', subject: google })).json()).toEqual(
+        label === 'blocked'
+          ? { outcome: 'refused', reason: 'account_blocked' }
+          : { outcome: 'refused' }
+      );
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(`"reason":"${reason}"`));
     } finally {
       warn.mockRestore();

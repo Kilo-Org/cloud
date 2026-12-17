@@ -12,7 +12,6 @@ import {
   serializeBrowserEvaluateResult,
 } from './browser-tool-page-actions';
 import type {
-  BrowserToolFileChooser,
   BrowserToolPageActionSession,
   BrowserToolPageTabsApi,
 } from './browser-tool-page-actions';
@@ -55,7 +54,6 @@ const createFakeSession = () => {
   const handlers = new Map<string, SendHandler>();
   const dispose = vi.fn(async () => {});
   let dialog: BrowserToolDialog | undefined = undefined;
-  let fileChooser: BrowserToolFileChooser | undefined = undefined;
   let resolvedTarget: BrowserToolResolvedTarget | undefined = undefined;
 
   handlers.set('Runtime.evaluate', defaultEvaluateHandler);
@@ -73,7 +71,6 @@ const createFakeSession = () => {
       return handler?.(method, params);
     },
     takeDialog: () => dialog,
-    takeFileChooser: () => fileChooser,
   };
 
   return {
@@ -84,9 +81,6 @@ const createFakeSession = () => {
     session,
     setDialog: (next: BrowserToolDialog | undefined) => {
       dialog = next;
-    },
-    setFileChooser: (next: BrowserToolFileChooser | undefined) => {
-      fileChooser = next;
     },
     setResolvedTarget: (next: BrowserToolResolvedTarget | undefined) => {
       resolvedTarget = next;
@@ -916,67 +910,37 @@ describe('browser-tool-page-actions', () => {
   });
 
   describe('browser_file_upload', () => {
-    it('sets the files on the intercepted chooser input', async () => {
-      const tabs = tabsWithOnePage();
-      const { session, sends, setFileChooser } = createFakeSession();
+    const uploadCases: {
+      readonly name: string;
+      readonly args: Record<string, unknown>;
+    }[] = [
+      { args: { paths: ['/tmp/a.txt'] }, name: 'kilo_browser_file_upload' },
+      { args: {}, name: 'kilo_browser_file_upload' },
+      { args: { paths: ['/tmp/a.txt', '/tmp/b.txt'] }, name: 'browser_file_upload' },
+      { args: {}, name: 'browser_file_upload' },
+    ];
 
-      setFileChooser({ backendNodeId: 42 });
+    it.each(uploadCases)(
+      'reports the extension limit for $name without sending CDP commands',
+      async ({ name, args }) => {
+        const tabs = tabsWithOnePage();
+        const { session, sends } = createFakeSession();
 
-      const result = await runPageBrowserTool(
-        'kilo_browser_file_upload',
-        { paths: ['/tmp/a.txt', '/tmp/b.txt'] },
-        session,
-        { tabId: 1, tabsApi: tabs.tabsApi }
-      );
+        const result = await runPageBrowserTool(name, args, session, {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        });
 
-      expect(sends).toContainEqual({
-        method: 'DOM.setFileInputFiles',
-        params: { backendNodeId: 42, files: ['/tmp/a.txt', '/tmp/b.txt'] },
-      });
-      expect(result).toStrictEqual({
-        ok: true,
-        value: { files: ['/tmp/a.txt', '/tmp/b.txt'] },
-      });
-    });
-
-    it('cancels the chooser when paths is omitted', async () => {
-      const tabs = tabsWithOnePage();
-      const { session, sends, setFileChooser } = createFakeSession();
-
-      setFileChooser({ nodeId: 7 });
-
-      const result = await runPageBrowserTool('kilo_browser_file_upload', {}, session, {
-        tabId: 1,
-        tabsApi: tabs.tabsApi,
-      });
-
-      expect(sends).toContainEqual({
-        method: 'DOM.setFileInputFiles',
-        params: { files: [], nodeId: 7 },
-      });
-      expect(result).toStrictEqual({ ok: true, value: { cancelled: true } });
-    });
-
-    it('names the extension limit when no chooser is pending', async () => {
-      const tabs = tabsWithOnePage();
-      const { session, sends } = createFakeSession();
-
-      const result = await runPageBrowserTool(
-        'kilo_browser_file_upload',
-        { paths: ['/tmp/a.txt'] },
-        session,
-        { tabId: 1, tabsApi: tabs.tabsApi }
-      );
-
-      expect(result).toStrictEqual({ error: BROWSER_TOOL_NO_FILE_CHOOSER_ERROR, ok: false });
-      expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).toContain('Kilo extension');
-      // The message states the platform limit, not an upload-control hint.
-      expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).toContain(
-        'does not intercept the page file chooser'
-      );
-      expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).not.toContain('click the upload control first');
-      expect(sends).toHaveLength(0);
-    });
+        expect(result).toStrictEqual({ error: BROWSER_TOOL_NO_FILE_CHOOSER_ERROR, ok: false });
+        expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).toContain('Kilo extension');
+        // The message states the platform limit, not an upload-control hint.
+        expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).toContain(
+          'does not intercept the page file chooser'
+        );
+        expect(BROWSER_TOOL_NO_FILE_CHOOSER_ERROR).not.toContain('click the upload control first');
+        expect(sends).toHaveLength(0);
+      }
+    );
   });
 
   describe('browser_evaluate', () => {

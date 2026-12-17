@@ -610,7 +610,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1, 'verify-library': 1 },
     pins: [
       "import { PAT_PREFIX } from '@kilocode/verify/pat-format';",
-      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'isAccessTokenTyp(header.typ)',
       'issuer: config.endpoints.issuer',
       'claims.data.aud !== audience',
       'UTS_ACCOUNT_AUDIENCE',

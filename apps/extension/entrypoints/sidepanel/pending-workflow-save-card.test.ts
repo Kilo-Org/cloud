@@ -965,6 +965,66 @@ describe('memory save card retryable error for generic failure', () => {
   });
 });
 
+describe('memory save card reject', () => {
+  let store = createStore();
+  const memDraft = memoryDraft();
+
+  beforeEach(() => {
+    cleanup();
+    store = createStore();
+    vi.clearAllMocks();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload: vi.fn(),
+    });
+    mockClearPendingAgentMemoryDraft.mockResolvedValue(void 0);
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('settles rejected, clears the atom, and dismisses on cancel', async () => {
+    const reload = vi.fn();
+    const settle = vi.fn();
+    mockUseAgentMemories.mockReturnValue({
+      isLoaded: true,
+      loadError: false,
+      memories: emptyMemories,
+      pendingDraft: memDraft,
+      reload,
+    });
+
+    store.set(pendingApprovalAtom, {
+      draft: memDraft,
+      kind: 'memory',
+      settle,
+    });
+
+    const { getByText } = render(createElement(PendingMemorySaveCard), {
+      wrapper: createWrapper(store),
+    });
+
+    await waitFor(() => {
+      expect(getByText('Save memory')).toBeDefined();
+    });
+
+    fireEvent.click(getByText('Cancel'));
+
+    expect(settle).toHaveBeenCalledWith({ status: 'rejected' });
+    // eslint-disable-next-line vitest/prefer-called-once, vitest/prefer-called-times -- conflicting rules
+    expect(settle).toHaveBeenCalledTimes(1);
+    expect(store.get(pendingApprovalAtom)).toBeUndefined();
+    await waitFor(() => {
+      expect(mockClearPendingAgentMemoryDraft).toHaveBeenCalledWith({});
+    });
+    expect(reload).toHaveBeenCalledWith();
+  });
+});
+
 describe('memory save card approval', () => {
   let store = createStore();
   const memDraft = memoryDraft();

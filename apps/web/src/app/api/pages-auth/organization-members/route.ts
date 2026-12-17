@@ -9,6 +9,7 @@ import {
 } from '@/lib/auth/firewall-rate-limit';
 import {
   findOrganizationMembers,
+  OrganizationMemberSearchEmailSchema,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
@@ -46,6 +47,7 @@ const common = {
 
 const RequestSchema = z.union([
   z.object({ ...common, query: OrganizationMemberSearchQuerySchema }).strict(),
+  z.object({ ...common, email: OrganizationMemberSearchEmailSchema }).strict(),
   z.object({ ...common, member_id: UserIdSchema }).strict(),
 ]);
 
@@ -60,13 +62,18 @@ function refuse(status: number, error: string) {
  * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
  * workload as a bearer credential, and one of:
  *
+ *     POST /api/pages-auth/organization-members
  *     { audience, searcher_id, organization_id, proof, query }
+ *     { audience, searcher_id, organization_id, proof, email }
  *     { audience, searcher_id, organization_id, proof, member_id }
  *
  * `proof` is the `member_search_proof` from the searcher's exchange. `query`
  * is 2 to 100 characters after trimming and matches the start of any word of
- * a name. `member_id` resolves one pick at grant time, so Pages never grants an
- * id or name its browser sent.
+ * a name. `email` is a complete email address matched case-insensitively
+ * against direct members of `organization_id` (returning only `{ id, name,
+ * image_url }`, never echoing addresses or confirming non-members). `member_id`
+ * resolves one pick at grant time, so Pages never grants an id or name its
+ * browser sent.
  *
  * The answer is `{ "members": [{ "id", "name", "image_url" }] }`, at most 10,
  * and empty when nobody matches. `image_url` is null when the account has
@@ -133,7 +140,11 @@ export const POST = withRestTiming(
     const members = await findOrganizationMembers(
       searcherId,
       input.organization_id,
-      'query' in input ? { query: input.query } : { memberId: input.member_id }
+      'query' in input
+        ? { query: input.query }
+        : 'email' in input
+          ? { email: input.email }
+          : { memberId: input.member_id }
     );
     if (!members) return refuse(403, 'not_a_member');
 

@@ -15,6 +15,8 @@ import {
   type JwkKey,
 } from '../../src/oidc-exchange/ssrf-jwks';
 import { exchangeWorkloadOidcToken } from '../../src/oidc-exchange/endpoint';
+import { handleWorkloadOidcGrant } from '../../src/oidc-exchange/http-handler';
+import { paramsOf } from '../../src/oauth/params';
 import {
   decodeUnverifiedOidcIssuer,
   verifyExternalOidcJwt,
@@ -551,6 +553,157 @@ describe('External OIDC JWT verification (ES256)', () => {
       status: 503,
       error: 'temporarily_unavailable',
     });
+  });
+
+  it('requires iat on an id_token subject and accepts a plain jwt subject without iat', async () => {
+    clearOidcJwksCache();
+    const keyPair = (await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JwkKey;
+    publicJwk.kid = 'k1';
+    publicJwk.use = 'sig';
+
+    const issuer = 'https://oidc-iat.example.com';
+    const utsIssuer = 'https://uts.kiloapps.io';
+    const now = Math.floor(Date.now() / 1000);
+    const input = `${jsonToBase64Url({ alg: 'ES256', kid: 'k1', typ: 'JWT' })}.${jsonToBase64Url({
+      iss: issuer,
+      sub: 'repo:acme/app:main',
+      aud: utsIssuer,
+      exp: now + 300,
+    })}`;
+    const sig = await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      keyPair.privateKey,
+      new TextEncoder().encode(input)
+    );
+    const jwtWithoutIat = `${input}.${bytesToBase64Url(new Uint8Array(sig))}`;
+
+    expect(
+      await verifyExternalOidcJwtDetailed(
+        jwtWithoutIat,
+        { keys: [publicJwk] },
+        { issuer, audience: utsIssuer, nowSeconds: now, requireIat: true }
+      )
+    ).toEqual({ ok: false, refreshable: false });
+    expect(
+      (
+        await verifyExternalOidcJwtDetailed(
+          jwtWithoutIat,
+          { keys: [publicJwk] },
+          { issuer, audience: utsIssuer, nowSeconds: now }
+        )
+      ).ok
+    ).toBe(true);
+
+    const orgId = '11111111-1111-4111-8111-111111111111';
+    const botUserId = 'bot-sa-22222222-2222-4222-8222-222222222222';
+    const policyRows = [
+      {
+        id: 'pol-1',
+        orgId,
+        botUserId,
+        name: 'iat',
+        issuer,
+        audience: utsIssuer,
+        subjectPattern: 'repo:acme/*',
+        extraClaims: {},
+        maxTtlSeconds: 300,
+        status: 'active',
+        createdBy: 'u1',
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        revokedAt: null,
+        lastUsedAt: null,
+      },
+    ];
+    const fakeStore = {
+      drizzle: async (fn: (db: unknown) => Promise<unknown>) =>
+        fn({
+          select: () => ({ from: () => ({ where: async () => policyRows }) }),
+          update: () => ({
+            set: () => ({
+              where: () => ({ returning: async () => [{ id: 'pol-1' }] }),
+            }),
+          }),
+        }),
+    } as never;
+    const fetcher = (async (url: string) =>
+      url.endsWith('/.well-known/openid-configuration')
+        ? new Response(JSON.stringify({ jwks_uri: `${issuer}/jwks` }), { status: 200 })
+        : new Response(JSON.stringify({ keys: [publicJwk] }), { status: 200 })) as typeof fetch;
+    const exchange = (subjectTokenType: string) =>
+      exchangeWorkloadOidcToken({
+        store: fakeStore,
+        utsIssuer,
+        request: { subjectToken: jwtWithoutIat, subjectTokenType, serviceAccountId: botUserId },
+        isServiceAccountActive: async () => 'active',
+        signInferenceToken: async () => 'minted-jwt',
+        fetchImpl: fetcher,
+      });
+
+    expect(await exchange('urn:ietf:params:oauth:token-type:id_token')).toMatchObject({
+      ok: false,
+      status: 400,
+      error: 'invalid_grant',
+    });
+    expect(await exchange('urn:ietf:params:oauth:token-type:jwt')).toMatchObject({
+      ok: true,
+      accessToken: 'minted-jwt',
+      policyId: 'pol-1',
+    });
+  });
+});
+
+describe('workload OIDC grant form (RFC 8693)', () => {
+  const baseForm = [
+    ['subject_token', 'header.payload.signature'],
+    ['subject_token_type', 'urn:ietf:params:oauth:token-type:id_token'],
+    ['service_account_id', 'bot-sa-22222222-2222-4222-8222-222222222222'],
+  ];
+
+  async function grant(extra: string[][]) {
+    let storeCalls = 0;
+    const response = await handleWorkloadOidcGrant(
+      new Request('https://uts.kiloapps.io/token', { method: 'POST' }),
+      paramsOf(new URLSearchParams([...baseForm, ...extra])),
+      // These refusals come before the handler reads any dependency, so none is built.
+      undefined as never,
+      async () => {
+        storeCalls++;
+        throw new Error('unexpected store access');
+      }
+    );
+    return { response, storeCalls };
+  }
+
+  it.each([
+    ['actor_token', [['actor_token', 'x']]],
+    ['actor_token_type', [['actor_token_type', 'urn:ietf:params:oauth:token-type:jwt']]],
+    [
+      'both actor parameters',
+      [
+        ['actor_token', 'x'],
+        ['actor_token_type', 'urn:ietf:params:oauth:token-type:jwt'],
+      ],
+    ],
+  ])('refuses %s with invalid_request before any store access', async (_name, extra) => {
+    const { response, storeCalls } = await grant(extra);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(storeCalls).toBe(0);
+  });
+
+  it('refuses a repeated audience with invalid_target before any store access', async () => {
+    const { response, storeCalls } = await grant([
+      ['audience', 'kilo-gateway'],
+      ['audience', 'kilo-gateway'],
+    ]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_target' });
+    expect(storeCalls).toBe(0);
   });
 });
 

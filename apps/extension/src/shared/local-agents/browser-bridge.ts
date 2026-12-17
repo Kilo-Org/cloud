@@ -21,6 +21,7 @@ import type { EvalTabResult } from '../tab-debugger';
 import { BROWSER_TOOL_CONTRACT_SHA } from './envelope';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES, SESSION_LOST_MESSAGE } from './jsonrpc';
 import type { JsonRpcParams, JsonRpcResult } from './jsonrpc';
+import { createBoundedTtlSet } from './pairing-consumption';
 
 /*
  * The bridge between the local-agents transport (`tools.*`, `session.*`) and
@@ -218,43 +219,16 @@ export const createRuntimeBrowserBridge = ({
    * `user_stopped`, not a page effect. Bounded by age and size — handles are
    * never reused, so nothing else would ever reclaim them.
    */
-  const ended = new Map<string, number>();
+  const ended = createBoundedTtlSet({
+    maxEntries: ENDED_SESSION_LIMIT,
+    now: clock,
+    ttlMs: ENDED_SESSION_TTL_MS,
+  });
   /**
    * Calls each session has running per tab. A model step may send several tool
    * calls at once; the lease is the session's until the last of them ends.
    */
   const callsInFlight = new Map<string, number>();
-
-  const pruneEnded = (): void => {
-    const expiredBefore = clock() - ENDED_SESSION_TTL_MS;
-
-    for (const [handle, stoppedAt] of ended) {
-      if (stoppedAt < expiredBefore) {
-        ended.delete(handle);
-      }
-    }
-
-    while (ended.size > ENDED_SESSION_LIMIT) {
-      const oldest = ended.keys().next().value;
-
-      if (oldest === undefined) {
-        return;
-      }
-
-      ended.delete(oldest);
-    }
-  };
-
-  const markEnded = (sessionHandle: string): void => {
-    ended.set(sessionHandle, clock());
-    pruneEnded();
-  };
-
-  const isEnded = (sessionHandle: string): boolean => {
-    pruneEnded();
-
-    return ended.has(sessionHandle);
-  };
 
   const liveSession = (sessionHandle: string) =>
     runtime()
@@ -267,7 +241,7 @@ export const createRuntimeBrowserBridge = ({
     }
 
     // A session the bridge never ended and the runtime does not hold was lost; the CLI may open a new one.
-    throw isEnded(sessionHandle)
+    throw ended.has(sessionHandle)
       ? new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.userStopped, SESSION_STOPPED_ERROR)
       : new LocalAgentRpcError(LOCAL_AGENT_ERROR_CODES.sessionLost, SESSION_LOST_MESSAGE);
   };
@@ -292,7 +266,7 @@ export const createRuntimeBrowserBridge = ({
   };
 
   const closeOne = async (input: LocalAgentBrowserSessionRef): Promise<void> => {
-    markEnded(input.sessionHandle);
+    ended.add(input.sessionHandle);
     // A closed session owes no approval: the tab it opened is the next session's to adopt.
     await runtime().closeSession({ sessionHandle: input.sessionHandle });
     // The lease and the caller's refs go with the session; the ended group keeps its tabs.

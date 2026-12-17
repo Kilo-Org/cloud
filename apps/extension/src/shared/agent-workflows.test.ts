@@ -502,7 +502,7 @@ describe('cross-site workflow search', () => {
   });
 });
 
-describe('formatWorkflowScope', () => {
+describe('workflow scope formatting', () => {
   it('joins the scope origin and path prefix', () => {
     expect(
       formatWorkflowScope({ pathPrefix: '/admin', scopeOrigin: 'https://shop.example.com' })

@@ -335,7 +335,7 @@ describe('OIDC Back-Channel Logout', () => {
       redirect: 'manual',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
-    const body = new URLSearchParams(String(post?.init.body));
+    const body = new URLSearchParams(typeof post?.init.body === 'string' ? post.init.body : '');
     expect([...body.keys()]).toEqual(['logout_token']);
     const token = body.get('logout_token') ?? '';
     expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'EdDSA', typ: 'logout+jwt' });

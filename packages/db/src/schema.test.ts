@@ -483,6 +483,15 @@ it('migration 0436 freezes usage rows early and throttles their vacuum', async (
   expect(byName.get('microdollar_usage_metadata')).toEqual(expected);
 });
 
+it('migration 0507 disables vacuum truncation on organizations without disabling autovacuum', async () => {
+  const result = await schemaTestDb.db.execute<{ reloptions: string[] | null }>(sql`
+    SELECT reloptions FROM pg_class WHERE oid = to_regclass('public.organizations')
+  `);
+  const reloptions = result.rows[0]?.reloptions ?? [];
+  expect(reloptions).toContain('vacuum_truncate=false');
+  expect(reloptions).not.toContain('autovacuum_enabled=false');
+});
+
 it('migration 0463 drops the unused abuse classification index', async () => {
   const result = await schemaTestDb.db.execute<{ index: string | null }>(sql`
     SELECT to_regclass('public.idx_abuse_classification')::text AS index

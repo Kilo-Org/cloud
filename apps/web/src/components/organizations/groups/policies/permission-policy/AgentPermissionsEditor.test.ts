@@ -1,47 +1,220 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import { createRequire } from 'node:module';
-import React, { act, createElement } from 'react';
+import React, { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { formatAgentPermissionsV2Draft } from './AgentPermissionsEditor';
+import type {
+  AgentPermissionsEditor as AgentPermissionsEditorComponent,
+  PermissionDraft,
+} from './AgentPermissionsEditor';
 import { parseAgentPermissionsV2, type AgentPermissionsV2Document } from './permission-policy-json';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@/components/ui/select', () => {
+  const SelectContext = React.createContext<{
+    value: string;
+    disabled?: boolean;
+    onValueChange: (value: string) => void;
+  } | null>(null);
+
   function Select({
     value,
+    disabled,
     onValueChange,
     children,
   }: {
     value: string;
+    disabled?: boolean;
     onValueChange: (value: string) => void;
     children?: React.ReactNode;
   }) {
-    return React.createElement(
+    return createElement(
+      SelectContext.Provider,
+      { value: { value, disabled, onValueChange } },
+      children
+    );
+  }
+
+  const SelectTrigger = React.forwardRef<
+    HTMLSelectElement,
+    { id?: string; 'aria-label'?: string; className?: string }
+  >(function SelectTrigger({ id, className, 'aria-label': ariaLabel }, ref) {
+    const select = React.useContext(SelectContext);
+    if (!select) return null;
+    const source = ariaLabel?.startsWith('Source constraint');
+    const options = source
+      ? [
+          ['any', 'Any source'],
+          ['plugin', 'Plugin'],
+          ['project', 'Tool file'],
+        ]
+      : [
+          ['all', 'All operating systems'],
+          ['linux', 'Linux'],
+          ['macos', 'macOS'],
+          ['windows', 'Windows'],
+        ];
+    return createElement(
       'select',
       {
-        value,
-        onChange: event => onValueChange((event.target as HTMLSelectElement).value),
+        ref,
+        id,
+        className,
+        'aria-label': ariaLabel,
+        value: select.value,
+        disabled: select.disabled,
+        onChange: (event: React.ChangeEvent<HTMLSelectElement>) =>
+          select.onValueChange(event.target.value),
+      },
+      options.map(([value, label]) => createElement('option', { key: value, value }, label))
+    );
+  });
+
+  const Empty = () => null;
+  return {
+    Select,
+    SelectContent: Empty,
+    SelectItem: Empty,
+    SelectTrigger,
+    SelectValue: Empty,
+  };
+});
+
+jest.mock('@/components/ui/tabs', () => {
+  const TabsContext = React.createContext<{
+    value: string;
+    onValueChange: (value: string) => void;
+  } | null>(null);
+
+  function Tabs({
+    value,
+    onValueChange,
+    className,
+    children,
+  }: {
+    value: string;
+    onValueChange: (value: string) => void;
+    className?: string;
+    children?: React.ReactNode;
+  }) {
+    return createElement(
+      TabsContext.Provider,
+      { value: { value, onValueChange } },
+      createElement('div', { className }, children)
+    );
+  }
+
+  function TabsList({ className, children, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+    return createElement('div', { ...props, role: 'tablist', className }, children);
+  }
+
+  function TabsTrigger({
+    value,
+    className,
+    children,
+    disabled,
+  }: {
+    value: string;
+    className?: string;
+    children?: React.ReactNode;
+    disabled?: boolean;
+  }) {
+    const tabs = React.useContext(TabsContext);
+    const active = tabs?.value === value;
+    return createElement(
+      'button',
+      {
+        type: 'button',
+        role: 'tab',
+        className,
+        disabled,
+        'aria-selected': active,
+        'data-state': active ? 'active' : 'inactive',
+        onClick: () => tabs?.onValueChange(value),
       },
       children
     );
   }
-  function SelectTrigger({
-    id,
-    ...props
-  }: { id?: string } & React.HTMLAttributes<HTMLSpanElement>) {
-    return React.createElement('span', { id, ...props });
+
+  function TabsContent({
+    value,
+    forceMount,
+    className,
+    children,
+  }: {
+    value: string;
+    forceMount?: boolean;
+    className?: string;
+    children?: React.ReactNode;
+  }) {
+    const tabs = React.useContext(TabsContext);
+    const active = tabs?.value === value;
+    if (!active && !forceMount) return null;
+    return createElement(
+      'div',
+      {
+        role: 'tabpanel',
+        className,
+        hidden: !active,
+        'data-state': active ? 'active' : 'inactive',
+        'data-tab-value': value,
+      },
+      children
+    );
   }
-  function SelectValue() {
-    return null;
-  }
-  function SelectContent({ children }: { children?: React.ReactNode }) {
-    return React.createElement(React.Fragment, null, children);
-  }
-  function SelectItem({ value, children }: { value: string; children?: React.ReactNode }) {
-    return React.createElement('option', { value }, children);
-  }
-  return { Select, SelectContent, SelectItem, SelectTrigger, SelectValue };
+
+  return { Tabs, TabsContent, TabsList, TabsTrigger };
+});
+
+jest.mock('@/components/ui/dialog', () => {
+  const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
+  return {
+    Dialog: PassThrough,
+    DialogTrigger: PassThrough,
+    DialogContent: ({
+      children,
+      className,
+      overlayClassName,
+    }: {
+      children?: React.ReactNode;
+      className?: string;
+      overlayClassName?: string;
+    }) =>
+      createElement(
+        React.Fragment,
+        null,
+        createElement('div', { 'data-dialog-overlay': '', className: overlayClassName }),
+        createElement('div', { role: 'dialog', className }, children)
+      ),
+    DialogDescription: ({ children }: { children?: React.ReactNode }) =>
+      createElement('p', null, children),
+    DialogFooter: PassThrough,
+    DialogHeader: PassThrough,
+    DialogTitle: ({ children }: { children?: React.ReactNode }) =>
+      createElement('h2', null, children),
+    DialogClose: PassThrough,
+  };
+});
+
+jest.mock('@/components/ui/popover', () => {
+  const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
+  return {
+    Popover: PassThrough,
+    PopoverTrigger: PassThrough,
+    PopoverContent: ({ children, className }: { children?: React.ReactNode; className?: string }) =>
+      createElement('div', { className }, children),
+  };
+});
+
+jest.mock('@/components/ui/dropdown-menu', () => {
+  const PassThrough = ({ children }: { children?: React.ReactNode }) => children;
+  return {
+    DropdownMenu: PassThrough,
+    DropdownMenuTrigger: PassThrough,
+    DropdownMenuContent: PassThrough,
+    DropdownMenuRadioGroup: PassThrough,
+    DropdownMenuRadioItem: PassThrough,
+  };
 });
 
 jest.mock('@/components/ui/tooltip', () => {
@@ -92,10 +265,15 @@ function installDom() {
   const { window, document } = linkedom.parseHTML(
     '<!doctype html><html><body><div id="root"></div></body></html>'
   );
+  const clipboardWrite = jest.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+  const navigator = Object.create(window.navigator) as Navigator;
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: clipboardWrite } });
   const installed = {
     window,
     document,
     HTMLElement: window.HTMLElement,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
     Element: window.Element,
     Node: window.Node,
     Text: window.Text,
@@ -105,7 +283,7 @@ function installDom() {
     SVGElement: window.SVGElement,
     Event: window.Event,
     CustomEvent: window.CustomEvent,
-    navigator: window.navigator,
+    navigator,
     requestAnimationFrame: (callback: FrameRequestCallback) =>
       setTimeout(() => callback(Date.now()), 0),
     cancelAnimationFrame: (id: number) => clearTimeout(id),
@@ -114,10 +292,14 @@ function installDom() {
   const saved = Object.keys(installed).map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
-  Object.assign(globalThis, installed);
+  for (const [name, value] of Object.entries(installed)) {
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+  }
+  document.oninput = null;
   const container = document.getElementById('root');
   if (!container) throw new Error('linkedom root missing');
   return {
+    clipboardWrite,
     container: container as HTMLElement,
     cleanup: () => {
       for (const [name, descriptor] of saved) {
@@ -130,13 +312,19 @@ function installDom() {
 
 type Mounted = { root?: Root; cleanup: () => void };
 
+let AgentPermissionsEditor!: typeof AgentPermissionsEditorComponent;
+const loadAgentPermissionsEditor = () => import('./AgentPermissionsEditor');
+type AgentPermissionsEditorModule = Awaited<ReturnType<typeof loadAgentPermissionsEditor>>;
+let formatAgentPermissionsV2Draft!: AgentPermissionsEditorModule['formatAgentPermissionsV2Draft'];
 let mounted: Mounted | undefined;
 
-async function mountEditor(
-  document: AgentPermissionsV2Document,
-  onChange: (draft: unknown) => void
-) {
+beforeAll(async () => {
+  ({ AgentPermissionsEditor, formatAgentPermissionsV2Draft } = await loadAgentPermissionsEditor());
+});
+
+async function mountEditor(initialDraft: PermissionDraft, busy = false) {
   const dom = installDom();
+  const changes: PermissionDraft[] = [];
   const entry: Mounted = {
     cleanup: () => {
       if (entry.root) act(() => entry.root?.unmount());
@@ -144,23 +332,59 @@ async function mountEditor(
     },
   };
   mounted = entry;
-  const { AgentPermissionsEditor } = await import('./AgentPermissionsEditor');
+
+  function Harness() {
+    const [draft, setDraft] = useState(initialDraft);
+    return createElement(AgentPermissionsEditor, {
+      draft,
+      busy,
+      onChange: next => {
+        changes.push(next);
+        setDraft(next);
+      },
+    });
+  }
+
   act(() => {
     entry.root = createRoot(dom.container);
-    entry.root.render(
-      createElement(AgentPermissionsEditor, {
-        draft: { schemaVersion: 2, view: 'rules', document },
-        busy: false,
-        onChange,
-      })
-    );
+    entry.root.render(createElement(Harness));
   });
-  return dom.container;
+  return { ...dom, changes };
+}
+
+function button(container: HTMLElement, label: string) {
+  const result = Array.from(container.querySelectorAll('button')).find(
+    candidate => candidate.textContent?.trim() === label
+  );
+  if (!result) throw new Error(`Button missing: ${label}`);
+  return result;
+}
+
+function click(element: HTMLElement) {
+  void act(() => element.dispatchEvent(new Event('click', { bubbles: true })));
+}
+
+function reactProps<Props>(element: Element): Props {
+  const key = Object.keys(element).find(name => name.startsWith('__reactProps$'));
+  if (!key) throw new Error('React element props missing');
+  return (element as unknown as Record<string, unknown>)[key] as Props;
+}
+
+async function upload(input: HTMLInputElement, file: Pick<File, 'text'>) {
+  const props = reactProps<{
+    onChange: (event: { currentTarget: { files: Pick<File, 'text'>[]; value: string } }) => void;
+  }>(input);
+  await act(async () => {
+    props.onChange({ currentTarget: { files: [file], value: '' } });
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 }
 
 afterEach(() => {
   mounted?.cleanup();
   mounted = undefined;
+  jest.clearAllMocks();
 });
 
 describe('formatAgentPermissionsV2Draft', () => {
@@ -180,34 +404,149 @@ describe('formatAgentPermissionsV2Draft', () => {
   });
 });
 
-describe('AgentPermissionsV2Editor', () => {
-  it('keeps the rules pane mounted with stable rule identities across reorder and delete', async () => {
-    const changes: unknown[] = [];
-    const container = await mountEditor(
-      {
-        mcp_tools: {
-          fallback: 'ask',
-          rules: [
-            { pattern: 'first', action: 'allow' },
-            { pattern: 'second', action: 'ask' },
-            { pattern: 'third', action: 'deny' },
-          ],
-        },
-      },
-      draft => changes.push(draft)
-    );
-    expect(container.querySelector('[role="tabpanel"][data-state="active"]')).not.toBeNull();
-    expect(container.textContent).toContain('Operating system');
-    const [firstButton] = Array.from(container.querySelectorAll('button')).filter(
-      button => button.getAttribute('aria-label') === 'Move MCP tools rule 2 up'
-    );
-    if (!firstButton) throw new Error('Move button missing');
-    await act(async () => firstButton.click());
-    const moved = changes.at(-1) as { document: AgentPermissionsV2Document } | undefined;
-    expect(moved?.document.mcp_tools?.rules.map(rule => rule.pattern)).toEqual([
-      'second',
-      'first',
-      'third',
+describe('AgentPermissionsEditor', () => {
+  const document = {
+    tools: { websearch: 'allow' },
+    shell: { allowed_shells: ['bash'], fallback: 'ask', rules: [] },
+    mcp_tools: { fallback: 'ask', rules: [{ pattern: 'github_*', action: 'allow' }] },
+    custom_tools: { fallback: 'deny', rules: [{ pattern: 'deploy_*', action: 'ask' }] },
+  } satisfies AgentPermissionsV2Document;
+
+  it('renders three stable, left-aligned tabs and splits built-in from MCP/custom rules', async () => {
+    const { container } = await mountEditor({ schemaVersion: 2, view: 'rules', document });
+    const tabs = Array.from(container.querySelectorAll<HTMLElement>('[role="tab"]'));
+
+    expect(tabs.map(tab => tab.textContent?.trim())).toEqual([
+      'Built-in & Shell',
+      'MCP & Custom',
+      'JSON',
     ]);
+    expect(tabs.every(tab => tab.className.includes('border-transparent'))).toBe(true);
+    expect(tabs.every(tab => tab.className.includes('transition-none'))).toBe(true);
+    expect(tabs[0]?.parentElement?.className).toContain('-ml-1');
+    expect(tabs[0]?.parentElement?.parentElement?.className).toContain('justify-start');
+
+    const builtin = container.querySelector<HTMLElement>('[data-tab-value="builtin"]');
+    const mcp = container.querySelector<HTMLElement>('[data-tab-value="mcp"]');
+    expect(builtin?.getAttribute('data-state')).toBe('active');
+    expect(builtin?.textContent).toContain('Shell commands');
+    expect(builtin?.textContent).not.toContain('MCP tools');
+    expect(mcp?.textContent).toContain('MCP tools');
+    expect(mcp?.textContent).toContain('Custom tools');
+    expect(mcp?.textContent).not.toContain('Shell commands');
+
+    click(button(container, 'MCP & Custom'));
+    expect(mcp?.getAttribute('data-state')).toBe('active');
+    expect(builtin?.getAttribute('data-state')).toBe('inactive');
+  });
+
+  it('copies JSON and applies valid uploads while retaining the last valid document for invalid files', async () => {
+    const initialText = JSON.stringify(document, null, 2);
+    const { container, changes, clipboardWrite } = await mountEditor({
+      schemaVersion: 2,
+      view: 'json',
+      text: initialText,
+      document,
+    });
+
+    const copy = container.querySelector<HTMLButtonElement>('[aria-label="Copy policy JSON"]');
+    if (!copy) throw new Error('JSON copy button missing');
+    const copyProps = reactProps<{ onClick: () => void }>(copy);
+    await act(async () => {
+      copyProps.onClick();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).toHaveBeenCalledWith(initialText);
+    expect(container.querySelector('[aria-label="Policy JSON copied"]')).not.toBeNull();
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Upload policy JSON"]'
+    );
+    if (!input) throw new Error('JSON upload input missing');
+    const uploadedDocument = {
+      mcp_tools: { fallback: 'allow', rules: [{ pattern: 'uploaded_*', action: 'deny' }] },
+    } satisfies AgentPermissionsV2Document;
+    const validText = JSON.stringify(uploadedDocument);
+    await upload(input, { text: jest.fn<() => Promise<string>>().mockResolvedValue(validText) });
+    expect(changes.at(-1)).toMatchObject({ text: validText, document: uploadedDocument });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+
+    const currentInput = container.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Upload policy JSON"]'
+    );
+    if (!currentInput) throw new Error('JSON upload input missing after valid upload');
+    await upload(currentInput, {
+      text: jest.fn<() => Promise<string>>().mockResolvedValue('{ invalid'),
+    });
+    expect(changes.at(-1)).toMatchObject({ text: '{ invalid', document: uploadedDocument });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Invalid JSON');
+  });
+
+  it('reports copy and upload read failures without changing the draft', async () => {
+    const initialText = JSON.stringify(document);
+    const { container, changes, clipboardWrite } = await mountEditor({
+      schemaVersion: 2,
+      view: 'json',
+      text: initialText,
+      document,
+    });
+    clipboardWrite.mockRejectedValueOnce(new Error('denied'));
+    const copy = container.querySelector<HTMLButtonElement>('[aria-label="Copy policy JSON"]');
+    if (!copy) throw new Error('JSON copy button missing');
+    const copyProps = reactProps<{ onClick: () => void }>(copy);
+    await act(async () => {
+      copyProps.onClick();
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Unable to copy the JSON'
+    );
+
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="file"][aria-label="Upload policy JSON"]'
+    );
+    if (!input) throw new Error('JSON upload input missing');
+    await upload(input, { text: jest.fn<() => Promise<string>>().mockRejectedValue(new Error()) });
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Unable to read this JSON file'
+    );
+    expect(changes).toHaveLength(0);
+  });
+
+  it('shows the new JSON help and sample policy above the drawer, then copies the sample', async () => {
+    const { container, clipboardWrite } = await mountEditor({
+      schemaVersion: 2,
+      view: 'json',
+      text: JSON.stringify(document),
+      document,
+    });
+
+    expect(container.textContent).toContain(
+      'Paste or upload raw policy JSON here. It will be validated before you save the policy or return to the visual editor.'
+    );
+    expect(container.textContent).toContain('View a sample policy');
+    const dialog = Array.from(container.querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      candidate => candidate.textContent?.includes('Sample Agent permissions policy')
+    );
+    expect(dialog?.className).toContain('z-[90]');
+    expect(dialog?.previousElementSibling?.className).toContain('z-[90]');
+    expect(dialog?.textContent).toContain('Sample Agent permissions policy');
+    expect(dialog?.textContent).toContain(
+      'built-in tools, shell commands, MCP tools, custom tools, and OS-specific policy layers'
+    );
+    expect(dialog?.textContent).toContain('"github_delete_*"');
+    expect(dialog?.textContent).toContain('"windows_build_*"');
+
+    const sampleCopy = Array.from(dialog?.querySelectorAll('button') ?? []).find(
+      candidate => candidate.textContent?.trim() === 'Copy policy JSON'
+    );
+    if (!sampleCopy) throw new Error('Sample copy button missing');
+    const sampleCopyProps = reactProps<{ onClick: () => void }>(sampleCopy);
+    await act(async () => {
+      sampleCopyProps.onClick();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).toHaveBeenLastCalledWith(expect.stringContaining('"by_os"'));
+    expect(dialog?.textContent).toContain('Copied');
   });
 });

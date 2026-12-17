@@ -5,9 +5,11 @@ import {
   Check,
   Grid2X2,
   GripVertical,
+  Info,
   Monitor,
   Plus,
   RotateCcw,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
@@ -20,6 +22,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import {
   Select,
   SelectContent,
@@ -27,7 +31,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import {
@@ -61,15 +72,74 @@ const actionStyles = {
   },
 } as const;
 type Action = (typeof permissionActions)[number];
-export type PermissionPatternRow = { rule: Rule; os: PermissionScope; index: number };
-type RuleDrag = {
+export type PatternRule = { pattern: string; action: Action };
+export type PermissionPatternRow<RuleType extends PatternRule = Rule> = {
+  rule: RuleType;
+  os: PermissionScope;
+  index: number;
+};
+type RuleDrag<RuleType extends PatternRule = Rule> = {
   pointerId: number;
-  row: PermissionPatternRow;
+  row: PermissionPatternRow<RuleType>;
   startY: number;
   bounds: DOMRect;
   columns: string;
   portal: HTMLElement;
 };
+
+export type PermissionRuleSecondaryField<RuleType extends PatternRule> = {
+  label: string;
+  placeholder: string;
+  value: (rule: RuleType) => string;
+  update: (rule: RuleType, value: string) => RuleType;
+  invalid?: (rule: RuleType) => boolean;
+  render?: (options: {
+    rule: RuleType;
+    disabled: boolean;
+    label: string;
+    onChange: (rule: RuleType) => void;
+  }) => ReactNode;
+};
+
+export type PermissionRuleHeaders = {
+  pattern: ReactNode;
+  secondary?: ReactNode;
+  os: ReactNode;
+  action: ReactNode;
+};
+
+export function PermissionColumnHeader({
+  label,
+  children,
+  align = 'start',
+}: {
+  label: string;
+  children: ReactNode;
+  align?: 'start' | 'center';
+}) {
+  return (
+    <div className={cn('flex items-center gap-1', align === 'center' && 'justify-center')}>
+      <span>{label}</span>
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            aria-label={`About ${label}`}
+            className="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 inline-flex size-5 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-[3px]"
+          >
+            <Info aria-hidden="true" className="size-3.5" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align={align}
+          className="z-[80] grid gap-2 text-xs whitespace-normal normal-case"
+        >
+          {children}
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
 
 function Penguin({ className }: { className: string }) {
   return (
@@ -213,6 +283,71 @@ export function OsFilter({
   );
 }
 
+export function PermissionRulesToolbar({
+  id,
+  search,
+  scope,
+  disabled,
+  searchRef,
+  scopeTriggerRef,
+  action,
+  error,
+  onSearchChange,
+  onScopeChange,
+}: {
+  id: string;
+  search: string;
+  scope: PermissionScope;
+  disabled: boolean;
+  searchRef?: Ref<HTMLInputElement>;
+  scopeTriggerRef?: Ref<HTMLButtonElement>;
+  action?: ReactNode;
+  error?: string | null;
+  onSearchChange: (value: string) => void;
+  onScopeChange: (scope: PermissionScope) => void;
+}) {
+  return (
+    <div className="bg-surface-raised sticky top-0 z-10 -my-2 grid grid-cols-[minmax(0,1fr)_auto_auto] items-end gap-2 py-2">
+      <div className="relative min-w-0">
+        <Label htmlFor={`${id}-search`} className="sr-only">
+          Search rules
+        </Label>
+        <Search
+          aria-hidden="true"
+          className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"
+        />
+        <Input
+          ref={searchRef}
+          id={`${id}-search`}
+          type="search"
+          className="h-8 pl-8 pointer-coarse:h-11"
+          placeholder="Search by tool, pattern, or action"
+          value={search}
+          onChange={event => onSearchChange(event.target.value)}
+        />
+      </div>
+      <div>
+        <Label htmlFor={`${id}-os`} className="sr-only">
+          Operating system
+        </Label>
+        <OsFilter
+          id={`${id}-os`}
+          value={scope}
+          disabled={disabled}
+          triggerRef={scopeTriggerRef}
+          onChange={onScopeChange}
+        />
+      </div>
+      {action}
+      {error && (
+        <p role="alert" className="type-label text-status-destructive col-span-full">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function RuleActionIcon({ action }: { action: Action }) {
   const Icon = actionStyles[action].icon;
   return Icon ? (
@@ -279,6 +414,7 @@ export function DefaultRuleRow<T extends Action>({
   onReset,
   resetDisabled,
   resetTooltip,
+  labelColumnSpan = 2,
 }: {
   label: string;
   description?: string;
@@ -291,12 +427,13 @@ export function DefaultRuleRow<T extends Action>({
   onReset?: () => void;
   resetDisabled?: boolean;
   resetTooltip?: string;
+  labelColumnSpan?: number;
 }) {
   return (
     <TableRow className="bg-muted/20">
       <th
         scope="row"
-        colSpan={2}
+        colSpan={labelColumnSpan}
         className={cn('px-2 text-left', !description && 'font-mono text-sm font-medium')}
       >
         <div className="flex h-9 min-w-0 items-center gap-2 pointer-coarse:h-11">
@@ -349,44 +486,56 @@ export function DefaultRuleRow<T extends Action>({
 export function PermissionTable({
   name,
   children,
+  header,
+  secondaryColumn = false,
   embedded = false,
   bottomBorder = false,
 }: {
   name: string;
   children: ReactNode;
+  header?: ReactNode;
+  secondaryColumn?: boolean;
   embedded?: boolean;
   bottomBorder?: boolean;
 }) {
   return (
     <div
-      className={
-        embedded ? cn(bottomBorder && 'border-border border-b') : 'border-border rounded-md border'
-      }
+      className={cn(
+        embedded ? bottomBorder && 'border-border border-b' : 'border-border rounded-md border',
+        secondaryColumn && 'overflow-x-auto'
+      )}
     >
       <Table
         aria-label={`${name} rules`}
-        className="table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border"
+        className={cn(
+          'table-fixed border-separate border-spacing-0 [&_tr:not(:last-child)>*]:border-b [&_tr:not(:last-child)>*]:border-border',
+          secondaryColumn && 'min-w-[42rem]'
+        )}
       >
         <colgroup>
           <col />
+          {secondaryColumn && <col className="w-[38%]" />}
           <col className="w-10 pointer-coarse:w-[45px]" />
           <col className="w-26 pointer-coarse:w-[133px]" />
           <col className="w-10 pointer-coarse:w-[45px]" />
         </colgroup>
+        {header && <TableHeader>{header}</TableHeader>}
         <TableBody>{children}</TableBody>
       </Table>
     </div>
   );
 }
 
-function RuleDragOverlay({
+function RuleDragOverlay<RuleType extends PatternRule>({
   drag,
   offsetY,
-  noun,
+  patternPlaceholder,
+  secondaryField,
 }: {
-  drag: RuleDrag;
+  drag: RuleDrag<RuleType>;
   offsetY: number;
-  noun: string;
+  patternPlaceholder: string;
+  secondaryField?: PermissionRuleSecondaryField<RuleType>;
 }) {
   const { rule, os } = drag.row;
   const { x, y, width, height } = drag.bounds;
@@ -409,8 +558,13 @@ function RuleDragOverlay({
           !rule.pattern && 'text-muted-foreground'
         )}
       >
-        {rule.pattern || `Enter a ${noun}`}
+        {rule.pattern || patternPlaceholder}
       </span>
+      {secondaryField && (
+        <span className="border-border text-muted-foreground self-center truncate border-l px-2 font-mono text-sm">
+          {secondaryField.value(rule) || secondaryField.placeholder}
+        </span>
+      )}
       <div className="border-border grid place-items-center border-l">
         <OsIcon os={os} className="size-4" />
       </div>
@@ -436,9 +590,14 @@ function RuleDragOverlay({
   );
 }
 
-export function PermissionPatternRulesTable({
+export function PermissionPatternRulesTable<RuleType extends PatternRule>({
   name,
   noun,
+  patternPlaceholder = `Enter a ${noun}`,
+  addLabel = `Add ${noun}`,
+  createRule,
+  headers,
+  secondaryField,
   rules,
   order,
   ruleIdentities,
@@ -455,32 +614,37 @@ export function PermissionPatternRulesTable({
   embedded = false,
 }: {
   name: string;
-  noun: 'path' | 'command';
-  rules: PermissionPatternRow[];
-  order: Rule[];
-  ruleIdentities?: WeakMap<Rule, Rule>;
+  noun: string;
+  patternPlaceholder?: string;
+  addLabel?: string;
+  createRule: () => RuleType;
+  headers?: PermissionRuleHeaders;
+  secondaryField?: PermissionRuleSecondaryField<RuleType>;
+  rules: PermissionPatternRow<RuleType>[];
+  order: RuleType[];
+  ruleIdentities?: WeakMap<RuleType, RuleType>;
   children: ReactNode;
   filter: PermissionScope;
-  matchesRule?: (rule: Rule) => boolean;
-  onChange: (os: PermissionScope, rules: Rule[]) => void;
-  onOrderChange: (order: Rule[]) => void;
-  onEdit?: (rule: Rule | null) => void;
-  onMoveScope: (row: PermissionPatternRow, to: PermissionScope, toIndex: number) => void;
+  matchesRule?: (rule: RuleType) => boolean;
+  onChange: (os: PermissionScope, rules: RuleType[]) => void;
+  onOrderChange: (order: RuleType[]) => void;
+  onEdit?: (rule: RuleType | null) => void;
+  onMoveScope: (row: PermissionPatternRow<RuleType>, to: PermissionScope, toIndex: number) => void;
   disabled: boolean;
   addDisabled?: boolean;
   addScope?: PermissionScope;
   embedded?: boolean;
 }) {
-  const inputToFocus = useRef<Rule | null>(null);
+  const inputToFocus = useRef<RuleType | null>(null);
   const add = useRef<HTMLButtonElement>(null);
-  const drag = useRef<RuleDrag | null>(null);
+  const drag = useRef<RuleDrag<RuleType> | null>(null);
   const [dragPreview, setDragPreview] = useState<{
-    drag: RuleDrag;
-    destination: PermissionPatternRow | null;
+    drag: RuleDrag<RuleType>;
+    destination: PermissionPatternRow<RuleType> | null;
     offsetY: number;
   } | null>(null);
   const [reorderStatus, setReorderStatus] = useState('');
-  const identity = (rule: Rule) => ruleIdentities?.get(rule) ?? rule;
+  const identity = (rule: RuleType) => ruleIdentities?.get(rule) ?? rule;
   const positions = new Map(order.map((rule, index) => [identity(rule), index]));
   const rulesByOs = Map.groupBy(rules, row => row.os);
   const nextIndexByOs = new Map<PermissionScope, number>();
@@ -504,14 +668,20 @@ export function PermissionPatternRulesTable({
   );
   const rulesFor = (os: PermissionScope) => (rulesByOs.get(os) ?? []).map(row => row.rule);
 
-  function reorderedScope(source: PermissionPatternRow, destination: PermissionPatternRow) {
+  function reorderedScope(
+    source: PermissionPatternRow<RuleType>,
+    destination: PermissionPatternRow<RuleType>
+  ) {
     const next = [...(rulesByOs.get(source.os) ?? [])];
     next.splice(source.index, 1);
     next.splice(destination.index, 0, source);
     return next;
   }
 
-  function previewOrder(source: PermissionPatternRow, destination: PermissionPatternRow) {
+  function previewOrder(
+    source: PermissionPatternRow<RuleType>,
+    destination: PermissionPatternRow<RuleType>
+  ) {
     const visible = reorderedScope(source, destination).filter(
       row => !matchesRule || matchesRule(row.rule)
     );
@@ -523,8 +693,8 @@ export function PermissionPatternRulesTable({
     : null;
 
   function move(
-    source: PermissionPatternRow,
-    destination: PermissionPatternRow,
+    source: PermissionPatternRow<RuleType>,
+    destination: PermissionPatternRow<RuleType>,
     handle: HTMLButtonElement
   ) {
     const table = handle.closest('table');
@@ -547,7 +717,10 @@ export function PermissionPatternRulesTable({
     );
   }
 
-  function targetAtPointer(event: PointerEvent<HTMLButtonElement>, source: PermissionPatternRow) {
+  function targetAtPointer(
+    event: PointerEvent<HTMLButtonElement>,
+    source: PermissionPatternRow<RuleType>
+  ) {
     const handle = event.currentTarget;
     const table = handle.closest('table');
     if (!table || event.clientX < handle.getBoundingClientRect().left) return null;
@@ -574,7 +747,7 @@ export function PermissionPatternRulesTable({
     if (destination) move(active.row, destination, event.currentTarget);
   }
 
-  function change(row: PermissionPatternRow, nextRule: Rule) {
+  function change(row: PermissionPatternRow<RuleType>, nextRule: RuleType) {
     onOrderChange(rows.map(({ rule }) => (rule === row.rule ? nextRule : rule)));
     onEdit?.(nextRule);
     onChange(
@@ -583,9 +756,29 @@ export function PermissionPatternRulesTable({
     );
   }
 
+  const tableHeader = headers ? (
+    <TableRow className="h-9 hover:bg-transparent [&>th]:border-b [&>th]:border-border">
+      <TableHead className="h-9 px-2">{headers.pattern}</TableHead>
+      {secondaryField && (
+        <TableHead className="border-border h-9 border-l px-2">{headers.secondary}</TableHead>
+      )}
+      <TableHead className={cn(controlCell, 'h-9 px-1')}>{headers.os}</TableHead>
+      <TableHead className={cn(controlCell, 'h-9 px-1')}>{headers.action}</TableHead>
+      <TableHead className={cn(controlCell, 'h-9')}>
+        <span className="sr-only">Rule controls</span>
+      </TableHead>
+    </TableRow>
+  ) : undefined;
+
   return (
     <div className={cn('grid min-w-0', embedded ? 'gap-0' : 'mt-2 gap-1')}>
-      <PermissionTable name={name} embedded={embedded} bottomBorder={embedded && !matchesRule}>
+      <PermissionTable
+        name={name}
+        header={tableHeader}
+        secondaryColumn={!!secondaryField}
+        embedded={embedded}
+        bottomBorder={embedded && !matchesRule}
+      >
         {children}
         {scopedRows.map(({ row: slot, position }, index) => {
           const row = previewRows?.get(position) ?? slot;
@@ -680,7 +873,7 @@ export function PermissionPatternRulesTable({
                     canReorder && 'pointer-coarse:pl-8'
                   )}
                   value={rule.pattern}
-                  placeholder={`Enter a ${noun}`}
+                  placeholder={patternPlaceholder}
                   maxLength={512}
                   spellCheck={false}
                   disabled={disabled}
@@ -693,6 +886,37 @@ export function PermissionPatternRulesTable({
                   onChange={event => change(row, { ...rule, pattern: event.target.value })}
                 />
               </TableCell>
+              {secondaryField && (
+                <TableCell className="border-border border-l p-0 has-[input:focus]:z-10 has-[input:focus]:ring-1 has-[input:focus]:ring-ring has-[input:focus]:ring-inset">
+                  {secondaryField.render ? (
+                    secondaryField.render({
+                      rule,
+                      disabled,
+                      label: `${secondaryField.label} ${index + 1} for ${name}`,
+                      onChange: nextRule => change(row, nextRule),
+                    })
+                  ) : (
+                    <Input
+                      aria-label={`${secondaryField.label} ${index + 1} for ${name}`}
+                      className="h-9 min-w-0 rounded-none border-0 bg-transparent px-2 font-mono focus-visible:ring-0 pointer-coarse:h-11"
+                      value={secondaryField.value(rule)}
+                      placeholder={secondaryField.placeholder}
+                      maxLength={512}
+                      spellCheck={false}
+                      disabled={disabled}
+                      aria-invalid={secondaryField.invalid?.(rule)}
+                      onKeyDown={event => {
+                        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                      }}
+                      onChange={event =>
+                        change(row, secondaryField.update(rule, event.target.value))
+                      }
+                    />
+                  )}
+                </TableCell>
+              )}
               <OsCell
                 target={target}
                 os={os}
@@ -739,7 +963,12 @@ export function PermissionPatternRulesTable({
         })}
       </PermissionTable>
       {dragPreview && (
-        <RuleDragOverlay drag={dragPreview.drag} offsetY={dragPreview.offsetY} noun={noun} />
+        <RuleDragOverlay
+          drag={dragPreview.drag}
+          offsetY={dragPreview.offsetY}
+          patternPlaceholder={patternPlaceholder}
+          secondaryField={secondaryField}
+        />
       )}
       <span aria-live="polite" className="sr-only">
         {reorderStatus}
@@ -756,13 +985,13 @@ export function PermissionPatternRulesTable({
           )}
           disabled={disabled || addDisabled || rulesFor(addScope).length >= 100}
           onClick={() => {
-            const rule: Rule = { pattern: '', action: 'ask' };
+            const rule = createRule();
             inputToFocus.current = rule;
             onOrderChange([...rows.map(row => row.rule), rule]);
             onChange(addScope, [...rulesFor(addScope), rule]);
           }}
         >
-          <Plus aria-hidden="true" /> Add {noun}
+          <Plus aria-hidden="true" /> {addLabel}
         </Button>
       )}
     </div>

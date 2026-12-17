@@ -1,8 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
-import { Button, type ButtonProps } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { useId, useRef, useState } from 'react';
 import {
   Select,
   SelectContent,
@@ -10,8 +6,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
-import { cn } from '@/lib/utils';
+import {
+  DefaultRuleRow,
+  PermissionColumnHeader,
+  PermissionPatternRulesTable,
+  PermissionRulesToolbar,
+  permissionActions,
+  type PatternRule,
+  type PermissionPatternRow,
+  type PermissionRuleHeaders,
+  type PermissionRuleSecondaryField,
+} from './PermissionPatternRulesTable';
+import { PermissionSectionCard } from './PermissionSectionCard';
 import {
   permissionScopeLabels,
   permissionScopes,
@@ -25,14 +31,9 @@ type McpToolRule = McpToolsPolicy['rules'][number];
 type CustomToolsPolicy = NonNullable<PermissionSetV2['custom_tools']>;
 type CustomToolRule = CustomToolsPolicy['rules'][number];
 type PermissionAction = McpToolsPolicy['fallback'];
-type CategoryRule = { pattern: string; action: PermissionAction };
-type CategoryPolicy<Rule extends CategoryRule> = { fallback: PermissionAction; rules: Rule[] };
-type RuleEntry<Rule extends CategoryRule> = { key: number; rule: Rule };
-type RuleKeyMap = WeakMap<object, number>;
+type CategoryPolicy<Rule extends PatternRule> = { fallback: PermissionAction; rules: Rule[] };
 
-const permissionActions = ['allow', 'ask', 'deny'] as const satisfies readonly PermissionAction[];
 const customToolSources = ['plugin', 'project'] as const;
-const actionLabels = { allow: 'Allow', ask: 'Ask', deny: 'Deny' } as const;
 const sourceLabels = { plugin: 'Plugin', project: 'Tool file' } as const;
 
 export function permissionSetForScope(
@@ -42,6 +43,21 @@ export function permissionSetForScope(
   if (scope !== 'all') return document.by_os?.[scope] ?? {};
   const { by_os: _byOs, ...common } = document;
   return common;
+}
+
+function setPermissionSetForScope(
+  document: AgentPermissionsV2Document,
+  scope: Exclude<PermissionScope, 'all'>,
+  permissionSet: PermissionSetV2
+): AgentPermissionsV2Document {
+  const byOs = { ...document.by_os };
+  if (Object.keys(permissionSet).length > 0) byOs[scope] = permissionSet;
+  else delete byOs[scope];
+
+  const next = { ...document };
+  if (Object.keys(byOs).length > 0) next.by_os = byOs;
+  else delete next.by_os;
+  return next;
 }
 
 export function setMcpToolsPolicy(
@@ -58,7 +74,7 @@ export function setMcpToolsPolicy(
   const nextScope = { ...(document.by_os?.[scope] ?? {}) };
   if (policy) nextScope.mcp_tools = policy;
   else delete nextScope.mcp_tools;
-  return { ...document, by_os: { ...document.by_os, [scope]: nextScope } };
+  return setPermissionSetForScope(document, scope, nextScope);
 }
 
 export function setCustomToolsPolicy(
@@ -75,7 +91,7 @@ export function setCustomToolsPolicy(
   const nextScope = { ...(document.by_os?.[scope] ?? {}) };
   if (policy) nextScope.custom_tools = policy;
   else delete nextScope.custom_tools;
-  return { ...document, by_os: { ...document.by_os, [scope]: nextScope } };
+  return setPermissionSetForScope(document, scope, nextScope);
 }
 
 export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to: number): Rule[] {
@@ -89,365 +105,295 @@ export function moveCategoryRule<Rule>(rules: readonly Rule[], from: number, to:
   return next;
 }
 
-function IconButton({
-  label,
-  className,
-  children,
-  ...props
-}: Omit<ButtonProps, 'size' | 'variant' | 'type' | 'title'> & {
-  label: string;
-  children: ReactNode;
-}) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          className={cn('pointer-coarse:size-11 disabled:pointer-events-auto', className)}
-          aria-label={label}
-          {...props}
-        >
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent
-        sideOffset={5}
-        className="pointer-events-none z-[80] [div[data-radix-popper-content-wrapper]:has(>_&)]:pointer-events-none"
-      >
-        {label}
-      </TooltipContent>
-    </Tooltip>
-  );
+const mcpHeaders: PermissionRuleHeaders = {
+  pattern: (
+    <PermissionColumnHeader label="Tool name pattern">
+      <p>
+        Match the normalized <code>{'{server}_{tool}'}</code> name. Use <code>*</code> as a
+        wildcard.
+      </p>
+      <p className="text-muted-foreground">
+        Examples: <code>github_search_issues</code>, <code>github_*</code>, or <code>*</code>.
+      </p>
+    </PermissionColumnHeader>
+  ),
+  secondary: (
+    <PermissionColumnHeader label="URL constraint">
+      <p>
+        Optionally require an exact HTTP(S) host. A wildcard is allowed in the path, not the
+        hostname.
+      </p>
+      <p className="text-muted-foreground">
+        Example: <code>https://mcp.example.com/*</code>. Local MCP tools never match a URL
+        constraint.
+      </p>
+      <p className="text-muted-foreground">
+        A URL constraint narrows a Deny rule; other endpoints continue to later rules or the
+        fallback.
+      </p>
+    </PermissionColumnHeader>
+  ),
+  os: 'OS',
+  action: 'Permission',
+};
+
+const mcpSecondaryField: PermissionRuleSecondaryField<McpToolRule> = {
+  label: 'URL constraint',
+  placeholder: 'Optional URL',
+  value: rule => rule.server?.url ?? '',
+  update: (rule, url) => {
+    if (url) return { ...rule, server: { url } };
+    const { server: _server, ...next } = rule;
+    return next;
+  },
+};
+
+const customHeaders: PermissionRuleHeaders = {
+  pattern: (
+    <PermissionColumnHeader label="Tool name pattern">
+      <p>
+        Match a custom tool name exactly or use <code>*</code> as a wildcard.
+      </p>
+      <p className="text-muted-foreground">
+        Examples: <code>lint_project</code>, <code>deploy_*</code>, or <code>*</code>.
+      </p>
+    </PermissionColumnHeader>
+  ),
+  secondary: (
+    <PermissionColumnHeader label="Source constraint">
+      <p>Optionally limit the rule to trusted plugin or project tool-file provenance.</p>
+      <p className="text-muted-foreground">
+        Any source matches both. Plugin and Tool file each match only that source.
+      </p>
+      <p className="text-muted-foreground">
+        A source constraint narrows a Deny rule; other sources continue to later rules or the
+        fallback.
+      </p>
+    </PermissionColumnHeader>
+  ),
+  os: 'OS',
+  action: 'Permission',
+};
+
+function customRuleWithSource(rule: CustomToolRule, value: string): CustomToolRule {
+  const source = customToolSources.find(source => source === value);
+  if (source) return { ...rule, source };
+  const { source: _source, ...next } = rule;
+  return next;
 }
 
-function CategoryEditor<Rule extends CategoryRule>({
+const customSecondaryField: PermissionRuleSecondaryField<CustomToolRule> = {
+  label: 'Source constraint',
+  placeholder: 'Any source',
+  value: rule => (rule.source ? sourceLabels[rule.source] : 'Any source'),
+  update: customRuleWithSource,
+  render: ({ rule, disabled, label, onChange }) => (
+    <Select
+      value={rule.source ?? 'any'}
+      disabled={disabled}
+      onValueChange={value => onChange(customRuleWithSource(rule, value))}
+    >
+      <SelectTrigger
+        aria-label={label}
+        className="h-9 w-full rounded-none border-0 bg-transparent px-2 shadow-none focus-visible:ring-0 pointer-coarse:h-11"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent className="z-[70]">
+        <SelectItem value="any">Any source</SelectItem>
+        {customToolSources.map(source => (
+          <SelectItem key={source} value={source}>
+            {sourceLabels[source]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  ),
+};
+
+function ToolCategoryCard<Rule extends PatternRule>({
   title,
   description,
+  fallbackLabel,
+  noun,
+  patternPlaceholder,
+  document,
   scope,
-  policy,
   disabled,
+  headers,
+  secondaryField,
   createRule,
-  constraint,
+  getPolicy,
+  setPolicy,
+  matchesRule,
+  onEdit,
+  onMoveOutsideScope,
   onChange,
 }: {
   title: string;
   description: string;
+  fallbackLabel: string;
+  noun: string;
+  patternPlaceholder: string;
+  document: AgentPermissionsV2Document;
   scope: PermissionScope;
-  policy: CategoryPolicy<Rule> | undefined;
   disabled: boolean;
+  headers: PermissionRuleHeaders;
+  secondaryField: PermissionRuleSecondaryField<Rule>;
   createRule: () => Rule;
-  constraint: (rule: Rule, onChange: (rule: Rule) => void, id: string) => ReactNode;
-  onChange: (policy: CategoryPolicy<Rule> | undefined) => void;
+  getPolicy: (
+    document: AgentPermissionsV2Document,
+    scope: PermissionScope
+  ) => CategoryPolicy<Rule> | undefined;
+  setPolicy: (
+    document: AgentPermissionsV2Document,
+    scope: PermissionScope,
+    policy: CategoryPolicy<Rule> | undefined
+  ) => AgentPermissionsV2Document;
+  matchesRule?: (rule: Rule) => boolean;
+  onEdit: (rule: Rule | null) => void;
+  onMoveOutsideScope: () => void;
+  onChange: (document: AgentPermissionsV2Document) => void;
 }) {
-  const id = useId();
-  const ruleKeys = useRef<RuleKeyMap>(new WeakMap());
-  const nextRuleKey = useRef(0);
-  const entries = policy
-    ? (() => {
-        const keys = policy.rules.map(rule => {
-          const existing = ruleKeys.current.get(rule);
-          if (existing !== undefined) return existing;
-          const key = ++nextRuleKey.current;
-          ruleKeys.current.set(rule, key);
-          return key;
-        });
-        return policy.rules.flatMap((rule, index) => {
-          const key = keys[index];
-          return key === undefined ? [] : [{ key, rule }];
-        });
-      })()
-    : [];
+  const [patternOrder, setPatternOrder] = useState<Rule[]>([]);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const rows = permissionScopes.flatMap(os =>
+    (getPolicy(document, os)?.rules ?? []).map((rule, index) => ({ rule, os, index }))
+  );
 
-  function updateRules(rules: Rule[]) {
-    if (!policy) return;
-    for (const rule of rules) {
-      if (ruleKeys.current.has(rule)) continue;
-      ruleKeys.current.set(rule, ++nextRuleKey.current);
+  function setRules(ruleScope: PermissionScope, rules: Rule[]) {
+    const current = getPolicy(document, ruleScope);
+    setMoveError(null);
+    if (ruleScope !== 'all' && rules.length === 0) {
+      onChange(setPolicy(document, ruleScope, undefined));
+      return;
     }
-    onChange({ ...policy, rules });
+    onChange(
+      setPolicy(document, ruleScope, {
+        fallback: current?.fallback ?? 'ask',
+        rules,
+      })
+    );
   }
 
-  function changeRule(entry: RuleEntry<Rule>, rule: Rule) {
-    if (!policy) return;
-    ruleKeys.current.set(rule, entry.key);
-    onChange({
-      ...policy,
-      rules: policy.rules.map(item => (item === entry.rule ? rule : item)),
+  function moveRule(
+    row: PermissionPatternRow<Rule>,
+    destination: PermissionScope,
+    destinationIndex: number
+  ) {
+    const sourcePolicy = getPolicy(document, row.os);
+    if (!sourcePolicy) {
+      setMoveError(`The selected ${noun} no longer exists.`);
+      return;
+    }
+    const sourceRules = [...sourcePolicy.rules];
+    const [rule] = sourceRules.splice(row.index, 1);
+    if (!rule) {
+      setMoveError(`The selected ${noun} no longer exists.`);
+      return;
+    }
+    const destinationPolicy = getPolicy(document, destination);
+    const destinationRules = [...(destinationPolicy?.rules ?? [])];
+    if (destinationRules.length >= 100) {
+      setMoveError(
+        `This would exceed the ${title} rule limit for ${permissionScopeLabels[destination]}.`
+      );
+      return;
+    }
+    destinationRules.splice(destinationIndex, 0, rule);
+    let next = setPolicy(
+      document,
+      row.os,
+      row.os !== 'all' && sourceRules.length === 0
+        ? undefined
+        : { ...sourcePolicy, rules: sourceRules }
+    );
+    next = setPolicy(next, destination, {
+      fallback: destinationPolicy?.fallback ?? 'ask',
+      rules: destinationRules,
     });
+    setMoveError(null);
+    onChange(next);
+    if (scope !== 'all' && destination !== scope) requestAnimationFrame(onMoveOutsideScope);
   }
 
   return (
-    <section aria-labelledby={`${id}-title`} className="grid gap-3 border-t pt-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="grid min-w-0 gap-1">
-          <h3 id={`${id}-title`} className="type-body font-medium">
-            {title}
-          </h3>
-          <p id={`${id}-description`} className="type-label text-muted-foreground">
-            {description}
-          </p>
-        </div>
-        {policy ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            disabled={disabled}
-            onClick={() => onChange(undefined)}
-          >
-            Remove section
-          </Button>
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="pointer-coarse:h-11"
-            disabled={disabled}
-            onClick={() => onChange({ fallback: 'ask', rules: [] })}
-          >
-            <Plus aria-hidden="true" /> Add for {permissionScopeLabels[scope]}
-          </Button>
-        )}
-      </div>
-
-      {policy && (
-        <>
-          <div className="grid max-w-48 gap-1.5">
-            <Label htmlFor={`${id}-fallback`}>Fallback</Label>
-            <Select
-              value={policy.fallback}
-              disabled={disabled}
-              onValueChange={value => {
-                const fallback = permissionActions.find(action => action === value);
-                if (fallback) onChange({ ...policy, fallback });
-              }}
-            >
-              <SelectTrigger id={`${id}-fallback`} className="w-full pointer-coarse:h-11">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent className="z-[70]">
-                {permissionActions.map(action => (
-                  <SelectItem key={action} value={action}>
-                    {actionLabels[action]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          {policy.rules.length > 0 && (
-            <p className="type-label text-muted-foreground">
-              The last rule whose name and constraints match wins within this section.
-            </p>
-          )}
-
-          <ol className="grid gap-4">
-            {entries.map(({ key, rule }, index) => {
-              const target = `${title} rule ${index + 1}`;
-              return (
-                <li key={key} className="grid gap-3 border-t pt-3 first:border-t-0 first:pt-0">
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="type-label text-muted-foreground font-medium">
-                      Rule {index + 1}
-                    </span>
-                    <div className="flex items-center">
-                      <IconButton
-                        label={`Move ${target} up`}
-                        disabled={disabled || index === 0}
-                        onClick={() =>
-                          updateRules(moveCategoryRule(policy.rules, index, index - 1))
-                        }
-                      >
-                        <ArrowUp aria-hidden="true" />
-                      </IconButton>
-                      <IconButton
-                        label={`Move ${target} down`}
-                        disabled={disabled || index === policy.rules.length - 1}
-                        onClick={() =>
-                          updateRules(moveCategoryRule(policy.rules, index, index + 1))
-                        }
-                      >
-                        <ArrowDown aria-hidden="true" />
-                      </IconButton>
-                      <IconButton
-                        label={`Delete ${target}`}
-                        disabled={disabled}
-                        onClick={() => updateRules(policy.rules.filter((_, i) => i !== index))}
-                      >
-                        <Trash2 aria-hidden="true" />
-                      </IconButton>
-                    </div>
-                  </div>
-                  <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
-                    <div className="grid gap-1.5">
-                      <Label htmlFor={`${id}-pattern-${index}`}>Name or glob</Label>
-                      <Input
-                        id={`${id}-pattern-${index}`}
-                        value={rule.pattern}
-                        disabled={disabled}
-                        maxLength={512}
-                        spellCheck={false}
-                        aria-invalid={!rule.pattern.trim()}
-                        aria-describedby={`${id}-description`}
-                        placeholder="tool_name or tool_*"
-                        onChange={event =>
-                          changeRule({ key, rule }, { ...rule, pattern: event.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-1.5">
-                      <Label htmlFor={`${id}-action-${index}`}>Action</Label>
-                      <Select
-                        value={rule.action}
-                        disabled={disabled}
-                        onValueChange={value => {
-                          const action = permissionActions.find(action => action === value);
-                          if (action) changeRule({ key, rule }, { ...rule, action });
-                        }}
-                      >
-                        <SelectTrigger
-                          id={`${id}-action-${index}`}
-                          className="w-full pointer-coarse:h-11"
-                        >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent className="z-[70]">
-                          {permissionActions.map(action => (
-                            <SelectItem key={action} value={action}>
-                              {actionLabels[action]}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-                  {constraint(
-                    rule,
-                    next => changeRule({ key, rule }, next),
-                    `${id}-constraint-${index}`
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className="justify-self-start pointer-coarse:h-11"
-            disabled={disabled || policy.rules.length >= 100}
-            onClick={() => updateRules([...policy.rules, createRule()])}
-          >
-            <Plus aria-hidden="true" /> Add rule
-          </Button>
-        </>
-      )}
-    </section>
-  );
-}
-
-function McpConstraint({
-  rule,
-  id,
-  disabled,
-  onChange,
-}: {
-  rule: McpToolRule;
-  id: string;
-  disabled: boolean;
-  onChange: (rule: McpToolRule) => void;
-}) {
-  return (
-    <div className="grid gap-1.5">
-      <Label htmlFor={id}>Remote MCP URL constraint</Label>
-      <Input
-        id={id}
-        value={rule.server?.url ?? ''}
+    <PermissionSectionCard title={title} description={description}>
+      <PermissionPatternRulesTable<Rule>
+        name={title}
+        noun={noun}
+        patternPlaceholder={patternPlaceholder}
+        addLabel="Add rule"
+        createRule={createRule}
+        headers={headers}
+        secondaryField={secondaryField}
+        rules={rows}
+        order={patternOrder}
+        filter={scope}
+        addScope={scope}
+        matchesRule={matchesRule}
         disabled={disabled}
-        maxLength={512}
-        spellCheck={false}
-        inputMode="url"
-        placeholder="https://mcp.example.com/*"
-        aria-describedby={`${id}-help${rule.action === 'deny' && rule.server ? ` ${id}-warning` : ''}`}
-        onChange={event => {
-          const url = event.target.value;
-          if (url) onChange({ ...rule, server: { url } });
-          else {
-            const { server: _server, ...next } = rule;
-            onChange(next);
-          }
-        }}
-      />
-      <p id={`${id}-help`} className="type-label text-muted-foreground">
-        Optional. Matches configured remote endpoints only; local MCP tools never match a URL
-        constraint.
-      </p>
-      {rule.action === 'deny' && rule.server && (
-        <p id={`${id}-warning`} className="type-label text-status-warning">
-          This URL constraint narrows the deny. Other matching tools continue to later rules or the
-          fallback.
-        </p>
-      )}
-    </div>
-  );
-}
-
-function CustomConstraint({
-  rule,
-  id,
-  disabled,
-  onChange,
-}: {
-  rule: CustomToolRule;
-  id: string;
-  disabled: boolean;
-  onChange: (rule: CustomToolRule) => void;
-}) {
-  return (
-    <div className="grid max-w-64 gap-1.5">
-      <Label htmlFor={id}>Source constraint</Label>
-      <Select
-        value={rule.source ?? 'any'}
-        disabled={disabled}
-        onValueChange={value => {
-          const source = customToolSources.find(source => source === value);
-          if (source) onChange({ ...rule, source });
-          else {
-            const { source: _source, ...next } = rule;
-            onChange(next);
-          }
-        }}
+        embedded
+        onEdit={onEdit}
+        onOrderChange={setPatternOrder}
+        onChange={setRules}
+        onMoveScope={moveRule}
       >
-        <SelectTrigger
-          id={id}
-          className="w-full pointer-coarse:h-11"
-          aria-describedby={`${id}-help${rule.action === 'deny' && rule.source ? ` ${id}-warning` : ''}`}
-        >
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent className="z-[70]">
-          <SelectItem value="any">Any source</SelectItem>
-          {customToolSources.map(source => (
-            <SelectItem key={source} value={source}>
-              {sourceLabels[source]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      <p id={`${id}-help`} className="type-label text-muted-foreground">
-        Optional. Source matching uses trusted plugin or project tool-file provenance.
-      </p>
-      {rule.action === 'deny' && rule.source && (
-        <p id={`${id}-warning`} className="type-label text-status-warning">
-          This source constraint narrows the deny. Other matching tools continue to later rules or
-          the fallback.
+        {permissionScopes.map(ruleScope => {
+          const scopedPolicy = getPolicy(document, ruleScope);
+          if (scope !== 'all' && ruleScope !== scope) return null;
+          if (ruleScope !== 'all' && !scopedPolicy) return null;
+          const scopeLabel = permissionScopeLabels[ruleScope];
+          const removesEmptyScope =
+            ruleScope !== 'all' && !!scopedPolicy && scopedPolicy.rules.length === 0;
+          return (
+            <DefaultRuleRow
+              key={ruleScope}
+              label={
+                ruleScope === 'all' ? `${fallbackLabel} (*)` : `${fallbackLabel} (${scopeLabel})`
+              }
+              target={`default for ${title.toLowerCase()} in ${scopeLabel}`}
+              value={scopedPolicy?.fallback}
+              options={permissionActions}
+              disabled={disabled}
+              labelColumnSpan={3}
+              onChange={fallback =>
+                onChange(
+                  setPolicy(document, ruleScope, {
+                    fallback,
+                    rules: scopedPolicy?.rules ?? [],
+                  })
+                )
+              }
+              onReset={() =>
+                onChange(
+                  setPolicy(
+                    document,
+                    ruleScope,
+                    removesEmptyScope || !scopedPolicy
+                      ? undefined
+                      : { ...scopedPolicy, fallback: 'ask' }
+                  )
+                )
+              }
+              resetDisabled={
+                !scopedPolicy || (!removesEmptyScope && scopedPolicy.fallback === 'ask')
+              }
+              resetTooltip={
+                removesEmptyScope
+                  ? `Remove empty ${title.toLowerCase()} policy from ${scopeLabel}`
+                  : `Reset fallback to Ask in ${scopeLabel}`
+              }
+            />
+          );
+        })}
+      </PermissionPatternRulesTable>
+      {moveError && (
+        <p role="alert" className="type-label text-status-destructive px-4 pb-4">
+          {moveError}
         </p>
       )}
-    </div>
+    </PermissionSectionCard>
   );
 }
 
@@ -461,62 +407,95 @@ export function McpCustomToolsEditor({
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const id = useId();
+  const scopeTrigger = useRef<HTMLButtonElement>(null);
   const [scope, setScope] = useState<PermissionScope>('all');
-  const permissionSet = permissionSetForScope(document, scope);
+  const [search, setSearch] = useState('');
+  const [editedMcpRule, setEditedMcpRule] = useState<McpToolRule | null>(null);
+  const [editedCustomRule, setEditedCustomRule] = useState<CustomToolRule | null>(null);
+  const normalizedSearch = search.trim().toLocaleLowerCase();
+  const matchesMcpRule = normalizedSearch
+    ? (rule: McpToolRule) =>
+        editedMcpRule === rule ||
+        [rule.pattern, rule.server?.url, rule.action].some(value =>
+          value?.toLocaleLowerCase().includes(normalizedSearch)
+        )
+    : undefined;
+  const matchesCustomRule = normalizedSearch
+    ? (rule: CustomToolRule) =>
+        editedCustomRule === rule ||
+        [
+          rule.pattern,
+          rule.source,
+          rule.source ? sourceLabels[rule.source] : 'Any source',
+          rule.action,
+        ].some(value => value?.toLocaleLowerCase().includes(normalizedSearch))
+    : undefined;
+
+  function clearEditedRules() {
+    setEditedMcpRule(null);
+    setEditedCustomRule(null);
+  }
 
   return (
     <div className="grid min-w-0 gap-4">
-      <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-scope`}>Tool category operating system</Label>
-        <Select
-          value={scope}
-          disabled={disabled}
-          onValueChange={value => {
-            const next = permissionScopes.find(scope => scope === value);
-            if (next) setScope(next);
-          }}
-        >
-          <SelectTrigger id={`${id}-scope`} className="w-full pointer-coarse:h-11">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent className="z-[70]">
-            {permissionScopes.map(scope => (
-              <SelectItem key={scope} value={scope}>
-                {permissionScopeLabels[scope]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <p className="type-label text-muted-foreground">
-          All OS rules apply everywhere. OS-specific rules add another policy layer for that
-          runtime.
-        </p>
-      </div>
-
-      <CategoryEditor
-        title="MCP tools"
-        description="Set a category fallback and ordered name globs. A normalized name or glob is not verified server identity; local MCP allows are name-only."
+      <PermissionRulesToolbar
+        id={id}
+        search={search}
         scope={scope}
-        policy={permissionSet.mcp_tools}
         disabled={disabled}
-        createRule={() => ({ pattern: '', action: 'ask' })}
-        constraint={(rule, change, constraintId) => (
-          <McpConstraint rule={rule} id={constraintId} disabled={disabled} onChange={change} />
-        )}
-        onChange={policy => onChange(setMcpToolsPolicy(document, scope, policy))}
+        scopeTriggerRef={scopeTrigger}
+        onSearchChange={value => {
+          setSearch(value);
+          clearEditedRules();
+        }}
+        onScopeChange={nextScope => {
+          setScope(nextScope);
+          clearEditedRules();
+        }}
       />
 
-      <CategoryEditor
-        title="Custom tools"
-        description="Set a separate fallback and ordered name globs for plugin tools and project tool files. A name or glob does not establish trusted provenance."
+      <ToolCategoryCard<McpToolRule>
+        title="MCP tools"
+        description="Control tools exposed by local and remote MCP servers. Within each OS scope, the last matching rule wins."
+        fallbackLabel="All MCP tools"
+        noun="MCP rule"
+        patternPlaceholder="server_tool or server_*"
+        document={document}
         scope={scope}
-        policy={permissionSet.custom_tools}
         disabled={disabled}
+        headers={mcpHeaders}
+        secondaryField={mcpSecondaryField}
         createRule={() => ({ pattern: '', action: 'ask' })}
-        constraint={(rule, change, constraintId) => (
-          <CustomConstraint rule={rule} id={constraintId} disabled={disabled} onChange={change} />
-        )}
-        onChange={policy => onChange(setCustomToolsPolicy(document, scope, policy))}
+        getPolicy={(currentDocument, ruleScope) =>
+          permissionSetForScope(currentDocument, ruleScope).mcp_tools
+        }
+        setPolicy={setMcpToolsPolicy}
+        matchesRule={matchesMcpRule}
+        onEdit={setEditedMcpRule}
+        onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
+        onChange={onChange}
+      />
+
+      <ToolCategoryCard<CustomToolRule>
+        title="Custom tools"
+        description="Control plugin tools and project tool files. Within each OS scope, the last matching rule wins."
+        fallbackLabel="All custom tools"
+        noun="custom rule"
+        patternPlaceholder="tool_name or tool_*"
+        document={document}
+        scope={scope}
+        disabled={disabled}
+        headers={customHeaders}
+        secondaryField={customSecondaryField}
+        createRule={() => ({ pattern: '', action: 'ask' })}
+        getPolicy={(currentDocument, ruleScope) =>
+          permissionSetForScope(currentDocument, ruleScope).custom_tools
+        }
+        setPolicy={setCustomToolsPolicy}
+        matchesRule={matchesCustomRule}
+        onEdit={setEditedCustomRule}
+        onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
+        onChange={onChange}
       />
     </div>
   );

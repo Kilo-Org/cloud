@@ -3188,6 +3188,14 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
 
+// A late write can race the first build, before a completion marker exists. Keep the
+// revision even after repair so overlapping builds can distinguish later arrivals.
+export const usage_hourly_repairs = pgTable('usage_hourly_repairs', {
+  hour: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  revision: integer().notNull().default(1),
+  pending: boolean().notNull().default(true),
+});
+
 // Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
 export const auto_routing_usage_hourly = pgTable(
   'auto_routing_usage_hourly',

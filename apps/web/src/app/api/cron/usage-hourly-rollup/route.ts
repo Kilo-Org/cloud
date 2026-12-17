@@ -36,10 +36,9 @@ function listed<T>(items: T[]): { items: T[]; count: number } {
 
 /**
  * Builds `usage_hourly`, the hourly usage rollup that replaces the Snowflake
- * usage analytics. Each run fills the settled hours since the backfill start
- * that are not built yet, so a failed run is retried by the next one. Then it
- * builds `usage_daily` from the days whose hours are all built, with the rest
- * of the budget.
+ * usage analytics. Each run fills missing hours and repairs late arrivals.
+ * The remaining budget builds complete days and refreshes days whose hourly
+ * totals have been replaced.
  */
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');

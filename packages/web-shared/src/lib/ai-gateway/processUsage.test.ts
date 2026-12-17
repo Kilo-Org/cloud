@@ -59,6 +59,7 @@ import {
   microdollar_usage_view,
   organization_user_usage,
   organizations,
+  usage_hourly_repairs,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import { eq, getTableColumns, inArray, sql } from 'drizzle-orm';
@@ -2415,6 +2416,49 @@ describe('logMicrodollarUsage', () => {
     expect(updatedUser?.microdollars_used).toBe(4000); // unchanged
   });
 
+  test('insertUsageRecord skips hourly repair at the start of the current UTC hour', async () => {
+    const user = await insertTestUser();
+    const { core, metadata } = await defineMicrodollarUsage();
+    // Allow the write to cross an hour boundary in the last few seconds of the hour.
+    const { rows } = await db.execute<{ hour: string }>(sql`
+      SELECT date_trunc('hour', clock_timestamp() + interval '10 seconds', 'UTC')::text AS hour
+    `);
+    const created_at = new Date(rows[0].hour).toISOString();
+    const result = await insertUsageRecord(
+      { ...core, kilo_user_id: user.id, created_at },
+      { ...metadata, created_at }
+    );
+    expect(result).toMatchObject({ wasRedelivery: false });
+    expect(
+      await db.query.usage_hourly_repairs.findFirst({
+        where: eq(usage_hourly_repairs.hour, created_at),
+      })
+    ).toBeUndefined();
+  });
+
+  test('insertUsageRecord reopens hourly repair only for distinct late usage', async () => {
+    const user = await insertTestUser();
+    const hour = eq(usage_hourly_repairs.hour, '2025-08-15T07:00:00.000Z');
+    const repair = () => db.query.usage_hourly_repairs.findFirst({ where: hour });
+    const { core, metadata } = await defineMicrodollarUsage();
+    const created_at = '2025-08-15T07:59:59.999Z';
+    const usage = { ...core, kilo_user_id: user.id, created_at };
+    const details = { ...metadata, created_at };
+
+    expect(await insertUsageRecord(usage, details)).toMatchObject({ wasRedelivery: false });
+    expect(await repair()).toMatchObject({ revision: 1, pending: true });
+    await db.update(usage_hourly_repairs).set({ pending: false }).where(hour);
+
+    expect(await insertUsageRecord(usage, details)).toMatchObject({ wasRedelivery: true });
+    expect(await repair()).toMatchObject({ revision: 1, pending: false });
+
+    const id = crypto.randomUUID();
+    expect(await insertUsageRecord({ ...usage, id }, { ...details, id })).toMatchObject({
+      wasRedelivery: false,
+    });
+    expect(await repair()).toMatchObject({ revision: 2, pending: true });
+  });
+
   test('leaves the balance unchanged when the usage insert fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     const user = await insertTestUser({ microdollars_used: 1000 });
@@ -2681,13 +2725,14 @@ describe('logMicrodollarUsage', () => {
     ).toHaveLength(1);
   });
 
-  test('routing dictionary misses roll back with billing and retry without duplicate keys or charges', async () => {
+  test('routing dictionary misses and hourly repair roll back with billing and retry once', async () => {
     const user = await insertTestUser({
       id: 'routing-retry-user',
       google_user_email: 'routing-retry@example.com',
     });
     const fixture = await defineMicrodollarUsage();
-    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50 };
+    const created_at = '2025-08-15T09:00:00.000Z';
+    const core = { ...fixture.core, kilo_user_id: user.id, cost: 50, created_at };
     const values = {
       picked_model: 'retry-routing/model',
       fresh_pick_model: 'retry-routing/model',
@@ -2695,7 +2740,7 @@ describe('logMicrodollarUsage', () => {
       fresh_pick_variant: 'retry-routing/variant',
       routing_table_version: 'retry-routing/version',
     };
-    const metadata = { ...fixture.metadata, ...values };
+    const metadata = { ...fixture.metadata, ...values, created_at };
     const originalTransaction = db.transaction.bind(db);
     const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce((work, config) =>
       originalTransaction(async tx => {
@@ -2708,6 +2753,11 @@ describe('logMicrodollarUsage', () => {
     try {
       expect(await insertUsageRecord(core, metadata)).not.toBeNull();
       expect(transaction).toHaveBeenCalledTimes(2);
+      expect(
+        await db.query.usage_hourly_repairs.findFirst({
+          where: eq(usage_hourly_repairs.hour, created_at),
+        })
+      ).toMatchObject({ revision: 1, pending: true });
       expect(await readRoutingMetadata(core.id)).toMatchObject(values);
       expect(
         await db

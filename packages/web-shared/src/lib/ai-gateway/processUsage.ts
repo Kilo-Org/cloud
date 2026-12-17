@@ -1150,6 +1150,16 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             )
             RETURNING id, created_at
           )
+          -- A late write can race the first rollup before its completion marker exists.
+          , hourly_repair AS (
+            INSERT INTO usage_hourly_repairs (hour)
+            SELECT date_trunc('hour', created_at, 'UTC')
+            FROM microdollar_usage_ins
+            WHERE created_at < date_trunc('hour', clock_timestamp(), 'UTC')
+            ON CONFLICT (hour) DO UPDATE SET
+              revision = usage_hourly_repairs.revision + 1,
+              pending = true
+          )
           , ${createUpsertCTE(sql`http_user_agent`, metadataFields.http_user_agent)}
           , ${createUpsertCTE(sql`http_ip`, metadataFields.http_x_forwarded_for)}
           , ${createUpsertCTE(sql`vercel_ip_country`, metadataFields.http_x_vercel_ip_country)}

@@ -1,6 +1,6 @@
-import { and, gte, lte, sql } from 'drizzle-orm';
+import { and, eq, gte, lte, sql } from 'drizzle-orm';
 
-import { usage_hourly, usage_hourly_hours } from '@kilocode/db/schema';
+import { usage_hourly, usage_hourly_hours, usage_hourly_repairs } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
@@ -14,15 +14,9 @@ import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
  */
 export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
 
-/**
- * How long after an hour ends before it is built. This must stay longer than
- * the usage-ingest queue's whole retry window (`max_retries` in
- * `services/usage-ingest/wrangler.jsonc` with the backoff in
- * `services/usage-ingest/src/retry-policy.ts`, about 2h15m worst case), or the
- * hour is built before its retried rows land. Rows later than that, such as
- * dead-letter-queue replays, are still not counted.
- */
-export const HOUR_SETTLE_MS = 3 * 60 * 60 * 1000;
+// Allow routine in-flight writes to finish before the :07 run. Later queue
+// deliveries and replays mark the original UTC hour for repair at ingestion.
+const HOUR_SETTLE_MS = 5 * 60 * 1000;
 
 const HOUR_MS = 60 * 60 * 1000;
 const INSERT_BATCH_SIZE = 1_000;
@@ -275,8 +269,16 @@ export type UsageHourlyHourBuild = {
   slowestSliceMs: number;
 };
 
-/** An hour left unbuilt without writing anything, because `deadline` passed. */
-export type UsageHourlyHourStop = { stopped: 'deadline' };
+/** Leave the previous build intact if the budget expires or the input changes. */
+export type UsageHourlyHourStop = { stopped: 'deadline' | 'changed' };
+
+async function repairRevision(db: Pick<DrizzleDatabase, 'select'>, hour: string) {
+  const [row] = await db
+    .select({ revision: usage_hourly_repairs.revision })
+    .from(usage_hourly_repairs)
+    .where(eq(usage_hourly_repairs.hour, hour));
+  return row?.revision;
+}
 
 function postgresErrorCode(error: unknown): string | null {
   let current = error;
@@ -324,6 +326,9 @@ export async function rebuildUsageHourlyHour(
   let stage: { name: 'read'; sliceStart: string } | { name: 'write' } | null = null;
 
   try {
+    // The slices read separate snapshots. Only acknowledge writes already committed
+    // before the first one, including when this is the hour's first build.
+    const revision = await repairRevision(db, hourStart);
     for (let sliceStartMs = hourStartMs; sliceStartMs < hourStartMs + HOUR_MS;) {
       const start = new Date(sliceStartMs).toISOString();
       sliceStartMs += SLICE_MS;
@@ -355,13 +360,16 @@ export async function rebuildUsageHourlyHour(
     const merged = [...rows.values()];
 
     stage = { name: 'write' };
-    await db.transaction(async tx => {
+    const published = await db.transaction(async tx => {
       // Serializes concurrent rebuilds of the same hour, so an overlapping run
       // replaces the first run's committed rows instead of duplicating them.
       // The key is the hour number since the epoch.
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext('usage_hourly'), (extract(epoch FROM ${hourStart}::timestamptz) / 3600)::int)`
       );
+      // An overlapping repair may already have published the newer revision.
+      // Never replace it with an older scan, even if pending is now false.
+      if ((await repairRevision(tx, hourStart)) !== revision) return false;
       const modelIds = await resolveLookupIds(
         tx,
         'usage_model',
@@ -437,7 +445,21 @@ export async function rebuildUsageHourlyHour(
           target: usage_hourly_hours.hour,
           set: { rows: values.length, built_at: sql`clock_timestamp()` },
         });
+      if (revision !== undefined) {
+        // A write during publication must remain pending for the next run.
+        await tx
+          .update(usage_hourly_repairs)
+          .set({ pending: false })
+          .where(
+            and(
+              eq(usage_hourly_repairs.hour, hourStart),
+              eq(usage_hourly_repairs.revision, revision)
+            )
+          );
+      }
+      return true;
     });
+    if (!published) return { stopped: 'changed' };
 
     const build = {
       rows: merged.length,
@@ -475,7 +497,7 @@ export type UsageHourlyBuildSummary = {
   failed: string[];
   /** Hours that ran out of `HOUR_BUDGET_MS`; each is retried by the next run. */
   overBudget: string[];
-  /** Eligible hours not attempted, or cut off by `deadline`, left for the next run. */
+  /** Hours deferred because their input changed or the run ran out of time. */
   remaining: string[];
   /**
    * Why the run stopped with hours left: `deadline` passed, or less than
@@ -486,13 +508,13 @@ export type UsageHourlyBuildSummary = {
 };
 
 /**
- * Builds the eligible hours that are not recorded in `usage_hourly_hours` yet,
+ * Builds missing hours and hours marked for repair by a late usage write,
  * newest first, stopping at `deadline`, even partway through an hour. An hour
  * is only started with at least `MIN_HOUR_START_BUDGET_MS` left before it.
  * Newest first means a backlog of missed hours, or of unbuilt months during the
  * backfill, never delays the latest hour. It also finishes whole months newest
  * first, which is how the usage dashboard's coverage grows.
- * Each hour is built once and written whole, so readers never see a partly
+ * Each hour is replaced whole, so readers never see a partly
  * built hour. Neither a failed hour nor one that runs out of `HOUR_BUDGET_MS`
  * stops the run, so one bad hour cannot keep the other hours from being built.
  * Reads and writes go to `db`, the primary.
@@ -514,8 +536,10 @@ export async function buildUsageHourlyHours({
       : await db
           .select({ hour: usage_hourly_hours.hour })
           .from(usage_hourly_hours)
+          .leftJoin(usage_hourly_repairs, eq(usage_hourly_repairs.hour, usage_hourly_hours.hour))
           .where(
             and(
+              sql`${usage_hourly_repairs.pending} IS NOT TRUE`,
               gte(usage_hourly_hours.hour, eligible[eligible.length - 1]),
               lte(usage_hourly_hours.hour, eligible[0])
             )
@@ -526,6 +550,7 @@ export async function buildUsageHourlyHours({
   const built: UsageHourlyBuildSummary['built'] = [];
   const failed: string[] = [];
   const overBudget: string[] = [];
+  const changed: string[] = [];
   let attempted = 0;
   let stoppedBy: UsageHourlyBuildSummary['stoppedBy'] = null;
   for (const hourStart of toBuild) {
@@ -548,7 +573,9 @@ export async function buildUsageHourlyHours({
       attempted++;
       continue;
     }
-    if ('stopped' in build) {
+    if ('stopped' in build && build.stopped === 'changed') {
+      changed.push(hourStart);
+    } else if ('stopped' in build) {
       if (Date.now() >= deadline) {
         stoppedBy = 'deadline';
         break;
@@ -564,7 +591,7 @@ export async function buildUsageHourlyHours({
     built,
     failed,
     overBudget,
-    remaining: toBuild.slice(attempted),
+    remaining: [...changed, ...toBuild.slice(attempted)],
     stoppedBy,
     durationMs: Date.now() - startedAt,
   };

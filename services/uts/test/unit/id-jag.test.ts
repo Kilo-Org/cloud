@@ -202,7 +202,10 @@ describe('ID-JAG JWT bearer grant', () => {
     ['no jti', { jti: undefined }],
     ['another client_id', { client_id: 'bot-sa-33333333-3333-4333-8333-333333333333' }],
     ['no resource', { resource: undefined }],
-    ['a resource other than the AI gateway', { resource: resourceOfAudience(UTS_ACCOUNT_AUDIENCE) }],
+    [
+      'a resource other than the AI gateway',
+      { resource: resourceOfAudience(UTS_ACCOUNT_AUDIENCE) },
+    ],
     ['a scope without gateway inference', { scope: 'openid' }],
   ])('refuses an ID-JAG with %s', async (_name, claims) => {
     const { result, minted } = await exchange(await idJag(claims));
@@ -311,7 +314,9 @@ describe('ID-JAG token response', () => {
 describe('RFC 8414 discovery of the ID-JAG grant', () => {
   const metadataWith = (workloadOidc: unknown) =>
     authorizationServerMetadata(
-      { endpoints: { issuer: UTS_ISSUER, jwksUri: `${UTS_ISSUER}/.well-known/jwks.json` } } as never,
+      {
+        endpoints: { issuer: UTS_ISSUER, jwksUri: `${UTS_ISSUER}/.well-known/jwks.json` },
+      } as never,
       { kind: 'ready', deps: { scopes: () => null, workloadOidc } as never },
       false,
       false

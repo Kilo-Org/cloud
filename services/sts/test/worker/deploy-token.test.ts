@@ -131,7 +131,8 @@ const TEST_PINS: CloudflareDeployPins = {
     { id: ROUTES_GROUP, name: 'Workers Routes Write', scope: 'zone' },
   ],
   allowedZones: { development: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
-  namedZones: {},
+  // A zone-bearing grant requires the reserved-zone binding to load; ZONE_ID is not reserved.
+  namedZones: { 'kilo-sts.dev': 'f'.repeat(32) },
   scriptsWriteGroupId: SCRIPTS_GROUP,
   perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
   reservedScriptTags: {

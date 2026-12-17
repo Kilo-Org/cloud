@@ -1733,6 +1733,11 @@ function cloudflareDeployProblems(
     }
   }
   const stsZoneId = pins.namedZones[CLOUDFLARE_STS_ZONE];
+  if (entry.zones.length > 0 && stsZoneId === undefined) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no ${CLOUDFLARE_STS_ZONE} zone; cannot enforce its reservation`
+    );
+  }
   for (const zone of entry.zones) {
     if (
       stsZoneId !== undefined &&

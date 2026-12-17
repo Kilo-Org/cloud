@@ -985,4 +985,29 @@ describe('deploy-workers.yml caller pins', () => {
     });
     expect(problems.join('\n')).toContain('kilo-sts.dev) is reserved for ci-deploy-sts');
   });
+
+  it('fails the reserved kilo-sts.dev zone check closed when the named zone binding is absent', () => {
+    const uts = policyIndex.get('production', 'ci-deploy-uts');
+    if (uts?.dynamic[0]?.grant !== 'cloudflare-deploy') throw new Error('ci-deploy-uts grant');
+    const grant = uts.dynamic[0];
+    const problems = policyFileProblems(
+      {
+        ...uts,
+        dynamic: [
+          {
+            ...grant,
+            zones: [...grant.zones, '9015982a6cbafaed20fc9ed84b5fdaca'],
+          },
+        ],
+      },
+      undefined,
+      {
+        ...CLOUDFLARE_DEPLOY_PINS,
+        namedZones: {},
+      }
+    );
+    expect(problems.join('\n')).toContain(
+      'CLOUDFLARE_DEPLOY_PINS pins no kilo-sts.dev zone; cannot enforce its reservation'
+    );
+  });
 });

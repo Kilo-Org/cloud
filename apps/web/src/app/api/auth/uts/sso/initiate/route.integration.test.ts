@@ -3,7 +3,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
   readFeatureFlagValue: jest.fn(),
@@ -16,7 +16,7 @@ import { web_browser_authorities } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -74,7 +74,9 @@ afterAll(() => {
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest.mocked(getBrowserSessionStateWithAuthority).mockResolvedValue({
+    state: { status: 'signed_out' },
+  });
   uts = createFakeUts(key);
   jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
 });

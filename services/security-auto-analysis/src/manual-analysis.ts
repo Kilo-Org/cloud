@@ -31,6 +31,7 @@ import {
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { GitHubEgressRouteError } from './github-egress.js';
+import { gitTokenReadAuth } from './git-token-rpc-auth.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { interruptAnalysisCloudAgentSession } from './session-interrupt.js';
@@ -138,7 +139,8 @@ async function resolveManualAnalysisRepository(
   db: WorkerDb,
   finding: SecurityFindingRecord,
   actorUserId: string,
-  owner: QueueOwner
+  owner: QueueOwner,
+  ctx: ExecutionContext | undefined
 ): Promise<ManualAnalysisRepository | null> {
   const orgId = owner.type === 'org' ? owner.id : undefined;
   if (finding.provider_repository_id) {
@@ -151,6 +153,7 @@ async function resolveManualAnalysisRepository(
         userId: actorUserId,
         orgId,
         expectedIntegrationId: finding.platform_integration_id,
+        ctx,
       });
     } catch (error) {
       if (
@@ -165,14 +168,18 @@ async function resolveManualAnalysisRepository(
       ? { token: resolved.token, githubRepo: resolved.fullName }
       : null;
   }
-  const lookup = await env.GIT_TOKEN_SERVICE.getTokenForRepo({
+  const request = {
     githubRepo: finding.repo_full_name,
     userId: actorUserId,
     orgId,
     ...(finding.platform_integration_id
       ? { expectedIntegrationId: finding.platform_integration_id }
       : {}),
-  });
+  };
+  const auth = await gitTokenReadAuth(env, ctx);
+  const lookup = await (auth === undefined
+    ? env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
+    : env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
   return lookup.success ? { token: lookup.token, githubRepo: finding.repo_full_name } : null;
 }
 
@@ -327,7 +334,8 @@ export async function processManualAnalysisStart(params: {
         params.db,
         finding,
         actor.id,
-        owner
+        owner,
+        params.ctx
       );
     } catch (error) {
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
@@ -403,7 +411,8 @@ export async function processManualAnalysisStart(params: {
         params.db,
         finding,
         actor.id,
-        owner
+        owner,
+        params.ctx
       );
     } catch (error) {
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {

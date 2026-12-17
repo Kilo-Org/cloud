@@ -2,6 +2,7 @@ import type { WorkerDb } from '@kilocode/db/client';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { z } from 'zod';
 import { gitHubEgressFetchForOrganization } from './github-egress';
+import { gitTokenReadAuth } from './git-token-rpc-auth';
 
 const githubRepositorySchema = z.object({ id: z.number(), full_name: z.string().min(1) });
 
@@ -49,16 +50,22 @@ export async function resolveFindingRepository(params: {
   userId: string;
   orgId?: string;
   expectedIntegrationId: string | null;
+  /** Keeps an STS token renewal alive after the invocation ends. */
+  ctx?: ExecutionContext;
 }): Promise<FindingRepositoryResolution> {
   const repositoryId = Number(params.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) return { status: 'missing' };
   if (!params.expectedIntegrationId) return { status: 'token_unavailable' };
-  const lookup = await params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId({
+  const request = {
     repositoryId,
     userId: params.userId,
     orgId: params.orgId,
     expectedIntegrationId: params.expectedIntegrationId,
-  });
+  };
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
+  const lookup = await (auth === undefined
+    ? params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request)
+    : params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request, auth));
   if (!lookup.success) {
     if (lookup.reason === 'database_not_configured') throw new Error('database_not_configured');
     return { status: 'token_unavailable' };

@@ -281,11 +281,11 @@ describe('getHostedWorkspacePullRequest', () => {
     expect(headers.Authorization).toBe('Bearer installation-token');
     const init = fetch.mock.calls[0]?.[1] as RequestInit | undefined;
     expect(init?.signal).toBeInstanceOf(AbortSignal);
-    expect(mocks.resolveAuth).toHaveBeenCalledWith(expect.anything(), {
-      githubRepo: 'kilo-org/cloud',
-      userId,
-      allowUserAuthorization: false,
-    });
+    expect(mocks.resolveAuth).toHaveBeenCalledWith(
+      expect.anything(),
+      { githubRepo: 'kilo-org/cloud', userId, allowUserAuthorization: false },
+      undefined
+    );
   });
 
   it('reuses the file list for repeated reads at the same head', async () => {

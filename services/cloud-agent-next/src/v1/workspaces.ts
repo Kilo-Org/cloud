@@ -6,6 +6,7 @@ import { hashToSandboxId } from '../sandbox-id.js';
 import { getV1WorkspaceControl } from './workspace-peer.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { getPgDb } from '../db/pg.js';
+import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
 import { mergeExplicitProfileConfiguration } from '@kilocode/cloud-agent-profile';
 import { parseGitLabCloneUrl } from '@kilocode/worker-utils/gitlab-url';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
@@ -736,13 +737,17 @@ async function managedGitHubCredential(
   // No fallback to the generic lookup: it accepts an installation the Sandbox DO would refuse.
   if (env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo === undefined)
     throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
-  const result = await env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo({
+  const params = {
     githubRepo: repository.fullName,
     userId: auth.principal.userId,
     ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-    accessPurpose: 'workflow',
+    accessPurpose: 'workflow' as const,
     allowUserAuthorization: false,
-  });
+  };
+  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+  const result = await (rpcAuth === undefined
+    ? env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params)
+    : env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo(params, rpcAuth));
   if (result.success) return { token: result.githubToken };
   const refusal = new ScmCapabilityIssueError('github', result.reason, result.rejectionProvenance);
   // More than one eligible installation is the broker's ambiguity, not missing access.
@@ -771,11 +776,15 @@ export async function gitCredential(
     if (repository.platform === 'github')
       return await managedGitHubCredential(env, auth, repository);
     const cloneUrl = repository.cloneUrl ?? repositoryUrl('gitlab', repository.fullName);
-    const token = await env.GIT_TOKEN_SERVICE.getGitLabToken({
+    const gitLabParams = {
       userId: auth.principal.userId,
       repositoryUrl: cloneUrl,
       ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
-    });
+    };
+    const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+    const token = await (rpcAuth === undefined
+      ? env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams)
+      : env.GIT_TOKEN_SERVICE.getGitLabToken(gitLabParams, rpcAuth));
     if (token.success) {
       // The token service may return the connection's instance even when it was
       // asked for another repository URL. Refuse a clone URL that is not on the

@@ -10087,6 +10087,18 @@ export const security_agent_commands = pgTable(
       table.finding_id,
       table.created_at.desc()
     ),
+    index('idx_security_agent_commands_org_active_created')
+      .on(table.owned_by_organization_id, table.created_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_organization_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
+    index('idx_security_agent_commands_user_active_created')
+      .on(table.owned_by_user_id, table.created_at.desc())
+      .concurrently()
+      .where(
+        sql`${table.owned_by_user_id} IS NOT NULL AND ${table.status} IN ('accepted', 'running')`
+      ),
     // Retry identity, one index per owner branch: an operation key is unique
     // per owner only, and the owner column of the other branch is NULL, which
     // a single composite unique index would treat as distinct and never

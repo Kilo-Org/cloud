@@ -386,7 +386,7 @@ const executeSaveWorkflow = async (
   }
 
   // An update may omit script to keep the stored version.
-  let existingScript: string | undefined;
+  let existingScript: string | undefined = rawParsed.data.script;
   if (rawParsed.data.workflowId !== undefined && rawParsed.data.script === undefined) {
     const stored = await loadAgentWorkflowById(ctx.storage, rawParsed.data.workflowId);
     if (stored === undefined) {
@@ -402,7 +402,7 @@ const executeSaveWorkflow = async (
   const parsed = {
     data: {
       ...rawParsed.data,
-      script: rawParsed.data.script ?? existingScript ?? '',
+      script: existingScript ?? '',
       ...(resolvedStartUrl === undefined ? {} : { startUrl: resolvedStartUrl }),
     },
   };

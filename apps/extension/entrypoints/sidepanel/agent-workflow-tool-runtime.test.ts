@@ -4,6 +4,7 @@ import type { Mock } from 'vitest';
 import { getDefaultStore } from 'jotai';
 import type { WorkflowToolCallEvent } from '@/src/shared/agent-conversation';
 import {
+  AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY,
   AGENT_WORKFLOWS_INDEX_STORAGE_KEY,
   AGENT_WORKFLOWS_STORAGE_KEY,
   PENDING_WORKFLOW_SAVE_STORAGE_KEY,
@@ -124,16 +125,22 @@ describe('search_workflows', () => {
   it('reads workflow metadata from the index without loading script bodies', async () => {
     const getItem = vi.fn((key: string) => {
       if (key === AGENT_WORKFLOWS_INDEX_STORAGE_KEY) {
-        return Promise.resolve([
-          {
-            createdAt: 100,
-            description: 'A test',
-            id: 'wf-1',
-            name: 'My Workflow',
-            scopeOrigin: 'https://example.com',
-            updatedAt: 200,
-          },
-        ]);
+        return Promise.resolve({
+          metadata: [
+            {
+              createdAt: 100,
+              description: 'A test',
+              id: 'wf-1',
+              name: 'My Workflow',
+              scopeOrigin: 'https://example.com',
+              updatedAt: 200,
+            },
+          ],
+          revision: 'revision-1',
+        });
+      }
+      if (key === AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY) {
+        return Promise.resolve('revision-1');
       }
       return Promise.reject(new Error(`unexpected read: ${key}`));
     });
@@ -157,7 +164,9 @@ describe('search_workflows', () => {
         ],
       },
     });
-    expect(getItem).toHaveBeenCalledExactlyOnceWith(AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+    expect(getItem).toHaveBeenCalledTimes(2);
+    expect(getItem).toHaveBeenNthCalledWith(1, AGENT_WORKFLOWS_INDEX_STORAGE_KEY);
+    expect(getItem).toHaveBeenNthCalledWith(2, AGENT_WORKFLOWS_INDEX_REVISION_STORAGE_KEY);
   });
 });
 

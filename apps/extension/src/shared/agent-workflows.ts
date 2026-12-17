@@ -128,6 +128,19 @@ export const agentWorkflowInputSchema = z
 
 export const storedAgentWorkflowsSchema = z.array(z.unknown());
 
+export const storedWorkflowIdentitySchema = z
+  .object({
+    id: z.string(),
+  })
+  .strip();
+
+export const storedWorkflowMetadataIndexSchema = z
+  .object({
+    metadata: z.array(z.unknown()),
+    revision: z.string().min(1),
+  })
+  .strip();
+
 export const pendingAgentWorkflowDraftSchema = z
   .object({
     createdAt: z.number(),

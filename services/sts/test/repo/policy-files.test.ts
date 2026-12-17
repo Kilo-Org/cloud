@@ -358,7 +358,7 @@ describe('policy files', () => {
         permissions: ciRepos[repository]
           ? { ...basePermissions, workflows: 'write' }
           : basePermissions,
-        maxPerHour: 60,
+        maxPerHour: 240,
       }))
     );
   });

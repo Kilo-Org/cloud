@@ -1,7 +1,11 @@
 import { UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
-import type { ChannelOutcome, EmailMessage, EmailTransport } from '../../notices/transports';
-import { mailgunEmail } from '../../notices/transports';
+import type { EmailMessage, EmailTransport } from '../../notices/transports';
+import {
+  type MailgunEmailResult,
+  mailgunEmail,
+  mailgunEmailDetailed,
+} from '../../notices/transports';
 import {
   type MailSettings,
   type RecipientRule,
@@ -76,24 +80,29 @@ export async function sendSignInEmail(
 /** The platform `fetch`, called through a closure as the runtime expects. */
 export const platformFetch: typeof fetch = (input, init) => fetch(input, init);
 
+/** The message limited to the addresses the rule allows, or null when none remain. */
+function guardedMessage(rule: RecipientRule, message: EmailMessage): EmailMessage | null {
+  if (rule.kind === 'any') return message;
+  const to = message.to.filter(address => recipientAllowed(rule, address));
+  if (to.length < message.to.length) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.mail.recipient_refused',
+        refused: message.to.length - to.length,
+      })
+    );
+  }
+  return to.length === 0 ? null : { ...message, to };
+}
+
 /**
  * Sends to the addresses the rule allows and drops the rest without sending. A message left with
  * no address is `no_target`: this environment has nobody to send it to.
  */
 export function guardedEmail(rule: RecipientRule, transport: EmailTransport): EmailTransport {
-  if (rule.kind === 'any') return transport;
   return async message => {
-    const to = message.to.filter(address => recipientAllowed(rule, address));
-    if (to.length < message.to.length) {
-      console.error(
-        JSON.stringify({
-          event: 'uts.mail.recipient_refused',
-          refused: message.to.length - to.length,
-        })
-      );
-    }
-    if (to.length === 0) return 'no_target';
-    return await transport({ ...message, to });
+    const guarded = guardedMessage(rule, message);
+    return guarded === null ? 'no_target' : await transport(guarded);
   };
 }
 
@@ -107,16 +116,22 @@ export function noticeEmailTransport(
     : null;
 }
 
-function mailResultOf(outcome: ChannelOutcome): MailResult {
-  switch (outcome) {
+function mailResultOf(result: MailgunEmailResult): MailResult {
+  switch (result.outcome) {
     case 'sent':
       return 'sent';
     case 'retryable_failure':
-      return 'retryable';
+      return {
+        outcome: 'retryable',
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+      };
     case 'permanent_failure':
     case 'no_target':
     case 'not_configured':
-      return 'failed';
+      return {
+        outcome: 'failed',
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+      };
   }
 }
 
@@ -180,14 +195,20 @@ export function emailSignIn(
     if (hash.status !== 'on') {
       return { status: 'misconfigured', missing: ['SIGNIN_EMAIL_HASH_KEY'] };
     }
-    const transport = guardedEmail(mail.recipients, mailgunEmail(mail.mailgun, fetcher));
+    const send = mailgunEmailDetailed(mail.mailgun, fetcher);
     return {
       status: 'on',
       hashKey: hash.hashKey,
       delivery: {
         kind: 'mailgun',
-        mailer: async message =>
-          mailResultOf(await transport({ to: [message.to], ...signInEmail(message) })),
+        mailer: async message => {
+          const guarded = guardedMessage(mail.recipients, {
+            to: [message.to],
+            ...signInEmail(message),
+          });
+          if (guarded === null) return { outcome: 'failed', reason: 'recipient_refused' };
+          return mailResultOf(await send(guarded));
+        },
         turnstile: turnstileCheck(mail.turnstile, new URL(issuer).hostname, fetcher),
         siteKey: mail.turnstile.siteKey,
         recipients: mail.recipients,

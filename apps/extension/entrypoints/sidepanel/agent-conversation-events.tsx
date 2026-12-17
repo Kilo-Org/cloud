@@ -12,8 +12,7 @@ import type {
 } from '@/src/shared/agent-conversation';
 import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from '@/src/shared/browser-tool-contract';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
-// Explicit .tsx: collapsible-code-block.ts (pure helpers) shadows the default resolution.
-import { CollapsibleCodeBlock } from './collapsible-code-block.tsx';
+import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
 
 // Hoisted so the array reference is stable (react-perf) across renders.

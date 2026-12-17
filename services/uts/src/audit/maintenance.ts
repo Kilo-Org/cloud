@@ -40,6 +40,7 @@ export function errorFields(error: unknown): Record<string, string | undefined> 
       sqlState: error.sqlState,
       constraint: error.constraint,
       table: error.table,
+      systemCode: error.systemCode,
     };
   }
   return { error: error instanceof Error ? error.name : 'unknown' };

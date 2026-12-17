@@ -104,6 +104,7 @@ export type CreateBotKeyResult =
         | 'invalid_session'
         | 'gate_required'
         | 'not_org_admin'
+        | 'bot_user_not_found'
         | 'org_sso_required'
         | 'unavailable'
         | 'limit_reached'
@@ -169,6 +170,7 @@ export type AccountStore = {
         outcome:
           | 'invalid_session'
           | 'not_org_admin'
+          | 'bot_user_not_found'
           | 'org_sso_required'
           | 'unavailable'
           | 'invalid_request';
@@ -375,14 +377,22 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
           : Promise.resolve(null),
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
+      const sessionSso = unwrapSettled(ssoResult);
+      let botMembershipOk = true;
       if (botMembershipResult !== null) {
         const botMembership = unwrapSettled(botMembershipResult);
         if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
-        if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
+        botMembershipOk = botMembership.kind === 'ok';
       }
-      const sessionSso = unwrapSettled(ssoResult);
       return store.transaction(tx =>
-        createBotKey(tx, input, admission.sso, sessionSso, admission.authorityVersion)
+        createBotKey(
+          tx,
+          input,
+          admission.sso,
+          sessionSso,
+          admission.authorityVersion,
+          botMembershipOk
+        )
       );
     },
 
@@ -454,7 +464,7 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       if (check.outcome !== 'listed') return check;
       const botMembership = unwrapSettled(botMembershipResult);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
-      if (botMembership.kind !== 'ok') return { outcome: 'not_org_admin' };
+      if (botMembership.kind !== 'ok') return { outcome: 'bot_user_not_found' };
       try {
         const policy = await createOidcTrustPolicy(store, {
           orgId: input.orgId,

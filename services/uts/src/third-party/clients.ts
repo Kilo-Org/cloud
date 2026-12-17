@@ -1,5 +1,6 @@
 import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
+import { thirdPartyClientReference } from '../oauth/refusals';
 import type { FeedPublish } from '../revocation/publish';
 import {
   type ClientMetadataFetchBudget,
@@ -170,6 +171,22 @@ function served(cached: CachedClient): ClientResolution {
     : { kind: 'client', client: cached.record };
 }
 
+/** Logs a metadata failure without the caller-supplied path: only the validated host and hash. */
+async function logMetadataFailure(
+  event: 'uts.client_metadata.refused' | 'uts.client_metadata.unavailable',
+  clientId: string,
+  reason: string
+): Promise<void> {
+  console.warn(
+    JSON.stringify({
+      event,
+      clientHost: new URL(clientId).hostname,
+      clientRef: await thirdPartyClientReference(clientId),
+      reason,
+    })
+  );
+}
+
 async function refresh(
   deps: ThirdPartyClientsDeps,
   clientId: string,
@@ -220,9 +237,7 @@ async function refresh(
       return served(saved);
     }
     case 'refused':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.refused', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.refused', clientId, fetched.reason);
       // CIMD section 6.1: a stored client whose document now names another client id no longer
       // identifies the client its grants were issued to, so its live families end. A first fetch
       // has no grants, and an outage or any other refusal never revokes.
@@ -240,9 +255,7 @@ async function refresh(
         expectedConsecutive
       );
     case 'unavailable':
-      console.warn(
-        JSON.stringify({ event: 'uts.client_metadata.unavailable', reason: fetched.reason })
-      );
+      await logMetadataFailure('uts.client_metadata.unavailable', clientId, fetched.reason);
       return remember(
         deps,
         clientId,

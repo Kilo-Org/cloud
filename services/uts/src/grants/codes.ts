@@ -455,7 +455,7 @@ export async function exchangeCode(
         connection: code.selectedSsoConnection,
         organization: code.selectedSsoOrganization,
       },
-      { flow: 'authorization_code', clientKind: binding.kind }
+      { flow: 'authorization_code', clientKind: binding.kind, grantId: input.grantId }
     )
   )
     return { outcome: 'invalid_grant', feedEntries: [] };

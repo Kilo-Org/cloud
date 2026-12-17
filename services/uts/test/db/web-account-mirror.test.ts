@@ -1936,47 +1936,54 @@ it('migrates an existing non-SSO account to required WorkOS SSO in one snapshot 
   expect(connectionCalls).toBe(1);
 });
 
-it('settles a support reset to the mailbox method without credential recovery', async () => {
-  const base = account();
-  const id = base.app_user_id;
-  const [google, mailbox] = base.verified_identities;
-  const first = { ...base, verified_identities: [google] };
-  expect(await write(first)).toMatchObject({ outcome: 'imported' });
-  await insertBrowserSession(owner, id);
-  // The reset delivers its revocation first; the mirror snapshot that replaces every method
-  // with the mailbox follows it.
-  expect(
-    await authority.applyOperation({
-      ...caller,
-      operationId: randomUUID(),
-      subject: id,
-      operation: 'revoke',
-      reason: 'account_recovery',
-      actor: 'system:account-recovery',
-      sourceVersion: 101,
-    })
-  ).toMatchObject({ outcome: 'applied' });
-  expect(
-    await write({ ...first, source_version: 102, verified_identities: [mailbox], passkeys: [] })
-  ).toMatchObject({ outcome: 'imported' });
-  expect(
-    (
-      await owner.query(
-        'select status, credential_recovery_required from uts.accounts where id=$1',
-        [id]
-      )
-    ).rows
-  ).toEqual([{ status: 'active', credential_recovery_required: false }]);
-  expect(
-    (
-      await owner.query(
-        'select provider, provider_subject from uts.sign_in_methods where account_id=$1',
-        [id]
-      )
-    ).rows
-  ).toEqual([{ provider: 'email', provider_subject: base.primary_email }]);
-  expect(
-    (await owner.query('select revoke_reason from uts.browser_sessions where account_id=$1', [id]))
-      .rows
-  ).toEqual([{ revoke_reason: 'account_recovery' }]);
-});
+it.each([
+  { label: 'google', providers: ['google'], passkeys: 0 },
+  { label: 'google and a passkey', providers: ['google'], passkeys: 1 },
+  { label: 'google, email and a passkey', providers: ['google', 'email'], passkeys: 1 },
+] as const)(
+  'settles a support reset of $label to the mailbox method without credential recovery',
+  async ({ providers, passkeys }) => {
+    const base = account();
+    const id = base.app_user_id;
+    const [google, mailbox] = base.verified_identities;
+    const identities = { google, email: mailbox };
+    const first = {
+      ...base,
+      verified_identities: providers.map(provider => identities[provider]),
+      passkeys: Array.from({ length: passkeys }, webPasskey),
+    };
+    expect(await write(first)).toMatchObject({ outcome: 'imported' });
+    const session = await insertBrowserSession(owner, id);
+    // The reset delivers its revocation first; the mirror snapshot that replaces every method
+    // with the mailbox follows it.
+    expect(
+      await authority.applyOperation({
+        ...caller,
+        operationId: randomUUID(),
+        subject: id,
+        operation: 'revoke',
+        reason: 'account_recovery',
+        actor: 'system:account-recovery',
+        sourceVersion: 101,
+      })
+    ).toMatchObject({ outcome: 'applied' });
+    expect(
+      await write({ ...first, source_version: 102, verified_identities: [mailbox], passkeys: [] })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await revokedCredentialState(id, session)).toEqual([
+      {
+        status: 'active',
+        recovery: false,
+        methods: ['email'],
+        passkeys: 0,
+        session: 'revoked',
+        fenced: true,
+        cut: true,
+      },
+    ]);
+    expect(
+      (await owner.query('select revoke_reason from uts.browser_sessions where id=$1', [session]))
+        .rows
+    ).toEqual([{ revoke_reason: 'account_recovery' }]);
+  }
+);

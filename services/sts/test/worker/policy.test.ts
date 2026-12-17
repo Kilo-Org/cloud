@@ -2410,6 +2410,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy Postgres EXPLAIN read; granted to kwf-scanner in production only',
     [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
       'internal-read-proxy Sentry read; granted to kwf-scanner in production only',
+    [STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope]:
+      'internal-read-proxy PostHog read; granted to kwf-scanner and kwf-fixer-launcher in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
     'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',

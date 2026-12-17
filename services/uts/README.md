@@ -2765,13 +2765,22 @@ other PostgreSQL features Kit cannot express. Review the SQL. Drizzle files run 
 unless they explicitly reset the role for administrative work. Separate statements with
 `--> statement-breakpoint`; do not open, commit, or roll back a transaction in a migration.
 
-A Drizzle migration whose statements are all `CREATE INDEX CONCURRENTLY` runs outside a
-transaction, as `uts_owner`, with statement and lock timeouts disabled. On retry the migrator skips
-an index that is already valid and drops an `INVALID` index before rebuilding it, then records the
-ledger row. Do not mix those statements with other statements in one migration. If the build fails
-or the deadline window ends, including between statements, the index may exist, valid or
-`INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the retry
-repairs an `INVALID` index, and a valid one is skipped.
+A Drizzle migration whose statements are all `CREATE [UNIQUE] INDEX CONCURRENTLY` and/or
+`DROP INDEX CONCURRENTLY` runs outside a transaction, as `uts_owner`, with statement and lock
+timeouts disabled. On retry the migrator skips an index that is already valid and drops an
+`INVALID` index before rebuilding it; for `DROP INDEX CONCURRENTLY` it skips an index already
+absent and re-runs the drop while the index exists, valid or `INVALID`, then records the ledger
+row. After the statements it resets the timeouts and role and restores any non-zero session
+`lock_timeout`. Do not mix those statements with other statements in one migration. If the build
+or drop fails or the deadline window ends, including between statements, an index may exist, valid
+or `INVALID`, while its ledger row is still absent. Check the live catalog before retrying; the
+retry repairs an `INVALID` index, skips a valid one on create or drops it on drop.
+
+Every transactional migration runs with `SET LOCAL lock_timeout = '5s'` after `BEGIN` and before
+its SQL, so DDL cannot wait indefinitely behind live traffic. A migration may override it with its
+own `SET LOCAL lock_timeout`. Both migration launchers also set a 5-second session `lock_timeout`
+in the startup options and verify it after connecting with `SET` and `SHOW` (the session pooler
+drops startup options), and a waiter for the migration advisory lock retries after that timeout.
 
 To refresh an **unapplied** baseline after the legacy chain changes, replay only the exact
 numbered prefix on a fresh isolated database (`pnpm db:migrate:local --apply --legacy-only`).
@@ -2800,7 +2809,8 @@ directly in production. The URL must use port 5432 with `sslmode=verify-full` an
 `postgres.<projectRef>`. The pooler is the IPv4 path; the direct host has only an IPv6 address.
 Do not use the transaction pooler (port 6543), another pooler host, or Hyperdrive. The session
 pooler drops startup options, so status and dry runs set `default_transaction_read_only` in the
-session and check it before reading.
+session and check it before reading, every run pins and checks the 5-second session
+`lock_timeout`, and apply pins and checks the search path.
 
 Run the launcher from a fresh login shell on the operator machine.
 

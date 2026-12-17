@@ -1,8 +1,9 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
+import type { z } from 'zod';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
 import { scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
@@ -71,13 +72,11 @@ const toMigratedBrowserArguments = (
   }
 };
 
-const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
-  const parsed = conversationEventsSchema.safeParse(value);
-  if (!parsed.success) {
-    return undefined;
-  }
+const normalizeConversationEvents = (
+  parsedEvents: z.infer<typeof conversationEventsSchema>
+): AgentConversationEvent[] => {
   const events: AgentConversationEvent[] = [];
-  for (const event of parsed.data) {
+  for (const event of parsedEvents) {
     switch (event.type) {
       case 'message': {
         events.push({
@@ -235,7 +234,7 @@ export const normalizeStoredConversationStore = (
     store: {
       activeConversationId: parsed.data.activeConversationId,
       conversations: parsed.data.conversations.map(conversation => ({
-        events: normalizeConversationEvents(conversation.events) ?? [],
+        events: normalizeConversationEvents(conversation.events),
         id: conversation.id,
         ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
         ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -263,21 +262,40 @@ export const toPersistedConversationStore = (
   })),
 });
 
+type LoadedConversationStore = {
+  readonly legacyStoreKey: `local:${string}` | null;
+  readonly store: StoredAgentConversationStore;
+};
+
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
-): Promise<StoredAgentConversationStore> => {
+): Promise<LoadedConversationStore> => {
+  const currentStoreKey = conversationStoreKey();
+  const legacyStoreKey = legacyConversationStoreKey();
   const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(conversationStoreKey())
+    await storage.getItem(currentStoreKey)
   );
-  const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStoreKey())
-  );
+  if (storedConversations !== undefined) {
+    return {
+      legacyStoreKey: null,
+      store: normalizeStoredConversations({
+        defaultEvents: createDefaultEvents(),
+        store: storedConversations,
+      }),
+    };
+  }
 
-  return normalizeStoredConversations({
-    defaultEvents: createDefaultEvents(),
-    legacyEvents,
-    store: storedConversations,
-  });
+  const legacyValue = await storage.getItem(legacyStoreKey);
+  const parsedLegacyEvents = conversationEventsSchema.safeParse(legacyValue);
+  return {
+    legacyStoreKey: legacyValue === null || legacyValue === undefined ? null : legacyStoreKey,
+    store: normalizeStoredConversations({
+      defaultEvents: createDefaultEvents(),
+      legacyEvents: parsedLegacyEvents.success
+        ? normalizeConversationEvents(parsedLegacyEvents.data)
+        : undefined,
+    }),
+  };
 };
 
 export const useStoredAgentConversations = (
@@ -301,17 +319,29 @@ export const useStoredAgentConversations = (
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
   });
+  const pendingLegacyStoreKey = useRef<`local:${string}` | null>(null);
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
-      setStore(loadedStore);
+      setStore(loadedStore.store);
+      pendingLegacyStoreKey.current = loadedStore.legacyStoreKey;
       setIsLoaded(true);
     }
   }, [isSuccess, loadedStore]);
   useEffect(() => {
-    if (isLoaded) {
-      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStoreKey());
+    if (!isLoaded) {
+      return;
     }
+    // Capture both keys before awaiting writes so an account switch cannot redirect the cleanup.
+    const currentStoreKey = conversationStoreKey();
+    const legacyStoreKey = pendingLegacyStoreKey.current;
+    pendingLegacyStoreKey.current = null;
+    const persist = async () => {
+      await storage.setItem(currentStoreKey, toPersistedConversationStore(store));
+      if (legacyStoreKey !== null) {
+        await storage.removeItem(legacyStoreKey);
+      }
+    };
+    void persist();
   }, [isLoaded, store]);
   return [store, setStore, isLoaded, isSuccess || isError];
 };

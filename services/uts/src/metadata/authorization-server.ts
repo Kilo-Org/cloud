@@ -22,8 +22,10 @@ import type { OAuthService } from '../oauth/routes';
  * section 4) once its user-code secret is read and valid (`deviceServed`); `private_key_jwt`
  * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired
- * (development without its STS key set). Without `grant_types_supported`, a reader would assume
- * `authorization_code` and `implicit`. The document exists only while the identity store is
+ * (development without its STS key set); and the RFC 7523 JWT bearer grant of an ID-JAG
+ * (src/oidc-exchange/id-jag.ts) wherever the trust-policy store is wired. Without
+ * `grant_types_supported`, a reader would assume `authorization_code` and `implicit`. The
+ * document exists only while the identity store is
  * bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
  * `response_types_supported`, so the route answers 503 instead (src/http.ts). The OIDC scopes
  * appear as their wire words; `openIdProviderMetadata` adds the OpenID Provider members.
@@ -70,6 +72,7 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
+      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],

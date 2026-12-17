@@ -639,7 +639,7 @@ const EXCEPTIONS = {
   },
   'services/uts/src/oidc-exchange/verify-jwt.ts': {
     reason:
-      'Third party: UTS workload OIDC token exchange verifies an external IdP OIDC JWT under that issuer JWKS before minting a Kilo bot token',
+      'Third party: UTS workload OIDC token exchange and ID-JAG JWT bearer grant verify an external IdP JWT under that issuer JWKS before minting a Kilo bot token',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
   },

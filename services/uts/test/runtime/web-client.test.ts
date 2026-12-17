@@ -1114,7 +1114,7 @@ describe('browser-session API', () => {
     for (const [outcome, status, error] of [
       ['invalid_session', 401, 'invalid_session'],
       ['org_denied', 403, 'access_denied'],
-      ['assertion_replay', 400, 'invalid_client'],
+      ['assertion_replay', 401, 'invalid_client'],
     ] as const) {
       const refused = fakeSessions({ issueTicket: async () => ({ outcome }) });
       const response = await call(
@@ -1219,7 +1219,7 @@ describe('browser-session API', () => {
         formRequest(path('token'), { ...form, ...auth, session_handle: handle }),
         web
       );
-      expect(denied.status).toBe(400);
+      expect(denied.status).toBe(401);
       expect(await errorOf(denied)).toBe('invalid_client');
     }
     expect(sessions.calls).toEqual([]);

@@ -328,7 +328,7 @@ export async function exchangeCode(
   // Reuse detection runs before the authority checks: a consumed code replayed after the org's
   // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
-  // OAuth 2.1 section 4.1.1 / RFC 6749 section 4.1.3: a CIMD third-party client with exactly one
+  // OAuth 2.1 section 4.1.1 with mandatory PKCE S256: a CIMD third-party client with exactly one
   // registered redirect URI may omit `redirect_uri` when that sole URI matches the code.
   let redirectMatches: boolean;
   if (input.redirectUri !== null) {

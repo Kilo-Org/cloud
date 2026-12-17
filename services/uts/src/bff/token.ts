@@ -30,7 +30,6 @@ import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
 import {
   accountHeld,
-  invalidClient,
   invalidSession,
   sessionFields,
   webClientUnavailable,
@@ -166,7 +165,9 @@ async function exchangeWebCode(
       ...selection,
     })
   );
-  if (result.outcome === 'assertion_replay') return invalidClient();
+  if (result.outcome === 'assertion_replay') {
+    return oauthError('invalid_client', 400, 'client authentication failed');
+  }
   // A prepared hold masks the account of a valid code: the same callback can complete once it
   // aborts, and the code was not consumed, so the browser keeps its transaction and retries.
   if (result.outcome === 'account_held') {
@@ -196,7 +197,9 @@ export async function handleWebClientToken(
     );
     if (auth.status === 'absent') return null;
     if (auth.status === 'unavailable' || keys.status !== 'ready') return webClientUnavailable();
-    if (auth.status === 'refused') return invalidClient();
+    if (auth.status === 'refused') {
+      return oauthError('invalid_client', 400, 'client authentication failed');
+    }
     switch (grantType) {
       case UTS_GRANT_TYPES.authorizationCode:
         if (

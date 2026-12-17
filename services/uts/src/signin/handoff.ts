@@ -131,6 +131,9 @@ async function idpResponse(
   session: BrowserSession | null
 ): Promise<Response | null> {
   const signedIn = session !== null;
+  const rawUrl = new URL(request.url);
+  // Keep the exact unmutated pathname + query so the POST URL matches what `idpConfirmationBinding` hashed.
+  const formAction = `${rawUrl.pathname}${rawUrl.search}`;
   if (request.method === 'POST') {
     if (!isSameOriginPost(request)) return null;
     const body = await readBoundedText(request.body, 256);
@@ -155,7 +158,7 @@ async function idpResponse(
         binding: fresh.binding,
         alternative: fresh.alternative,
         signedIn,
-        formAction: returnTo,
+        formAction,
       });
     }
     return idpSsoPage({
@@ -163,7 +166,7 @@ async function idpResponse(
       binding: choice.binding,
       alternative: choice.alternative,
       signedIn,
-      formAction: returnTo,
+      formAction,
     });
   }
   if (request.method !== 'GET') return null;
@@ -172,7 +175,7 @@ async function idpResponse(
     binding: choice.binding,
     alternative: choice.alternative,
     signedIn,
-    formAction: returnTo,
+    formAction,
   });
 }
 
@@ -583,7 +586,10 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       selectedOrganizationId === undefined
         ? undefined
         : { organizationId: selectedOrganizationId, binding: confirmation };
-    const formAction = `${url.pathname}${url.search}`;
+    // Build `formAction` from the unmutated `request.url` so percent-encoding stays identical to
+    // what `authorizationFormBinding(session.sessionId, request)` hashed.
+    const rawConfirmUrl = new URL(request.url);
+    const formAction = `${rawConfirmUrl.pathname}${rawConfirmUrl.search}`;
     const review = (): HandoffResult => ({
       status: 'interaction',
       response: confirmAppPage({

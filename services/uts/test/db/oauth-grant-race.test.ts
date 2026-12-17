@@ -291,7 +291,7 @@ async function capture() {
       'code', (SELECT jsonb_agg(jsonb_build_array(status,grant_id,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.authorization_codes),
       'grants', (SELECT jsonb_agg(jsonb_build_array(id,client_id,allowed_scopes,status,revoke_reason,EXTRACT(epoch FROM expires_at-created_at))) FROM uts.refresh_grants),
       'device', (SELECT jsonb_agg(jsonb_build_array(status,revoke_reason,device_label,platform,amr)) FROM uts.device_sessions),
-      'dpop', (SELECT jsonb_agg(jti ORDER BY jti) FROM uts.dpop_proofs),
+      'dpop', (SELECT jsonb_agg(CASE WHEN jti IN ('exchange-proof-0001', 'exchange-proof-0002') THEN 'exchange-proof-winner' ELSE jti END ORDER BY CASE WHEN jti IN ('exchange-proof-0001', 'exchange-proof-0002') THEN 'exchange-proof-winner' ELSE jti END) FROM uts.dpop_proofs),
       'families', (SELECT jsonb_agg(jsonb_build_array(id,status,revoke_reason)) FROM uts.third_party_grant_families),
       'current', (SELECT jsonb_agg(jsonb_build_array(family_id,EXTRACT(epoch FROM idle_expires_at-issued_at))) FROM uts.third_party_refresh_tokens),
       'rotated', (SELECT jsonb_agg(family_id) FROM uts.third_party_rotated_tokens),

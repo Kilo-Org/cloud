@@ -412,14 +412,14 @@ describe('POST /account/workflow-grants', () => {
       UTS_WORKFLOW_GRANTS_PATH,
       grantDeps()
     );
-    expect(unasserted.status).toBe(400);
+    expect(unasserted.status).toBe(401);
   });
 
   it('answers the statement refusals', async () => {
     for (const [outcome, status] of [
       ['invalid_session', 401],
       ['org_denied', 403],
-      ['assertion_replay', 400],
+      ['assertion_replay', 401],
     ] as const) {
       const deps = grantDeps({
         grants: recordingGrants(async () => ({ outcome })).access,

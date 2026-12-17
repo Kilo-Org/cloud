@@ -216,15 +216,6 @@ async function seed(admin: pg.Client) {
 const persist = await mkdtemp(join(tmpdir(), 'uts-issuance-receipts-'));
 let worker: ChildProcess | undefined;
 let exited: Promise<void> | undefined;
-let coverageGaps = 0;
-
-async function expectCoverageGap(previous: number) {
-  for (let attempt = 0; attempt < 60; attempt += 1) {
-    if (coverageGaps > previous) return;
-    await delay(50);
-  }
-  throw new Error('the uncovered retry did not log a receipt coverage gap');
-}
 
 async function stopWorker() {
   if (worker?.pid !== undefined && worker.exitCode === null && worker.signalCode === null) {
@@ -264,7 +255,6 @@ async function startWorker(enabled: boolean) {
   ]) {
     if (input === null) throw new Error('missing fixture Worker log stream');
     createInterface({ input }).on('line', line => {
-      if (line.includes('"reason":"unproven_refresh_history"')) coverageGaps += 1;
       output.write(`${line}\n`);
     });
   }
@@ -490,8 +480,6 @@ try {
   assert.ok(outageRefresh.length > 0);
   await refuse(await form('/token', outageExchange, { DPoP: await proof() }), 400, 'invalid_grant');
   await expectReceipts('outage replay emits no receipt', 'authorization_code', []);
-  void expectCoverageGap;
-  void coverageGaps;
 } finally {
   await stopWorker();
   await admin.end();

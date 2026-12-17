@@ -28,12 +28,13 @@ export function accountHeld(): Response {
 }
 
 /**
- * A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`.
- * `private_key_jwt` authenticates in the form body rather than the HTTP `Authorization` header,
- * so RFC 6749 section 5.2 specifies HTTP 400 (no `WWW-Authenticate` challenge).
+ * A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid` on the
+ * internal BFF browser-session API (`/account/browser-sessions/*`, `/account/workflow-grants`).
+ * Keeps HTTP 401 so `web-shared` maps key-rotation skew to retryable `unavailable` rather than a
+ * non-retryable 400 `invalid_request`; OAuth `POST /token` uses HTTP 400 per RFC 6749 section 5.2.
  */
 export function invalidClient(): Response {
-  return oauthError('invalid_client', 400, 'client authentication failed');
+  return oauthError('invalid_client', 401, 'client authentication failed');
 }
 
 /** The handle names no live session: one answer for every case, so it is no oracle. */

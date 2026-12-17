@@ -90,7 +90,7 @@ const Revoked = z.object({ entries: StatementFeedEntriesSchema });
 export type ValidateBotRuntimeLink = (
   link: BotRuntimeLink
 ) => Promise<'valid' | 'invalid' | 'unavailable'>;
-type RuntimeLink = BotRuntimeLink | AutomationRuntimeSource;
+export type RuntimeLink = BotRuntimeLink | AutomationRuntimeSource;
 
 type Lease = { environment: UtsEnvironment; id: string };
 type Register = Lease & {
@@ -105,12 +105,14 @@ type Register = Lease & {
 };
 
 export type BotRuntimeStore = {
+  withStore?<Result>(work: (store: IdentityStore) => Promise<Result>): Promise<Result>;
   register(input: Register): Promise<z.infer<typeof Registered> | null>;
-  read(input: Lease): Promise<RuntimeLink | null>;
+  read(input: Lease, store?: IdentityStore): Promise<RuntimeLink | null>;
   issue(
-    input: Lease & { pepper: PepperProof; issuedAt: Date }
+    input: Lease & { pepper: PepperProof; issuedAt: Date; link?: RuntimeLink },
+    store?: IdentityStore
   ): Promise<z.infer<typeof IssueResult> | null>;
-  revoke(input: Lease): Promise<z.infer<typeof Revoked> | null>;
+  revoke(input: Lease, store?: IdentityStore): Promise<z.infer<typeof Revoked> | null>;
 };
 
 export function botRuntimeDelegations(
@@ -118,8 +120,14 @@ export function botRuntimeDelegations(
   context: WaitUntil,
   ports: AuthorityPorts
 ): BotRuntimeStore {
-  function transaction<T>(work: (tx: UtsDb) => Promise<T>) {
-    return withIdentityStore(connection, context, store => store.transaction(work));
+  const withStore = <Result>(work: (store: IdentityStore) => Promise<Result>) =>
+    withIdentityStore(connection, context, work);
+  const usingStore = <Result>(
+    store: IdentityStore | undefined,
+    work: (store: IdentityStore) => Promise<Result>
+  ) => (store === undefined ? withStore(work) : work(store));
+  function transaction<T>(work: (tx: UtsDb) => Promise<T>, store?: IdentityStore) {
+    return usingStore(store, shared => shared.transaction(work));
   }
   /** The grant owner's live membership, read before the transaction names it. */
   async function authorityOf(
@@ -163,7 +171,14 @@ export function botRuntimeDelegations(
         }
       : { authorities: null, authority: await authorityOf(store, lease.grantId) };
   }
+  /** What an already-read delegation lease rests on, without re-reading the lease row. */
+  async function leaseAuthorityOf(store: IdentityStore, link: RuntimeLink) {
+    return 'scope' in link
+      ? { authorities: await automationAuthorities(store, link), authority: null }
+      : { authorities: null, authority: await authorityOf(store, link.grantId) };
+  }
   return {
+    withStore,
     register: ({ environment, id, link, scope, issuedAt, kid, deadline, pepper, tokenIssuedAt }) =>
       withIdentityStore(connection, context, async store => {
         const lifetime =
@@ -306,8 +321,8 @@ export function botRuntimeDelegations(
           };
         });
       }),
-    read: ({ environment, id }) =>
-      withIdentityStore(connection, context, async store =>
+    read: ({ environment, id }, sharedStore) =>
+      usingStore(sharedStore, async store =>
         store.drizzle(async db => {
           const sourceRow = alias(workSources, 'source_row');
           const parentGrant = alias(workflowGrants, 'parent_grant');
@@ -405,9 +420,12 @@ export function botRuntimeDelegations(
           return link.success ? link.data : null;
         })
       ),
-    issue: ({ environment, id, pepper, issuedAt }) =>
-      withIdentityStore(connection, context, async store => {
-        const lease = await leaseAuthority(store, environment, id);
+    issue: ({ environment, id, pepper, issuedAt, link }, sharedStore) =>
+      usingStore(sharedStore, async store => {
+        const lease =
+          link === undefined
+            ? await leaseAuthority(store, environment, id)
+            : await leaseAuthorityOf(store, link);
         if (lease === null) return null;
         return store.transaction(async tx => {
           const live =
@@ -455,7 +473,7 @@ export function botRuntimeDelegations(
           });
         });
       }),
-    revoke: ({ environment, id }) =>
+    revoke: ({ environment, id }, store) =>
       transaction(async tx => {
         await lockBotRuntime(tx, environment, id);
         const identity = and(eq(leases.id, id), eq(leases.environment, environment));
@@ -495,7 +513,7 @@ export function botRuntimeDelegations(
             )
           );
         return Revoked.parse({ entries });
-      }),
+      }, store),
   };
 }
 
@@ -571,25 +589,10 @@ export type BotRuntime = {
 
 const invalidGrant = () => oauthError('invalid_grant', 400);
 
-async function botRuntimeToken(
-  runtime: BotRuntime,
-  id: string,
-  pepper: PepperProof,
-  clock: () => number,
-  first: boolean,
-  link: RuntimeLink
-) {
-  const now = Math.floor(clock() / 1000);
-  const row = await runtime.store.issue({
-    environment: runtime.config.environment,
-    id,
-    pepper,
-    issuedAt: new Date(now * 1000),
-  });
-  if (row === null) return invalidGrant();
-  if (row.outcome === 'pepper_unavailable') return temporarilyUnavailable();
-  return issuedTokenResponse(runtime, id, now, clock, first, link, row);
-}
+export type BotRuntimeRenewal =
+  | { status: 'invalid_grant' }
+  | { status: 'unavailable' }
+  | { status: 'issued'; now: number; link: RuntimeLink; row: z.infer<typeof Issued> };
 
 async function issuedTokenResponse(
   runtime: BotRuntime,
@@ -648,21 +651,66 @@ async function issuedTokenResponse(
   return jsonResponse(response, 200, { Pragma: 'no-cache' });
 }
 
+export async function renewBotRuntimeStore(
+  runtime: BotRuntime,
+  id: string,
+  pepper: PepperProof,
+  clock: () => number,
+  store?: IdentityStore
+): Promise<BotRuntimeRenewal> {
+  const work = async (shared: IdentityStore | undefined): Promise<BotRuntimeRenewal> => {
+    const link = await runtime.store.read({ environment: runtime.config.environment, id }, shared);
+    if (link === null) return { status: 'invalid_grant' };
+    const current =
+      'scope' in link
+        ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
+        : await runtime.validateLink(link);
+    if (current === 'unavailable') return { status: 'unavailable' };
+    if (current !== 'valid') return { status: 'invalid_grant' };
+    const now = Math.floor(clock() / 1000);
+    const row = await runtime.store.issue(
+      {
+        environment: runtime.config.environment,
+        id,
+        pepper,
+        issuedAt: new Date(now * 1000),
+        link,
+      },
+      shared
+    );
+    if (row === null) return { status: 'invalid_grant' };
+    if (row.outcome === 'pepper_unavailable') return { status: 'unavailable' };
+    return { status: 'issued', now, link, row };
+  };
+  if (store !== undefined) return work(store);
+  const open = runtime.store.withStore;
+  return open === undefined ? work(undefined) : open(shared => work(shared));
+}
+
+export async function botRuntimeRenewalResponse(
+  runtime: BotRuntime,
+  id: string,
+  clock: () => number,
+  renewal: BotRuntimeRenewal
+) {
+  if (renewal.status === 'invalid_grant') return invalidGrant();
+  if (renewal.status === 'unavailable') return temporarilyUnavailable();
+  return issuedTokenResponse(runtime, id, renewal.now, clock, false, renewal.link, renewal.row);
+}
+
 export async function renewBotRuntime(
   runtime: BotRuntime,
   id: string,
   pepper: PepperProof,
-  clock: () => number
+  clock: () => number,
+  store?: IdentityStore
 ) {
-  const link = await runtime.store.read({ environment: runtime.config.environment, id });
-  if (link === null) return invalidGrant();
-  const current =
-    'scope' in link
-      ? await runtime.validateAutomation?.(link, `workspace_${id}`, 'renew')
-      : await runtime.validateLink(link);
-  if (current === 'unavailable') return temporarilyUnavailable();
-  if (current !== 'valid') return invalidGrant();
-  return botRuntimeToken(runtime, id, pepper, clock, false, link);
+  return botRuntimeRenewalResponse(
+    runtime,
+    id,
+    clock,
+    await renewBotRuntimeStore(runtime, id, pepper, clock, store)
+  );
 }
 
 export async function issueBotRuntime(

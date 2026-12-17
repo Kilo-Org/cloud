@@ -185,6 +185,8 @@ async function countOrganizations(): Promise<number> {
 
 type ResetResultPayload = {
   organizationId: string;
+  previousBalance: number;
+  newBalance: number;
   creditsGranted: number;
   skippedReason?: string;
   success: boolean;
@@ -562,6 +564,86 @@ describe('GET /api/cron/oss-monthly-reset', () => {
     } finally {
       release.resolve();
       await holder;
+    }
+  });
+
+  it('caps the top-up at the monthly allocation and reports the actual balance for negative balances', async () => {
+    const owner = await insertTestUser();
+    const settings: OrganizationSettings = {
+      oss_sponsorship_tier: 2,
+      oss_monthly_credit_amount_microdollars: MONTHLY_AMOUNT_MICRODOLLARS,
+      oss_github_url: OSS_GITHUB_URL,
+    };
+    const deeplyOverdrawn = await createTestOrganization(
+      'OSS Deeply Overdrawn',
+      owner.id,
+      -60_000_000,
+      settings
+    );
+    const slightlyOverdrawn = await createTestOrganization(
+      'OSS Slightly Overdrawn',
+      owner.id,
+      -10_000_000,
+      settings
+    );
+    const partiallyFunded = await createTestOrganization(
+      'OSS Partially Funded',
+      owner.id,
+      20_000_000,
+      settings
+    );
+
+    const response = await GET(createRequest());
+    const payload = await response.json();
+    const allResults = payload.summary.results as ResetResultPayload[];
+
+    const cases = [
+      {
+        organization: deeplyOverdrawn,
+        previousBalance: -60_000_000,
+        newBalance: -10_000_000,
+        creditsGranted: MONTHLY_AMOUNT_MICRODOLLARS,
+      },
+      {
+        organization: slightlyOverdrawn,
+        previousBalance: -10_000_000,
+        newBalance: 40_000_000,
+        creditsGranted: MONTHLY_AMOUNT_MICRODOLLARS,
+      },
+      {
+        organization: partiallyFunded,
+        previousBalance: 20_000_000,
+        newBalance: 50_000_000,
+        creditsGranted: 30_000_000,
+      },
+    ];
+
+    for (const expected of cases) {
+      const results = allResults.filter(entry => entry.organizationId === expected.organization.id);
+      expect(results).toHaveLength(1);
+      expect(results[0]!.previousBalance).toBe(expected.previousBalance);
+      expect(results[0]!.newBalance).toBe(expected.newBalance);
+      expect(results[0]!.creditsGranted).toBe(expected.creditsGranted);
+      expect(results[0]!.success).toBe(true);
+      expect(results[0]!.skippedReason).toBeUndefined();
+
+      const grants = await db
+        .select()
+        .from(credit_transactions)
+        .where(eq(credit_transactions.organization_id, expected.organization.id));
+      expect(grants).toHaveLength(1);
+      expect(grants[0]!.credit_category).toBe('oss-monthly-reset');
+      expect(grants[0]!.amount_microdollars).toBe(expected.creditsGranted);
+
+      const [reloaded] = await db
+        .select()
+        .from(organizations)
+        .where(eq(organizations.id, expected.organization.id))
+        .limit(1);
+      expect(reloaded!.total_microdollars_acquired - reloaded!.microdollars_used).toBe(
+        expected.newBalance
+      );
+      expect(reloaded!.settings.oss_credits_last_reset_at).toBeTruthy();
     }
   });
 

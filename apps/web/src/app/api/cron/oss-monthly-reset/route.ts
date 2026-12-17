@@ -188,8 +188,10 @@ export async function GET(request: Request) {
 
         const monthlyAmountMicrodollars = settings.oss_monthly_credit_amount_microdollars ?? 0;
 
-        // Calculate how much to top up (only if below monthly allocation)
-        const creditDeltaMicrodollars = monthlyAmountMicrodollars - currentBalance;
+        // Calculate how much to top up (only if below monthly allocation).
+        // Clamp negative balances to 0 so a top-up never exceeds the monthly
+        // allocation or forgives overdraft/refund debt beyond it.
+        const creditDeltaMicrodollars = monthlyAmountMicrodollars - Math.max(0, currentBalance);
 
         // If balance is already at or above monthly allocation, just update timestamp
         if (creditDeltaMicrodollars <= 0) {
@@ -238,11 +240,11 @@ export async function GET(request: Request) {
 
         await markResetTimestamp(tx, lockedOrg.id, now);
 
-        result.newBalance = monthlyAmountMicrodollars;
+        result.newBalance = currentBalance + creditDeltaMicrodollars;
         result.creditsGranted = creditDeltaMicrodollars;
         result.success = true;
         console.log(
-          `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${monthlyAmountMicrodollars} (added ${creditDeltaMicrodollars})`
+          `[oss-monthly-reset] Topped up org ${lockedOrg.name} (${lockedOrg.id}): ${currentBalance} -> ${result.newBalance} (added ${creditDeltaMicrodollars})`
         );
       });
     } catch (error) {

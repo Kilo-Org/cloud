@@ -64,11 +64,12 @@ async function clientReference(refusal: TokenRefusal): Promise<string> {
 }
 
 async function writeTokenRefusal(
-  tx: UtsDb,
+  db: UtsDb,
   environment: UtsEnvironment,
-  refusal: TokenRefusal
+  refusal: TokenRefusal,
+  clientId: string
 ): Promise<void> {
-  await writeAuditEvent(tx, {
+  await writeAuditEvent(db, {
     environment,
     type: 'ai.kilo.uts.token.denied',
     classUid: 6003,
@@ -80,7 +81,7 @@ async function writeTokenRefusal(
     attributes: {
       grantType: refusal.grantType,
       clientKind: refusal.clientKind,
-      clientId: await clientReference(refusal),
+      clientId,
       reason: refusal.reason,
     },
   });
@@ -92,8 +93,9 @@ export function tokenRefusalAccess(
   context: WaitUntil
 ): TokenRefusals['write'] {
   return async (environment, refusal) => {
+    const clientId = await clientReference(refusal);
     await withIdentityStore(connectionString, context, (store: IdentityStore) =>
-      store.transaction(tx => writeTokenRefusal(tx, environment, refusal))
+      store.drizzle(db => writeTokenRefusal(db, environment, refusal, clientId))
     );
   };
 }

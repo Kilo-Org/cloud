@@ -374,6 +374,8 @@ export const STS_CODE_REVIEW_CANCEL = stsScope('code-review', 'review.cancel');
 /** The web app retries a review from fresh at the Code Review Worker. Only the `web` workload may send it. */
 export const STS_CODE_REVIEW_RETRY_FRESH = stsScope('code-review', 'review.retry-fresh');
 
+export const STS_KILOCLAW_PLATFORM_WEB_CALL = stsScope('kiloclaw', 'platform.web.call');
+
 /** Gmail Push reads instance status at KiloClaw's platform API. */
 export const STS_KILOCLAW_PLATFORM_STATUS_READ = stsScope('kiloclaw', 'platform.status.read');
 
@@ -1038,6 +1040,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
+  STS_KILOCLAW_PLATFORM_WEB_CALL,
   STS_KILOCLAW_PLATFORM_STATUS_READ,
   STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
   STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,

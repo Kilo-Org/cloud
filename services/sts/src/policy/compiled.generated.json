@@ -3592,6 +3592,7 @@
           "auto-routing-benchmark:admin.write",
           "auto-routing-benchmark:routing-tables.read",
           "kilo-chat:messages.post-as-user",
+          "kiloclaw:platform.web.call",
           "cloud-agent-next:session.prepare",
           "cloud-agent-next:session.cleanup",
           "cloud-agent-next:balance.bypass",

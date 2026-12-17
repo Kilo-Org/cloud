@@ -475,10 +475,18 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g,
             ''
           );
+          let hasCtrl = false;
+          for (let i = 0; i < rawNewSaName.length; i++) {
+            const code = rawNewSaName.charCodeAt(i);
+            if (code < 0x20 || code === 0x7f) {
+              hasCtrl = true;
+              break;
+            }
+          }
           if (
             rawNewSaName.length === 0 ||
             rawNewSaName.length > 100 ||
-            /[\u0000-\u001f\u007f]/.test(rawNewSaName) ||
+            hasCtrl ||
             visibleNewSaName.length === 0
           ) {
             return await view(

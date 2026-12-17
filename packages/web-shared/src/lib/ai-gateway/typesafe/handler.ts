@@ -8,10 +8,7 @@ import {
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { providerOptionsNotSupportedResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import {
-  freeAliasTargetMismatchResponse,
-  inferenceProvidersNotAllowedResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -26,7 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
 import {
   dataCollectionPolicyRejection,
-  freeModelRateLimitRejection,
+  modelAdmissionRejection,
   gatewayAccountRateLimitRejection,
   gatewaySettingsRejection,
   gatewayUsageContextBase,
@@ -64,7 +61,7 @@ import {
   fetchUpstream,
   UPSTREAM_DURATION_BUDGET_MS,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
@@ -80,7 +77,6 @@ import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/pr
 import {
   getOpenRouterModelsMetadataFromDatabase,
   getOpenRouterSystemOneModelIdsFromDatabase,
-  resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { systemOneRequestCostBound } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
@@ -208,21 +204,11 @@ export async function handleSystemOneRequest(request: NextRequest) {
       404
     );
   }
-  const isFree = await isFreeModel(requestedModel);
-  const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
-  if (isFree && resolvedModel !== requestedModel && !(await isFreeModel(resolvedModel))) {
-    return freeAliasTargetMismatchResponse();
-  }
+  const model = await resolveAdmissionModel(requestedModel);
   const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
-  if (isFree) {
-    const rateLimited = await freeModelRateLimitRejection({
-      request,
-      caller,
-      model: requestedModel,
-      feature,
-    });
-    if (rateLimited) return rateLimited;
-  }
+  const rejection = await modelAdmissionRejection({ request, caller, model, feature });
+  if (rejection) return rejection;
+  const { isFree, resolvedModel } = model;
 
   const organizationBot = caller.kind === 'signed-in' && isOrganizationBot(caller.botId);
   const providerHashUser =

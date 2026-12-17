@@ -33,7 +33,6 @@ import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   ByokOnlyProvidersConfig,
   PreferredProviderOrderConfig,
@@ -46,8 +45,7 @@ import {
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { freeAliasTargetMismatchResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import type { NextResponse } from 'next/server';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
@@ -283,12 +281,13 @@ export async function applyProviderSpecificLogic({
   // the two raw inputs.
   const payer: RequestPayer =
     userByok === null ? 'kilo' : usesUserGatewayKey ? 'user_gateway' : 'user_byok';
-  const servedModel = await resolveOpenRouterModelAlias(requestedModel);
-  const isFree = await isFreeModel(requestedModel);
   // The alias cache can refresh between admission and an upstream attempt, including failover.
-  if (isFree && servedModel !== requestedModel && !(await isFreeModel(servedModel))) {
-    return freeAliasTargetMismatchResponse();
-  }
+  const {
+    resolvedModel: servedModel,
+    isFree,
+    rejection,
+  } = await resolveAdmissionModel(requestedModel);
+  if (rejection) return rejection;
 
   removeModelsFallback(requestedModel, requestToMutate);
   // Kilo's paid server features are removed for a free model, and for a user BYOK

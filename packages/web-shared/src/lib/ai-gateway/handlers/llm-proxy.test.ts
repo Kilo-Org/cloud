@@ -4688,6 +4688,7 @@ describe('POST /api/v1/chat/completions request handling', () => {
         error_type: 'invalid_request',
         message: expect.stringContaining('paid model'),
       });
+      expect(mockedIsFreeModelRateLimited).not.toHaveBeenCalled();
       expect(mockedGetProvider).not.toHaveBeenCalled();
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();

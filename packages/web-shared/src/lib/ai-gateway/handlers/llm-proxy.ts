@@ -27,9 +27,8 @@ import { getGatewayUserFromAuth, resolveGatewayBearer } from './gateway-bearer';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
-import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   allowsAnonymousCustomLlm,
@@ -46,10 +45,7 @@ import {
   invalidPathResponse,
   paidModelAuthRequiredResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import {
-  freeAliasTargetMismatchResponse,
-  unknownModelResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import {
   modelDataConsentBotRefusedResponse,
   modelDataConsentRequiredResponse,
@@ -106,7 +102,7 @@ import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/
 import {
   gatewayUsageContextBase,
   readGatewayBalance,
-  freeModelRateLimitRejection,
+  modelAdmissionRejection,
   gatewayAccountRateLimitRejection,
   gatewayValidatedBotRateLimitRejection,
   resolveGatewayCaller,
@@ -424,50 +420,32 @@ export async function handleLlmProxyRequest(
       return null;
     });
   const customLlm = await findCustomLlm(effectiveModelIdLowerCased);
+  const authSpan = startInactiveSpan({ name: 'auth-check' });
+  const caller = await callerPromise;
+  authSpan.end();
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
+
   const isPrivateCustomLlm = customLlm !== null && !isPublicCustomLlm(customLlm.definition);
   // Anonymous callers cannot use private custom LLMs, so those are never publicly free, and
   // neither are ids a BYOK key's owner pays for.
+  const model = isPrivateCustomLlm ? null : await resolveAdmissionModel(effectiveModelIdLowerCased);
   const isPubliclyFreeModel =
-    !isPrivateCustomLlm &&
-    (await isFreeModel(effectiveModelIdLowerCased)) &&
-    !(await isOwnerByokModelId(effectiveModelIdLowerCased));
+    model?.isFree && !(await isOwnerByokModelId(effectiveModelIdLowerCased));
   // A free public custom LLM can still require authentication; signed-in callers keep the free
   // model rate limits.
   const allowsAnonymousCaller =
     isPubliclyFreeModel && (customLlm === null || allowsAnonymousCustomLlm(customLlm.definition));
 
-  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
-  // the report-only decide call and the usage event, which share this request.
-  const clientIp = bareIpLiteral(ipAddress);
-
-  if (isPubliclyFreeModel) {
-    const freeModelCaller = await callerPromise;
-    if (freeModelCaller.kind === 'rejected') {
-      return withGatewayOAuthChallenge(request, freeModelCaller.response);
-    }
-    if (freeModelCaller.kind === 'anonymous' && !allowsAnonymousCaller) {
-      return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
-    }
-    const target = await resolveOpenRouterModelAlias(effectiveModelIdLowerCased);
-    if (target !== effectiveModelIdLowerCased && !(await isFreeModel(target))) {
-      return freeAliasTargetMismatchResponse();
-    }
-    const rateLimited = await freeModelRateLimitRejection({
-      request,
-      caller: freeModelCaller,
-      model: effectiveModelIdLowerCased,
-      feature,
-    });
-    if (rateLimited) return rateLimited;
-  }
-
-  const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = await callerPromise;
-  authSpan.end();
-  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   if (caller.kind === 'anonymous' && !allowsAnonymousCaller) {
     return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
   }
+  if (isPubliclyFreeModel) {
+    const rejection = await modelAdmissionRejection({ request, caller, model, feature });
+    if (rejection) return rejection;
+  }
+  // Bouncer takes a bare IP literal. Normalize once here and reuse the value for
+  // the report-only decide call and the usage event, which share this request.
+  const clientIp = bareIpLiteral(ipAddress);
   const { user } = caller;
   // Anonymous callers were refused above, since such a model never allows them. Started here so
   // the lookup overlaps provider selection.

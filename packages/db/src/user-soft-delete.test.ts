@@ -1,11 +1,15 @@
 import { describe, expect, it } from '@jest/globals';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { kilocode_users } from './schema';
 import {
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
+  GONE_OR_DELETING_BLOCK_REASON_PREFIXES,
   RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
   createDeletionInProgressBlockedReason,
   createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
+  goneOrDeletingBlockedReasonSql,
   isDeletionInProgressBlockedReason,
   isGoneOrDeletingBlockedReason,
   isRetiredInternalBotBlockedReason,
@@ -54,5 +58,17 @@ describe('user-soft-delete blocked-reason helpers', () => {
     ).toBe(false);
     expect(isGoneOrDeletingBlockedReason(null)).toBe(false);
     expect(isGoneOrDeletingBlockedReason('abuse')).toBe(false);
+  });
+});
+
+describe('goneOrDeletingBlockedReasonSql', () => {
+  it('emits inline literal LIKE predicates with zero bind parameters', () => {
+    const compiled = new PgDialect().sqlToQuery(
+      goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)
+    );
+    expect(compiled.params).toEqual([]);
+    expect(compiled.sql).toBe(
+      `("kilocode_users"."blocked_reason" LIKE '${GONE_OR_DELETING_BLOCK_REASON_PREFIXES[0]}%' OR "kilocode_users"."blocked_reason" LIKE '${GONE_OR_DELETING_BLOCK_REASON_PREFIXES[1]}%')`
+    );
   });
 });

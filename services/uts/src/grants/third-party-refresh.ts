@@ -247,6 +247,9 @@ export async function refreshThirdParty(
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
+  if (grant.serviceAccountId !== null && role !== 'owner' && role !== 'admin') {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
   // Under the family lock: a token rotated moments ago waits, and keeps working once it may.

@@ -111,6 +111,10 @@ export const CreateBotKeyRequestSchema = z.strictObject({
   name: CredentialNameSchema,
   scope: UtsScopeSchema,
   expires_in_days: LifetimeDaysSchema.optional(),
+  bot_user_id: z
+    .string()
+    .regex(/^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    .optional(),
 });
 
 const BotKeyFieldsSchema = z.strictObject({

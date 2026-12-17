@@ -30,6 +30,7 @@ function makeKv() {
 
 function makeEnv(kv: KVNamespace = makeKv(), token: string | null = API_TOKEN) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     O11Y_ALERT_STATE: kv,
     O11Y_CF_ACCOUNT_ID: ACCOUNT_ID,
     STS: stsBundle({

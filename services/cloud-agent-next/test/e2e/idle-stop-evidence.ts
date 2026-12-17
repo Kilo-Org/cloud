@@ -4,8 +4,8 @@
  *
  * This module scrapes two production-owned log contracts:
  * The legacy control plane wrote the `allocation_transition` line per
- * committed allocation/health transition, and the provider adapters
- * (`cloudflare-provider.ts`, `vercel-provider.ts`) write `native_stop`. Keep
+ * committed allocation/health transition, and the provider adapter
+ * (`cloudflare-containers-provider.ts`) writes `native_stop`. Keep
  * `LOG_FIELD_KEYS` and the event/field expectations below in sync with those
  * emitters; a production field rename surfaces here as a missing-evidence
  * timeout, not a compile error.
@@ -90,7 +90,6 @@ const LOG_FIELD_KEYS = [
   'reason',
   // Provider correlation fields on the adapter's `native_stop` record.
   'provider',
-  'providerSessionId',
   'result',
   'deadlineAt',
   'latenessMs',
@@ -282,10 +281,8 @@ export type IdleStopEvidenceInput = {
   physicalSandboxId?: string;
   /** Provider allocation name (`ses-<hash>`), correlated against `native_stop`. */
   allocationName?: string;
-  /** Provider kind (`cloudflare`/`vercel`), correlated against `native_stop`. */
+  /** Provider kind, correlated against `native_stop`. */
   provider?: string;
-  /** Vercel provider session id, correlated when the owned ref exposes one. */
-  providerSessionId?: string;
   cursorCapturedAt?: number;
 };
 
@@ -349,14 +346,7 @@ function nativeStopMatchesOwnedAllocation(
   if (input.allocationName === undefined) return false;
   if (record.diagnosticEvent !== 'native_stop' || record.result !== 'terminal') return false;
   if (record.allocationName !== input.allocationName) return false;
-  if (record.provider !== input.provider) return false;
-  if (
-    input.providerSessionId !== undefined &&
-    record.providerSessionId !== input.providerSessionId
-  ) {
-    return false;
-  }
-  return true;
+  return record.provider === input.provider;
 }
 
 function createIdleStopEvidenceMatcher(input: IdleStopEvidenceInput): {

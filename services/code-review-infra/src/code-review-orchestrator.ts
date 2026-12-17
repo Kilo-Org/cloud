@@ -192,6 +192,22 @@ function parseJsonBody(body: string): unknown {
   }
 }
 
+const PREPARE_SESSION_CONFIGURATION_REFUSAL_MESSAGES: ReadonlySet<string> = new Set([
+  'service token refused',
+  'internal api secret not configured',
+]);
+
+function parseTrpcErrorBody(body: string): { code?: string; message?: string } | undefined {
+  const parsed = parseJsonBody(body);
+  if (!isRecord(parsed) || !isRecord(parsed.error)) return undefined;
+  const error = parsed.error;
+  const data = isRecord(error.data) ? error.data : undefined;
+  return {
+    code: typeof data?.code === 'string' ? data.code : undefined,
+    message: typeof error.message === 'string' ? error.message : undefined,
+  };
+}
+
 function isTerminalStatus(status: CodeReviewStatus): boolean {
   return status === 'completed' || status === 'failed' || status === 'cancelled';
 }
@@ -951,7 +967,10 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     return 'updated';
   }
 
-  private getTerminalReason(error: unknown): CloudAgentTerminalReason | undefined {
+  private getTerminalReason(
+    error: unknown,
+    retryClassification: CloudAgentNextFreshRetryClassification
+  ): CloudAgentTerminalReason | undefined {
     if (error instanceof CloudAgentNextBillingError) {
       return 'billing';
     }
@@ -973,6 +992,26 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     ) {
       return 'timeout';
     }
+
+    // Structured prepareSession server errors become upstream_error so the
+    // recovery sweep can retry them; known configuration refusals stay unclassified.
+    if (
+      retryClassification.failureCategory === 'unclassified_5xx' &&
+      error instanceof CloudAgentNextError &&
+      error.procedure === 'prepareSession' &&
+      error.status >= 500 &&
+      error.status < 600
+    ) {
+      const trpcError = parseTrpcErrorBody(error.body);
+      if (
+        trpcError?.code === 'INTERNAL_SERVER_ERROR' &&
+        trpcError.message !== undefined &&
+        !PREPARE_SESSION_CONFIGURATION_REFUSAL_MESSAGES.has(trpcError.message.trim().toLowerCase())
+      ) {
+        return 'upstream_error';
+      }
+    }
+
     if (
       message.includes('upstream') ||
       message.includes('internal server') ||
@@ -1624,7 +1663,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         retryClassification
       );
 
-      const terminalReason = this.getTerminalReason(error);
+      const terminalReason = this.getTerminalReason(error, retryClassification);
 
       await this.updateStatus('failed', { errorMessage, terminalReason });
 

@@ -34,7 +34,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import {
-  sandboxAllocationSchema,
+  SELECTABLE_SANDBOX_ALLOCATIONS,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
@@ -160,7 +160,7 @@ function printUsage(): void {
   console.error('  per-turn deadline for cold-hot');
   console.error('');
   console.error(
-    '--allocation=<key>  explicit allocation (e.g. vercel-small, cloudflare-containers-standard-4)'
+    '--allocation=<key>  explicit allocation (e.g. aws-ec2-4g, cloudflare-containers-standard-4)'
   );
   console.error(
     '  run a scenario that observes the sandbox, e.g. `cold`, under E2E_PROFILE=local-http or deployed and the unified API'
@@ -206,7 +206,7 @@ export function parseArgs(argv: string[]): {
     }
     if (arg.startsWith('--allocation=')) {
       const value = arg.slice('--allocation='.length);
-      const parsed = sandboxAllocationSchema.safeParse(value);
+      const parsed = z.enum(SELECTABLE_SANDBOX_ALLOCATIONS).safeParse(value);
       if (!parsed.success) {
         console.error(`invalid --allocation value: ${value}`);
         return null;

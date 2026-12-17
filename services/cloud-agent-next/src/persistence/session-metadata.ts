@@ -28,6 +28,10 @@ import {
 } from '../sandbox-placement.js';
 import { isControlSession } from '../session-identity.js';
 import { bitbucketReviewTargetSchema } from '../shared/bitbucket-review-target.js';
+import {
+  isRetiredSandboxProvider,
+  type RetiredSandboxProvider,
+} from '../shared/sandbox-provider.js';
 import { MESSAGE_ID_FORMAT_DESCRIPTION, MESSAGE_ID_PATTERN } from '../session/message-id.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../types.js';
 import {
@@ -80,7 +84,10 @@ const VercelProviderRuntimeSchema = z
   })
   .strip();
 
-/** One member per provider that persists runtime identity in session metadata. */
+/**
+ * One member per provider that persisted runtime identity in session metadata.
+ * Legacy decode only: the retired Vercel compute was the only such provider.
+ */
 const ProviderRuntimeSchema = z.discriminatedUnion('provider', [VercelProviderRuntimeSchema]);
 
 const MetadataIdentitySchema = z
@@ -643,6 +650,14 @@ export function hasRetiredDevcontainerRuntime(metadata: SessionMetadata): boolea
 export const CLOUDFLARE_RUNTIME_RETIRED_MESSAGE =
   'The Cloudflare Sandbox runtime has been retired. This session cannot be started or resumed. Create a new session using the default sandbox.';
 
+export const VERCEL_RUNTIME_RETIRED_MESSAGE =
+  'Vercel compute has been retired. This session cannot be started or resumed. Create a new session and choose another compute option.';
+
+const RETIRED_RUNTIME_MESSAGES = {
+  cloudflare: CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+  vercel: VERCEL_RUNTIME_RETIRED_MESSAGE,
+} as const satisfies Record<RetiredSandboxProvider, string>;
+
 /**
  * The reason a stored session can no longer start compute, or null when its
  * runtime is still active. A missing workspace is not evidence of a retired
@@ -652,7 +667,8 @@ export const CLOUDFLARE_RUNTIME_RETIRED_MESSAGE =
 export function retiredRuntimeMessage(metadata: SessionMetadata): string | null {
   if (hasRetiredDevcontainerRuntime(metadata)) return DEVCONTAINER_RETIRED_MESSAGE;
   if (metadata.workspace === undefined) return null;
-  return getSandboxProvider(metadata) === 'cloudflare' ? CLOUDFLARE_RUNTIME_RETIRED_MESSAGE : null;
+  const provider = getSandboxProvider(metadata);
+  return isRetiredSandboxProvider(provider) ? RETIRED_RUNTIME_MESSAGES[provider] : null;
 }
 
 /**
@@ -855,31 +871,4 @@ export function parseSessionMetadata(raw: unknown): SessionMetadata {
 
 export function serializeSessionMetadata(metadata: SessionMetadata): SessionMetadata {
   return CurrentSessionMetadataSchema.parse(metadata);
-}
-
-export function updateProviderRuntime(
-  metadata: SessionMetadata,
-  providerRuntime: z.input<typeof ProviderRuntimeSchema>
-): SessionMetadata {
-  const workspace = metadata.workspace;
-  if (workspace?.sandboxProvider !== providerRuntime.provider) {
-    throw new Error('Vercel provider runtime requires Vercel sandbox metadata');
-  }
-  const existing = workspace.providerRuntime;
-  if (existing !== undefined && existing.sessionId !== providerRuntime.sessionId) {
-    throw new Error('Vercel session ID is immutable');
-  }
-  for (const field of ['projectId', 'snapshotId', 'runtimeBuildId', 'runtime'] as const) {
-    if (existing?.[field] !== undefined && existing[field] !== providerRuntime[field]) {
-      throw new Error(`Vercel ${field} is immutable`);
-    }
-  }
-
-  return serializeSessionMetadata({
-    ...metadata,
-    workspace: {
-      ...workspace,
-      providerRuntime: ProviderRuntimeSchema.parse(providerRuntime),
-    },
-  });
 }

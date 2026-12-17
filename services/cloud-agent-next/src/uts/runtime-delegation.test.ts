@@ -252,8 +252,11 @@ describe('renewRuntimeDelegation response-stream resilience', () => {
 
 describe('delegationCallerToken', () => {
   it('denies without a binding and never reaches the network', async () => {
-    await expect(delegationCallerToken(undefined)(new AbortController().signal)).resolves.toEqual({
-      status: 'denied',
+    const token = delegationCallerToken(undefined, undefined, {
+      key: 'synthetic-cloud-agent-next-test-broker-key',
+      caller: 'cloud-agent-next',
+      environment: 'production',
     });
+    await expect(token(new AbortController().signal)).resolves.toEqual({ status: 'denied' });
   });
 });

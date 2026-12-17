@@ -176,23 +176,6 @@ describe('mcp-catalog catalog', () => {
       expect(isDenylistedPath('organizations.settings.updateAllowLists')).toBe(false);
     });
 
-    it('withholds Vercel secrets and resource mutations while retaining status reads', () => {
-      for (const prefix of ['vercelCompute', 'organizations.vercelCompute']) {
-        for (const method of [
-          'add',
-          'discoverTeams',
-          'discoverProjects',
-          'remove',
-          'retrySetup',
-          'upgradeRuntime',
-        ]) {
-          expect(isDenylistedPath(`${prefix}.${method}`)).toBe(true);
-        }
-        expect(isDenylistedPath(`${prefix}.getStatus`)).toBe(false);
-        expect(isDenylistedPath(`${prefix}.getEnrollment`)).toBe(false);
-      }
-    });
-
     it('withholds every MCP guardrail policy mutation', () => {
       const mutations = collectCatalogLeaves(rootRouter).filter(
         leaf => leaf.path.startsWith('organizations.mcpGuardrails.') && leaf.type === 'mutation'

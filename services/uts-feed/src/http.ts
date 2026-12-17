@@ -68,7 +68,7 @@ function keySetHeaders(
 
 async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   const config = readConfig(env);
-  const read = await serveKeySet(env.UTS_MINT, config.environment, ctx);
+  const read = await serveKeySet(env.UTS_MINT, config, ctx);
   switch (read.status) {
     case 'ok':
       return new Response(read.body, {

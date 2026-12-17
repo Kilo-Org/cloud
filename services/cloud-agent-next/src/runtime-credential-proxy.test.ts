@@ -21,10 +21,6 @@ import {
   resolveRuntimeCredentialProxyScopedIngestRoute,
   type RuntimeCredentialProxyRoute,
 } from './kilo/runtime-credential-proxy-routes.js';
-import {
-  buildVercelCredentialNetworkPolicy,
-  findMatchingCredentialInjectionRule,
-} from './sandbox-control/vercel-network-policy.js';
 
 type ControlFence = Extract<RuntimeProxyFence, { plane: 'control' }>;
 
@@ -577,43 +573,6 @@ describe('runtime credential proxy', () => {
           bodyText,
         })
       ).toBeNull();
-    }
-  });
-
-  it('mediates descendant POSTs in Vercel without injecting a raw bearer or expanding child reads', () => {
-    const root = 'ses_12345678901234567890123456';
-    const child = 'ses_abcdefghijklmnopqrstuvwxyz';
-    const base = 'https://worker.example.test/runtime';
-    const handle = 'opaque-handle';
-    const policy = buildVercelCredentialNetworkPolicy({
-      rootSessionIds: [root],
-      runtimeProxy: {
-        targets: { backendBaseUrl: base, providerBaseUrl: base, sessionIngestBaseUrl: base },
-        members: [{ sessionId: 'agent_proxy', kiloSessionId: root, handle }],
-      },
-    });
-    const rules = policy.injectionRules ?? [];
-    for (const path of ['/api/session', `/api/session/${child}/ingest`]) {
-      const rule = findMatchingCredentialInjectionRule(rules, {
-        url: new URL(`${base}${path}`),
-        method: 'POST',
-        headers: new Headers({ Authorization: `Bearer ${handle}` }),
-      });
-      expect(rule?.headers.authorization).toBe(`Bearer ${handle}`);
-    }
-    for (const [method, path] of [
-      ['GET', `/api/session/${child}/export`],
-      ['GET', `/api/session/${child}/ingest`],
-      ['PUT', `/api/session/${child}/ingest`],
-      ['POST', '/internal/cloud-agent/v1/session'],
-    ]) {
-      expect(
-        findMatchingCredentialInjectionRule(rules, {
-          url: new URL(`${base}${path}`),
-          method,
-          headers: new Headers({ Authorization: `Bearer ${handle}` }),
-        })
-      ).toBeUndefined();
     }
   });
 

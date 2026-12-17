@@ -74,12 +74,19 @@ function session(): BrowserSession {
 describe('secret-crud confirmation', () => {
   it('opts in to the STS challenge context on the broker lookup', async () => {
     const calls: unknown[] = [];
-    const lookup = secretCrudChallengeLookup({
-      secretCrudChallenge: async (request, options) => {
-        calls.push([request, options]);
-        return CANONICAL;
+    const lookup = secretCrudChallengeLookup(
+      {
+        secretCrudChallenge: async (request, options) => {
+          calls.push([request, options]);
+          return CANONICAL;
+        },
       },
-    });
+      {
+        key: 'synthetic-uts-secret-crud-test-broker-key',
+        caller: 'uts',
+        environment: 'production',
+      }
+    );
     expect(lookup).toBeDefined();
     if (!lookup) throw new Error('expected lookup');
     await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).resolves.toEqual(

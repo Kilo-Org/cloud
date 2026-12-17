@@ -56,9 +56,9 @@ export async function stopOtherProcesses(
 export const OWNED_STOP_DEADLINE_MS = 15_000;
 
 /**
- * Stop the processes this builder started. A Vercel builder is an exec process,
- * not PID 1, so `kill(-1)` is not available and cgroup delegation may be
- * absent. The owned-process scope preserves the provider-managed processes that
+ * Stop the processes this builder started. A builder can run as an exec
+ * process, not PID 1, so `kill(-1)` is not available and cgroup delegation may
+ * be absent. The owned-process scope preserves the provider-managed processes that
  * predated the build and stops every user process that appeared after them,
  * including descendants that daemonized into another group or reparented.
  */

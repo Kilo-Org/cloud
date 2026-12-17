@@ -9,11 +9,14 @@ import { PreviewTunnel as PreviewTunnelBase } from './preview-tunnel/preview-tun
 import { AwsStackProxy as AwsStackProxyBase } from './aws-stack-proxy/aws-stack-proxy-do.js';
 
 export { default } from './server.js';
-export { SandboxContainment, SandboxSmallContainment } from './legacy-runtime-tombstones.js';
+export {
+  SandboxContainment,
+  SandboxSmallContainment,
+  VercelSnapshotBuild,
+} from './legacy-runtime-tombstones.js';
 export { ContainersOutbound } from './sandbox-containers/containers-outbound.js';
 export { SessionSyncAuthorization } from './session-sync-authorization.js';
 export { EnvironmentBuild } from './environment-build/environment-build-do.js';
-export { VercelSnapshotBuild } from './persistence/VercelSnapshotBuild.js';
 // Production `SANDBOX_CONTROL` / `SANDBOX_SESSION` bindings. `wrangler.jsonc`
 // class names stay `SandboxControl` and `SandboxSession`.
 export const SandboxControl = instrumentCloudAgentDurableObject(

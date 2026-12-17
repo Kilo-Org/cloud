@@ -2586,22 +2586,13 @@ describe('sandbox v1 lifecycle and eviction', () => {
     next.wrapper.close();
   });
 
-  it('requires the profile layers when a stopped ephemeral sandbox prepares a fresh disk', async () => {
-    // Vercel keeps no disk after a stop, so this blank profile sandbox always
-    // starts from a fresh disk. The persisted preparation strips the profile's
-    // environment, so a wake without rebuilt layers would run its setup without
-    // those values.
+  it('requires the profile layers when a stopped sandbox prepares a fresh disk', async () => {
+    // The fake provider keeps no disk after a stop, so this blank profile
+    // sandbox always starts from a fresh disk. The persisted preparation strips
+    // the profile's environment, so a wake without rebuilt layers would run its
+    // setup without those values.
     const profileId = '22222222-2222-4222-8222-222222222222';
-    const { stub, provider } = await adoptedStub({
-      mode: 'blank',
-      provider: 'vercel',
-      allocation: 'vercel-small',
-      providerBinding: {
-        kind: 'vercel',
-        source: { kind: 'byoc', userId: USER_ID, credentialId: 'byoc-credential-1' },
-      },
-      profileId,
-    });
+    const { stub, provider } = await adoptedStub({ mode: 'blank', profileId });
     const preparation = {
       ...prepareSpec,
       env: { PROFILE_VAR: 'profile-fixture-value', PROFILE_SECRET: 'profile-fixture-secret' },

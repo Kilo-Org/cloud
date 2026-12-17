@@ -19,21 +19,8 @@ import { admitGitSigningAttempt } from './git-sign-quota.js';
 
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
-import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
-import type {
-  SandboxEgressAdmission,
-  SandboxEgressAdmissionResult,
-} from '../../egress/egress-admission.js';
-import {
-  admitVercelEgressForward,
-  createEgressIdentityCache,
-} from '../../egress/vercel-egress-admission.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
-import { verifiedVercelSandboxIdentityContract } from '../../scm-broker/vercel-identity.js';
-import type {
-  ControlPlaneScmForwardAdmission,
-  ControlPlaneScmForwardAdmissionResult,
-} from '../../shared/control-plane-protocol.js';
+import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
 import {
   readWorkspaceSnapshot,
@@ -113,7 +100,6 @@ import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease
 import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
-import { type CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
 import {
   isUtsRuntimeHandle,
   RuntimeHandleVerificationUnavailable,
@@ -124,7 +110,6 @@ import {
 } from '../../runtime-credential-proxy.js';
 import {
   acceptedHandleIssuerLocator,
-  listAcceptedHandleStringsByScopeId,
   lookupAcceptedHandle,
   type ScopeBackingAnswer,
   type ScopeHandleResolution,
@@ -337,12 +322,6 @@ import {
   resolveControlReply,
   scanPreviewServices,
 } from './control-requests.js';
-import {
-  confirmValidatorStopped,
-  initializeValidator,
-  validatorStatus,
-  type SnapshotValidatorInput,
-} from './snapshot-validator.js';
 
 import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-identity.js';
 import {
@@ -393,7 +372,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(
-      this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
@@ -423,7 +401,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * a reserve and a teardown would otherwise interleave on the same record.
    */
   private providerStorageQueue: Promise<unknown> = Promise.resolve();
-  private readonly egressIdentities = createEgressIdentityCache();
   private readonly worktreeChanges = createSharedWorktreeChanges({
     storage: this.ctx.storage,
     capture: input => this.worktreeCapture(input),
@@ -487,13 +464,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ctx: this.ctx,
       sandboxId: this.sandboxId,
       operationStorage: this.ctx.storage,
-      persistRuntimeLocator: (allocationName, locator) =>
-        this.enqueue(() => this.owners.provider.storeLocator(allocationName, pin.byoc, locator)),
-      // Authoritative live grants: read at create and on every credential
-      // refresh, never frozen into the adapter at construction.
-      readContainedGrants: () => this.owners.credentials.activeGrants(Date.now()),
-      readAcceptedRuntimeProxyHandles: () =>
-        listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
       serializeWorkspaceStorage: run => this.serializeProviderStorage(run),
     });
@@ -705,21 +675,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await ensureCompute(this.platform, this.db, this.owners, input);
   }
 
-  async initializeSnapshotValidator(input: SnapshotValidatorInput): Promise<void> {
-    await this.initialized;
-    await initializeValidator(this.platform, this.ctx.storage, this.owners, input);
-  }
-
-  async getSnapshotValidatorStatus(): Promise<{ physical: string; connection: string }> {
-    await this.initialized;
-    return validatorStatus(this.ctx.storage, this.owners);
-  }
-
-  async confirmSnapshotValidatorStopped(providerRef: string): Promise<void> {
-    await this.initialized;
-    await confirmValidatorStopped(this.platform, this.ctx.storage, this.owners, providerRef);
-  }
-
   /** Passive read of the allocation: it never probes the provider or the wrapper. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
@@ -914,14 +869,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return { stopEpoch: stop.epoch, stopAt: stop.at };
       }
       if (alreadyStopped && routes.length === 0) return { stopEpoch: stop.epoch, stopAt: stop.at };
-      // Rebuild the Vercel policy before entering stopping; refresh is a no-op once stopping.
-      const policyApplied = await this.owners.credentials.refreshPolicy();
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
-        reason: policyApplied
-          ? 'preparation_cancelled'
-          : this.owners.credentials.refusedStopReason(),
+        reason: 'preparation_cancelled',
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
@@ -1465,32 +1416,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  async admitScmForward(
-    input: ControlPlaneScmForwardAdmission
-  ): Promise<ControlPlaneScmForwardAdmissionResult> {
-    await this.initialized;
-    return admitVercelScmForward(input, {
-      ...this.scmAdmissionDependencies(),
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
-  /** Admits one request to the sandbox egress proxy route, without the lifecycle queue. */
-  async admitEgressForward(input: SandboxEgressAdmission): Promise<SandboxEgressAdmissionResult> {
-    await this.initialized;
-    return admitVercelEgressForward(input, {
-      env: this.env,
-      ctx: this.ctx,
-      contract: verifiedVercelSandboxIdentityContract,
-      pin: this.owners.provider.pin(),
-      identities: this.egressIdentities,
-      readContext: () => this.readScmAdmissionContext(),
-    });
-  }
-
   private readonly awsEgressAdmission = createAwsSandboxEgress({
     env: this.env,
     admission: this.scmAdmissionDependencies(),
@@ -1667,7 +1592,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : this.owners.credentials.outboundContainerId(),
       physicalName: this.owners.provider.allocationName(),
       byoc: this.owners.provider.pin()?.byoc,
-      locator: this.owners.provider.pin()?.locator ?? null,
       grants: listScopeGrants(this.db),
       liveSessionIds: (await listRoutes(this.db))
         .filter(route => route.state !== 'failed')
@@ -2128,48 +2052,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return { type: 'denied' };
   }
 
-  /**
-   * Vercel network policy entry point (spec §10 runtime credential proxy). The
-   * caller-supplied `networkPolicy` is accepted for RPC compatibility but its
-   * value is ignored: the policy is rebuilt from the stored grants so this
-   * cannot become a second source of truth, and the caller must own the sandbox:
-   * a sandbox has one owner.
-   */
-  async updateNetworkPolicy(input: {
-    ownerId: string;
-    networkPolicy?: unknown;
-    requiredContainment: CredentialContainmentRequirements;
-  }): Promise<void> {
-    await this.initialized;
-    await this.enqueue(async () => {
-      const owner = await this.owners.sessions.owner();
-      if (owner === null || owner !== input.ownerId) {
-        throw new Error('Sandbox owner mismatch');
-      }
-      if (
-        PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy'
-      ) {
-        throw new Error('Sandbox network policy requires a Vercel provider');
-      }
-      const state = await this.owners.allocation.read();
-      if (
-        (state.kind !== 'connected' && state.kind !== 'disconnected') ||
-        state.providerRef === null
-      ) {
-        throw new Error('Sandbox network policy requires a running instance');
-      }
-      if (
-        (!input.requiredContainment.kilocode && !input.requiredContainment.github) ||
-        !this.matchesContainment(input.requiredContainment)
-      ) {
-        throw new Error('Sandbox credential containment mismatch');
-      }
-      if (!(await this.owners.credentials.refreshPolicy())) {
-        throw new Error('Sandbox credential policy is unavailable');
-      }
-    });
-  }
-
   async reportStartupFailure(
     input: {
       allocationId: string;
@@ -2340,15 +2222,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       provider: this.owners.provider.kind(),
       configuration: this.owners.provider.pin()?.configuration ?? null,
     };
-  }
-
-  private matchesContainment(required: CredentialContainmentRequirements): boolean {
-    const stored = this.owners.provider.containment();
-    return (
-      stored.kilocode === required.kilocode &&
-      stored.github === required.github &&
-      stored.worktreeScoped === (required.worktreeScoped ?? true)
-    );
   }
 
   private async admitRuntimeProxyOrigin(

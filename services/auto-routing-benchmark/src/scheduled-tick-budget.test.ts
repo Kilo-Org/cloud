@@ -434,6 +434,7 @@ describe('scheduled tick D1 budget (production migrations, real handler)', () =>
     const counts = { queries: 0, statements: 0 };
     const counting = countingDb(sqlite, counts);
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BENCH_DB: {
         prepare(sql: string) {
           if (sql.includes('SELECT id, plan FROM paid_benchmark_quotes')) planReads.push(sql);

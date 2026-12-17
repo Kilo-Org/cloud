@@ -9,16 +9,16 @@ import {
 /**
  * Base-image toolchain pins.
  *
- * Every third-party tool the Vercel base snapshot boots with is installed from a
- * pinned distribution whose SHA-256 is committed here, next to the versions in
- * `RUNTIME_DISTRIBUTION`: release archives for the standalone binaries and
- * registry tarballs for the npm packages. The generated scripts check the
- * downloaded bytes before they unpack or install anything, and check the
- * installed result again, so the snapshot content is a function of this file
- * rather than of what a distribution host serves at build time.
+ * Every pinned third-party tool is installed from a distribution whose SHA-256
+ * is committed here, next to the versions in `RUNTIME_DISTRIBUTION`: release
+ * archives for the standalone binaries and registry tarballs for the npm
+ * packages. The generated scripts check the downloaded bytes before they unpack
+ * or install anything, and check the installed result again, so the installed
+ * content is a function of this file rather than of what a distribution host
+ * serves at build time.
  *
- * The Durable Object snapshot build (`src/persistence/VercelSnapshotBuild.ts`)
- * uses these builders.
+ * The runtime base build (`scripts/runtime-base.ts`) uses the base binary check.
+ * The retired Vercel snapshot build was the only user of the install builders.
  *
  * Re-measuring a pin after a deliberate version bump means downloading the pinned
  * URL and running `sha256sum` on the archive and on the extracted `member`; for an

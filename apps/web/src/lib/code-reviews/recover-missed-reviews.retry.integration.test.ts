@@ -597,6 +597,36 @@ describe('recoverMissedReviews restart against the database', () => {
     );
   });
 
+  it('restarts a review that stopped on an upstream error and dispatches it', async () => {
+    const { reviewId } = await insertReview({
+      status: 'failed',
+      terminalReason: 'upstream_error',
+      attemptCount: 1,
+    });
+
+    const summary = await recoverMissedReviews({ now: new Date() });
+
+    expect(summary.reviewsRetried).toBeGreaterThanOrEqual(1);
+    expect(await storedReview(reviewId)).toEqual(
+      expect.objectContaining({
+        status: 'queued',
+        terminalReason: null,
+        dispatchReservationId: expect.any(String),
+      })
+    );
+    expect(await storedAttempts(reviewId)).toEqual([
+      expect.objectContaining({ attemptNumber: 1, retryReason: null, status: 'failed' }),
+      expect.objectContaining({
+        attemptNumber: 2,
+        retryReason: 'automatic_recovery',
+        status: 'queued',
+      }),
+    ]);
+    expect(mockDispatchReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId, skipBalanceCheck: true })
+    );
+  });
+
   it('restarts a failed review that has no attempt rows yet', async () => {
     const { reviewId } = await insertReview({
       status: 'failed',

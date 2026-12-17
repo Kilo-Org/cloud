@@ -88,15 +88,11 @@ export function fakeOutboundContainerId(logicalSandboxId: string): string {
 }
 
 /** The origin proof added by platform egress for one sandbox. */
-export async function fakeRuntimeProxyOrigin(
-  sandboxId: string,
-  provider: 'vercel' | 'cloudflare-containers'
-): Promise<string> {
+export async function fakeRuntimeProxyOrigin(sandboxId: string): Promise<string> {
   const { env } = await import('cloudflare:test');
   const { runtimeProxyOriginProof } =
     await import('../../../src/runtime-credential-proxy-origin.js');
-  const outboundId = provider === 'vercel' ? sandboxId : fakeOutboundContainerId(sandboxId);
-  const proof = await runtimeProxyOriginProof(env, outboundId);
+  const proof = await runtimeProxyOriginProof(env, fakeOutboundContainerId(sandboxId));
   if (proof === null) throw new Error('NEXTAUTH_SECRET is not configured');
   return proof;
 }

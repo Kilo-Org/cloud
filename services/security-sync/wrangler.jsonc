@@ -108,8 +108,6 @@
       "vars": {
         "ENVIRONMENT": "development",
         "BACKEND_API_URL": "http://localhost:3000",
-        // Standalone `wrangler dev --env dev` runs without STS; the local stack overrides this to `sts`.
-        "WEB_INTERNAL_AUTH": "legacy",
       },
       // No schedule outside production: a config that binds STS runs none
       // (services/sts/test/repo/worker-configs.ts).

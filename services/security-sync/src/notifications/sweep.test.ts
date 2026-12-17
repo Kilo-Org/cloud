@@ -304,8 +304,8 @@ function createSourceDispatchDb() {
 }
 
 /**
- * The real `STS` binding serves both bundle reads and token mints. Without `WEB_INTERNAL_AUTH`
- * the dispatch sends the legacy secret, so a test that sees a mint has the wrong credential path.
+ * The real `STS` binding serves both bundle reads and token mints. Outside production and the
+ * local stack the dispatch sends the legacy secret, so a test that sees a mint has the wrong path.
  */
 function sourceDispatchEnv(source: string | undefined, getBundle?: BundleBinding['getBundle']) {
   const storeGet = vi.fn(async () => STORE_SECRET);
@@ -315,7 +315,13 @@ function sourceDispatchEnv(source: string | undefined, getBundle?: BundleBinding
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     BACKEND_API_URL: 'https://web.test',
     INTERNAL_API_SECRET: { get: storeGet },
-    ...(getBundle === undefined ? {} : { STS: { getBundle, mintTokens } }),
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
+    ...(getBundle === undefined
+      ? {}
+      : {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: { getBundle, mintTokens },
+        }),
   };
   return { env, storeGet, mintTokens };
 }
@@ -380,7 +386,7 @@ describe('runSecurityNotificationSweep secrets source', () => {
     );
   });
 
-  it('pins the dispatch credential to STS in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('pins the dispatch credential to STS in production', async () => {
     const { db } = createSourceDispatchDb();
     vi.mocked(getWorkerDb).mockReturnValue(db as never);
     const secret = vi.fn(async () => STORE_SECRET);
@@ -401,9 +407,9 @@ describe('runSecurityNotificationSweep secrets source', () => {
       BACKEND_API_URL: 'https://app.kilo.ai',
       SECRETS_SOURCE: 'secrets-store',
       ENVIRONMENT: 'production',
-      WEB_INTERNAL_AUTH: 'legacy',
       INTERNAL_API_SECRET: { get: secret },
       STS: { mintTokens },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
     });
 
     expect(result).toMatchObject({ processed: 1, sent: 1 });
@@ -601,9 +607,10 @@ describe('runSecurityNotificationSweep dispatch credential', () => {
 
     const result = await runSecurityNotificationSweep({
       ...dispatchEnv,
+      ENVIRONMENT: 'production',
       INTERNAL_API_SECRET: { get: secret },
-      WEB_INTERNAL_AUTH: 'sts',
       STS: { mintTokens },
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-sync-test-broker-key',
     });
 
     expect(mintTokens).toHaveBeenCalledTimes(1);

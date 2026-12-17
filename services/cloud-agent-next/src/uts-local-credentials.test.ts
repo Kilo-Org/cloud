@@ -21,7 +21,11 @@ const sts = {
     };
   },
 };
-const env = { ENVIRONMENT: 'development', STS: sts };
+const env = {
+  ENVIRONMENT: 'development',
+  STS: sts,
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+};
 const END = { session_id: 'session-1:0', authorization_id: 'a', allocation_id: 'b' };
 
 function answer(status: number, body: string | null = null) {

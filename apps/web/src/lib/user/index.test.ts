@@ -247,7 +247,7 @@ import {
   UserDeletionCloudSubjectResolution,
   UserDeletionRequestStatus,
   type AuthProviderId,
-  type VercelComputeCredentialEnvelope,
+  type ByocCredentialEnvelope,
 } from '@kilocode/db/schema-types';
 
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
@@ -2401,8 +2401,7 @@ describe('User', () => {
     it('fully revokes a WorkOS claim when any replaced method never proved the mailbox', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser({
         google_user_email: `workos-mixed-${randomUUID()}@example.com`,
@@ -3703,8 +3702,7 @@ describe('User', () => {
     it('replaces queued authority PII with a terminal deletion event', async () => {
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_WEB_AUTHORITY_SCRUB: 'on',
-        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       const user = await insertTestUser();
       try {
@@ -3715,8 +3713,7 @@ describe('User', () => {
             primaryEmailAuthorityEvent(user.google_user_email, `user:${user.id}`)
           )
         );
-        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        await withWebAuthorityWriter(tx => anonymizeCloudUserData(tx, user.id));
         const events = await db
           .select()
           .from(uts_web_authority_outbox)
@@ -4257,7 +4254,7 @@ describe('User', () => {
           algorithm: 'rsa-aes-256-gcm',
           version: 1,
         },
-      } satisfies VercelComputeCredentialEnvelope;
+      } satisfies ByocCredentialEnvelope;
       const personalCredentialId = randomUUID();
       const organizationCredentialId = randomUUID();
       const otherPersonalId = randomUUID();

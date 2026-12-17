@@ -448,14 +448,13 @@ export async function createSandbox(
     Array.isArray(prior?.runtimeLocations) ? prior.runtimeLocations[0] : undefined
   );
   const registeredProvider = adopted === null && location.success ? location.data.provider : null;
+  if (registeredProvider === 'vercel') throw retiredWorkspace();
   const pinnedProvider =
     registeredProvider === 'aws'
       ? 'aws-ec2'
       : registeredProvider === 'cloudflare-containers'
         ? 'kilo-managed'
-        : registeredProvider === 'vercel'
-          ? 'vercel'
-          : undefined;
+        : undefined;
 
   let layers: SandboxLayers | null = null;
   let revision: number;
@@ -532,7 +531,7 @@ export async function createSandbox(
         resolveSandboxLayers(sandboxLayerDeps(env, auth), {
           worktreeId,
           placement: {
-            provider: spec.provider,
+            provider: adoptedProvider(spec),
             allocation: sandboxAllocationSchema.parse(spec.allocation),
             binding: SandboxProviderBindingSchema.parse(spec.providerBinding),
           },
@@ -768,12 +767,18 @@ async function gitCredential(
   }
 }
 
-export function internalWorktreeProvider(
-  provider: V1Provider
-): 'aws' | 'vercel' | 'cloudflare-containers' {
-  if (provider === 'aws-ec2') return 'aws';
-  if (provider === 'vercel') return 'vercel';
-  return 'cloudflare-containers';
+export function internalWorktreeProvider(provider: V1Provider): 'aws' | 'cloudflare-containers' {
+  return provider === 'aws-ec2' ? 'aws' : 'cloudflare-containers';
+}
+
+/** The provider of an adopted workspace. A workspace on retired Vercel compute starts nothing. */
+export function adoptedProvider(spec: Pick<WorkspaceSpecPayload, 'provider'>): V1Provider {
+  if (spec.provider === 'vercel') throw retiredWorkspace();
+  return spec.provider;
+}
+
+function retiredWorkspace(): V1Failure {
+  return forbidden('workspace_not_programmable', 'This workspace ran on retired Vercel compute');
 }
 
 function quotaExceeded(): V1Failure {
@@ -961,7 +966,7 @@ async function rebuiltWake(
     resolveSandboxLayers(sandboxLayerDeps(env, auth), {
       worktreeId,
       placement: {
-        provider: pinnedSpec.provider,
+        provider: adoptedProvider(pinnedSpec),
         allocation: sandboxAllocationSchema.parse(pinnedSpec.allocation),
         binding: SandboxProviderBindingSchema.parse(pinnedSpec.providerBinding),
       },

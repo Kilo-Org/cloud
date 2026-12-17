@@ -86,7 +86,7 @@ import {
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
 import { resetBundleObject, resetSecretCrudObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, fixtureBrokerEnv, fixtureBrokerProof } from './test-env';
 
 const policiesIndex = loadPolicies({
   'fly-app.yaml': `
@@ -2730,10 +2730,11 @@ describe('secret-crud serve flow', () => {
     }
     const nonceHash = await sha256Hex(challenge.approvalNonce);
     await expect(
-      new SecretsBroker(bindingContext('uts'), env).secretCrudChallenge({
-        requestId,
-        nonceHash,
-      })
+      new SecretsBroker(bindingContext('uts'), fixtureBrokerEnv('uts')).secretCrudChallenge(
+        { requestId, nonceHash },
+        undefined,
+        await fixtureBrokerProof('secretCrudChallenge', 'uts')
+      )
     ).resolves.toEqual({
       decision: 'reject',
       operation: 'update',
@@ -2743,10 +2744,11 @@ describe('secret-crud serve flow', () => {
       approverSub: 'admin-1',
     });
     await expect(
-      new SecretsBroker(bindingContext('o11y'), env).secretCrudChallenge({
-        requestId,
-        nonceHash,
-      })
+      new SecretsBroker(bindingContext('o11y'), fixtureBrokerEnv('o11y')).secretCrudChallenge(
+        { requestId, nonceHash },
+        undefined,
+        await fixtureBrokerProof('secretCrudChallenge', 'o11y')
+      )
     ).resolves.toBeNull();
   });
 
@@ -2779,7 +2781,8 @@ describe('secret-crud serve flow', () => {
       throw new Error('broker challenge failed');
     }
     const nonceHash = await sha256Hex(challenge.approvalNonce);
-    const broker = () => new SecretsBroker(bindingContext('uts'), env);
+    const broker = new SecretsBroker(bindingContext('uts'), fixtureBrokerEnv('uts'));
+    const proof = await fixtureBrokerProof('secretCrudChallenge', 'uts');
     const legacy = {
       decision: 'approve',
       operation: 'update',
@@ -2790,13 +2793,15 @@ describe('secret-crud serve flow', () => {
     };
     // Without the opt-in (and with a malformed one) the answer stays on the legacy
     // six-field shape an older UTS strict-object schema accepts.
-    await expect(broker().secretCrudChallenge({ requestId, nonceHash })).resolves.toEqual(legacy);
     await expect(
-      broker().secretCrudChallenge({ requestId, nonceHash }, { includeContext: 'yes' })
+      broker.secretCrudChallenge({ requestId, nonceHash }, undefined, proof)
+    ).resolves.toEqual(legacy);
+    await expect(
+      broker.secretCrudChallenge({ requestId, nonceHash }, { includeContext: 'yes' }, proof)
     ).resolves.toEqual(legacy);
     // With the opt-in the canonical requester, reason and ticket ride along end-to-end.
     await expect(
-      broker().secretCrudChallenge({ requestId, nonceHash }, { includeContext: true })
+      broker.secretCrudChallenge({ requestId, nonceHash }, { includeContext: true }, proof)
     ).resolves.toEqual({
       ...legacy,
       requesterSub: 'requester-replay',
@@ -2874,10 +2879,11 @@ describe('secret-crud serve flow', () => {
     const nonce = await rejectChallenge('admin-2');
     // UTS confirms the canonical revocation read back from the ledger.
     await expect(
-      new SecretsBroker(bindingContext('uts'), env).secretCrudChallenge({
-        requestId,
-        nonceHash: await sha256Hex(nonce),
-      })
+      new SecretsBroker(bindingContext('uts'), fixtureBrokerEnv('uts')).secretCrudChallenge(
+        { requestId, nonceHash: await sha256Hex(nonce) },
+        undefined,
+        await fixtureBrokerProof('secretCrudChallenge', 'uts')
+      )
     ).resolves.toEqual({
       decision: 'reject',
       operation: 'update',

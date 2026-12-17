@@ -927,14 +927,11 @@ describe('CloudAgentNextClient sandbox selection', () => {
       };
       const capabilities: SandboxSelectionCapabilities = {
         enabled: true,
-        defaultDestination: {
-          provider: { id: 'vercel', account: 'byoc' },
-          instanceType: 'default',
-        },
+        defaultDestination: getSandboxAllocationRequest('aws-ec2-8g'),
         options: [
-          { allocation: getSandboxAllocationRequest('vercel-large') },
+          { allocation: getSandboxAllocationRequest('aws-ec2-8g') },
           {
-            allocation: { provider: { id: 'vercel', account: 'byoc' }, instanceType: 'small' },
+            allocation: { provider: { id: 'aws-ec2', account: 'byoc' }, instanceType: 'm7i.large' },
           },
         ],
       };

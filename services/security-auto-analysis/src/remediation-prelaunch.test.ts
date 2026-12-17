@@ -365,6 +365,7 @@ function processEnv(cloudFetch: ReturnType<typeof vi.fn>) {
     KILOCODE_BACKEND_BASE_URL: 'https://app.example',
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
     INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-security-auto-analysis-test-broker-key',
     STS: { mintTokens: vi.fn(mintPrepareToken) },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.example',
@@ -759,6 +760,7 @@ describe('remediation prelaunch claim recovery', () => {
           env:
             mode === 'binding'
               ? ({
+                  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
                   ...env,
                   ENVIRONMENT: 'production',
                   STS: {
@@ -782,9 +784,10 @@ describe('remediation prelaunch claim recovery', () => {
       ).resolves.toBe('launched');
 
       expect(cloudFetch).toHaveBeenCalledTimes(2);
-      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
-        tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
-      });
+      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith(
+        { tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }] },
+        expect.any(String)
+      );
       const prepare = cloudFetch.mock.calls[0]?.[0];
       const initiate = cloudFetch.mock.calls[1]?.[0];
       expect(prepare?.headers.get('authorization')).toMatch(/^Bearer \S+$/);

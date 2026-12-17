@@ -340,14 +340,30 @@ describe('createGitHubEgressRoutes', () => {
     const mintTokens = vi.fn(async (request: MintRequest) => issue(request));
     const binding = { mintTokens };
     const transport = vi.fn(async () => Response.json({ id: 101 }));
-    const first = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
-      transport,
-    });
-    const second = createGitHubEgressRoutes({ ...env(), STS: binding }, undefined, {
-      db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
-      transport,
-    });
+    const first = createGitHubEgressRoutes(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: binding,
+      },
+      undefined,
+      {
+        db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
+        transport,
+      }
+    );
+    const second = createGitHubEgressRoutes(
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        ...env(),
+        STS: binding,
+      },
+      undefined,
+      {
+        db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),
+        transport,
+      }
+    );
 
     const firstFetch = await first.forInstallation('218');
     const secondFetch = await second.forInstallation('219');
@@ -356,8 +372,11 @@ describe('createGitHubEgressRoutes', () => {
     await secondFetch('https://api.github.com/repos/o/r');
 
     expect(mintTokens).toHaveBeenCalledOnce();
-    expect(mintTokens).toHaveBeenCalledWith({
-      tokens: [{ audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' }],
-    });
+    expect(mintTokens).toHaveBeenCalledWith(
+      {
+        tokens: [{ audience: 'github-egress-rest', scope: 'github-egress-rest:git-token-service' }],
+      },
+      expect.any(String)
+    );
   });
 });

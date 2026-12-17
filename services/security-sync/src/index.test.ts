@@ -1788,6 +1788,7 @@ function routeEnv(vars: Record<string, unknown>) {
   const getBundle = vi.fn<BundleBinding['getBundle']>();
   const storeGet = vi.fn();
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     ...vars,
     INTERNAL_API_SECRET: { get: storeGet },
     STS: { getBundle } satisfies BundleBinding,

@@ -58,8 +58,8 @@ export function NamedPolicyEditorPanel({
     );
   }
   const selected = policyId ? list.data.policies.find(policy => policy.id === policyId) : undefined;
-  const existing = selected?.compatible ? selected : undefined;
-  if (policyId && (!selected || !selected.compatible)) {
+  const existing = selected?.compatible && selected.schema_version === 2 ? selected : undefined;
+  if (policyId && !existing) {
     return (
       <p role="alert" className="type-body text-muted-foreground p-5">
         {selected
@@ -73,9 +73,7 @@ export function NamedPolicyEditorPanel({
 
   return (
     <NamedPolicyEditorForm
-      policy={
-        existing ?? newNamedPolicy(defaultKind, list.data.policies, list.data.activeSchemaVersion)
-      }
+      policy={existing ?? newNamedPolicy(defaultKind, list.data.policies)}
       storedOrganizationLock={existing?.restrict_to_organization === true}
       organizationLocksEnabled={list.data.organizationLocksEnabled === true}
       readOnly={!list.data.writesEnabled}
@@ -156,14 +154,11 @@ function NamedPolicyEditorForm({
   const lockFieldId = useId();
   const [name, setName] = useState(policy.name);
   const [permissionsDraft, setPermissionsDraft] = useState<PermissionDraft>(() => {
-    if (policy.kind === 'agent_permissions') {
-      return policy.schema_version === 2
-        ? { schemaVersion: 2, view: 'rules', document: policy.document }
-        : { schemaVersion: 1, view: 'rules', document: policy.document };
-    }
-    return policy.schema_version === 2
-      ? { schemaVersion: 2, view: 'rules', document: {} }
-      : { schemaVersion: 1, view: 'rules', document: {} };
+    return {
+      schemaVersion: 2,
+      view: 'rules',
+      document: policy.kind === 'agent_permissions' ? policy.document : {},
+    };
   });
   const [clientConfiguration, setClientConfiguration] = useState<ClientConfiguration>(
     policy.kind === 'client_configuration' ? policy.document : {}
@@ -192,21 +187,12 @@ function NamedPolicyEditorForm({
     const trimmedName = name.trim();
     try {
       if (kind === 'agent_permissions') {
-        if (permissionsDraft.schemaVersion === 2) {
-          const parsed = validatePermissionDraft(permissionsDraft);
-          if (!parsed.ok) {
-            setError(parsed.error);
-            return;
-          }
-          await onSubmit({ kind, name: trimmedName, schema_version: 2, document: parsed.value });
-          return;
-        }
         const parsed = validatePermissionDraft(permissionsDraft);
         if (!parsed.ok) {
           setError(parsed.error);
           return;
         }
-        await onSubmit({ kind, name: trimmedName, schema_version: 1, document: parsed.value });
+        await onSubmit({ kind, name: trimmedName, schema_version: 2, document: parsed.value });
       } else {
         const document = Object.fromEntries(
           clientConfigurationFields
@@ -219,11 +205,7 @@ function NamedPolicyEditorForm({
           document,
           ...organizationLockChange(organizationLocksEnabled, restrictToOrganization),
         };
-        await onSubmit(
-          policy.schema_version === 2
-            ? { ...next, schema_version: 2 }
-            : { ...next, schema_version: 1 }
-        );
+        await onSubmit({ ...next, schema_version: 2 });
       }
     } catch (mutationError) {
       setError(

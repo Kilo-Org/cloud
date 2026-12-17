@@ -978,6 +978,18 @@ describe('relation privileges', () => {
           'scope',
           'gate_pass_id',
           'expires_at',
+          'bot_user_id',
+        ],
+        oidc_trust_policies: [
+          'org_id',
+          'bot_user_id',
+          'name',
+          'issuer',
+          'audience',
+          'subject_pattern',
+          'extra_claims',
+          'max_ttl_seconds',
+          'created_by',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'INSERT'))
@@ -1202,9 +1214,11 @@ describe('relation privileges', () => {
       ...AUTHORITY_CREDENTIAL_DELETES.map(table => app(`uts.${table}`, 'DELETE')),
       app('uts.sign_in_methods(legacy_credential_ref)', 'SELECT'),
       app('uts.passkey_credentials(imported_at)', 'SELECT'),
+      app('uts.oidc_trust_policies', 'SELECT'),
       ...Object.entries({
         personal_access_tokens: ['last_used_at', 'status', 'revoked_at', 'revoke_reason'],
         org_bot_keys: ['last_used_at', 'status', 'revoked_at', 'revoked_by', 'kept_at', 'kept_by'],
+        oidc_trust_policies: ['last_used_at', 'status', 'revoked_at', 'revoked_by'],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
       ),
@@ -1668,6 +1682,7 @@ describe('functions', () => {
       { routine: 'is_scope', grantee: 'uts_app' },
       { routine: 'is_scope_set', grantee: 'uts_app' },
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
+      { routine: 'lookup_bot_key_v2', grantee: 'uts_pat' },
       { routine: 'lookup_pat_v2', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
       { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
@@ -1755,6 +1770,7 @@ describe('functions', () => {
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
       'uts.guard_notice_transition()',
+      'uts.guard_oidc_trust_policy_revocation()',
       'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
       'uts.guard_passkey_counter_use()',
@@ -1793,6 +1809,7 @@ describe('functions', () => {
       'uts.lock_sandbox_session(text)',
       'uts.lock_subject(text)',
       'uts.lookup_bot_key(bytea)',
+      'uts.lookup_bot_key_v2(bytea)',
       'uts.lookup_pat_v2(bytea)',
       'uts.maintain_audit_partitions()',
       'uts.protect_blocked_client_metadata()',

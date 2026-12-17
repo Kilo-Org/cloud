@@ -49,7 +49,6 @@ import {
   OrganizationAccessRevokedError,
   OrganizationMembershipUnavailableError,
 } from './organization-membership.js';
-import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
 import {
   isGitHubRepositoryAccessDenialReason,
   ScmCapabilityIssueError,
@@ -142,12 +141,6 @@ export type RouteContext = {
     environment: SessionEnvironmentReference | null,
     diagnostic?: GrantDiagnostic
   ) => Promise<RouteGrantIssue>;
-  /**
-   * Applies the provider credential policy for the current grants. Resolves
-   * `true` when applied (or not applicable) and `false` on failure; callers must
-   * not send a credential-bearing frame when it returns `false`.
-   */
-  applyPolicy: (candidate?: RouteGrant) => Promise<boolean>;
   publishGrant: (route: RouteRecord) => void;
   /**
    * Starts making a restarted route's new attempt current in its Session DO, replacing
@@ -510,15 +503,6 @@ export async function failCurrentAttempt(
 }
 
 /**
- * Bounded in-attempt retries for a transient credential-policy failure. Only the
- * Vercel network-policy refresh is retried, and each call is bounded at ~30 s
- * inside the Sandbox DO serial queue, so the budget is one retry (two attempts).
- * Grant issuance is not retried — its validation errors are permanent and a hung
- * issuer must fail fast rather than hold the queue.
- */
-const ATTEMPT_POLICY_ATTEMPTS = 2;
-
-/**
  * The route reason for a GitHub denial. The three installation-lookup denials
  * name one account fix, so they share the repository-access reason; the
  * capability denials keep their own reasons.
@@ -586,7 +570,7 @@ export function grantIssueFailure(
       stage: memberCredentialFailureStage(error),
     };
   }
-  if (error instanceof VercelScmContainmentError || error instanceof AwsScmContainmentError) {
+  if (error instanceof AwsScmContainmentError) {
     return { reason: error.reason, stage: admissionFailureStage(error, fallbackStage) };
   }
   return { reason: 'workspace_setup_failed', stage: admissionFailureStage(error, fallbackStage) };
@@ -598,8 +582,7 @@ export function grantIssueFailure(
  * When a credential source is present the DO mints a fresh grant and the stored
  * spec is the wrapper-safe projection of it. Issuance failure fails the route
  * closed at once (permanent validation errors and hung issuers must not be
- * retried); a transient policy failure is retried in-attempt. Either way the
- * failure does not throw, so a sibling route still gets its attempt.
+ * retried). The failure does not throw, so a sibling route still gets its attempt.
  */
 export async function startAttempt(
   ctx: RouteContext,
@@ -648,21 +631,10 @@ export async function startAttempt(
     source,
     environment
   );
-  for (let attempt = 1; attempt <= ATTEMPT_POLICY_ATTEMPTS; attempt += 1) {
-    if (await ctx.applyPolicy(issued.grant)) {
-      if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
-      ctx.publishGrant(route);
-      ctx.sendPrepare(route);
-      return route;
-    }
-  }
-  return failRoute(
-    ctx,
-    attemptSpec,
-    attemptId,
-    'workspace_setup_failed',
-    'credential_policy_unavailable'
-  );
+  if (restartOf !== undefined) ctx.announceRestart(route, restartOf);
+  ctx.publishGrant(route);
+  ctx.sendPrepare(route);
+  return route;
 }
 
 function sameWorktreeRecovery(
@@ -768,14 +740,7 @@ export async function onWrapperConnected(ctx: RouteContext, restarted: boolean):
       await ctx.notify(route.sessionId, { state: 'ready', attemptId: route.attemptId });
       continue;
     }
-    if (route.state === 'preparing') {
-      // Policy first: the wrapper must not receive aliases the firewall rejects.
-      if (!(await ctx.applyPolicy())) {
-        await onRouteFailed(ctx, route.sessionId, 'workspace_setup_failed', undefined, true);
-        continue;
-      }
-      ctx.sendPrepare(route);
-    }
+    if (route.state === 'preparing') ctx.sendPrepare(route);
   }
 }
 

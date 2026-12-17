@@ -148,8 +148,6 @@ const GUARDED_MCP_TARGETS: Record<string, true> = {
   'organizations.billingDetails.deleteTaxId': true,
   'organizations.kiloPass.createCheckout': true,
   'organizations.kiloPass.cancel': true,
-  'organizations.vercelCompute.add': true,
-  'organizations.vercelCompute.remove': true,
   'organizations.cloudAgentNext.createWorktreeChat': true,
   // KiloClaw provisioning, whole-config writes, agent edits and restarts.
   'kiloclaw.provision': true,

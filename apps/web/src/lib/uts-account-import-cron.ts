@@ -6,7 +6,6 @@ import {
   drainUtsAccounts,
   type SendUtsImport,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-drain';
-import { legacyWebAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
@@ -48,9 +47,7 @@ export function createUtsAccountImportCron({
     const deadline = AbortSignal.timeout(WORK_BUDGET_MS);
     try {
       const allowed =
-        drain.mode === 'canary' ||
-        (webAccountCopyEnabled() && !legacyWebAuthorityEnabled()) ||
-        (await authorityReady(deadline));
+        drain.mode === 'canary' || webAccountCopyEnabled() || (await authorityReady(deadline));
       if (drain.mode === 'all') metadata.drain_authority_ready = allowed;
       if (allowed) {
         const { refusals, ...counts } = await drainUtsAccounts(drain, send, deadline);

@@ -294,8 +294,8 @@ export type GetSandboxSelectionOptionsInput = {
   /** With `repositoryType`, resolves saved repository overrides into `effectiveDestination`. */
   repositoryFullName?: string;
   /**
-   * The work the choice is for. `review` uses organization eligibility and the
-   * Vercel runtime the review tools need; omission keeps the general offer.
+   * The work the choice is for. `review` applies organization eligibility and
+   * the provider tools code review needs; omission keeps the general offer.
    */
   capability?: 'review';
 };

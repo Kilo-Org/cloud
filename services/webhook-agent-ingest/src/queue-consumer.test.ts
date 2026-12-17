@@ -331,6 +331,7 @@ describe('creator Cloud Agent dispatch', () => {
         : Response.json({ result: { data: { status: 'running' } } });
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: cache,
@@ -812,6 +813,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       ),
     };
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: {
@@ -909,6 +911,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
     };
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: 'development',
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: getCachedToken, put: vi.fn() },
@@ -991,6 +994,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
@@ -1043,7 +1047,10 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
       if (
         sandboxAllocation === undefined ||
         sandboxAllocation === 'cloudflare-shared' ||
-        sandboxAllocation === 'isolated-standard'
+        sandboxAllocation === 'isolated-standard' ||
+        // A saved retired Vercel allocation falls back to the default sandbox.
+        sandboxAllocation === 'vercel-small' ||
+        sandboxAllocation === 'vercel-large'
       ) {
         expect(prepareBody).not.toHaveProperty('sandboxAllocation');
       } else if (sandboxAllocation === 'cloudflare-single') {
@@ -1080,6 +1087,7 @@ describe('handleWebhookDeliveryBatch Cloud Agent callback target', () => {
         claimDispatch: vi.fn(async (): Promise<DispatchClaimResult> => ({ outcome: 'claimed' })),
       };
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ENVIRONMENT: 'development',
         WEBHOOK_AGENT_URL: 'https://hooks.test',
         WEBHOOK_TOKEN_CACHE: {
@@ -1314,6 +1322,7 @@ describe('Cloud Agent dispatch claim', () => {
       return Response.json({ result: { data: { executionId: 'execution-1', status: 'running' } } });
     });
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',
       WEBHOOK_TOKEN_CACHE: { get: vi.fn(async () => 'api-token'), put: vi.fn() },
@@ -1649,6 +1658,7 @@ describe('queue consumer secrets source', () => {
     const callbackGet = vi.fn(async () => STORE_CALLBACK);
     const mintTokens = vi.fn(mintFixtureServiceTokens);
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ...makeEnv(),
       ENVIRONMENT: environment,
       WEBHOOK_AGENT_URL: 'https://hooks.test',

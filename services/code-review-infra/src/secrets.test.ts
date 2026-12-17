@@ -47,6 +47,7 @@ function storeSecret(value: string) {
 /** Every binding this deployment holds, all from one store value. */
 function legacyEnv(secret: { get(): Promise<string> }) {
   return {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     INTERNAL_API_SECRET: secret,
     CALLBACK_TOKEN_SECRET: secret,
   };
@@ -154,7 +155,11 @@ describe('readCodeReviewInfraSecret', () => {
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding();
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      SECRETS_SOURCE: 'sts',
+    };
 
     for (const name of NAMES) {
       expect(await readCodeReviewInfraSecret(env, name)).toBe('bundle-value');
@@ -173,7 +178,11 @@ describe('readCodeReviewInfraSecret', () => {
     );
     expect(
       await readCodeReviewInfraSecret(
-        { STS: sts.binding, SECRETS_SOURCE: 'sts' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          STS: sts.binding,
+          SECRETS_SOURCE: 'sts',
+        },
         'INTERNAL_API_SECRET'
       )
     ).toBe('');

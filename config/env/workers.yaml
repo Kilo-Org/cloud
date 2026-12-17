@@ -154,17 +154,6 @@ vars:
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
     targets:
       - worker:cloud-agent-next
-  BYOC_VERCEL_IDS:
-    description: Cloudflare Worker Wrangler non-secret variable `BYOC_VERCEL_IDS`.
-    production: ''
-    targets:
-      - worker:cloud-agent-next-dev
-  BYOC_VERCEL_IDS_CLOUD_AGENT_NEXT:
-    description: Cloudflare Worker Wrangler non-secret variable `BYOC_VERCEL_IDS`.
-    production: 9d278969-5453-4ae3-a51f-a8d2274a7b56
-    targets:
-      - target: worker:cloud-agent-next
-        as: BYOC_VERCEL_IDS
   CF_ACCESS_AUD:
     description: Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`.
     production: 7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be
@@ -1416,24 +1405,6 @@ vars:
     production: 0x4AAAAAAGf6ms6rusQO-TwK
     targets:
       - worker:uts
-  VERCEL_SANDBOX_EXTEND_DURATION_MS:
-    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_EXTEND_DURATION_MS`.
-    production: '600000'
-    targets:
-      - worker:cloud-agent-next
-      - worker:cloud-agent-next-dev
-  VERCEL_SANDBOX_INITIAL_TIMEOUT_MS:
-    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_INITIAL_TIMEOUT_MS`.
-    production: '300000'
-    targets:
-      - worker:cloud-agent-next
-      - worker:cloud-agent-next-dev
-  VERCEL_SANDBOX_RUNTIME:
-    description: Cloudflare Worker Wrangler non-secret variable `VERCEL_SANDBOX_RUNTIME`.
-    production: node24
-    targets:
-      - worker:cloud-agent-next
-      - worker:cloud-agent-next-dev
   WEBAUTHN_ANDROID_ORIGINS:
     description: Cloudflare Worker Wrangler non-secret variable `WEBAUTHN_ANDROID_ORIGINS`.
     production: android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec,android:apk-key-hash:iY7SytoBDXbRzrSYoUAN5FFC0-BHBwzOtg7L53M4nWs
@@ -1484,12 +1455,6 @@ vars:
     production: 'true'
     targets:
       - worker:web-health-check
-  WEB_INTERNAL_AUTH:
-    description: Cloudflare Worker Wrangler non-secret variable `WEB_INTERNAL_AUTH`.
-    production: legacy
-    targets:
-      - worker:security-auto-analysis-dev
-      - worker:security-sync-dev
   WEB_ORIGIN:
     description: Cloudflare Worker Wrangler non-secret variable `WEB_ORIGIN`.
     production: https://app.kilo.ai

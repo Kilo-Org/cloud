@@ -1,3 +1,4 @@
+import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { stsBinding } from './test-support/sts-bundle';
 import {
@@ -388,6 +389,7 @@ const baseConfig: BenchmarkConfig = {
 };
 
 const env = {
+  STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
   BENCH_DB: {} as D1Database,
   STS: stsBinding({ INTERNAL_API_SECRET: 'secret' }),
   KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
@@ -666,7 +668,7 @@ describe('fetchProductionAutoMetrics', () => {
     timeout.mockRestore();
   });
 
-  it('sends the internal secret as a bearer while WEB_INTERNAL_AUTH is unset', async () => {
+  it('sends the internal secret as a bearer outside production and the local stack', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -678,7 +680,7 @@ describe('fetchProductionAutoMetrics', () => {
     );
   });
 
-  it('sends a web:auto-routing.production-profile.read STS token under sts, never the secret', async () => {
+  it('sends a web:auto-routing.production-profile.read STS token on the local stack, never the secret', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -687,8 +689,9 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
-        WEB_INTERNAL_AUTH: 'sts',
+        STS_ISSUER: LOCAL_STS_ISSUER,
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {
@@ -718,7 +721,7 @@ describe('fetchProductionAutoMetrics', () => {
     ]);
   });
 
-  it('mints the production-profile token in production whatever WEB_INTERNAL_AUTH says', async () => {
+  it('mints the production-profile token in production', async () => {
     const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
     vi.stubGlobal('fetch', fetchMock);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -727,9 +730,9 @@ describe('fetchProductionAutoMetrics', () => {
 
     await expect(
       fetchProductionAutoMetrics({
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ...env,
         STS_ENVIRONMENT: 'production',
-        WEB_INTERNAL_AUTH: 'legacy',
         STS: {
           getBundle: readBundle,
           async mintTokens(request) {

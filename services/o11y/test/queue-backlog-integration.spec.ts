@@ -139,6 +139,7 @@ describe('evaluateAlerts infrastructure isolation', () => {
       vi.stubGlobal('fetch', fetchFn);
 
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         ALERT_CONFIG_DO: makeUnavailableAlertConfigNamespace(),
         O11Y_ALERT_STATE: kv,
         O11Y_CF_ACCOUNT_ID: 'test-account',
@@ -203,6 +204,7 @@ describe('evaluateAlerts dead-letter queue', () => {
 
   function makeEnv(kv: KVNamespace): Env {
     return {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       ALERT_CONFIG_DO: makeUnavailableAlertConfigNamespace(),
       O11Y_ALERT_STATE: kv,
       O11Y_CF_ACCOUNT_ID: 'test-account',

@@ -1,8 +1,4 @@
-import {
-  NAMED_POLICY_EXECUTION_OSES,
-  type NamedPolicyDocument,
-  type NamedPolicyV2Document,
-} from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
+import { type NamedPolicyV2Document } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.schema';
 
 export const namedPolicyKindLabels = {
   agent_permissions: 'Agent permissions',
@@ -10,39 +6,35 @@ export const namedPolicyKindLabels = {
 } as const;
 
 export type NamedPolicyKind = keyof typeof namedPolicyKindLabels;
-export type NamedPolicyEditorValue = (
-  | (NamedPolicyDocument & { schema_version: 1 })
-  | (NamedPolicyV2Document & { schema_version: 2 })
-) & { name: string; restrictToOrganization?: boolean };
+export type NamedPolicyEditorValue = NamedPolicyV2Document & {
+  schema_version: 2;
+  name: string;
+  restrictToOrganization?: boolean;
+};
 
 export function newNamedPolicy(
   kind: NamedPolicyKind,
-  policies: readonly { name: string }[],
-  schemaVersion: 1 | 2
+  policies: readonly { name: string }[]
 ): NamedPolicyEditorValue {
   const name = nextPolicyName(kind, policies);
-  if (schemaVersion === 2) {
-    return kind === 'agent_permissions'
-      ? {
-          kind,
-          name,
-          schema_version: schemaVersion,
-          document: namedPolicyDefaults.agent_permissions,
-        }
-      : {
-          kind,
-          name,
-          schema_version: schemaVersion,
-          document: namedPolicyDefaults.client_configuration,
-        };
-  }
   return kind === 'agent_permissions'
-    ? { kind, name, schema_version: schemaVersion, document: namedPolicyDefaults.agent_permissions }
+    ? {
+        kind,
+        name,
+        schema_version: 2,
+        document: {
+          shell: {
+            allowed_shells: ['bash', 'powershell', 'zsh'],
+            fallback: 'ask',
+            rules: [],
+          },
+        },
+      }
     : {
         kind,
         name,
-        schema_version: schemaVersion,
-        document: namedPolicyDefaults.client_configuration,
+        schema_version: 2,
+        document: {},
       };
 }
 
@@ -94,11 +86,3 @@ function nextPolicyName(kind: NamedPolicyKind, policies: readonly { name: string
   while (names.has(`${normalizedBase} ${index}`)) index += 1;
   return `${base} ${index}`;
 }
-
-const namedPolicyDefaults = {
-  agent_permissions: {
-    tools: {},
-    by_os: Object.fromEntries(NAMED_POLICY_EXECUTION_OSES.map(os => [os, { tools: {} }])),
-  },
-  client_configuration: {},
-} satisfies Record<NamedPolicyKind, NamedPolicyDocument['document']>;

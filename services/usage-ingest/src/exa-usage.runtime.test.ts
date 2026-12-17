@@ -5,7 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { enkryptRecord } from './enkrypt-usage.test-fixture';
 import { exaMessage, exaRecord } from './exa-usage.test-fixture';
 import { MAX_EXA_USAGE_BYTES } from './publish-exa-usage';
-import { stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
+import { STS_STAND_IN_BROKER_KEY, stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
 import { usage } from './usage.test-fixture';
 
 const publishSecret = 'local-exa-publisher';
@@ -46,6 +46,7 @@ it('carries an Exa record from /exa-usage through the queue and consumer to the 
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
             STS_ENVIRONMENT: 'development',
+            STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },

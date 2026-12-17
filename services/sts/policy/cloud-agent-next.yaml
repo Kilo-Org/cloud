@@ -62,3 +62,9 @@ scopes:
   - uts:work-grant.runtime
   - uts:discord-stream.register
   - uts:discord-stream.redeem
+  - uts-feed:revocation.read
+  - git-token-service:rpc.tokens.read
+  - git-token-service:rpc.cloud-agent
+  - session-ingest:rpc.cloud-agent
+  - uts:tickets.redeem
+  - webhook-agent-ingest:runtime-admission.authorize

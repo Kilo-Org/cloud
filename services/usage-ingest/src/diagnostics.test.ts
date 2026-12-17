@@ -30,6 +30,7 @@ function setup() {
   const send = vi.fn().mockResolvedValue(undefined);
   const metrics = vi.fn();
   const env = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
     STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics },

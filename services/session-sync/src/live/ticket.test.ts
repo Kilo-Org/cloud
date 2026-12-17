@@ -277,7 +277,11 @@ describe('live tickets', () => {
     await expect(
       mintTicket(
         req,
-        { ...env, STS: stsBinding({ SESSION_SYNC_SECRET: 'weak', NEXTAUTH_SECRET: SECRET }) },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          ...env,
+          STS: stsBinding({ SESSION_SYNC_SECRET: 'weak', NEXTAUTH_SECRET: SECRET }),
+        },
         principal,
         'session-relay',
         'viewer',

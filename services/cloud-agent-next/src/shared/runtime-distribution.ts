@@ -109,8 +109,8 @@ export function wrapperBundle(entry: string): WrapperBundle {
 }
 
 /**
- * Commands every runtime base (the Cloudflare runtime-free image and the Vercel
- * base snapshot) must resolve on `RUNTIME_PROCESS_PATH`. The downloaded release
+ * Commands every runtime base (such as the Cloudflare runtime-free image) must
+ * resolve on `RUNTIME_PROCESS_PATH`. The downloaded release
  * adds `kilo`; no base carries it.
  */
 export const BASE_REQUIRED_BINARIES = [

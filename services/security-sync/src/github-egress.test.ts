@@ -15,6 +15,11 @@ const ORGANIZATION = '11111111-1111-4111-8111-11111111111a';
 const OTHER_ORGANIZATION = '22222222-2222-4222-8222-22222222222b';
 const STS = { mintTokens: vi.fn() } as unknown as CloudflareEnv['STS'];
 
+const key = 'synthetic-security-sync-test-broker-key';
+const callerProof = {
+  brokerProof: { key, caller: 'cloudflare-security-sync', environment: 'production' },
+};
+
 function dbWithSetting(enabled: boolean, onSelect = vi.fn()): GitHubEgressRouteDb {
   return {
     select: () => {
@@ -37,7 +42,11 @@ describe('gitHubEgressFetchForOrganization', () => {
   it('keeps a missing organization direct without reading the database', async () => {
     const onSelect = vi.fn();
     await expect(
-      gitHubEgressFetchForOrganization({ STS }, dbWithSetting(true, onSelect), null)
+      gitHubEgressFetchForOrganization(
+        { STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key', STS },
+        dbWithSetting(true, onSelect),
+        null
+      )
     ).resolves.toBeNull();
     expect(onSelect).not.toHaveBeenCalled();
     expect(createWorkerGitHubEgressFetchMock).not.toHaveBeenCalled();
@@ -47,6 +56,7 @@ describe('gitHubEgressFetchForOrganization', () => {
     await expect(
       gitHubEgressFetchForOrganization(
         {
+          STS_BROKER_CALLER_HMAC_KEY: key,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
         },
@@ -67,6 +77,7 @@ describe('gitHubEgressFetchForOrganization', () => {
           GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
         },
         dbWithSetting(false),
         ORGANIZATION
@@ -74,12 +85,14 @@ describe('gitHubEgressFetchForOrganization', () => {
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
       expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
         GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} `,
         GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
         STS,
       }),
       'cloudflare-security-sync',
-      ORGANIZATION
+      ORGANIZATION,
+      callerProof
     );
   });
 
@@ -92,20 +105,25 @@ describe('gitHubEgressFetchForOrganization', () => {
         {
           GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
           STS,
+          STS_BROKER_CALLER_HMAC_KEY: key,
         },
         dbWithSetting(true),
         ORGANIZATION
       )
     ).resolves.toBe(githubFetch);
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ GITHUB_EGRESS_ORIGIN: 'https://egress.example.com', STS }),
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS,
+      }),
       'cloudflare-security-sync',
-      ORGANIZATION
+      ORGANIZATION,
+      callerProof
     );
   });
 
   it('passes the configured proof to the egress client', async () => {
-    const key = 'security-sync-test-broker-key-0123456789';
     await gitHubEgressFetchForOrganization(
       {
         ENVIRONMENT: 'production',
@@ -119,10 +137,13 @@ describe('gitHubEgressFetchForOrganization', () => {
     );
 
     expect(createWorkerGitHubEgressFetchMock).toHaveBeenCalledWith(
-      expect.objectContaining({ STS }),
+      expect.objectContaining({
+        STS_BROKER_CALLER_HMAC_KEY: key,
+        STS,
+      }),
       'cloudflare-security-sync',
       ORGANIZATION,
-      { brokerProof: { key, caller: 'cloudflare-security-sync', environment: 'production' } }
+      callerProof
     );
   });
 
@@ -132,7 +153,11 @@ describe('gitHubEgressFetchForOrganization', () => {
     });
 
     await expect(
-      gitHubEgressFetchForOrganization({ STS }, dbWithSetting(true), ORGANIZATION)
+      gitHubEgressFetchForOrganization(
+        { STS, STS_BROKER_CALLER_HMAC_KEY: key },
+        dbWithSetting(true),
+        ORGANIZATION
+      )
     ).rejects.toThrow(TypeError);
   });
 });

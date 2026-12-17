@@ -2,7 +2,6 @@ import {
   SecretCrudChallengeLookupResultSchema,
   mintBrokerProof,
   validateBrokerProofOptions,
-  type BrokerProofOptions,
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
@@ -18,6 +17,7 @@ import {
 import { z } from 'zod';
 import { classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
+import type { WebBrokerProof } from '../web-internal';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
 import {
@@ -63,30 +63,30 @@ import type { BrowserSession } from './store';
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
     request: SecretCrudChallengeLookupRequest,
-    options?: { includeContext?: boolean },
-    proof?: string
+    options: { includeContext?: boolean },
+    proof: string
   ): Promise<SecretCrudChallengeLookupResult>;
 };
 
 /** Adapts the optional broker binding to the sign-in deps lookup; absent binding = no answer. */
 export function secretCrudChallengeLookup(
   binding: Partial<SecretCrudChallengeBinding> | undefined,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInDeps['secretCrudChallenge'] {
-  const proofOptions =
-    brokerProof === undefined ? undefined : validateBrokerProofOptions(brokerProof);
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
+    const proofOptions = validateBrokerProofOptions(
+      typeof brokerProof === 'function' ? brokerProof() : brokerProof
+    );
     // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
     // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
     // older STS simply ignores the option and answers the legacy six-field view. The caller
-    // proof is a fresh trailing argument for the same reason; unprovisioned, the call keeps
-    // its exact pre-rollout shape.
-    const proof = await mintBrokerProof(proofOptions, 'secretCrudChallenge');
-    const raw: unknown =
-      proof === undefined
-        ? await binding.secretCrudChallenge(request, { includeContext: true })
-        : await binding.secretCrudChallenge(request, { includeContext: true }, proof);
+    // proof is a fresh trailing argument, minted per call.
+    const raw: unknown = await binding.secretCrudChallenge(
+      request,
+      { includeContext: true },
+      await mintBrokerProof(proofOptions, 'secretCrudChallenge')
+    );
     return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');

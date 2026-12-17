@@ -1,34 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AwsResolver from '../byoc/aws-credential-resolver.js';
-import type * as VercelResolver from '../byoc/vercel-credential-resolver.js';
 import type * as ByocOwner from '../byoc/owner.js';
-import type * as VercelOwner from '../byoc/vercel-owner.js';
 import { V1Failure } from './errors.js';
 
 const billingModeForOwner = vi.fn();
 const enrolledByocOwner = vi.fn();
-const enrolledByocVercelOwner = vi.fn();
 const fetchAwsByocConnection = vi.fn();
-const fetchByocVercelEnrollmentForUser = vi.fn();
-const fetchByocVercelEnrollment = vi.fn();
 
 vi.mock('../sandbox-selection.js', () => ({ billingModeForOwner }));
 vi.mock('../byoc/owner.js', async importOriginal => ({
   ...(await importOriginal<typeof ByocOwner>()),
   enrolledByocOwner: (...args: unknown[]) => enrolledByocOwner(...args),
 }));
-vi.mock('../byoc/vercel-owner.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelOwner>()),
-  enrolledByocVercelOwner: (...args: unknown[]) => enrolledByocVercelOwner(...args),
-}));
 vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   ...(await importOriginal<typeof AwsResolver>()),
   fetchAwsByocConnection,
-}));
-vi.mock('../byoc/vercel-credential-resolver.js', async importOriginal => ({
-  ...(await importOriginal<typeof VercelResolver>()),
-  fetchByocVercelEnrollment,
-  fetchByocVercelEnrollmentForUser,
 }));
 
 const { admitEnvironmentBuildTarget, admitLiveEnvironmentBuildTarget } =
@@ -50,7 +36,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   billingModeForOwner.mockResolvedValue('free');
   enrolledByocOwner.mockReturnValue({ userId: 'enrolled-user' });
-  enrolledByocVercelOwner.mockReturnValue({ userId: 'enrolled-user' });
 });
 
 describe('admitEnvironmentBuildTarget', () => {
@@ -128,12 +113,7 @@ describe('admitEnvironmentBuildTarget', () => {
     expect(error.code).toBe('byoc_or_paid_compute_required');
   });
 
-  it('refuses a Vercel builder enrolled under another credential', async () => {
-    fetchByocVercelEnrollmentForUser.mockResolvedValue({
-      setupStatus: 'ready',
-      credentialId: '00000000-0000-4000-8000-0000000000d1',
-      buildGeneration: 1,
-    });
+  it('refuses a stored builder target on the retired Vercel compute', async () => {
     const error = await refusal(
       admitEnvironmentBuildTarget(env, principal('user-vercel'), {
         provider: 'vercel',
@@ -145,7 +125,7 @@ describe('admitEnvironmentBuildTarget', () => {
         instance: 'vercel-small',
       } as never)
     );
-    expect(error.code).toBe('byoc_or_paid_compute_required');
+    expect(error.code).toBe('provider_retired');
   });
 });
 
@@ -153,7 +133,6 @@ describe('admitLiveEnvironmentBuildTarget', () => {
   const enrolledEnv = {
     ENVIRONMENT: 'test',
     BYOC_AWS_IDS: 'enrolled-user',
-    BYOC_VERCEL_IDS: 'enrolled-user',
   } as never;
 
   it('refuses an AWS target whose owner lost enrollment but kept a ready connection', async () => {
@@ -169,8 +148,7 @@ describe('admitLiveEnvironmentBuildTarget', () => {
     expect(fetchAwsByocConnection).not.toHaveBeenCalled();
   });
 
-  it('refuses a Vercel target whose owner lost enrollment', async () => {
-    enrolledByocVercelOwner.mockReturnValue(undefined);
+  it('stops a running build pinned to the retired Vercel compute', async () => {
     await expect(
       admitLiveEnvironmentBuildTarget(enrolledEnv, principal('unused'), {
         provider: 'vercel',
@@ -181,7 +159,7 @@ describe('admitLiveEnvironmentBuildTarget', () => {
         baseSnapshotId: 'snapshot-1',
         instance: 'vercel-small',
       })
-    ).resolves.toEqual({ ok: false, reason: 'byoc_not_enrolled', retryable: false });
+    ).resolves.toEqual({ ok: false, reason: 'provider_retired', retryable: false });
   });
 
   it('treats an unavailable billing lookup as retryable, not a denial', async () => {

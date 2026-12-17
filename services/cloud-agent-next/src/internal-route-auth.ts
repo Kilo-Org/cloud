@@ -1,9 +1,5 @@
 import {
   STS_CLOUD_AGENT_NEXT_BYOC_AWS_SETUP,
-  STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ,
-  STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ,
-  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP,
-  STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START,
   STS_CLOUD_AGENT_NEXT_CODE_REVIEW_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ,
   STS_CLOUD_AGENT_NEXT_STREAMS_CLOSE,
@@ -64,46 +60,6 @@ export const INTERNAL_ROUTES = {
     legacyHeader: 'x-internal-api-key',
     family: 'containers',
     label: 'container_billing_read',
-  },
-  /** `GET /internal/byoc/vercel-enrollment/:organizationId` */
-  byocEnrollmentOrganizationRead: {
-    scope: STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'byoc',
-    label: 'byoc_enrollment_organization_read',
-  },
-  /** `GET /internal/byoc/vercel-enrollment/user/:userId` */
-  byocEnrollmentUserRead: {
-    scope: STS_CLOUD_AGENT_NEXT_BYOC_ENROLLMENT_READ.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'byoc',
-    label: 'byoc_enrollment_user_read',
-  },
-  /** `GET /internal/byoc/vercel-runtime-identity` */
-  byocRuntimeIdentityRead: {
-    scope: STS_CLOUD_AGENT_NEXT_BYOC_RUNTIME_IDENTITY_READ.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'byoc',
-    label: 'byoc_runtime_identity_read',
-  },
-  /** `POST /internal/byoc/vercel-snapshot-build/start` */
-  byocSnapshotBuildStart: {
-    scope: STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_START.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'byoc',
-    label: 'byoc_snapshot_build_start',
-  },
-  /** `POST /internal/byoc/vercel-snapshot-build/cleanup` */
-  byocSnapshotBuildCleanup: {
-    scope: STS_CLOUD_AGENT_NEXT_BYOC_SNAPSHOT_BUILD_CLEANUP.scope,
-    workloads: ['web'],
-    legacyHeader: 'x-internal-api-key',
-    family: 'byoc',
-    label: 'byoc_snapshot_build_cleanup',
   },
   /** `POST /internal/byoc/aws/setup` */
   byocAwsSetup: {

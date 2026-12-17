@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { unstable_readConfig, unstable_startWorker } from 'wrangler';
 import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import {
+  STS_STAND_IN_BROKER_KEY,
   STS_STAND_IN_TOKEN,
   devOptions,
   startStsStandIn,
@@ -96,6 +97,7 @@ async function testQueueRetryDelay(randomValue: number) {
           ...service.vars,
           // A loopback writer is a local destination: the production environment refuses it.
           STS_ENVIRONMENT: 'development',
+          STS_BROKER_CALLER_HMAC_KEY: STS_STAND_IN_BROKER_KEY,
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },

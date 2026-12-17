@@ -73,7 +73,12 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
       const manager = rotationManager(this.env, this.#config, this.ctx);
       if (manager === null) return { status: 'misconfigured', reason: 'no manager' };
       const vault = await this.#vault();
-      const credentials = rotationCredentials(settings.credentials, this.ctx);
+      const credentials = rotationCredentials(
+        settings.credentials,
+        this.ctx,
+        this.env,
+        this.#config.environment
+      );
       const hyperdrive = new HyperdriveClient({
         baseUrl: settings.cloudflare.baseUrl,
         accountId: settings.cloudflare.accountId,

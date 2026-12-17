@@ -455,6 +455,7 @@ describe('dispatchOne email web internal auth', () => {
   it('sends an STS bearer and no internal secret to production web', async () => {
     const mintTokens = mintStub();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BACKEND_API_URL: 'https://app.kilo.ai',
       STS: { mintTokens },
     } as unknown as KiloClawEnv;
@@ -478,13 +479,15 @@ describe('dispatchOne email web internal auth', () => {
     expect(mintTokens).toHaveBeenCalledWith(
       expect.objectContaining({
         tokens: [{ audience: 'web', scope: 'web:kiloclaw.scheduled-actions.write' }],
-      })
+      }),
+      expect.any(String)
     );
   });
 
   it('defers without fetching or falling back to the secret when STS is unavailable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
@@ -506,6 +509,7 @@ describe('dispatchOne email web internal auth', () => {
   it('defers without fetching or falling back to the secret when STS denies the token', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
       STS: {
@@ -536,6 +540,7 @@ describe('dispatchOne email web internal auth', () => {
 
   it('defers in sts mode without an STS binding', async () => {
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BACKEND_API_URL: 'https://app.kilo.ai',
       INTERNAL_API_SECRET: 'internal-secret',
     } as unknown as KiloClawEnv;
@@ -552,6 +557,7 @@ describe('dispatchOne email web internal auth', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const mintTokens = mintStub();
     const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       WORKER_ENV: 'production',
       BACKEND_API_URL: 'https://kilo.test',
       INTERNAL_API_SECRET: 'internal-secret',
@@ -575,6 +581,7 @@ describe('dispatchOne email web internal auth', () => {
     async backend => {
       const mintTokens = mintStub();
       const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         WORKER_ENV: 'development',
         BACKEND_API_URL: backend,
         INTERNAL_API_SECRET: 'internal-secret',

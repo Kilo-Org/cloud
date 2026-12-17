@@ -100,6 +100,7 @@ describe('decider queue admission (production migrations and real SQLite)', () =
       .run(new Date(NOW - 86_400_000).toISOString());
     sent = [];
     env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       BENCH_DB: sqliteD1(sqlite),
       BENCH_QUEUE: {
         send: async (message: BenchmarkJobMessage) => {

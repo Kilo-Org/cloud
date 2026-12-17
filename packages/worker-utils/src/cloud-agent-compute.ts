@@ -4,8 +4,6 @@ export const SANDBOX_USAGE_SKUS = {
   SandboxContainersStandard3: 'cloud-agent-containers-standard-3-2026-09',
   SandboxContainersStandard4: 'cloud-agent-containers-standard-4-2026-09',
   SandboxContainersCodeReview: 'cloud-agent-code-review-2026-07',
-  SandboxVercelSmall: 'cloud-agent-vercel-small-2026-09',
-  SandboxVercelLarge: 'cloud-agent-vercel-large-2026-09',
 } as const;
 
 export const CLOUD_AGENT_CONTAINER_CLASSES = {

@@ -9,6 +9,19 @@ import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 
+void test('local broker uses the same caller key as each generated Worker binding', () => {
+  const sts = renderLocalWorker(path.join(repoRoot, 'services/sts'), 0);
+  const keys = JSON.parse(String(sts.vars?.STS_BROKER_CALLER_HMAC_KEYS));
+  for (const [service, worker] of Object.entries(localWorkers)) {
+    if (worker.caller === undefined) continue;
+    const config = renderLocalWorker(path.join(repoRoot, 'services', service), 0);
+    const key = config.vars?.STS_BROKER_CALLER_HMAC_KEY;
+    assert.equal(typeof key, 'string', service);
+    assert.equal(keys[worker.caller], key, service);
+  }
+  assert.notEqual(keys.uts, keys['auto-routing']);
+});
+
 void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/code-review-infra'), 0);
   assert.equal(

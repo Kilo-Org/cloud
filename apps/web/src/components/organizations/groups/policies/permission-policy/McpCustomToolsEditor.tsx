@@ -467,7 +467,7 @@ export function McpCustomToolsEditor({
   return (
     <div className="grid min-w-0 gap-4">
       <div className="grid gap-1.5">
-        <Label htmlFor={`${id}-scope`}>Operating system</Label>
+        <Label htmlFor={`${id}-scope`}>Tool category operating system</Label>
         <Select
           value={scope}
           disabled={disabled}

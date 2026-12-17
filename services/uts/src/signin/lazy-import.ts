@@ -16,10 +16,10 @@ import {
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
-import type { BrokerProofOptions } from '@kilocode/sts-contracts';
+
 import { Buffer } from 'node:buffer';
 import type { Env, UtsConfig } from '../env';
-import { postWeb } from '../web-internal';
+import { postWeb, type WebBrokerProof } from '../web-internal';
 
 /** Web's resolve and create answers are small documents, never held whole beyond this. */
 const WEB_RESPONSE_MAX_BYTES = 64 * 1024;
@@ -122,7 +122,7 @@ export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInResolver {
   return async (input, signIn) => {
     const startedAt = Date.now();
@@ -131,7 +131,7 @@ export function signInResolver(
       scope: UTS_SIGN_IN_RESOLVE_SCOPE,
       path: UTS_SIGN_IN_RESOLVE_PATH,
       body: input,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      brokerProof,
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
@@ -248,7 +248,7 @@ export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
   context: ExecutionContext,
-  brokerProof?: BrokerProofOptions
+  brokerProof: WebBrokerProof
 ): SignInCreator {
   return async input => {
     const startedAt = Date.now();
@@ -268,7 +268,7 @@ export function signUpCreator(
       path: UTS_SIGN_IN_CREATE_PATH,
       body: input,
       timeoutMs: 10_000,
-      ...(brokerProof === undefined ? {} : { brokerProof }),
+      brokerProof,
     });
     if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
     if (posted.status === 'token_failed') return failed('token', posted.reason);

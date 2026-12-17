@@ -66,7 +66,11 @@ describe('readEventServiceSecret', () => {
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-      const env = { NEXTAUTH_SECRET: store.secret, STS: sts.binding };
+      const env = {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        NEXTAUTH_SECRET: store.secret,
+        STS: sts.binding,
+      };
 
       expect(await readEventServiceSecret({ ...env, WORKER_ENV: 'production' }, name)).toBe(
         'bundle-value'
@@ -94,7 +98,12 @@ describe('readEventServiceSecret', () => {
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
-    const env = { NEXTAUTH_SECRET: store.secret, STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      NEXTAUTH_SECRET: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     await expect(readEventServiceSecret(env, 'NEXTAUTH_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -107,7 +116,11 @@ describe('readEventServiceSecret', () => {
 
     await expect(
       readEventServiceSecret(
-        { NEXTAUTH_SECRET: store.secret, WORKER_ENV: 'production' },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: store.secret,
+          WORKER_ENV: 'production',
+        },
         'NEXTAUTH_SECRET'
       )
     ).rejects.toThrow(/STS service binding is missing/);
@@ -120,7 +133,12 @@ describe('readEventServiceSecret', () => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding();
       const read = readEventServiceSecret(
-        { NEXTAUTH_SECRET: store.secret, STS: sts.binding, WORKER_ENV: environment },
+        {
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          NEXTAUTH_SECRET: store.secret,
+          STS: sts.binding,
+          WORKER_ENV: environment,
+        },
         'NEXTAUTH_SECRET'
       );
 
@@ -138,7 +156,11 @@ describe('readEventServiceSecret', () => {
 
   it('serves every production read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
-    const env = { STS: sts.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
     expect(await readEventServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
     expect(await readEventServiceSecret(env, 'NEXTAUTH_SECRET')).toBe('bundle-nextauth');
@@ -165,12 +187,20 @@ describe('the selected STS read marker', () => {
     const served = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
 
     await readEventServiceSecret(
-      { STS: empty.binding, WORKER_ENV: 'production' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        STS: empty.binding,
+        WORKER_ENV: 'production',
+      },
       'NEXTAUTH_SECRET'
     );
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, WORKER_ENV: 'production' };
+    const env = {
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+      STS: served.binding,
+      WORKER_ENV: 'production',
+    };
     await readEventServiceSecret(env, 'NEXTAUTH_SECRET');
     await readEventServiceSecret(env, 'NEXTAUTH_SECRET');
 
@@ -183,7 +213,12 @@ describe('the selected STS read marker', () => {
     const sts = stsBinding(okBundle({ NEXTAUTH_SECRET: 'bundle-nextauth' }));
 
     await readEventServiceSecret(
-      { NEXTAUTH_SECRET: 'legacy-value', STS: sts.binding, WORKER_ENV: 'development' },
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        NEXTAUTH_SECRET: 'legacy-value',
+        STS: sts.binding,
+        WORKER_ENV: 'development',
+      },
       'NEXTAUTH_SECRET'
     );
 
@@ -195,11 +230,31 @@ describe('the selected STS read marker', () => {
 describe('secretRefusal', () => {
   const store = { get: async () => 'legacy-value' };
   const sts = stsBinding().binding;
-  const production = { WORKER_ENV: 'production', STS: sts };
+  const production = {
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+    WORKER_ENV: 'production',
+    STS: sts,
+  };
 
   it.each<[string, EventServiceSecretsEnv, unknown]>([
-    ['unsupported_environment', { NEXTAUTH_SECRET: store, STS: sts }, new Error('x')],
-    ['unsupported_environment', { WORKER_ENV: 'staging', STS: sts }, new Error('x')],
+    [
+      'unsupported_environment',
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        NEXTAUTH_SECRET: store,
+        STS: sts,
+      },
+      new Error('x'),
+    ],
+    [
+      'unsupported_environment',
+      {
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+        WORKER_ENV: 'staging',
+        STS: sts,
+      },
+      new Error('x'),
+    ],
     ['binding_missing', { WORKER_ENV: 'development' }, new Error('x')],
     ['binding_missing', { WORKER_ENV: 'production', NEXTAUTH_SECRET: store }, new Error('x')],
     ['read_failed', { WORKER_ENV: 'development', NEXTAUTH_SECRET: store }, new Error('x')],

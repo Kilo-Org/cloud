@@ -7,6 +7,7 @@ export type LocalSessionAttempt = { kiloSessionId: string; operationKey: string 
 
 type RouterInputs = inferRouterInputs<RootRouter>;
 type WithoutAttempt<Input> = Input extends unknown ? Omit<Input, keyof LocalSessionAttempt> : never;
+type PromptPrepareSessionInput<Input> = WithoutAttempt<Extract<Input, { prompt: string }>>;
 
 /**
  * The create request a local session stands for, kept as data so it can be
@@ -16,11 +17,13 @@ export type LocalSessionRequest =
   | { kind: 'worktree-chat'; sourceKiloSessionId: string }
   | {
       kind: 'new-session';
-      input: WithoutAttempt<RouterInputs['cloudAgentNext']['prepareSession']>;
+      input: PromptPrepareSessionInput<RouterInputs['cloudAgentNext']['prepareSession']>;
     }
   | {
       kind: 'new-organization-session';
-      input: WithoutAttempt<RouterInputs['organizations']['cloudAgentNext']['prepareSession']>;
+      input: PromptPrepareSessionInput<
+        RouterInputs['organizations']['cloudAgentNext']['prepareSession']
+      >;
     };
 
 export async function releaseLocalSessionUploads(

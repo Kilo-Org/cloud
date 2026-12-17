@@ -159,7 +159,9 @@ describe('AWS stack proxy signing protocol', () => {
         counts: Array.from({ length: 65 }, () => diagnostics.counts[0]),
       },
       { ...diagnostics, intervalMs: 0 },
-      { ...diagnostics, endedAt: '2026-13-01T00:00:00Z' },
+      { ...diagnostics, endedAt: '2026-01-01T00:00:00.000000Z' },
+      { ...diagnostics, endedAt: '2026-01-01T00:00:00Z' },
+      { ...diagnostics, endedAt: '2026-13-01T00:00:00.000Z' },
       { ...diagnostics, hostname: 'example.com' },
     ];
     for (const value of invalid)

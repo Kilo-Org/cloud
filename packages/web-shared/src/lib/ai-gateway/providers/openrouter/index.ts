@@ -387,8 +387,10 @@ async function enrichCatalogModels(
       const isPublicCustomLlmModel = publicCustomLlmProviders.has(model.id);
       const servedModelId = providerLookupId(model);
       const servedFree = await isFreeModel(servedModelId);
-      const listedFree =
-        model.isFree ?? (model.id === servedModelId ? servedFree : await isFreeModel(model.id));
+      // A free target cannot grant free access, but a known paid target prevents admission.
+      const listedFree = model.alias_target
+        ? servedFree && (await isFreeModel(model.id))
+        : (model.isFree ?? servedFree);
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&

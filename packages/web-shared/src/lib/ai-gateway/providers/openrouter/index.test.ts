@@ -857,6 +857,27 @@ describe('alias catalog flags', () => {
     });
   });
 
+  it('does not advertise free access when a free alias has a known paid target', async () => {
+    const alias = buildModel({ id: '~vendor/latest-free' });
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+      [alias.id]: {
+        id: alias.id,
+        name: alias.name,
+        endpoints: [],
+        alias_target: { slug: paidTarget.id },
+      },
+      [paidTarget.id]: { id: paidTarget.id, name: paidTarget.name, endpoints: [] },
+    });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({
+        jsonData: cataloguePayload([alias, paidTarget]),
+      })
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(models.data.find(model => model.id === alias.id)?.isFree).toBe(false);
+  });
+
   it('reports the training flag of the model an alias serves', async () => {
     jest.mocked(getDataCollectionRequiredModelIds).mockResolvedValueOnce(new Set([paidTarget.id]));
     global.fetch = jest.fn(() =>

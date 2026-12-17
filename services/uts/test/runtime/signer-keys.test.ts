@@ -1,5 +1,10 @@
 import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
-import { signerOfTokenKid, UTS_ENDPOINTS, UTS_SIGNER_COUNT } from '@kilocode/uts-contracts';
+import {
+  createFeedRpcProof,
+  signerOfTokenKid,
+  UTS_ENDPOINTS,
+  UTS_SIGNER_COUNT,
+} from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';

@@ -195,7 +195,7 @@ least-privilege role, and AWS CloudTrail `kms:Sign` audit events.
 
 ## Rollout and rollback
 
-1. Apply the additive migration (`0497_github_signing_kms`).
+1. Apply the additive migration (`0499_github_signing_kms`).
 2. Provision IAM roles and policies. Configure these STS workload secrets.
    - `web`: `GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS` and
      `GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN`

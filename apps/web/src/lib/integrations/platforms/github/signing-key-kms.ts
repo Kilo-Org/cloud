@@ -38,7 +38,10 @@ export class GitHubSigningKeyKmsError extends Error {
 
 export type GitHubSigningKeyManager = {
   createKey(): Promise<{ keyArn: string; publicKey: string }>;
-  /** Returns `scheduled` or `already_unavailable` for a key that is already pending deletion or gone. */
+  /**
+   * Returns `scheduled` on success or `already_unavailable` when KMS reports the key is missing.
+   * Throws on other failures, including KMSInvalidStateException, so cleanup can retry.
+   */
   scheduleKeyDeletion(keyArn: string): Promise<'scheduled' | 'already_unavailable'>;
 };
 

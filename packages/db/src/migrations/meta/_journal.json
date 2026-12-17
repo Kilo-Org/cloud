@@ -3501,6 +3501,13 @@
       "when": 1797509253013,
       "tag": "0499_github_signing_kms",
       "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1797511361150,
+      "tag": "0500_outbox_retention_purge_indexes",
+      "breakpoints": true
     }
   ]
 }

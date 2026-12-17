@@ -415,13 +415,90 @@ describe('POST /api/auth/apple-notifications', () => {
     expect((await sessionRow(session.id))?.revoked_at).toBeNull();
   });
 
-  describe('rejecting requests that are not a form payload', () => {
+  describe('JSON notifications', () => {
+    it.each(['application/json', 'application/json; charset=utf-8'])(
+      'unlinks Apple and revokes sessions for a %s payload',
+      async contentType => {
+        const user = await insertTestUser({ web_session_pepper: 'old-web-pepper' });
+        await insertAppleProvider(user.id, SUB);
+        const [session] = await db
+          .insert(device_sessions)
+          .values({ kilo_user_id: user.id })
+          .returning({ id: device_sessions.id });
+        mockVerifyAppleJwtWithJwks.mockResolvedValue(
+          applePayload({
+            events: JSON.stringify({
+              type: 'consent-revoked',
+              sub: SUB,
+              event_time: 1_700_000_000,
+            }),
+          })
+        );
+
+        const response = await POST(
+          rawPost({ contentType, body: JSON.stringify({ payload: 'fake-apple-jwt' }) })
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockVerifyAppleJwtWithJwks).toHaveBeenCalledWith('fake-apple-jwt', [
+          'web-client',
+          'com.kilocode.kiloapp',
+        ]);
+        expect(await providerRow(SUB)).toBeUndefined();
+        expect(await userWebPepper(user.id)).not.toBe('old-web-pepper');
+        expect((await sessionRow(session.id))?.revoked_reason).toBe('apple_provider_revoked');
+      }
+    );
+
+    it('rejects malformed JSON without verifying or capturing', async () => {
+      const response = await POST(
+        rawPost({ contentType: 'application/json', body: '{"payload":' })
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Invalid JSON' });
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no payload', {}],
+      ['a non-string payload', { payload: 42 }],
+      ['an empty payload', { payload: '' }],
+      ['a non-object body', ['fake-apple-jwt']],
+    ])('rejects a JSON body with %s', async (_label, body) => {
+      const response = await POST(
+        rawPost({ contentType: 'application/json', body: JSON.stringify(body) })
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Missing payload' });
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
+    it('rejects a streamed JSON body over the size limit', async () => {
+      const response = await POST(
+        streamedPost('application/json', [
+          '{"payload":"',
+          'a'.repeat(40 * 1024),
+          'a'.repeat(40 * 1024),
+          '"}',
+        ])
+      );
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Payload too large' });
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('rejecting requests that are not a notification payload', () => {
     const OVER_LIMIT_FORM_BODY = `payload=${'a'.repeat(70 * 1024)}`;
 
-    it('rejects a JSON body without verifying or capturing', async () => {
-      const response = await POST(
-        rawPost({ contentType: 'application/json', body: JSON.stringify({ payload: 'x' }) })
-      );
+    it('rejects an unsupported content type without verifying or capturing', async () => {
+      const response = await POST(rawPost({ contentType: 'text/plain', body: 'fake-apple-jwt' }));
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'Unsupported content type' });
@@ -454,6 +531,15 @@ describe('POST /api/auth/apple-notifications', () => {
 
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: 'Invalid form data' });
+      expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
+    });
+
+    it('rejects Object.prototype property names as unsupported content types', async () => {
+      const response = await POST(rawPost({ contentType: 'constructor', body: 'payload=x' }));
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'Unsupported content type' });
       expect(mockVerifyAppleJwtWithJwks).not.toHaveBeenCalled();
       expect(mockCaptureException).not.toHaveBeenCalled();
     });

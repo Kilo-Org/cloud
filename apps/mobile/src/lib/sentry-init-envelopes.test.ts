@@ -441,14 +441,13 @@ describe.each(['the declined module-scope init', 'the consented re-init'])(
       expect(envelope.some(item => item.header.type === 'attachment')).toBe(false);
     });
 
-    it('still takes the screen for an error only when optional consent is on', async () => {
+    it('never attaches screenshots even when optional consent is on', async () => {
       const payloads = await captureStormEnvelopes([
         { message: 'boom', exception: { values: [{ type: 'Error', value: 'boom' }] } },
       ]);
 
       const envelope = envelopeItems(payloads[0] ?? '');
-      const hasAttachment = envelope.some(item => item.header.type === 'attachment');
-      expect(hasAttachment).toBe(initPath === 'the consented re-init');
+      expect(envelope.some(item => item.header.type === 'attachment')).toBe(false);
     });
 
     it('replaces the default dedupe in place and refuses the screen for the storm diagnostic', () => {

@@ -3146,6 +3146,128 @@ describe('secret-crud serve flow', () => {
     });
   });
 
+  it('list bulk-expires legacy null-slot and extended-slot approvals before paging', async () => {
+    const currentNow = NOW;
+    const d = deps([
+      entry('/workloads/fly-app', 'LEGACY_LIST_KEY', 'stale-value'),
+      entry('/workloads/fly-app', 'EXTENDED_LIST_KEY', 'stale-value'),
+      entry('/workloads/fly-app', 'FRESH_LIST_KEY', 'stale-value'),
+    ]);
+    d.now = () => currentNow;
+    const stub = getSecretCrudStub(env, config);
+    const legacyId = await approvedDelete(d, '/workloads/fly-app', 'LEGACY_LIST_KEY');
+    const extendedId = await approvedDelete(d, '/workloads/fly-app', 'EXTENDED_LIST_KEY');
+    const freshId = await approvedDelete(d, '/workloads/fly-app', 'FRESH_LIST_KEY');
+    const deadline = currentNow + 8 * 60 * 60 * 1000;
+    await runInDurableObject(stub, (_instance, state) => {
+      // Legacy delete approvals store no slot expiry: the approval window alone bounds them.
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET slot_expires_at = NULL WHERE id = ?',
+        legacyId
+      );
+      // A stored slot expiry later than the approval window must not extend it.
+      state.storage.sql.exec(
+        'UPDATE secret_change_requests SET slot_expires_at = ? WHERE id = ?',
+        deadline + 4 * 60 * 60 * 1000,
+        extendedId
+      );
+      // Approve the third request one hour later so it stays inside its own window.
+      state.storage.sql.exec(
+        `UPDATE secret_change_requests
+         SET approver1_at = ?, slot_expires_at = ?, updated_at = ?
+         WHERE id = ?`,
+        currentNow + 60 * 60 * 1000,
+        deadline + 60 * 60 * 1000,
+        currentNow + 60 * 60 * 1000,
+        freshId
+      );
+    });
+    const auditEvents = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+          .map(row => JSON.parse(row.event))
+      );
+
+    // One millisecond before the inclusive boundary: both rows stay untouched.
+    const before = await d.ledger.list({
+      staffSub: 'requester-delete',
+      now: deadline - 1,
+      limit: 10,
+    });
+    if ('reason' in before) throw new Error(`list refused: ${before.reason}`);
+    expect(before.requests.find(request => request.id === legacyId)).toMatchObject({
+      status: 'approved_awaiting_write',
+    });
+    expect(before.requests.find(request => request.id === extendedId)).toMatchObject({
+      status: 'approved_awaiting_write',
+    });
+    const storedBefore = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ id: string; status: string }>(
+          'SELECT id, status FROM secret_change_requests WHERE id IN (?, ?)',
+          legacyId,
+          extendedId
+        )
+        .toArray()
+    );
+    expect(storedBefore).toEqual(
+      expect.arrayContaining([
+        { id: legacyId, status: 'approved_awaiting_write' },
+        { id: extendedId, status: 'approved_awaiting_write' },
+      ])
+    );
+    const expiredAuditsBefore = (await auditEvents()).filter(
+      event =>
+        event.type === 'ai.kilo.sts.secret_crud.expired' &&
+        (event.data.attributes.requestId === legacyId ||
+          event.data.attributes.requestId === extendedId)
+    );
+    expect(expiredAuditsBefore).toEqual([]);
+
+    // At the boundary both rows settle before paging, so the single active slot goes to
+    // the fresh row and activeHasMore/activeCursor stay accurate.
+    const listed = await d.ledger.list({
+      staffSub: 'requester-delete',
+      now: deadline,
+      limit: 1,
+    });
+    if ('reason' in listed) throw new Error(`list refused: ${listed.reason}`);
+    expect(listed.activeHasMore).toBe(false);
+    expect(listed.activeCursor).toBeNull();
+    expect(listed.requests.find(request => request.id === freshId)).toMatchObject({
+      status: 'approved_awaiting_write',
+    });
+
+    const storedAfter = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.sql
+        .exec<{ id: string; status: string }>(
+          'SELECT id, status FROM secret_change_requests WHERE id IN (?, ?)',
+          legacyId,
+          extendedId
+        )
+        .toArray()
+    );
+    expect(storedAfter).toEqual(
+      expect.arrayContaining([
+        { id: legacyId, status: 'expired' },
+        { id: extendedId, status: 'expired' },
+      ])
+    );
+    const expiredAuditsAfter = (await auditEvents()).filter(
+      event =>
+        event.type === 'ai.kilo.sts.secret_crud.expired' &&
+        (event.data.attributes.requestId === legacyId ||
+          event.data.attributes.requestId === extendedId)
+    );
+    expect(expiredAuditsAfter).toHaveLength(2);
+    for (const event of expiredAuditsAfter) {
+      expect(event.data.actor.kind).toBe('system');
+      expect(event.data.attributes.status).toBe('expired');
+    }
+  });
+
   it('a /shared delete fails closed while the historical index is warming up', async () => {
     const d = deps([entry('/shared', 'ORPHAN_KEY_2', 'stale-value')], {
       knownWorkloads: ['gone-app'],

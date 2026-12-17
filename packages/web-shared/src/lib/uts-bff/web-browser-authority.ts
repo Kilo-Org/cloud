@@ -1124,7 +1124,12 @@ function claimableReservation(action: BrowserAuthorityAction, protectRotatedEndA
             eq(web_browser_authorities.reservation_action, 'issue'),
             action === 'end_all'
               ? eq(web_browser_authorities.reservation_action, 'end_all')
-              : undefined
+              : // An expired end-all that never rotated the pepper changed nothing; a sign-in may
+                // take it over, while a rotated one stays reserved for its UTS confirmation.
+                and(
+                  eq(web_browser_authorities.reservation_action, 'end_all'),
+                  eq(web_browser_authorities.reservation_rotated, false)
+                )
           )
     )
   );
@@ -1366,7 +1371,8 @@ function claimableReservationSql(effectiveAction: SQL, protectRotatedEndAll: boo
       CASE ${effectiveAction}
         WHEN 'end' THEN ${protectRotatedEndAll ? sql`NOT a.reservation_rotated` : sql`true`}
         WHEN 'end_all' THEN (a.reservation_action = 'issue' OR a.reservation_action = 'end_all')
-        WHEN 'issue' THEN a.reservation_action = 'issue'
+        WHEN 'issue' THEN (a.reservation_action = 'issue'
+          OR (a.reservation_action = 'end_all' AND NOT a.reservation_rotated))
         ELSE false
       END
     )

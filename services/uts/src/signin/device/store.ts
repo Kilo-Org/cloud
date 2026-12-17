@@ -466,7 +466,9 @@ export async function decideDeviceCode(
     }
     if (!(await grantIssuanceAllowed(tx, accountId, code.clientId))) return 'grant_limit';
     // The device approval proved the organization above (its required SSO proof and the
-    // redemption's own re-check), so the grant carries that decision.
+    // redemption's own re-check), so the grant carries that decision. A device code carries no
+    // RFC 8707 resources, so its consent names none (`resources` NULL) and reuses only a consent
+    // that named none.
     consent = await grantConsent(
       tx,
       {

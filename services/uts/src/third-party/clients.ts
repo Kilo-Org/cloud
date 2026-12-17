@@ -1,10 +1,12 @@
 import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import { thirdPartyClientReference } from '../oauth/refusals';
+import type { FeedPublish } from '../revocation/publish';
 import {
   type ClientMetadataFetchBudget,
   type MetadataFetchOutcome,
   type MetadataFetcher,
+  CLIENT_ID_MISMATCH_REASON,
   clientIdUrlProblem,
   fetchClientMetadata,
   THIRD_PARTY_CLIENT_ID_MAX_LENGTH,
@@ -69,7 +71,7 @@ const PUBLIC_CLIENT_REFUSAL_DESCRIPTIONS = new Map<string, string>([
   ['body is not JSON', 'client_id metadata document is not valid JSON'],
   ['document does not validate', 'client_id metadata document failed schema validation'],
   [
-    'document names another client id',
+    CLIENT_ID_MISMATCH_REASON,
     'client_id metadata document client_id does not match the document URL',
   ],
   ['unexpected 304', 'client_id metadata document returned 304 without a cached copy'],
@@ -121,6 +123,8 @@ export type ThirdPartyClientsDeps = {
   fetchRetryAfter: (address: string | null) => number | null;
   /** Per isolate: the fetch budget every client id draws from before it starts one. */
   budget: ClientMetadataFetchBudget;
+  /** Writes the feed entries of the families a client id mismatch revoked. */
+  publish: FeedPublish;
 };
 
 function remember(
@@ -234,6 +238,16 @@ async function refresh(
     }
     case 'refused':
       await logMetadataFailure('uts.client_metadata.refused', clientId, fetched.reason);
+      // CIMD section 6.1: a stored client whose document now names another client id no longer
+      // identifies the client its grants were issued to, so its live families end. A first fetch
+      // has no grants, and an outage or any other refusal never revokes.
+      if (fetched.reason === CLIENT_ID_MISMATCH_REASON && cached?.status === 'active') {
+        const entries = await deps.store(store => store.revokeClientFamilies(clientId));
+        console.warn(
+          JSON.stringify({ event: 'uts.client_metadata.mismatch_revoked', entries: entries.length })
+        );
+        await deps.publish(entries);
+      }
       return remember(
         deps,
         clientId,

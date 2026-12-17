@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
 import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
+import { UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE } from '@/lib/admin/uts-recovery-messages';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -52,6 +53,8 @@ function refusalError(error: string, httpStatus: number): TRPCError {
         code: 'PRECONDITION_FAILED',
         message: 'A mailbox move is unresolved for this account. Settle it before clearing.',
       });
+    case 'operation_conflict':
+      return new TRPCError({ code: 'CONFLICT', message: UTS_RECOVERY_OPERATION_CONFLICT_MESSAGE });
     case 'stale_version':
       return new TRPCError({
         code: 'CONFLICT',

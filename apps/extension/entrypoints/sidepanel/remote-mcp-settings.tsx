@@ -15,6 +15,7 @@ import {
   formatLastConnected,
   formatToolCount,
   getConnectButtonLabel,
+  isSameRemoteMcpUrl,
   isSecretSaved,
   needsCredentials,
   removeServer,
@@ -169,7 +170,11 @@ const ServerForm = ({
   const [saving, setSaving] = useState(false);
   const [showBearerInput, setShowBearerInput] = useState(false);
   const [showHeaderValueInput, setShowHeaderValueInput] = useState(false);
-  const secretSaved = isSecretSaved(existingServer) && existingServer?.auth.type === form.authType;
+  const secretSaved =
+    existingServer !== undefined &&
+    isSecretSaved(existingServer) &&
+    existingServer.auth.type === form.authType &&
+    isSameRemoteMcpUrl(form.url, existingServer.url);
 
   const set = <Key extends keyof FormState>(key: Key, value: FormState[Key]): void => {
     setForm(prev => ({ ...prev, [key]: value }));

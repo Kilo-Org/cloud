@@ -148,12 +148,13 @@ const BASE64URL = /^[A-Za-z0-9_-]+={0,2}$/;
 
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 /**
- * A Play Integrity token is a compact JWE: five base64url segments (`header.key.iv.ciphertext.tag`).
+ * A Play Integrity token is either a classic compact JWE (five base64url segments) or an opaque
+ * Standard Integrity token: in both, non-empty base64url segments joined by single dots.
  * Google's `decodeIntegrityToken` decides whether the ciphertext is genuine, but the shape is
  * checked here so an arbitrary string never spends a decode of the shared Play Integrity quota.
  */
-const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/;
-/** The shortest token the shape check admits: five segments, each with at least one character. */
+const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
+/** The shortest token the shape check admits; a real token is far longer. */
 const INTEGRITY_TOKEN_MIN_CHARS = 40;
 const KEY_ID_BYTES = 32;
 

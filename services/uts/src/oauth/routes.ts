@@ -406,6 +406,7 @@ export function oauthService(
         failures: metadataFailures,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
+        publish,
       }),
       thirdParty,
       exchange:

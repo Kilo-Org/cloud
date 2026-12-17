@@ -319,6 +319,9 @@ describe('kilo-web client authentication', () => {
   it.each([
     ['another audience', { aud: `${ISSUER}/account/browser-sessions/read` }, {}],
     ['a multi-element audience list', { aud: [TOKEN_URL, 'https://other.example/token'] }, {}],
+    ['the issuer with a trailing slash', { aud: `${ISSUER}/` }, {}],
+    ['the issuer and endpoint URL together', { aud: [ISSUER, TOKEN_URL] }, {}],
+    ['a foreign origin', { aud: 'https://other.example' }, {}],
     ['another issuer', { iss: 'kilo-cli' }, {}],
     ['another subject', { sub: 'someone' }, {}],
     ['an expired assertion', { iat: now() - 400, exp: now() - 100 }, {}],
@@ -398,6 +401,36 @@ describe('kilo-web client authentication', () => {
     );
     expect(rejected.status).toBe(400);
     expect(await errorOf(rejected)).toBe('invalid_client');
+    expect(sessions.calls).toHaveLength(1);
+  });
+
+  it.each<[string, string | string[], Record<string, string>]>([
+    ['the issuer', ISSUER, {}],
+    ['the issuer as a one-element array', [ISSUER], {}],
+    ['the issuer with typ client-authentication+jwt', ISSUER, { typ: 'client-authentication+jwt' }],
+  ])('accepts aud %s on /token (RFC 10070 Expand)', async (_name, aud, header) => {
+    const sessions = fakeSessions({ exchangeCode: async () => ({ outcome: 'invalid_grant' }) });
+    const assertion = await signed(
+      KEY,
+      {
+        iss: 'kilo-web',
+        sub: 'kilo-web',
+        aud,
+        iat: now(),
+        exp: now() + 120,
+        jti: `jti-${crypto.randomUUID()}`,
+      },
+      header
+    );
+    const response = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: assertion,
+      }),
+      webDeps(sessions)
+    );
+    expect(await errorOf(response)).toBe('invalid_grant');
     expect(sessions.calls).toHaveLength(1);
   });
 
@@ -1962,6 +1995,20 @@ describe('the credential-recovery clear scope, which only the per-session mint i
 });
 
 describe('end with a handle that names no stored session', () => {
+  it('accepts an assertion whose aud is the issuer (RFC 10070 Expand)', async () => {
+    const sessions = fakeSessions({ end: async () => ({ outcome: 'invalid_session' }) });
+    const response = await call(
+      formRequest('/account/browser-sessions/end', {
+        ...(await assertionFields(ISSUER)),
+        session_handle: randomCredential(),
+      }),
+      webDeps(sessions)
+    );
+    expect(response.status).toBe(401);
+    expect(await errorOf(response)).toBe('invalid_session');
+    expect(sessions.calls).toHaveLength(1);
+  });
+
   it('answers 401 invalid_session and publishes nothing', async () => {
     const published = recordingPublisher();
     const response = await call(

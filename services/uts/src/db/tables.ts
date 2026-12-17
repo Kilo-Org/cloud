@@ -699,16 +699,26 @@ export const thirdPartyConsents = uts.table(
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     selectedSsoActivation: uuid('selected_sso_activation'),
     serviceAccountId: text('service_account_id'),
+    /**
+     * The RFC 8707 resources the consent was given for (CIMD section 10.12): canonical, unique and
+     * in ascending byte order. Null for a consent that named no resource, and for device codes.
+     */
+    resources: text('resources').array(),
   },
   table => [
     check(
       'third_party_consents_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
     ),
+    check(
+      'third_party_consents_resources_valid',
+      sql`((resources IS NULL) OR uts.is_resource_set(resources))`
+    ),
     index('third_party_consents_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.credential_status)`),
-    // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL).
+    // third_party_consents_active_key uses NULLS NOT DISTINCT (custom SQL) over account_id,
+    // client_id, org_id, scopes, selected_sso_activation, service_account_id and resources.
     index('third_party_consents_client_idx').using('btree', table.clientId),
     foreignKey({
       columns: [table.accountId],
@@ -3243,6 +3253,9 @@ export const oidcTrustPolicies = uts.table(
       .where(sql`(status = 'active'::text)`),
     index('oidc_trust_policies_bot_issuer_active_idx')
       .using('btree', table.botUserId, table.issuer)
+      .where(sql`(status = 'active'::text)`),
+    index('oidc_trust_policies_org_created_active_idx')
+      .using('btree', table.orgId, table.createdAt.desc().nullsFirst())
       .where(sql`(status = 'active'::text)`),
     check('oidc_trust_policies_name_check', sql`((length(name) >= 1) AND (length(name) <= 100))`),
     check(

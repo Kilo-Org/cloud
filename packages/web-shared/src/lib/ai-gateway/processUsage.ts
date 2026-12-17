@@ -53,7 +53,7 @@ import {
 import type { OrganizationUsageMutationResult } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
 import { usageMayAutoTopUp } from './usage-auto-topup-policy';
@@ -1049,7 +1049,8 @@ export async function insertUsageRecord(
             if (attempt >= 2 || isUsageRowConflict(error)) throw error;
             // Never log the raw error: its message is the interpolated statement,
             // roughly 30KB including the client IP and user agent.
-            sentryLogger('insertUsageRecord', 'warning')('insertUsageRecord concurrency failure', {
+            warnExceptInTest('insertUsageRecord concurrency failure', {
+              source: 'insertUsageRecord',
               usageId: coreUsageFields.id,
               attempt,
               error: describeDatabaseError(error),
@@ -1076,10 +1077,10 @@ export async function insertUsageRecord(
     const alreadyRecorded = await findAlreadyRecordedUsage(coreUsageFields).catch(() => null);
     if (alreadyRecorded) {
       // Not an exception: this is the designed outcome of a redelivered write.
-      sentryLogger('insertUsageRecord', 'warning')(
-        'insertUsageRecord received a redelivery of an already-recorded usage id',
-        { usageId: coreUsageFields.id }
-      );
+      warnExceptInTest('insertUsageRecord received a redelivery of an already-recorded usage id', {
+        source: 'insertUsageRecord',
+        usageId: coreUsageFields.id,
+      });
       return alreadyRecorded;
     }
     // Report the redacted description rather than `error`, whose message carries
@@ -1694,10 +1695,12 @@ export async function parseMicrodollarUsageFromStream(
   );
 
   if (!reportedError && !usage) {
-    captureMessage('SUSPICIOUS: No usage chunk in stream', {
-      level: 'warning',
-      tags: { source: 'usage_processing' },
-      extra: { kiloUserId, provider, messageId, model },
+    warnExceptInTest('SUSPICIOUS: No usage chunk in stream', {
+      source: 'usage_processing',
+      kiloUserId,
+      provider,
+      messageId,
+      model,
     });
   }
 

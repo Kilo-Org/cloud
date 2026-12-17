@@ -2833,8 +2833,8 @@ describe('User', () => {
         'https://lh3.googleusercontent.com/a/good-photo'
       );
 
-      // A subsequent sign-in on an account that already has a searchable name preserves it
-      // and ignores invalid image URLs.
+      // A subsequent interactive WorkOS SSO sign-in syncs an IdP rename when the user has not
+      // customized their display name, while still ignoring invalid image URLs.
       const second = await findAndSyncExistingUser({
         google_user_email: existingUser.google_user_email,
         google_user_name: 'Different Name',
@@ -2843,8 +2843,27 @@ describe('User', () => {
         provider: 'workos',
         provider_account_id: 'workos-backfill-id',
       });
-      expect(second?.google_user_name).toBe('Greg Jennings');
+      expect(second?.google_user_name).toBe('Different Name');
       expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
+
+      // Once the user edits their display name, subsequent WorkOS SSO sign-ins preserve it.
+      await db
+        .update(kilocode_users)
+        .set({
+          google_user_name: 'Greg Custom',
+          display_name_edited_at: new Date().toISOString(),
+        })
+        .where(eq(kilocode_users.id, existingUser.id));
+
+      const third = await findAndSyncExistingUser({
+        google_user_email: existingUser.google_user_email,
+        google_user_name: 'Another IdP Name',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/good-photo',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-backfill-id',
+      });
+      expect(third?.google_user_name).toBe('Greg Custom');
     });
 
     it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {

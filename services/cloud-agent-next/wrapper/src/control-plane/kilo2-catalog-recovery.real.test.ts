@@ -52,7 +52,9 @@ async function buildPublishBinary(): Promise<string> {
   return output;
 }
 
-function catalogFixture(options: { failAlways?: boolean } = {}) {
+function catalogFixture(
+  options: { failAlways?: boolean; review?: boolean; invalidModels?: boolean } = {}
+) {
   const seen: string[] = [];
   let modelFetches = 0;
   let chatRequests = 0;
@@ -66,6 +68,7 @@ function catalogFixture(options: { failAlways?: boolean } = {}) {
       seen.push(`${request.method} ${url.pathname}`);
       if (url.pathname === '/v1/models' || url.pathname.endsWith('/models')) {
         modelFetches += 1;
+        if (options.invalidModels) return Response.json({ data: {} });
         if (options.failAlways || modelFetches === 1) {
           return Response.json(
             { error: { message: 'temporary catalog failure' } },
@@ -76,9 +79,12 @@ function catalogFixture(options: { failAlways?: boolean } = {}) {
       }
       if (url.pathname === '/api/profile') {
         return Response.json({
-          email: 'user-1@example.com',
-          name: 'Fixture User',
-          organizations: [],
+          user: {
+            id: 'user-1',
+            email: 'user-1@example.com',
+            name: 'Fixture User',
+            image: 'https://example.com/avatar.png',
+          },
           hasPersonalAccount: true,
         });
       }
@@ -93,6 +99,14 @@ function catalogFixture(options: { failAlways?: boolean } = {}) {
             model: 'fake-deterministic',
             choices: [{ index: 0, delta, finish_reason: finish }],
           })}\n\n`;
+        if (options.review === false) {
+          return new Response(
+            chunk({ role: 'assistant', content: 'Task completed.' }, null) +
+              chunk({}, 'stop') +
+              'data: [DONE]\n\n',
+            { headers: { 'content-type': 'text/event-stream' } }
+          );
+        }
         if (chatRequests === 1) {
           const delta = {
             role: 'assistant',
@@ -448,6 +462,210 @@ suite('real Kilo v2 review catalog recovery', () => {
       await runtime.shutdown();
       await fixture.stop();
       await fs.rm(root, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
+suite('real Kilo v2 ordinary session catalog recovery', () => {
+  async function startOrdinarySession(fixtureUrl: string, suffix: string) {
+    if (!binary || process.env.KILO_RUNTIME_HARNESS !== 'kilo2')
+      throw new Error('KILO2_BINARY and KILO_RUNTIME_HARNESS=kilo2 are required');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), `kilo2-catalog-ordinary-${suffix}-`));
+    const directory = path.join(root, 'workspace');
+    await fs.mkdir(directory);
+    const env = {
+      PATH: `${path.dirname(binary)}:${process.env.PATH ?? ''}`,
+      HOME: root,
+      XDG_DATA_HOME: path.join(root, 'data'),
+      XDG_CONFIG_HOME: path.join(root, 'config'),
+      XDG_CACHE_HOME: path.join(root, 'cache'),
+      XDG_STATE_HOME: path.join(root, 'state'),
+      KILO_API_KEY: 'local-test',
+      KILO_AUTH_CONTENT: JSON.stringify({ kilo: { type: 'api', key: 'local-test' } }),
+      KILO_API_URL: fixtureUrl,
+      KILO_AI_GATEWAY_URL: `${fixtureUrl}/v1`,
+      KILO_CONFIG_CONTENT: JSON.stringify({
+        autoupdate: false,
+        snapshot: false,
+        permission: { '*': 'allow' },
+        provider: {
+          kilo: {
+            options: {
+              apiKey: 'local-test',
+              kilocodeToken: 'local-test',
+              baseURL: `${fixtureUrl}/api/openrouter`,
+            },
+          },
+        },
+        model: 'kilo/fake-deterministic',
+        agents: { title: { disabled: true } },
+      }),
+      KILO_DISABLE_FFF: '1',
+    };
+    const frames: ControlPlaneWrapperFrame[] = [];
+    const diagnostics: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    let restarts = 0;
+    const spec = {
+      sessionId: `workspace_${'o'.repeat(27)}`,
+      kiloSessionId: `ses_${'e'.repeat(26)}`,
+      directory,
+      createdOnPlatform: 'cloud-agent-web',
+      attemptId: `catalog-${suffix}`,
+    };
+    const runtime = createKiloRuntime({
+      directory,
+      env,
+      timers: CONTROL_PLANE_TIMERS,
+      pidfileDirectory: path.join(root, 'pids'),
+      log: message => {
+        if (process.env.KILO2_TEST_LOG) console.error(message);
+      },
+      onEvent: event => manager.observeKiloEvent(event),
+      onHarnessActivity: event => manager.observeActivity(event),
+      onActivityChange: () => manager.refreshActivity(runtimeKey(spec)),
+      onFeedInterrupted: id => manager.onFeedInterrupted(id, runtimeKey(spec)),
+      onRestart: info => {
+        if (info.reason === 'catalog') restarts += 1;
+        manager.onRuntimeRestart({ ...info, key: runtimeKey(spec) });
+      },
+    });
+    const manager = createTurnManager({
+      timers: CONTROL_PLANE_TIMERS,
+      runtimes: { get: key => (key === runtimeKey(spec) ? runtime : undefined) },
+      emit: frame => frames.push(frame),
+      log: message => {
+        if (process.env.KILO2_TEST_LOG) console.error(message);
+      },
+      onDiagnostic: (event, fields) => diagnostics.push({ event, fields }),
+    });
+    const outcomes = () =>
+      frames.flatMap(frame => (frame.type === 'session.outcome' ? [frame] : []));
+    const harness = await runtime.ensure();
+    await harness.open({
+      sessionId: spec.kiloSessionId,
+      directory,
+      env,
+      restoreFiles: false,
+      onRestore() {},
+    });
+    manager.registerRoute(spec);
+    manager.submit(spec.sessionId, {
+      messageId: createMessageId(),
+      turn: { type: 'prompt', prompt: 'Run the requested task.' },
+      agent: { mode: 'code', model: 'fake-deterministic' },
+    });
+    async function waitForOutcome(timeoutMs: number) {
+      const deadline = Date.now() + timeoutMs;
+      while (outcomes().length === 0) {
+        if (Date.now() > deadline) throw new Error(`ordinary session did not settle`);
+        await Bun.sleep(50);
+      }
+    }
+    async function cleanup() {
+      await runtime.shutdown();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+    return { spec, outcomes, diagnostics, restarts: () => restarts, waitForOutcome, cleanup };
+  }
+
+  it('restarts once on a transient catalog failure and completes the same turn', async () => {
+    const fixture = catalogFixture({ review: false });
+    const session = await startOrdinarySession(fixture.url, 'transient');
+    try {
+      await session.waitForOutcome(60_000);
+      expect(session.restarts()).toBe(1);
+      expect(session.diagnostics).toContainEqual({
+        event: 'wrapper.lifecycle',
+        fields: {
+          phase: 'catalog_recovery',
+          catalogFailureKind: 'http',
+          catalogFailureStatus: 500,
+          catalogRecoveryOutcome: 'recovered',
+          sessionId: session.spec.sessionId,
+          kiloSessionId: session.spec.kiloSessionId,
+        },
+      });
+      expect(fixture.modelFetches()).toBe(2);
+      expect(fixture.chatRequests()).toBe(1);
+      expect(session.outcomes()).toMatchObject([
+        { status: 'completed', lastMessageId: expect.any(String) },
+      ]);
+      expect(session.outcomes()).toHaveLength(1);
+      if (process.env.KILO2_TEST_LOG) {
+        console.error(
+          'catalog_ordinary_real case=transient outcome=completed restarts=1 catalogFetches=2 chatRequests=1'
+        );
+      }
+    } finally {
+      await session.cleanup();
+      await fixture.stop();
+    }
+  }, 90_000);
+
+  it('keeps a persistent catalog failure to one restart and one native failure', async () => {
+    const fixture = catalogFixture({ failAlways: true, review: false });
+    const session = await startOrdinarySession(fixture.url, 'persistent');
+    try {
+      await session.waitForOutcome(45_000);
+      expect(session.restarts()).toBe(1);
+      expect(fixture.modelFetches()).toBeGreaterThanOrEqual(2);
+      expect(session.outcomes()).toMatchObject([
+        {
+          status: 'failed',
+          assistantReason: 'model_catalog_unavailable',
+          reason: expect.stringContaining('model catalog'),
+        },
+      ]);
+      expect(session.outcomes()).toHaveLength(1);
+      expect(fixture.chatRequests()).toBe(0);
+      expect(session.diagnostics).toContainEqual({
+        event: 'wrapper.lifecycle',
+        fields: {
+          phase: 'catalog_recovery',
+          catalogFailureKind: 'http',
+          catalogFailureStatus: 500,
+          catalogRecoveryOutcome: 'unresolved',
+          sessionId: session.spec.sessionId,
+          kiloSessionId: session.spec.kiloSessionId,
+        },
+      });
+      if (process.env.KILO2_TEST_LOG) {
+        console.error(
+          `catalog_ordinary_real case=persistent outcome=failed reason=model_catalog_unavailable restarts=1 chatRequests=0`
+        );
+      }
+    } finally {
+      await session.cleanup();
+      await fixture.stop();
+    }
+  }, 90_000);
+
+  it('keeps an ordinary schema catalog failure on the existing path without restarting', async () => {
+    const fixture = catalogFixture({ invalidModels: true, review: false });
+    const session = await startOrdinarySession(fixture.url, 'schema');
+    try {
+      await session.waitForOutcome(45_000);
+      expect(session.restarts()).toBe(0);
+      expect(fixture.chatRequests()).toBe(0);
+      expect(session.outcomes()).toMatchObject([
+        {
+          status: 'failed',
+          assistantReason: 'model_catalog_unavailable',
+          reason: expect.stringContaining('model catalog'),
+        },
+      ]);
+      expect(session.outcomes()).toHaveLength(1);
+      expect(
+        session.diagnostics.filter(diagnostic => diagnostic.fields.phase === 'catalog_recovery')
+      ).toEqual([]);
+      if (process.env.KILO2_TEST_LOG) {
+        console.error(
+          'catalog_ordinary_real case=schema outcome=failed reason=model_catalog_unavailable restarts=0 chatRequests=0'
+        );
+      }
+    } finally {
+      await session.cleanup();
+      await fixture.stop();
     }
   }, 90_000);
 });

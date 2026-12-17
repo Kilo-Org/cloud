@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { slack_bot_requests, organizations } from '@kilocode/db/schema';
 import { sql, desc, eq, and, gte, isNotNull } from 'drizzle-orm';
 
@@ -102,7 +102,7 @@ export async function GET(
     return Number(value) || 0;
   };
 
-  const overviewResult = await db
+  const overviewQuery = readDb
     .select({
       total_requests: sql<number>`COUNT(*)`,
       successful_requests: sql<number>`COUNT(CASE WHEN ${slack_bot_requests.status} = 'success' THEN 1 END)`,
@@ -111,51 +111,13 @@ export async function GET(
       unique_teams: sql<number>`COUNT(DISTINCT ${slack_bot_requests.slack_team_id})`,
       unique_users: sql<number>`COUNT(DISTINCT ${slack_bot_requests.slack_user_id})`,
       cloud_agent_sessions: sql<number>`COUNT(CASE WHEN ${slack_bot_requests.cloud_agent_session_id} IS NOT NULL THEN 1 END)`,
+      requests_last_24h: sql<number>`COUNT(CASE WHEN ${slack_bot_requests.created_at} >= NOW() - INTERVAL '24 hours' THEN 1 END)`,
+      requests_last_7d: sql<number>`COUNT(CASE WHEN ${slack_bot_requests.created_at} >= NOW() - INTERVAL '7 days' THEN 1 END)`,
+      weekly_active_users: sql<number>`COUNT(DISTINCT CASE WHEN ${slack_bot_requests.created_at} >= NOW() - INTERVAL '7 days' THEN ${slack_bot_requests.slack_user_id} END)`,
     })
     .from(slack_bot_requests);
 
-  const overviewStats = overviewResult[0];
-
-  const last24hResult = await db
-    .select({
-      count: sql<number>`COUNT(*)`,
-    })
-    .from(slack_bot_requests)
-    .where(sql`${slack_bot_requests.created_at} >= NOW() - INTERVAL '24 hours'`);
-
-  const last7dResult = await db
-    .select({
-      count: sql<number>`COUNT(*)`,
-    })
-    .from(slack_bot_requests)
-    .where(sql`${slack_bot_requests.created_at} >= NOW() - INTERVAL '7 days'`);
-
-  const wauResult = await db
-    .select({
-      count: sql<number>`COUNT(DISTINCT ${slack_bot_requests.slack_user_id})`,
-    })
-    .from(slack_bot_requests)
-    .where(sql`${slack_bot_requests.created_at} >= NOW() - INTERVAL '7 days'`);
-
-  const totalRequests = bigIntToNumber(overviewStats.total_requests);
-  const successfulRequests = bigIntToNumber(overviewStats.successful_requests);
-
-  const overview: OverviewStats = {
-    totalRequests,
-    successfulRequests,
-    failedRequests: bigIntToNumber(overviewStats.failed_requests),
-    successRate:
-      totalRequests > 0 ? Math.round((successfulRequests / totalRequests) * 10000) / 100 : 0,
-    avgResponseTimeMs: Math.round(bigIntToNumber(overviewStats.avg_response_time_ms)),
-    uniqueTeams: bigIntToNumber(overviewStats.unique_teams),
-    uniqueUsers: bigIntToNumber(overviewStats.unique_users),
-    cloudAgentSessions: bigIntToNumber(overviewStats.cloud_agent_sessions),
-    requestsLast24h: bigIntToNumber(last24hResult[0]?.count),
-    requestsLast7d: bigIntToNumber(last7dResult[0]?.count),
-    weeklyActiveUsers: bigIntToNumber(wauResult[0]?.count),
-  };
-
-  const dailyStatsResult = await db
+  const dailyStatsQuery = readDb
     .select({
       date: sql<string>`DATE(${slack_bot_requests.created_at})`,
       total_requests: sql<number>`COUNT(*)`,
@@ -168,15 +130,7 @@ export async function GET(
     .groupBy(sql`DATE(${slack_bot_requests.created_at})`)
     .orderBy(sql`DATE(${slack_bot_requests.created_at})`);
 
-  const dailyStats: DailyStats[] = dailyStatsResult.map(row => ({
-    date: String(row.date),
-    totalRequests: bigIntToNumber(row.total_requests),
-    successfulRequests: bigIntToNumber(row.successful_requests),
-    failedRequests: bigIntToNumber(row.failed_requests),
-    avgResponseTimeMs: Math.round(bigIntToNumber(row.avg_response_time_ms)),
-  }));
-
-  const usageByOrgResult = await db
+  const usageByOrgQuery = readDb
     .select({
       organization_id: slack_bot_requests.owned_by_organization_id,
       organization_name: organizations.name,
@@ -193,17 +147,7 @@ export async function GET(
     .orderBy(desc(sql`COUNT(*)`))
     .limit(50);
 
-  const usageByOrg: UsageByOrg[] = usageByOrgResult.map(row => ({
-    organizationId: row.organization_id || '',
-    organizationName: row.organization_name || 'Unknown',
-    totalRequests: bigIntToNumber(row.total_requests),
-    successfulRequests: bigIntToNumber(row.successful_requests),
-    failedRequests: bigIntToNumber(row.failed_requests),
-    uniqueUsers: bigIntToNumber(row.unique_users),
-    lastRequestAt: row.last_request_at || '',
-  }));
-
-  const usageByUserResult = await db
+  const usageByUserQuery = readDb
     .select({
       slack_user_id: slack_bot_requests.slack_user_id,
       slack_team_id: slack_bot_requests.slack_team_id,
@@ -222,17 +166,7 @@ export async function GET(
     .orderBy(desc(sql`COUNT(*)`))
     .limit(50);
 
-  const usageByUser: UsageByUser[] = usageByUserResult.map(row => ({
-    slackUserId: row.slack_user_id,
-    slackTeamId: row.slack_team_id,
-    slackTeamName: row.slack_team_name,
-    totalRequests: bigIntToNumber(row.total_requests),
-    successfulRequests: bigIntToNumber(row.successful_requests),
-    failedRequests: bigIntToNumber(row.failed_requests),
-    lastRequestAt: row.last_request_at || '',
-  }));
-
-  const recentRequestsResult = await db
+  const recentRequestsQuery = readDb
     .select({
       id: slack_bot_requests.id,
       created_at: slack_bot_requests.created_at,
@@ -255,6 +189,81 @@ export async function GET(
     .orderBy(desc(slack_bot_requests.created_at))
     .limit(limit);
 
+  const errorSummaryQuery = readDb
+    .select({
+      error_message: slack_bot_requests.error_message,
+      count: sql<number>`COUNT(*)`,
+      last_occurrence: sql<string>`MAX(${slack_bot_requests.created_at})`,
+    })
+    .from(slack_bot_requests)
+    .where(and(eq(slack_bot_requests.status, 'error'), isNotNull(slack_bot_requests.error_message)))
+    .groupBy(slack_bot_requests.error_message)
+    .orderBy(desc(sql`COUNT(*)`))
+    .limit(20);
+
+  const [
+    overviewResult,
+    dailyStatsResult,
+    usageByOrgResult,
+    usageByUserResult,
+    recentRequestsResult,
+    errorSummaryResult,
+  ] = await Promise.all([
+    overviewQuery,
+    dailyStatsQuery,
+    usageByOrgQuery,
+    usageByUserQuery,
+    recentRequestsQuery,
+    errorSummaryQuery,
+  ]);
+
+  const overviewStats = overviewResult[0];
+  const totalRequests = bigIntToNumber(overviewStats.total_requests);
+  const successfulRequests = bigIntToNumber(overviewStats.successful_requests);
+
+  const overview: OverviewStats = {
+    totalRequests,
+    successfulRequests,
+    failedRequests: bigIntToNumber(overviewStats.failed_requests),
+    successRate:
+      totalRequests > 0 ? Math.round((successfulRequests / totalRequests) * 10000) / 100 : 0,
+    avgResponseTimeMs: Math.round(bigIntToNumber(overviewStats.avg_response_time_ms)),
+    uniqueTeams: bigIntToNumber(overviewStats.unique_teams),
+    uniqueUsers: bigIntToNumber(overviewStats.unique_users),
+    cloudAgentSessions: bigIntToNumber(overviewStats.cloud_agent_sessions),
+    requestsLast24h: bigIntToNumber(overviewStats.requests_last_24h),
+    requestsLast7d: bigIntToNumber(overviewStats.requests_last_7d),
+    weeklyActiveUsers: bigIntToNumber(overviewStats.weekly_active_users),
+  };
+
+  const dailyStats: DailyStats[] = dailyStatsResult.map(row => ({
+    date: String(row.date),
+    totalRequests: bigIntToNumber(row.total_requests),
+    successfulRequests: bigIntToNumber(row.successful_requests),
+    failedRequests: bigIntToNumber(row.failed_requests),
+    avgResponseTimeMs: Math.round(bigIntToNumber(row.avg_response_time_ms)),
+  }));
+
+  const usageByOrg: UsageByOrg[] = usageByOrgResult.map(row => ({
+    organizationId: row.organization_id || '',
+    organizationName: row.organization_name || 'Unknown',
+    totalRequests: bigIntToNumber(row.total_requests),
+    successfulRequests: bigIntToNumber(row.successful_requests),
+    failedRequests: bigIntToNumber(row.failed_requests),
+    uniqueUsers: bigIntToNumber(row.unique_users),
+    lastRequestAt: row.last_request_at || '',
+  }));
+
+  const usageByUser: UsageByUser[] = usageByUserResult.map(row => ({
+    slackUserId: row.slack_user_id,
+    slackTeamId: row.slack_team_id,
+    slackTeamName: row.slack_team_name,
+    totalRequests: bigIntToNumber(row.total_requests),
+    successfulRequests: bigIntToNumber(row.successful_requests),
+    failedRequests: bigIntToNumber(row.failed_requests),
+    lastRequestAt: row.last_request_at || '',
+  }));
+
   const recentRequests: RequestLog[] = recentRequestsResult.map(row => ({
     id: row.id,
     createdAt: row.created_at,
@@ -272,18 +281,6 @@ export async function GET(
     cloudAgentSessionId: row.cloud_agent_session_id,
     organizationName: row.organization_name,
   }));
-
-  const errorSummaryResult = await db
-    .select({
-      error_message: slack_bot_requests.error_message,
-      count: sql<number>`COUNT(*)`,
-      last_occurrence: sql<string>`MAX(${slack_bot_requests.created_at})`,
-    })
-    .from(slack_bot_requests)
-    .where(and(eq(slack_bot_requests.status, 'error'), isNotNull(slack_bot_requests.error_message)))
-    .groupBy(slack_bot_requests.error_message)
-    .orderBy(desc(sql`COUNT(*)`))
-    .limit(20);
 
   const errorSummary: ErrorSummary[] = errorSummaryResult.map(row => ({
     errorMessage: row.error_message || 'Unknown error',

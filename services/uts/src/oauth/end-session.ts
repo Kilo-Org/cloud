@@ -149,7 +149,8 @@ async function checkLogout(
   if (hint !== null) {
     const verified = await verifyIdTokenHint(hint, deps.config, deps.keys);
     if (verified.status === 'unavailable') return retryLater(503, 2);
-    if (verified.status === 'invalid') return refusal('id_token_hint is not an ID Token from Kilo.');
+    if (verified.status === 'invalid')
+      return refusal('id_token_hint is not an ID Token from Kilo.');
     if (clientId !== null && clientId !== verified.clientId) {
       return refusal('client_id does not match id_token_hint.');
     }
@@ -219,10 +220,7 @@ function asGet(request: Request, checked: CheckedLogout): Response {
   });
 }
 
-export async function handleEndSession(
-  request: Request,
-  deps: EndSessionDeps
-): Promise<Response> {
+export async function handleEndSession(request: Request, deps: EndSessionDeps): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'HEAD' && request.method !== 'POST') {
     const response = refusal('This page takes GET or POST.', 405);
     response.headers.set('Allow', 'GET, HEAD, POST');

@@ -399,8 +399,10 @@ describe('OIDC Back-Channel Logout', () => {
         fetcher,
         nowSeconds: nowSeconds(),
       });
-    const answering = (status: number): BackchannelFetcher => async () =>
-      new Response(null, { status });
+    const answering =
+      (status: number): BackchannelFetcher =>
+      async () =>
+        new Response(null, { status });
     expect(await deliver(answering(204))).toEqual({ status: 'delivered' });
     expect(await deliver(answering(400))).toEqual({ status: 'refused', reason: 'status 400' });
     expect(await deliver(answering(302))).toEqual({ status: 'refused', reason: 'status 302' });

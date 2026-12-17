@@ -237,8 +237,7 @@ async function signRelyingPartyToken(
   signer: number,
   claims: SignableIdTokenClaims | SignableLogoutTokenClaims
 ): Promise<IdTokenSignOutcome> {
-  const event =
-    method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
+  const event = method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
   let result: SignResult;
   try {
     const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;

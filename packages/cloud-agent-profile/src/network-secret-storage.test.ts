@@ -44,7 +44,11 @@ describe('networkSecretAllocationStore', () => {
 
 describe('networkSecretWrites', () => {
   function fixture(
-    referenced: string[] = [],
+    referenced: {
+      vars?: readonly string[];
+      normalized?: readonly (readonly string[])[];
+      legacy?: readonly { value: string }[];
+    } = {},
     pinned?: (parameters: readonly string[]) => Promise<readonly string[]>
   ) {
     const removed: string[][] = [];
@@ -62,8 +66,21 @@ describe('networkSecretWrites', () => {
       pinned
     );
     const db = {
-      select: () => ({
-        from: () => ({ where: async () => referenced.map(text => ({ text })) }),
+      select: (selection: Record<string, unknown>) => ({
+        from: () => ({
+          where: async () => {
+            if ('parameter' in selection) {
+              return (referenced.vars ?? []).map(parameter => ({ parameter }));
+            }
+            if ('parameters' in selection) {
+              return (referenced.normalized ?? []).map(parameters => ({ parameters }));
+            }
+            if ('vars' in selection) {
+              return (referenced.legacy ?? []).map(value => ({ vars: [value] }));
+            }
+            throw new Error('Unexpected select shape');
+          },
+        }),
       }),
     } as never;
     return { writes, removed, db };
@@ -84,17 +101,45 @@ describe('networkSecretWrites', () => {
 
   it('removes a retired parameter after commit unless a stored value still names it', async () => {
     const draftCopy = ref('e2b');
-    const { writes, removed, db } = fixture([JSON.stringify({ aws: draftCopy })]);
+    const { writes, removed, db } = fixture({ vars: [draftCopy.parameter] });
     writes.retire(ref('e1a'));
     writes.retire(draftCopy);
     await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
     expect(removed).toEqual([[ref('e1a').parameter]]);
   });
 
+  it('keeps parameters named by normalized or legacy setup run snapshots', async () => {
+    const normalized = ref('e1a');
+    const legacy = ref('e2b');
+    const gone = ref('e3c');
+    const { writes, removed, db } = fixture({
+      normalized: [[normalized.parameter]],
+      legacy: [{ value: JSON.stringify({ aws: legacy }) }],
+    });
+    writes.retire(normalized);
+    writes.retire(legacy);
+    writes.retire(gone);
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([[gone.parameter]]);
+  });
+
+  it('matches parameter references exactly rather than by substring', async () => {
+    const retired = ref('e1a');
+    const other = { ...ref('e1b'), parameter: `${retired.parameter}-other` };
+    const { writes, removed, db } = fixture({
+      vars: [other.parameter],
+      normalized: [[`${retired.parameter}-normalized`]],
+      legacy: [{ value: JSON.stringify({ aws: other }) }],
+    });
+    writes.retire(retired);
+    await expect(writes.settle(db, async () => 'committed')).resolves.toBe('committed');
+    expect(removed).toEqual([[retired.parameter]]);
+  });
+
   it('keeps a parameter a live workspace still pins', async () => {
     const pinned = ref('e1a');
     const gone = ref('e2b');
-    const { writes, removed, db } = fixture([], async parameters =>
+    const { writes, removed, db } = fixture({}, async parameters =>
       parameters.filter(parameter => parameter === pinned.parameter)
     );
     writes.retire(pinned);
@@ -104,7 +149,7 @@ describe('networkSecretWrites', () => {
   });
 
   it('keeps every candidate when the pin lookup fails', async () => {
-    const { writes, removed, db } = fixture([], async () => {
+    const { writes, removed, db } = fixture({}, async () => {
       throw new Error('Durable Object unavailable');
     });
     writes.retire(ref('e1a'));

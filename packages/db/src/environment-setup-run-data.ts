@@ -72,6 +72,7 @@ const previousConfigurationSchema = z.object({
   egressAllowlist: z.array(z.string()).nullable(),
   egressRequiredHosts: z.array(z.string()).nullable(),
   vars: z.array(z.object({ key: z.string(), value: z.string(), isSecret: z.boolean() })),
+  awsSsmParameters: z.array(z.string()).optional(),
 });
 
 export const environmentSetupRunDataSchema = z.object({

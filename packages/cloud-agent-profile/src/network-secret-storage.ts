@@ -5,7 +5,7 @@ import {
   cloud_agent_environment_vars,
 } from '@kilocode/db/schema';
 import { encryptWithPublicKey } from '@kilocode/encryption';
-import { and, eq, or, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   getSandboxAllocationProvider,
@@ -141,18 +141,60 @@ async function unreferencedParameters(
   if (parameters.length === 0) return [];
   const vars = cloud_agent_environment_vars;
   const runs = cloud_agent_environment_setup_runs;
-  const runText = sql<string>`${runs.data}::text`;
-  const naming = (text: SQL | typeof vars.value) =>
-    or(...parameters.map(parameter => sql`strpos(${text}, ${parameter}) > 0`));
-  const [values, data] = await Promise.all([
+  const varParameter = sql<string>`${vars.value}::jsonb -> 'aws' ->> 'parameter'`;
+  const setupParameters =
+    sql<string[] | null>`${runs.data} -> 'previous_configuration' -> 'awsSsmParameters'`;
+  const previousConfiguration = sql`${runs.data} -> 'previous_configuration'`;
+  const parameterArray = sql`ARRAY[${sql.join(
+    parameters.map(parameter => sql`${parameter}`),
+    sql`, `
+  )}]::text[]`;
+  const [variableRows, normalizedRows, legacyRows] = await Promise.all([
     db
-      .select({ text: vars.value })
+      .select({ parameter: varParameter })
       .from(vars)
-      .where(and(eq(vars.is_secret, true), naming(vars.value))),
-    db.select({ text: runText }).from(runs).where(naming(runText)),
+      .where(
+        and(
+          eq(vars.is_secret, true),
+          sql`${vars.value} LIKE '{"aws":%'`,
+          inArray(varParameter, [...parameters])
+        )
+      ),
+    db
+      .select({ parameters: setupParameters })
+      .from(runs)
+      .where(sql`(${setupParameters}) ?| ${parameterArray}`),
+    db
+      .select({ vars: sql<unknown>`${runs.data} -> 'previous_configuration' -> 'vars'` })
+      .from(runs)
+      .where(
+        and(
+          sql`${previousConfiguration} IS NOT NULL`,
+          sql`jsonb_typeof(${previousConfiguration}) = 'object'`,
+          sql`NOT (${previousConfiguration} ? 'awsSsmParameters')`
+        )
+      ),
   ]);
-  const referenced = [...values, ...data].map(row => row.text);
-  return parameters.filter(parameter => !referenced.some(text => text.includes(parameter)));
+  const referenced = new Set<string>();
+  for (const row of variableRows) {
+    if (row.parameter) referenced.add(row.parameter);
+  }
+  for (const row of normalizedRows) {
+    if (!Array.isArray(row.parameters)) continue;
+    for (const parameter of row.parameters) {
+      if (typeof parameter === 'string') referenced.add(parameter);
+    }
+  }
+  for (const row of legacyRows) {
+    if (!Array.isArray(row.vars)) continue;
+    for (const variable of row.vars) {
+      const value = (variable as { value?: unknown } | null)?.value;
+      if (typeof value !== 'string') continue;
+      const ref = storedAwsNetworkSecret(value);
+      if (ref) referenced.add(ref.parameter);
+    }
+  }
+  return parameters.filter(parameter => !referenced.has(parameter));
 }
 
 export function validateNetworkSecretChanges(changes: readonly NetworkSecretChange[]): void {

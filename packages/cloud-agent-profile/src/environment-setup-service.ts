@@ -53,6 +53,7 @@ import {
 } from './environment-lookup';
 import { environmentRepositoriesSchema } from './environment-repository-entry';
 import { readRepositories } from './environment-repositories';
+import { storedAwsNetworkSecret } from './network-secret-storage';
 
 export type EnvironmentSetupStatusReason = (typeof ENVIRONMENT_SETUP_STATUS_REASONS)[number];
 
@@ -384,6 +385,13 @@ function previousConfigurationOf(
   target: CloudAgentEnvironment,
   storedVars: readonly StoredVariable[]
 ): EnvironmentSetupPreviousConfiguration {
+  const awsSsmParameters = [
+    ...new Set(
+      storedVars
+        .map(variable => storedAwsNetworkSecret(variable.value)?.parameter)
+        .filter((parameter): parameter is string => parameter !== undefined)
+    ),
+  ];
   return {
     environmentId: target.id,
     revision: target.configuration_revision,
@@ -398,6 +406,7 @@ function previousConfigurationOf(
       value: variable.value,
       isSecret: variable.isSecret,
     })),
+    awsSsmParameters,
   };
 }
 

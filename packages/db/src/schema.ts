@@ -10546,6 +10546,10 @@ export const cloud_agent_environment_vars = pgTable(
   table => [
     index('IDX_cloud_agent_environment_vars_environment_id').on(table.environment_id),
     unique('UQ_cloud_agent_environment_vars_environment_key').on(table.environment_id, table.key),
+    index('IDX_cloud_agent_environment_vars_aws_ssm_parameter')
+      .on(sql`(${table.value}::jsonb -> 'aws' ->> 'parameter')`)
+      .where(sql`${table.is_secret} = true AND ${table.value} LIKE '{"aws":%'`)
+      .concurrently(),
   ]
 );
 
@@ -10606,6 +10610,15 @@ export const cloud_agent_environment_setup_runs = pgTable(
     index('IDX_env_setup_runs_org_id').on(table.owned_by_organization_id),
     index('IDX_env_setup_runs_target').on(table.target_environment_id),
     index('IDX_env_setup_runs_published').on(table.published_environment_id),
+    index('IDX_env_setup_runs_prev_config_aws_ssm_parameters')
+      .using('gin', sql`(${table.data} -> 'previous_configuration' -> 'awsSsmParameters')`)
+      .concurrently(),
+    index('IDX_env_setup_runs_legacy_prev_config')
+      .on(table.id)
+      .where(
+        sql`${table.data} -> 'previous_configuration' IS NOT NULL AND jsonb_typeof(${table.data} -> 'previous_configuration') = 'object' AND NOT ((${table.data} -> 'previous_configuration') ? 'awsSsmParameters')`
+      )
+      .concurrently(),
     uniqueIndex('UQ_env_setup_runs_session')
       .on(table.cloud_agent_session_id)
       .where(sql`${table.cloud_agent_session_id} IS NOT NULL`),

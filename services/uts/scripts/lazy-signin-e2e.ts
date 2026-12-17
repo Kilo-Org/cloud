@@ -690,6 +690,50 @@ try {
       }
     );
     await scenario(
+      'an email link confirmed in another browser seals no proof for the account providers',
+      async (page, context) => {
+        const account = { ...linkedin, subject: randomUUID(), email: email('other-browser') };
+        const id = await seed(account);
+        await page.goto(`${web}/users/sign_in?callbackPath=${encodeURIComponent(protectedPath)}`);
+        const { link } = await requestEmail(page, account.email, 'Continue with email');
+        const other = await browser.newContext({ serviceWorkers: 'block' });
+        try {
+          await other.route('**/*', route => {
+            const url = new URL(route.request().url());
+            return [web, uts, providerOrigin].includes(url.origin)
+              ? route.continue()
+              : route.abort();
+          });
+          const otherPage = await other.newPage();
+          otherPage.setDefaultTimeout(20_000);
+          await otherPage.goto(link, { waitUntil: 'commit' });
+          const [confirmed] = await Promise.all([
+            otherPage.waitForResponse(response => {
+              const url = new URL(response.url());
+              return (
+                url.origin === uts &&
+                url.pathname === '/signin/email/link' &&
+                response.request().method() === 'POST' &&
+                response.request().postData()?.includes('other_browser=confirmed') === true
+              );
+            }),
+            otherPage.locator('#email-link-form').getByRole('button').click(),
+          ]);
+          assert.equal(confirmed.status(), 409);
+          assert.equal(await otherPage.locator('a[href^="/signin/oauth/"]').count(), 0);
+          assert(!(await hasMailboxProof(other)), 'another browser holds no mailbox proof');
+          assert.equal(await open(otherPage, account), 409);
+          const notice = await otherPage.getByRole('alert').innerText();
+          assert(notice.includes('in this browser'));
+          assert.equal((await other.request.get(`${web}/api/auth/uts/session`)).status(), 401);
+        } finally {
+          await other.close();
+        }
+        assert(!(await hasMailboxProof(context)), 'the starting browser redeemed nothing');
+        assert.deepEqual(await methodsOf(id), ['linkedin']);
+      }
+    );
+    await scenario(
       'a Google collision with a LinkedIn account offers LinkedIn, then bound email recovery',
       async (page, context) => {
         const account = { ...linkedin, subject: randomUUID(), email: email('collision') };

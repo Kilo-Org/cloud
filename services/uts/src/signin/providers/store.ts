@@ -236,6 +236,8 @@ export type RedeemedEmail = {
   email: string;
   /** Whether the redeemed challenge's own start passed Turnstile. */
   turnstilePassed: boolean;
+  /** Whether the browser that redeemed the challenge is the one that started it. */
+  bound: boolean;
   mailboxRecovery?: string;
 };
 

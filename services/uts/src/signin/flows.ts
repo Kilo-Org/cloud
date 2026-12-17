@@ -110,6 +110,7 @@ export function logStepUp(
   event:
     | 'oauth_step_up'
     | 'oauth_step_up_unavailable'
+    | 'oauth_step_up_unbound'
     | 'email_in_use_step_up'
     | 'email_in_use_step_up_unavailable'
     | 'mailbox_proof_retry'
@@ -1334,6 +1335,7 @@ export async function finishFlow(
                         email: proof.claims.email,
                         returnTo: storedReturnTo,
                         turnstilePassed: false,
+                        bound: true,
                         mailboxRecovery: proof.sealed,
                       },
                       method: proof.claims.method,

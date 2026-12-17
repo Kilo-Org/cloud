@@ -925,7 +925,7 @@ describe('provider routes', () => {
     const { methods } = methodsWith({
       verifyEmailCode: async input => {
         expect(input.redeemOnly).toBe(true);
-        return { outcome: 'redeemed_email', turnstilePassed: false, returnTo, email };
+        return { outcome: 'redeemed_email', turnstilePassed: false, bound: true, returnTo, email };
       },
       localSignInOwner: async () => undefined,
       finishResolvedEmail: async input => {
@@ -1355,6 +1355,7 @@ describe('provider routes', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         returnTo: sealed,
         email,
       }),
@@ -3924,6 +3925,7 @@ describe('email routes', () => {
                 returnTo: stored,
                 email,
                 turnstilePassed: true,
+                bound: true,
                 mailboxRecovery: sealed,
               },
         finishResolvedEmail: async input =>
@@ -4916,11 +4918,150 @@ describe('existing-method step-up', () => {
     localSignInOwner: async () => undefined,
   };
 
+  let posted = 0;
+  /** A same-origin form post from its own client address, so no test spends another's window. */
+  const emailPost = (path: string, body: Record<string, string>) =>
+    new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Origin: ISSUER,
+        'CF-Connecting-IP': `198.19.${Math.floor(++posted / 256)}.${posted % 256}`,
+      },
+      body: new URLSearchParams(body),
+    });
+  const stepUpAnswer = vi.fn<NonNullable<SignInMethods['resolve']>>(async () => ({
+    outcome: 'mailbox_step_up',
+    accountId: original,
+    providers: ['google'],
+  }));
+
+  async function expectUnboundRefusal(response: Response) {
+    expect(response.status).toBe(409);
+    const html = await response.text();
+    expect(html).toContain('An account with this email address already exists.');
+    expect(html).not.toContain('data-page="oauth-step-up"');
+    expect(html).not.toContain('/signin/oauth/');
+    expect(setCookies(response).some(value => value.startsWith('__Host-uts_mailbox_proof'))).toBe(
+      false
+    );
+  }
+
+  it('refuses an email code redeemed outside the starting browser without sealing a proof', async () => {
+    const { methods } = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: false,
+        returnTo: '/signin/done',
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const response =
+      (await handleEmailRequest(
+        emailPost('/signin/email/code', { email, code: '123456' }),
+        '/signin/email/code',
+        { ...methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    await expectUnboundRefusal(response);
+  });
+
+  it('refuses an email link confirmed in another browser without sealing a proof', async () => {
+    const { methods, calls } = methodsOf({
+      completeEmailLink: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: false,
+        returnTo: '/signin/done',
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const response =
+      (await handleEmailRequest(
+        emailPost('/signin/email/link', {
+          step: 'confirm',
+          token: 'A'.repeat(43),
+          other_browser: 'confirmed',
+        }),
+        '/signin/email/link',
+        { ...methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    expect(calls[0]).toMatchObject({
+      method: 'completeEmailLink',
+      input: { otherBrowser: true, binderHash: null },
+    });
+    await expectUnboundRefusal(response);
+  });
+
+  it('keeps a device code through the email-first step-up and its provider callback', async () => {
+    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
+    const emailed = methodsOf({
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        returnTo: sealed,
+        email,
+      }),
+      localSignInOwner: async () => undefined,
+    });
+    const stepped =
+      (await handleEmailRequest(
+        emailPost('/signin/email/code', { email, code: '123456' }),
+        '/signin/email/code',
+        { ...emailed.methods, resolve: stepUpAnswer }
+      )) ?? new Response();
+    expect(stepped.status).toBe(200);
+    const html = await stepped.text();
+    const tile = /href="\/signin\/oauth\/google\/start\?([^"]+)"/.exec(html)?.[1] ?? '';
+    const device = new URLSearchParams(tile.replaceAll('&amp;', '&')).get('return_to') ?? '';
+    expect(device).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    expect(html).not.toMatch(/BCDF-?GHJK|continuation=/i);
+    const cookies = setCookies(stepped);
+    const proof = cookies.find(value => value.startsWith('__Host-uts_mailbox_proof=')) ?? '';
+    expect(proof).not.toBe('');
+    expect(cookies).toContainEqual(
+      expect.stringMatching(
+        new RegExp(`^__Host-uts_device_${device.slice('/device?flow='.length)}=BCDFGHJK;`)
+      )
+    );
+
+    const { methods, calls } = methodsOf({
+      ...flow,
+      readFlow: async () => ({
+        intent: 'sign_in' as const,
+        returnTo: device,
+        connection: null,
+        organization: null,
+        appOrganizationId: null,
+      }),
+      consumeFlow: async () => true,
+      finishResolvedEmail: async input => ({
+        outcome: 'signed_in',
+        returnTo: input.proof.returnTo,
+        signedIn: session,
+      }),
+    });
+    const resolve = vi
+      .fn<NonNullable<SignInMethods['resolve']>>()
+      .mockResolvedValueOnce({ outcome: 'mailbox_unverified', accountId: original })
+      .mockResolvedValueOnce({ outcome: 'ready', accountId: original, mailboxRecovery: true });
+    const signedIn = await callback(methods, resolve, proof);
+    expect(signedIn.status).toBe(303);
+    expect(signedIn.headers.get('Location')).toBe(device);
+    expect(setCookies(signedIn)).toContain(CLEARED_MAILBOX_PROOF);
+    expect(calls.map(call => call.method)).toEqual(['consumeFlow', 'finishResolvedEmail']);
+    expect(calls[1].input).toMatchObject({ proof: { returnTo: device, bound: true } });
+  });
+
   it('offers the account providers after an email code and seals the proved mailbox', async () => {
     const { methods, calls } = methodsOf({
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         returnTo,
         email,
       }),
@@ -4971,6 +5112,7 @@ describe('existing-method step-up', () => {
       verifyEmailCode: async () => ({
         outcome: 'redeemed_email',
         turnstilePassed: false,
+        bound: true,
         returnTo,
         email,
       }),

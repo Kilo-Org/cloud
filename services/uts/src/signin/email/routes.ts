@@ -838,6 +838,18 @@ async function completeRedeemedEmail(
         { oauthStepUp: true }
       );
       if (resolved.outcome === 'mailbox_step_up') {
+        // The proof finishes on the next provider callback in this browser, so only the browser
+        // that started the email may hold it: a forwarded link or code must not bind another
+        // person's mailbox to the account whose provider the confirming browser signs in with.
+        if (!proof.bound) {
+          logStepUp('oauth_step_up_unbound', 'email');
+          return refusalPage(
+            'link_required',
+            plainReturnPath(proof.returnTo),
+            null,
+            appSignInHref(session.environment)
+          );
+        }
         const offered = offeredStepUpProviders(methods, resolved.providers);
         const mail = methods.email;
         if (offered.length === 0 || mail.status !== 'on') {

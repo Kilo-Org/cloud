@@ -54,20 +54,16 @@ function hasSsoIdentity(request: ImportInput['request']) {
 
 /**
  * The missing-account replacement decision after a credential removal: with removal fences on
- * record, a snapshot carrying no methods and no passkeys — or no passkeys when a passkey was
- * removed — does not satisfy the strength the removal proved. Method normalization, locks,
- * version checks, and writes stay with each caller.
+ * record, a snapshot carrying no methods and no passkeys leaves the account without any
+ * sign-in method. A removed passkey alone does not demand a passkey replacement. Method
+ * normalization, locks, version checks, and writes stay with each caller.
  */
 export function absentAccountLacksReplacement(
-  fences: readonly { legacyClass: string | null }[],
+  fences: readonly unknown[],
   identityCount: number,
   passkeyCount: number
 ): boolean {
-  return (
-    passkeyCount === 0 &&
-    fences.length !== 0 &&
-    (identityCount === 0 || fences.some(fence => fence.legacyClass === 'passkey'))
-  );
+  return passkeyCount === 0 && fences.length !== 0 && identityCount === 0;
 }
 
 /**

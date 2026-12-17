@@ -368,16 +368,12 @@ describe('credential removal authority', () => {
     ]) {
       expect(await importAccount(snapshot)).toEqual({ outcome: 'refused', error: 'stale' });
     }
-    for (const snapshot of [base, { ...base, verified_identities: [], source_version: 4 }]) {
-      expect(await importAccount(snapshot)).toEqual({
-        outcome: 'refused',
-        error: 'credential_recovery_required',
-      });
-    }
-    expect(await accountRow(id)).toBeNull();
-    expect(await importAccount({ ...base, passkeys: [passkey()] })).toEqual({
-      outcome: 'imported',
+    expect(await importAccount({ ...base, verified_identities: [], source_version: 4 })).toEqual({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
     });
+    expect(await accountRow(id)).toBeNull();
+    expect(await importAccount(base)).toEqual({ outcome: 'imported' });
     expect(
       await importAccount({
         ...base,
@@ -642,7 +638,7 @@ describe('credential removal authority', () => {
   });
 
   it.each([8, 9])(
-    'contains a snapshot at version %s that arrived after Web removed the final passkey',
+    'keeps a Google account active when Web removes a passkey UTS never held, snapshot at version %s',
     async sourceVersion => {
       const key = passkey();
       const google = identity('google');
@@ -656,33 +652,60 @@ describe('credential removal authority', () => {
       const event = { kind: 'passkey', credential_id: key.credential_id } as const;
       const op = randomUUID();
       const answer = await removal(id, event, 8, op);
-      expect(answer).toMatchObject({
-        outcome: 'refused',
-        error: 'credential_recovery_required',
-        feedEntries: expect.arrayContaining([expect.objectContaining({ kind: 'subject', id })]),
-      });
+      expect(answer).toMatchObject({ outcome: 'already_applied' });
       expect(await removal(id, event, 8, op)).toEqual(answer);
-      expect(await accountRow(id)).toMatchObject({
-        status: 'blocked',
-        revoked_before: expect.any(Date),
-      });
-      expect(await signInAs(request, google)).toBe('account_blocked');
-      const audit = await owner.query(
-        `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
-      WHERE account_id = $1 AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
-        [id]
-      );
-      expect(audit.rows).toEqual([
-        {
-          attributes: expect.objectContaining({
-            removed: false,
-            strongestClassLost: 'passkey',
-            downgradeAssurance: 'not_attested',
-          }),
-        },
-      ]);
+      expect(await accountRow(id)).toMatchObject({ status: 'active', blocked_at: null });
+      expect(await statuses(id)).toMatchObject({ browser: 'active' });
+      expect(await signInAs(request, google)).toBe('signed_in');
     }
   );
+
+  it('removes the last passkey of a Google account without credential recovery', async () => {
+    const key = passkey();
+    const google = identity('google');
+    const request = importRequest({ verified_identities: [imported(google)], passkeys: [key] });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const id = request.app_user_id;
+    await credentials(id);
+    expect(
+      await removal(id, { kind: 'passkey', credential_id: key.credential_id }, 1)
+    ).toMatchObject({ outcome: 'applied' });
+    expect(
+      (await owner.query('SELECT 1 FROM uts.passkey_credentials WHERE account_id = $1', [id]))
+        .rowCount
+    ).toBe(0);
+    expect(await accountRow(id)).toMatchObject({
+      status: 'active',
+      blocked_at: null,
+      revoked_before: expect.any(Date),
+    });
+    expect(await statuses(id)).toMatchObject({ browser: 'revoked' });
+    expect(await signInAs(request, google)).toBe('signed_in');
+    const audit = await owner.query(
+      `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
+      [id]
+    );
+    expect(audit.rows).toEqual([
+      {
+        attributes: expect.objectContaining({
+          removed: true,
+          recoveryRequired: false,
+        }),
+      },
+    ]);
+  });
+
+  it('still requires credential recovery when the removed passkey was the only method', async () => {
+    const key = passkey();
+    const request = importRequest({ verified_identities: [], passkeys: [key] });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const id = request.app_user_id;
+    expect(
+      await removal(id, { kind: 'passkey', credential_id: key.credential_id }, 1)
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(await accountRow(id)).toMatchObject({ status: 'blocked' });
+  });
 
   it('uses qualifying SSO, not just a stored provider label, to preserve strength in either order', async () => {
     const org = randomUUID();
@@ -1116,20 +1139,7 @@ describe('credential removal authority', () => {
     }
   );
 
-  it('does not silently downgrade the Tier A requirement when the last strongest method is removed', async () => {
-    const key = passkey();
-    const google = identity('google');
-    const withPasskey = importRequest({ verified_identities: [imported(google)], passkeys: [key] });
-    expect(await importAccount(withPasskey)).toEqual({ outcome: 'imported' });
-    expect(
-      await removal(
-        withPasskey.app_user_id,
-        { kind: 'passkey', credential_id: key.credential_id },
-        1
-      )
-    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
-    expect(await signInAs(withPasskey, google)).toBe('account_blocked');
-
+  it('does not silently downgrade the SSO requirement when the last SSO method is removed', async () => {
     const org = randomUUID();
     const conn = `conn_${randomUUID()}`;
     const workosOrg = `org_${randomUUID()}`;
@@ -1155,17 +1165,10 @@ describe('credential removal authority', () => {
     expect(await accountRow(withSso.app_user_id)).toMatchObject({ status: 'blocked' });
     const audit = await owner.query(
       `SELECT event #> '{data,attributes}' AS attributes FROM uts.audit_events
-       WHERE account_id = ANY($1) AND event_type = 'ai.kilo.uts.credential_removal.synced'
-       ORDER BY event #>> '{data,attributes,strongestClassLost}'`,
-      [[withPasskey.app_user_id, withSso.app_user_id]]
+       WHERE account_id = $1 AND event_type = 'ai.kilo.uts.credential_removal.synced'`,
+      [withSso.app_user_id]
     );
     expect(audit.rows).toEqual([
-      {
-        attributes: expect.objectContaining({
-          strongestClassLost: 'passkey',
-          downgradeAssurance: 'not_attested',
-        }),
-      },
       {
         attributes: expect.objectContaining({
           strongestClassLost: 'sso',

@@ -145,7 +145,7 @@ export async function syncCredentialRemoval(
   let removed = false;
   let effectiveRef: Buffer | null = null;
   let quarantine = account?.imported != null && account.version === null && !account.recovery;
-  let strongestClassLost: 'passkey' | 'sso' | null = null;
+  let strongestClassLost: 'sso' | null = null;
   if (account?.imported != null) {
     if (account.version === null || BigInt(account.version) <= BigInt(version)) {
       if (credential.kind === 'passkey' && passkey !== null) {
@@ -195,8 +195,9 @@ export async function syncCredentialRemoval(
       )
         throw remainingAuthorityUnavailable();
       const methods = await remainingMethods(tx, subject, account.email, required, unmirrored);
-      if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
-      else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
+      // Losing the last passkey is not a strength loss on its own: the account stays usable
+      // through any remaining sign-in method, and only an empty account needs recovery.
+      if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
         strongestClassLost = 'sso';
       // An SSO strength the live read could not prove is unknown, not lost: a transient
       // WorkOS outage must retry, never quarantine the account into credential recovery.

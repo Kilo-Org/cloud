@@ -1726,8 +1726,9 @@ account's sessions and user credentials and sends the usual sign-in-method notic
 that removes the old email method revokes email-origin sessions and refresh credentials and
 cancels outstanding email-origin device approvals and authorization codes. Other methods keep
 their original cooling-off times. A
-current snapshot with no remaining method after a removal, loss of the strongest required proof
-class, and unproven import provenance require recovery, not another retry or an ordinary unblock.
+current snapshot with no remaining method after a removal, loss of required SSO strength, and
+unproven import provenance require recovery, not another retry or an ordinary unblock. Removing
+a passkey requires recovery only when no usable sign-in method remains.
 Current Web removal events attest no deliberate downgrade. A deliberate downgrade requires its
 own target-bound Tier A flow.
 

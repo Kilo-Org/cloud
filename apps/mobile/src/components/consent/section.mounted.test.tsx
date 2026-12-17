@@ -2,10 +2,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Section } from '@/components/consent/section';
-import {
-  mountTextTree,
-  unmountTextTree,
-} from '@/components/ui/text.mounted.test-helpers';
+import { mountTextTree, unmountTextTree } from '@/components/ui/text.mounted.test-helpers';
 
 const i18nManager = vi.hoisted(() => ({ isRTL: false }));
 

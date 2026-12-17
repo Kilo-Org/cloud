@@ -99,6 +99,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.vars).toEqual({
       ...VARS,
       WORKER_ENV: 'production',
+      SESSION_INGEST_RPC_AUTH_MODE: 'enforce',
       STS_ENVIRONMENT: 'production',
     });
     expect(boundKinds(production)).toEqual([

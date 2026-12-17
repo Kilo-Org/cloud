@@ -370,9 +370,10 @@ jobs:
             echo "- Template: \`$key\` (upload and digest check: $TEMPLATE_OUTCOME)"
             echo
             if [ "$TEMPLATE_OUTCOME" = success ] && [ "$PUBLIC_OUTCOME" = success ]; then
-              echo 'In `services/cloud-agent-next/wrangler.jsonc`, update `AWS_EC2_BYOC_CONFIG`.'
+              echo 'In `config/env/workers.yaml`, update `AWS_EC2_BYOC_CONFIG`.'
               echo "1. Append \`$IMAGE_ID\` to \`approvedHostAmiIds\`. Keep the existing IDs for retained workspaces."
-              echo '2. After testing the candidate, set `release` to this manifest and deploy the Worker.'
+              echo '2. After testing the candidate, set `release` to this manifest.'
+              echo '3. Run `pnpm env:sync` and `pnpm --filter cloud-agent-next run types`. Review and deploy the Worker change.'
               echo
               echo '```json'
               jq .manifest "$RUNNER_TEMP/release.json"

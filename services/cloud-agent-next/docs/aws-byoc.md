@@ -214,10 +214,11 @@ accounts.
    create a test stack, then set the candidate manifest and try the update in Compute settings.
    Verify a new install, upgrade, rollback, retained workspace resume, and a signed Git commit.
    Check that the stack keeps its public egress IP during an upgrade.
-4. In production `wrangler.jsonc`, append the candidate host AMI to
+4. In `config/env/workers.yaml`, append the candidate host AMI to
    `AWS_EC2_BYOC_CONFIG.approvedHostAmiIds`. Keep older IDs for retained workspaces. After the
    candidate passes, set `AWS_EC2_BYOC_CONFIG.release` to the manifest in the publish job summary.
-   Deploy the Worker and confirm Compute shows the candidate before applying a stack update.
+   Run `pnpm env:sync` and `pnpm --filter cloud-agent-next run types`. Deploy the Worker and confirm
+   Compute shows the candidate before applying a stack update.
 5. Enroll more owners in `BYOC_AWS_IDS` after the release manifest is live and the Kilo role can
    assume new customer controller roles. An owner
    enrolled earlier can start setup, and its CloudFormation stack fails on a private image.
@@ -243,19 +244,20 @@ every step and check passed.
 ### Release manifest
 
 The production Worker takes the public release values from `AWS_EC2_BYOC_CONFIG` in `wrangler.jsonc`.
+`config/env/workers.yaml` manages that variable. `pnpm env:sync` generates it in Wrangler.
 `approvedHostAmiIds` lists the images added through Worker deploys. `release` contains the published
 manifest: `format`, `templateVersion`, `imageId`, `proxyImageId` for v2, and `template` with `bucket`,
 `key`, and `sha256`. Setup checks the template hash before it offers the link.
 
 The Worker also reads the existing STS host allowlist so pre-migration stacks and retained
 workspaces can use older images. Leave those values in place during the migration. Future releases
-update the Wrangler config. Local environments without `AWS_EC2_BYOC_CONFIG` can still use
+update the Worker environment manifest. Local environments without `AWS_EC2_BYOC_CONFIG` can still use
 `AWS_EC2_HOST_AMI_IDS` and `AWS_EC2_BYOC_RELEASE` from `.dev.vars`.
 
-To restore the pre-migration offer, set `release` to `"legacy"` and deploy the Worker with the
-expanded `approvedHostAmiIds` list. For later rollbacks, set `release` to the previous manifest and
-keep the expanded list. The controller resolves live `HostAmiId` and numbered `LaunchTemplateVersion`
-from settled `DescribeStacks` outputs on every launch.
+To restore the pre-migration offer, set `release` to `"legacy"` and sync the environment manifest.
+Deploy the Worker with the expanded `approvedHostAmiIds` list. For later rollbacks, set `release`
+to the previous manifest and keep the expanded list. The controller resolves live `HostAmiId` and
+numbered `LaunchTemplateVersion` from settled `DescribeStacks` outputs on every launch.
 
 The stack creates its Elastic IP with `DeletionPolicy: RetainExceptOnCreate` and
 `UpdateReplacePolicy: Retain`, so a newly allocated Elastic IP is deleted if initial stack creation

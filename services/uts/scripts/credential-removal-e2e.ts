@@ -251,13 +251,16 @@ try {
     source_version: 8,
     credential: { kind: 'passkey', credential_id: randomBytes(32).toString('base64url') },
   };
-  const lateAnswer = await postRevocation(path, lateRemoval);
-  assert.equal(lateAnswer.status, 409);
-  assert.deepEqual(lateAnswer.body, {
-    outcome: 'refused',
-    error: 'credential_recovery_required',
-    operation_id: lateRemoval.operation_id,
+  // Google still signs the account in, so a passkey removal it never held changes nothing.
+  assert.deepEqual(await postRevocation(path, lateRemoval), {
+    status: 200,
+    retry: null,
+    body: { outcome: 'already_applied', operation_id: lateRemoval.operation_id },
   });
+  assert.deepEqual(
+    (await admin.query('SELECT status::text FROM uts.accounts WHERE id = $1', [lateSubject])).rows,
+    [{ status: 'active' }]
+  );
 
   const mailboxSubject = `mailbox-move-e2e:${randomUUID()}`;
   const oldEmail = `${randomUUID()}@example.test`;

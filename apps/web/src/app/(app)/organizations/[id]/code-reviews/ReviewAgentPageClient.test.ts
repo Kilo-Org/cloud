@@ -139,14 +139,15 @@ function installDom() {
 
 let ReviewAgentPageClient: typeof ReviewAgentPageClientComponent;
 
-beforeAll(() => {
+beforeAll(async () => {
   // Radix captures `useLayoutEffect` vs `useEffect` when its modules first load.
   // Install a DOM first so tab panels update synchronously under React's `act`.
   const dom = installDom();
-  ({ ReviewAgentPageClient } = require('./ReviewAgentPageClient') as {
-    ReviewAgentPageClient: typeof ReviewAgentPageClientComponent;
-  });
-  dom.cleanup();
+  try {
+    ({ ReviewAgentPageClient } = await import('./ReviewAgentPageClient'));
+  } finally {
+    dom.cleanup();
+  }
 });
 
 describe('ReviewAgentPageClient URL tab state', () => {
@@ -198,23 +199,17 @@ describe('ReviewAgentPageClient URL tab state', () => {
   }
 
   async function pageClientProps(search: Record<string, string | undefined>) {
-    const { default: ReviewAgentPage } = require('./page') as {
-      default: (props: {
-        params: Promise<{ id: string }>;
-        searchParams: Promise<Record<string, string | undefined>>;
-      }) => Promise<{
-        props: {
-          render: (context: { organization: { id: string; name: string }; role: string }) => {
-            props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>;
-          };
-        };
-      }>;
-    };
+    const { default: ReviewAgentPage } = await import('./page');
     const element = await ReviewAgentPage({
       params: Promise.resolve({ id: 'org-1' }),
       searchParams: Promise.resolve(search),
     });
-    return element.props.render({
+    const { render } = element.props as {
+      render: (context: { organization: { id: string; name: string }; role: string }) => {
+        props: Partial<React.ComponentProps<typeof ReviewAgentPageClientComponent>>;
+      };
+    };
+    return render({
       organization: { id: 'org-1', name: 'Acme' },
       role: 'owner',
     }).props;

@@ -143,6 +143,7 @@ const organizationFamilyHasPaidCredits = sql`exists (
   select 1
   from ${credit_transactions} paid
   where paid.organization_id in ${organizationFamilyMemberIds}
+    and paid.organization_id is not null
     and paid.is_free = false
     and paid.amount_microdollars > 0
 )`;

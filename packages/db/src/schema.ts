@@ -456,6 +456,28 @@ export const credit_transactions = pgTable(
     uniqueIndex('IDX_credit_transactions_unique_category')
       .on(table.kilo_user_id, table.credit_category)
       .where(sql`${table.check_category_uniqueness} = TRUE`),
+    // KiloPass state sums personal KiloClaw subscription deductions in a billing window without
+    // scanning organization rows or unrelated credit history.
+    index('IDX_credit_transactions_personal_kiloclaw_deductions')
+      .on(table.kilo_user_id, table.created_at, table.amount_microdollars)
+      .where(
+        sql`${table.organization_id} IS NULL AND ${table.amount_microdollars} < 0 AND ${table.credit_category} LIKE 'kiloclaw-subscription%'`
+      )
+      .concurrently(),
+    // Organization paid-credit evidence checks whether a positive paid grant exists without
+    // scanning negative consumption rows.
+    index('IDX_credit_transactions_org_paid_positive')
+      .on(table.organization_id)
+      .where(
+        sql`${table.organization_id} IS NOT NULL AND ${table.is_free} = false AND ${table.amount_microdollars} > 0`
+      )
+      .concurrently(),
+    // Organization expiration reconciliation loads positive lots by expiry without scanning
+    // negative consumption rows.
+    index('IDX_credit_transactions_org_positive_expiry')
+      .on(table.organization_id, table.expiry_date)
+      .where(sql`${table.organization_id} IS NOT NULL AND ${table.amount_microdollars} > 0`)
+      .concurrently(),
   ]
 );
 

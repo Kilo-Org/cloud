@@ -7,6 +7,7 @@ import {
   createEmailDomainBlacklistCache,
   emailDomainSuffixes,
   findBlacklistedDomains,
+  findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
   requestOrganizationId,
@@ -359,5 +360,32 @@ describe('createEmailDomainBlacklistCache', () => {
     expect(lookups).toHaveLength(10_001);
     await cache.isBlacklisted(db, 'dev@host0.test');
     expect(lookups).toHaveLength(10_002);
+  });
+});
+
+describe('organizationFamilyHasPaidCredits', () => {
+  it('restricts paid organization credit evidence to non-null organization ids', async () => {
+    let rendered = '';
+    const db = {
+      select: (selection: Record<string, unknown>) => {
+        rendered = dialect.sqlToQuery(selection.payerTrustedOrganization as SQL).sql;
+        return {
+          from: () => ({
+            innerJoinLateral: () => ({
+              where: () => ({ limit: async () => [] }),
+            }),
+          }),
+        };
+      },
+    };
+
+    await findOrganizationPayerFamily(db as never, 'organization-id');
+
+    expect(rendered).toMatch(
+      /paid\.organization_id in \(\s*select family_member\.id\s+from "organizations" family_member/
+    );
+    expect(rendered).toContain('and paid.organization_id is not null');
+    expect(rendered).toContain('and paid.is_free = false');
+    expect(rendered).toContain('and paid.amount_microdollars > 0');
   });
 });

@@ -47,6 +47,7 @@ export {
 export {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,
+  DEFAULT_RETAINED_SECURITY_AGENT_COMMAND_DELETE_LIMIT,
   deleteRetainedSecurityAgentCommands,
   getSecurityAgentCommandForOwner,
   getSecurityAgentCommandsForOwner,

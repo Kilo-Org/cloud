@@ -212,6 +212,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'auto-routing',
   'auto-routing-benchmark',
   'kilo-chat',
+  'kiloclaw',
   'cloud-agent-next',
   'uts',
   'ai-attribution',
@@ -256,6 +257,7 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
   'kilo-chat:messages.post-as-user',
+  'kiloclaw:platform.web.call',
   'cloud-agent-next:session.prepare',
   'cloud-agent-next:session.cleanup',
   'cloud-agent-next:balance.bypass',
@@ -2202,6 +2204,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
    * Each phase 2 C1 scope and its exact senders, as documented in scopes.ts.
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
+    'kiloclaw:platform.web.call': ['web'],
     'web:compute-balance-alert.send': ['container-usage-meter'],
     'web:scim.sync': ['cloudflare-scim-sync'],
     'web:user-data-exports.ready': ['user-data-export'],

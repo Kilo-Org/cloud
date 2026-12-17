@@ -48,11 +48,13 @@ const KEYWORDS = [
  * priority: comments first, then strings (each honouring `\.` escapes and
  * running to the end of the line when the closing quote is missing), then
  * numbers, then keywords on word boundaries. Everything else stays plain.
+ * Single-line comments and strings stop at every ECMA-262 line terminator
+ * (including \r, U+2028 and U+2029), not only \n.
  */
 const TOKEN_PATTERN = new RegExp(
   [
-    `(?<comment>//[^\\n]*|/\\*[\\s\\S]*?\\*/|/\\*[\\s\\S]*$)`,
-    `(?<string>'(?:\\\\.|[^'\\n])*'?|"(?:\\\\.|[^"\\n])*"?|\`(?:\\\\.|[^\`\\n])*\`?)`,
+    `(?<comment>//[^\\r\\n\\u2028\\u2029]*|/\\*[\\s\\S]*?\\*/|/\\*[\\s\\S]*$)`,
+    `(?<string>'(?:\\\\.|[^'\\r\\n\\u2028\\u2029])*'?|"(?:\\\\.|[^"\\r\\n\\u2028\\u2029])*"?|\`(?:\\\\.|[^\`\\r\\n\\u2028\\u2029])*\`?)`,
     `(?<number>\\b\\d+(?:\\.\\d+)?\\b)`,
     `(?<keyword>\\b(?:${KEYWORDS.join('|')})\\b)`,
   ].join('|'),

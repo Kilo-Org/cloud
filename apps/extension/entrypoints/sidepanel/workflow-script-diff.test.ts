@@ -252,6 +252,46 @@ describe('workflow script unified diff', () => {
     expect(buildUnifiedScriptDiff(bigScript, bigScript)).toStrictEqual({ kind: 'unchanged' });
   });
 
+  it('splits code after every ECMA-262 line terminator into its own diff line', () => {
+    for (const terminator of ['\r', '\r\n', '\u2028', '\u2029']) {
+      const oldScript = `// note${terminator}const value = 1;`;
+      const newScript = `// note${terminator}const value = 2;`;
+
+      expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+        kind: 'hunks',
+        hunks: [
+          {
+            header: '@@ -1,2 +1,2 @@',
+            lines: [
+              { kind: 'context', text: '// note' },
+              { kind: 'del', text: 'const value = 1;' },
+              { kind: 'add', text: 'const value = 2;' },
+            ],
+          },
+        ],
+      });
+    }
+  });
+
+  it('returns unchanged when scripts differ only in line terminator style', () => {
+    const lfScript = 'const a = 1;\nconst b = 2;';
+    for (const terminator of ['\r', '\r\n', '\u2028', '\u2029']) {
+      const script = `const a = 1;${terminator}const b = 2;`;
+      expect(buildUnifiedScriptDiff(script, lfScript)).toStrictEqual({ kind: 'unchanged' });
+    }
+  });
+
+  it('counts lines split by non-LF terminators toward the diff line ceiling', () => {
+    for (const terminator of ['\r', '\r\n', '\u2028', '\u2029']) {
+      const bigScript = Array.from(
+        { length: MAX_DIFF_LINES + 1 },
+        (_unused, index) => `line ${index}`
+      ).join(terminator);
+
+      expect(buildUnifiedScriptDiff('small', bigScript)).toStrictEqual({ kind: 'tooLarge' });
+    }
+  });
+
   it('reports a trailing-newline-only difference as exactly one changed line', () => {
     expect(buildUnifiedScriptDiff('const a = 1;', 'const a = 1;\n')).toStrictEqual({
       kind: 'hunks',

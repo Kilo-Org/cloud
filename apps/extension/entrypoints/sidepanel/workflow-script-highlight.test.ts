@@ -69,4 +69,38 @@ describe('workflow script line highlighting', () => {
       { text: "'oops", token: 'string' },
     ]);
   });
+
+  it('ends single-line comments at every ECMA-262 line terminator', () => {
+    for (const terminator of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+      const source = `// note${terminator}const a = 1;`;
+      const spans = highlightScriptLine(source);
+      expect(spans).toStrictEqual([
+        { text: '// note', token: 'comment' },
+        { text: terminator, token: 'plain' },
+        { text: 'const', token: 'keyword' },
+        { text: ' a = ', token: 'plain' },
+        { text: '1', token: 'number' },
+        { text: ';', token: 'plain' },
+      ]);
+      expect(spans.map(span => span.text).join('')).toBe(source);
+    }
+  });
+
+  it('ends single-line string literals at every ECMA-262 line terminator', () => {
+    for (const terminator of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+      const source = `const s = 'a${terminator}const b = 2;`;
+      const spans = highlightScriptLine(source);
+      expect(spans).toStrictEqual([
+        { text: 'const', token: 'keyword' },
+        { text: ' s = ', token: 'plain' },
+        { text: "'a", token: 'string' },
+        { text: terminator, token: 'plain' },
+        { text: 'const', token: 'keyword' },
+        { text: ' b = ', token: 'plain' },
+        { text: '2', token: 'number' },
+        { text: ';', token: 'plain' },
+      ]);
+      expect(spans.map(span => span.text).join('')).toBe(source);
+    }
+  });
 });

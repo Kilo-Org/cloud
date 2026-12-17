@@ -3,8 +3,9 @@
  * stored workflow update as one diff instead of two full scripts, so a user
  * can see exactly what changed before approving the new version.
  *
- * The diff is line-based (split on '\n') and never looks inside a line, so the
- * syntax highlighter can stay a separate per-line module.
+ * The diff is line-based (split on ECMA-262 line terminator sequences) and
+ * never looks inside a line, so the syntax highlighter can stay a separate
+ * per-line module.
  */
 export type ScriptDiffLineKind = 'context' | 'add' | 'del';
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
@@ -26,12 +27,15 @@ export type ScriptDiff =
 export const MAX_DIFF_LINES = 1200;
 export const DIFF_CONTEXT_LINES = 3;
 
+const LINE_TERMINATOR_PATTERN = /\r\n|[\r\n\u2028\u2029]/;
+
 /**
- * An empty script is an empty file: zero lines. A script ending in '\n' keeps
- * the trailing empty line, so a trailing-newline-only change still diffs as
- * one changed line instead of being silently swallowed.
+ * An empty script is an empty file: zero lines. A script ending in a line
+ * terminator keeps the trailing empty line, so a trailing-newline-only change
+ * still diffs as one changed line instead of being silently swallowed.
  */
-const splitScriptLines = (script: string): string[] => (script === '' ? [] : script.split('\n'));
+const splitScriptLines = (script: string): string[] =>
+  script === '' ? [] : script.split(LINE_TERMINATOR_PATTERN);
 
 type EditOp =
   | { kind: 'context'; oldIndex: number; newIndex: number }
@@ -167,6 +171,12 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
   }
   const oldLines = splitScriptLines(oldScript);
   const newLines = splitScriptLines(newScript);
+  if (
+    oldLines.length === newLines.length &&
+    oldLines.every((line, index) => line === newLines[index])
+  ) {
+    return { kind: 'unchanged' };
+  }
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return { kind: 'tooLarge' };
   }

@@ -101,6 +101,31 @@ describe('WorkflowScriptDiff memoization', () => {
     expect(container.textContent).toContain('Script changes');
   });
 
+  it('normalizes non-LF line terminators in plain create previews', () => {
+    const { container } = render(
+      <Parent newScript={'// note\u2028const a = 1;'} oldScript={undefined} tick={0} />
+    );
+    expect(container.querySelector('code')?.textContent).toBe('// note\nconst a = 1;');
+  });
+
+  it('normalizes non-LF line terminators in unchanged previews', () => {
+    const script = '// note\u2029const a = 1;';
+    const { container } = render(<Parent newScript={script} oldScript={script} tick={0} />);
+    expect(container.textContent).toContain('Script (unchanged)');
+    expect(container.querySelector('code')?.textContent).toBe('// note\nconst a = 1;');
+  });
+
+  it('normalizes non-LF line terminators in tooLarge previews', () => {
+    const oldScript = lines(MAX_DIFF_LINES + 1, 'a');
+    const newScript = lines(MAX_DIFF_LINES + 1, 'b').replaceAll('\n', '\u2029');
+    const { container } = render(<Parent newScript={newScript} oldScript={oldScript} tick={0} />);
+
+    expect(container.textContent).toContain('Script too large to diff line by line.');
+    expect(container.querySelector('code')?.textContent).toBe(
+      Array.from({ length: 8 }, (_unused, index) => `b${index + 1}`).join('\n')
+    );
+  });
+
   it('handles tooLarge scripts and skips recomputation on unrelated re-renders', () => {
     mockBuildDiff.mockClear();
     mockHighlight.mockClear();

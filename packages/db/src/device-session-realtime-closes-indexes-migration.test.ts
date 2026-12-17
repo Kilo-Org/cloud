@@ -156,7 +156,9 @@ describe('device_session_realtime_closes partial indexes', () => {
     };
     expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
     expect(
-      Object.keys(currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {})
+      Object.keys(
+        currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {}
+      ).sort()
     ).toEqual([
       'IDX_device_session_realtime_closes_delivered_purge',
       'IDX_device_session_realtime_closes_failed_purge',
@@ -244,5 +246,142 @@ describe('device_session_realtime_closes partial indexes', () => {
           AND \${device_session_realtime_closes.created_at} < now() - make_interval(days => \${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
         ORDER BY \${device_session_realtime_closes.created_at} ASC`
     );
+  });
+});
+
+const LOOKUP_MIGRATION_TAG = '0494_device_session_realtime_closes_lookup_indexes';
+const LOOKUP_MIGRATION_FILE = `${LOOKUP_MIGRATION_TAG}.sql`;
+const KILO_USER_INDEX = 'IDX_device_session_realtime_closes_kilo_user_id';
+const DEVICE_SESSION_LATEST_INDEX = 'IDX_device_session_realtime_closes_device_session_latest';
+
+type ColumnIndexConfig = { order?: string; nulls?: string };
+
+function lookupIndexDefinitions(table: PgTable) {
+  const config = getTableConfig(table);
+  const dialect = new PgDialect();
+  return new Map(
+    config.indexes.map(index => {
+      const where = index.config.where;
+      return [
+        index.config.name,
+        {
+          columns: index.config.columns.map(column => {
+            const name = (column as { name?: unknown }).name;
+            const indexConfig = (column as { indexConfig?: ColumnIndexConfig }).indexConfig;
+            return {
+              name: typeof name === 'string' ? name : dialect.sqlToQuery(column as SQL).sql,
+              order: indexConfig?.order ?? 'asc',
+              nulls: indexConfig?.nulls ?? 'last',
+            };
+          }),
+          unique: index.config.unique,
+          concurrently: index.config.concurrently,
+          where: where ? dialect.sqlToQuery(where) : null,
+        },
+      ];
+    })
+  );
+}
+
+describe('device_session_realtime_closes lookup indexes', () => {
+  it('declares concurrent user erasure and latest-status indexes in the schema', () => {
+    const indexes = lookupIndexDefinitions(schema.device_session_realtime_closes);
+
+    expect(indexes.get(KILO_USER_INDEX)).toEqual({
+      columns: [{ name: 'kilo_user_id', order: 'asc', nulls: 'last' }],
+      unique: false,
+      concurrently: true,
+      where: null,
+    });
+
+    expect(indexes.get(DEVICE_SESSION_LATEST_INDEX)).toEqual({
+      columns: [
+        { name: 'device_session_id', order: 'asc', nulls: 'last' },
+        { name: 'receiver', order: 'asc', nulls: 'last' },
+        { name: 'created_at', order: 'desc', nulls: 'first' },
+        { name: 'id', order: 'desc', nulls: 'first' },
+      ],
+      unique: false,
+      concurrently: true,
+      where: {
+        sql: `"device_session_realtime_closes"."device_session_id" IS NOT NULL`,
+        params: [],
+      },
+    });
+  });
+
+  it('breaks out both retry-safe concurrent index builds with no blocking DDL', () => {
+    const sql = fs.readFileSync(path.join(__dirname, 'migrations', LOOKUP_MIGRATION_FILE), 'utf-8');
+    const tokens = sql.split('--> statement-breakpoint').map(token => token.trim());
+    expect(tokens).toEqual([
+      'COMMIT;',
+      'SET statement_timeout = 0;',
+      'SET lock_timeout = 0;',
+      `DROP INDEX CONCURRENTLY IF EXISTS "${KILO_USER_INDEX}";`,
+      `CREATE INDEX CONCURRENTLY "${KILO_USER_INDEX}" ON "device_session_realtime_closes" USING btree ("kilo_user_id");`,
+      `DROP INDEX CONCURRENTLY IF EXISTS "${DEVICE_SESSION_LATEST_INDEX}";`,
+      `CREATE INDEX CONCURRENTLY "${DEVICE_SESSION_LATEST_INDEX}" ON "device_session_realtime_closes" USING btree ("device_session_id","receiver","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "device_session_realtime_closes"."device_session_id" IS NOT NULL;`,
+      'RESET lock_timeout;',
+      'RESET statement_timeout;',
+      'BEGIN;',
+    ]);
+
+    const withoutConcurrent = sql
+      .replace(/DROP INDEX CONCURRENTLY IF EXISTS "[^"]+"/g, '')
+      .replace(/CREATE (?:UNIQUE )?INDEX CONCURRENTLY/g, '');
+    expect(withoutConcurrent).not.toMatch(/CREATE (?:UNIQUE )?INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/DROP INDEX\b/);
+    expect(withoutConcurrent).not.toMatch(/ALTER TABLE\b/);
+    expect(sql).not.toMatch(/CREATE (?:UNIQUE )?INDEX(?! CONCURRENTLY)/);
+    expect(sql).not.toMatch(/IF NOT EXISTS/);
+  });
+
+  it('links the lookup snapshot to the previous migration and keeps the prior indexes', () => {
+    const migrationsDir = path.join(__dirname, 'migrations');
+    const journal = JSON.parse(
+      fs.readFileSync(path.join(migrationsDir, 'meta', '_journal.json'), 'utf-8')
+    ) as { entries: { idx: number; when: number; tag: string }[] };
+    const entry = journal.entries.find(candidate => candidate.tag === LOOKUP_MIGRATION_TAG);
+    expect(entry).toBeDefined();
+    if (!entry) throw new Error('missing journal entry');
+    const previous = journal.entries.find(candidate => candidate.idx === entry.idx - 1);
+    if (!previous) throw new Error('missing previous journal entry');
+    expect(entry.when).toBeGreaterThan(previous.when);
+    expect(previous.tag).toBe('0493_device_auth_requests_pending_ip_expires_at_index');
+
+    const previousSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          migrationsDir,
+          'meta',
+          `${previous.idx.toString().padStart(4, '0')}_snapshot.json`
+        ),
+        'utf-8'
+      )
+    ) as { id: string };
+    const currentSnapshot = JSON.parse(
+      fs.readFileSync(
+        path.join(migrationsDir, 'meta', `${entry.idx.toString().padStart(4, '0')}_snapshot.json`),
+        'utf-8'
+      )
+    ) as {
+      prevId: string;
+      tables: Record<string, { indexes: Record<string, unknown> }>;
+    };
+    expect(currentSnapshot.prevId).toBe(previousSnapshot.id);
+    expect(
+      Object.keys(
+        currentSnapshot.tables['public.device_session_realtime_closes']?.indexes ?? {}
+      ).sort()
+    ).toEqual([
+      'IDX_device_session_realtime_closes_delivered_purge',
+      DEVICE_SESSION_LATEST_INDEX,
+      'IDX_device_session_realtime_closes_failed_purge',
+      KILO_USER_INDEX,
+      'IDX_device_session_realtime_closes_pending_due',
+      'IDX_device_session_realtime_closes_sending_claimed_at',
+      'IDX_device_session_realtime_closes_status_next_attempt_at',
+      'UQ_device_session_realtime_closes_active_close',
+    ]);
   });
 });

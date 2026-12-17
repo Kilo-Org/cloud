@@ -10,6 +10,7 @@ export type PaidSeatCoverageBackfillSummary = {
   organizations: number;
   reconciled: number;
   skipped: number;
+  failed: number;
   removedRows: number;
 };
 
@@ -51,6 +52,7 @@ export async function runPaidSeatCoverageBackfill(params: {
     organizations: organizationIds.size,
     reconciled: 0,
     skipped: 0,
+    failed: 0,
     removedRows: 0,
   };
 
@@ -74,11 +76,20 @@ export async function runPaidSeatCoverageBackfill(params: {
       throw new Error('Stripe client is required for an executed backfill');
     }
 
-    const result = await reconcilePaidSeatCoverageForBackfill({
-      organizationId,
-      stripe,
-      now,
-    });
+    let result: Awaited<ReturnType<typeof reconcilePaidSeatCoverageForBackfill>>;
+    try {
+      result = await reconcilePaidSeatCoverageForBackfill({
+        organizationId,
+        stripe,
+        now,
+      });
+    } catch (error) {
+      summary.failed++;
+      log(
+        `failed organization ${organizationId}: ${error instanceof Error ? error.message : String(error)}`
+      );
+      continue;
+    }
     summary.removedRows += result.removedRows;
     if (result.currentInvoiceId) {
       summary.reconciled++;

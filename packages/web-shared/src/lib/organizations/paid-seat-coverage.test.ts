@@ -247,6 +247,25 @@ describe('getSeatServicePeriodSeconds', () => {
     ).toEqual({ start: serviceStart, end: serviceEnd });
   });
 
+  test('ignores fully discounted promotional seat line periods when paid seat lines exist', () => {
+    const discountedPromo = invoiceLine({
+      id: 'il_promo_discounted',
+      amount: 1_000,
+      discountAmount: 1_000,
+      priceId: 'price_promo',
+      productId: seatProductId,
+      period: { start: periodStart - 1000, end: periodEnd + 1000 },
+    });
+    const paidLine = paidSeatLine({
+      id: 'il_seat',
+      period: { start: periodStart, end: periodEnd },
+    });
+    expect(getSeatServicePeriodSeconds([paidLine, discountedPromo])).toEqual({
+      start: periodStart,
+      end: periodEnd,
+    });
+  });
+
   test('ignores promotional seat line periods when paid seat lines exist', () => {
     const promo = invoiceLine({
       id: 'il_promo',

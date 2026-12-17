@@ -18,4 +18,5 @@ CREATE TABLE "organization_paid_seat_coverage" (
 --> statement-breakpoint
 ALTER TABLE "organization_paid_seat_coverage" ADD CONSTRAINT "organization_paid_seat_coverage_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "IDX_organization_paid_seat_coverage_org_subscription" ON "organization_paid_seat_coverage" USING btree ("organization_id","subscription_stripe_id");--> statement-breakpoint
+CREATE INDEX "IDX_organization_paid_seat_coverage_subscription_version" ON "organization_paid_seat_coverage" USING btree ("subscription_stripe_id","stripe_event_version");--> statement-breakpoint
 CREATE INDEX "IDX_organization_paid_seat_coverage_lookup" ON "organization_paid_seat_coverage" USING btree ("organization_id","status","period_start","period_end");

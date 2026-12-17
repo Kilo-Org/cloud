@@ -182,4 +182,45 @@ describe('getActivePaidSeatCoverage', () => {
       getActivePaidSeatCoverage(client.db, organizationId, new Date('2026-01-15T00:00:00.000Z'))
     ).resolves.toBeNull();
   });
+
+  it('combines overlapping active coverage rows deterministically', async () => {
+    const organizationId = await createOrganization('Meter overlapping coverage');
+    await insertPurchase({
+      organizationId,
+      subscriptionStripeId: 'sub_current',
+      status: 'active',
+      createdAt: '2026-01-10T00:00:00.000Z',
+    });
+    const prorationInvoiceId = `in_meter_proration_${suffix}`;
+    await insertCoverage({
+      organizationId,
+      subscriptionStripeId: 'sub_current',
+      invoiceStripeId: `in_meter_full_${suffix}`,
+      paidSeatQuantity: 5,
+      netPaidAmountCents: 4_900,
+      periodStart: '2026-01-01T00:00:00.000Z',
+      periodEnd: '2026-02-01T00:00:00.000Z',
+    });
+    await insertCoverage({
+      organizationId,
+      subscriptionStripeId: 'sub_current',
+      invoiceStripeId: prorationInvoiceId,
+      paidSeatQuantity: 8,
+      netPaidAmountCents: 2_940,
+      periodStart: '2026-01-15T00:00:00.000Z',
+      periodEnd: '2026-02-01T00:00:00.000Z',
+    });
+
+    await expect(
+      getActivePaidSeatCoverage(client.db, organizationId, new Date('2026-01-20T00:00:00.000Z'))
+    ).resolves.toEqual({
+      organizationId,
+      subscriptionStripeId: 'sub_current',
+      invoiceStripeId: prorationInvoiceId,
+      periodStart: '2026-01-01T00:00:00.000Z',
+      periodEnd: '2026-02-01T00:00:00.000Z',
+      paidSeatQuantity: 8,
+      netPaidAmountCents: 7_840,
+    });
+  });
 });

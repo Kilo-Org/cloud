@@ -5090,6 +5090,10 @@ export const organization_paid_seat_coverage = pgTable(
       table.organization_id,
       table.subscription_stripe_id
     ),
+    index('IDX_organization_paid_seat_coverage_subscription_version').on(
+      table.subscription_stripe_id,
+      table.stripe_event_version
+    ),
     index('IDX_organization_paid_seat_coverage_lookup').on(
       table.organization_id,
       table.status,

@@ -135,10 +135,12 @@ export function getSeatServicePeriodSeconds(
   const seatLines = invoiceLines.filter(isSeatInvoiceLine);
   if (seatLines.length === 0) return null;
 
-  const paidSeatLines = seatLines.filter(
-    line => isPaidSeatInvoiceLine(line) || (Number.isFinite(line.amount) && line.amount > 0)
+  const netPositiveSeatLines = seatLines.filter(
+    line => getSeatLineNetAmountMinor(line, line.currency || 'usd') > 0
   );
-  const periodLines = paidSeatLines.length > 0 ? paidSeatLines : seatLines;
+  if (netPositiveSeatLines.length === 0) return null;
+  const paidSeatLines = netPositiveSeatLines.filter(isPaidSeatInvoiceLine);
+  const periodLines = paidSeatLines.length > 0 ? paidSeatLines : netPositiveSeatLines;
 
   let start = Number.POSITIVE_INFINITY;
   let end = Number.NEGATIVE_INFINITY;

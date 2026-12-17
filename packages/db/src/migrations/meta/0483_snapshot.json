@@ -1,5 +1,5 @@
 {
-  "id": "5e1beb8f-6ad1-476c-a649-db5fbf544f32",
+  "id": "a53eed5d-3344-4068-9f51-e556aa37f556",
   "prevId": "c8d01b37-020d-4992-a4c1-6143ee8c3d76",
   "version": "7",
   "dialect": "postgresql",
@@ -30592,6 +30592,27 @@
             },
             {
               "expression": "subscription_stripe_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "IDX_organization_paid_seat_coverage_subscription_version": {
+          "name": "IDX_organization_paid_seat_coverage_subscription_version",
+          "columns": [
+            {
+              "expression": "subscription_stripe_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "stripe_event_version",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

@@ -58,6 +58,10 @@ import {
   handlePaidSeatCoverageSubscriptionEvent,
 } from '@/lib/organizations/paid-seat-coverage';
 import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import {
+  isServiceFeeOnlyRefundedCharge,
+  observeServiceFeeChargeRefunded,
+} from '@/lib/service-fees/refunds';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 
 const seatPriceId = [...SEAT_PRICE_IDS][0]!;
@@ -300,6 +304,33 @@ describe('paid seat coverage webhook dispatch', () => {
         eventCreated,
         stripe: expect.anything(),
       });
+    } finally {
+      retrieveCharge.mockRestore();
+    }
+  });
+
+  test('charge.refunded skips coverage reconciliation for a service-fee-only refund', async () => {
+    const invoice = seatInvoice();
+    jest.mocked(getStripeChargeInvoice).mockResolvedValue(invoice);
+    jest
+      .mocked(observeServiceFeeChargeRefunded)
+      .mockResolvedValueOnce({ assessment: { chargedFeeMinor: 500 } } as never);
+    jest.mocked(isServiceFeeOnlyRefundedCharge).mockResolvedValueOnce(true);
+    const client = await getStripeClient();
+    const retrieveCharge = jest
+      .spyOn(client.charges, 'retrieve')
+      .mockResolvedValue(seatCharge() as never);
+    const charge = seatCharge();
+
+    try {
+      await processStripePaymentEventHook({
+        ...organizationEventBase(),
+        type: 'charge.refunded',
+        data: { object: charge, previous_attributes: {} },
+      } as Stripe.Event);
+
+      expect(isServiceFeeOnlyRefundedCharge).toHaveBeenCalled();
+      expect(handlePaidSeatCoverageChargeRefundEvent).not.toHaveBeenCalled();
     } finally {
       retrieveCharge.mockRestore();
     }

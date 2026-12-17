@@ -820,7 +820,7 @@ describe('paid seat coverage projection', () => {
       subscriptionStripeId: subscriptionId,
       eventVersion: NEWER_VERSION,
       stripe,
-      now: NOW,
+      now: new Date((secondStart + 60) * 1000),
     });
 
     const rows = await coverageRows(organizationId);
@@ -831,6 +831,90 @@ describe('paid seat coverage projection', () => {
       stripe_event_version: NEWER_VERSION,
     });
     expect(new Date(rows[0]!.period_start).getTime()).toBe(secondStart * 1000);
+  });
+
+  test('keeps the active coverage row when a renewal invoice is paid before its period starts', async () => {
+    const organizationId = await createTestOrganization('Early renewal organization');
+    const subscriptionId = 'sub_seat_early_renewal';
+    const firstInvoiceId = 'in_early_renewal_first';
+    const secondInvoiceId = 'in_early_renewal_second';
+    const { stripe, state } = createFakeStripe();
+    const secondStart = PERIOD_END;
+    const secondEnd = PERIOD_END + 30 * 24 * 3600;
+    state.subscriptions.set(
+      subscriptionId,
+      buildSubscription({
+        id: subscriptionId,
+        organizationId,
+        latestInvoice: secondInvoiceId,
+      })
+    );
+    state.invoices.set(
+      firstInvoiceId,
+      buildInvoice({
+        id: firstInvoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_early_renewal_1',
+      })
+    );
+    state.invoices.set(
+      secondInvoiceId,
+      buildInvoice({
+        id: secondInvoiceId,
+        subscriptionId,
+        organizationId,
+        chargeId: 'ch_early_renewal_2',
+        periodStart: secondStart,
+        periodEnd: secondEnd,
+        lines: [
+          paidSeatLine({
+            id: 'il_seat_early_renewal',
+            period: { start: secondStart, end: secondEnd },
+          }),
+        ],
+      })
+    );
+
+    await syncPaidSeatCoverageForInvoice({
+      invoiceId: firstInvoiceId,
+      subscriptionStripeId: subscriptionId,
+      eventVersion: STALE_VERSION,
+      stripe,
+      now: NOW,
+    });
+    await syncPaidSeatCoverageForInvoice({
+      invoiceId: secondInvoiceId,
+      subscriptionStripeId: subscriptionId,
+      eventVersion: NEWER_VERSION,
+      stripe,
+      now: NOW,
+    });
+
+    const rows = await coverageRows(organizationId);
+    expect(rows).toHaveLength(2);
+    const firstRow = rows.find(row => row.invoice_stripe_id === firstInvoiceId);
+    expect(firstRow).toMatchObject({ status: 'active' });
+    expect(new Date(firstRow!.period_end).getTime()).toBe(secondStart * 1000);
+    expect(rows.find(row => row.invoice_stripe_id === secondInvoiceId)).toMatchObject({
+      status: 'active',
+      stripe_event_version: NEWER_VERSION,
+    });
+
+    await syncPaidSeatCoverageForInvoice({
+      invoiceId: secondInvoiceId,
+      subscriptionStripeId: subscriptionId,
+      eventVersion: NEWER_VERSION + 1,
+      stripe,
+      now: new Date((secondStart + 60) * 1000),
+    });
+    const rowsAfterStart = await coverageRows(organizationId);
+    expect(rowsAfterStart).toHaveLength(1);
+    expect(rowsAfterStart[0]).toMatchObject({
+      invoice_stripe_id: secondInvoiceId,
+      status: 'active',
+      stripe_event_version: NEWER_VERSION + 1,
+    });
   });
 
   test('revokes coverage for inactive subscriptions and ignores ended subscriptions without coverage', async () => {
@@ -1779,5 +1863,58 @@ describe('paid seat coverage projection', () => {
     });
     expect(summary.skipped).toBe(1);
     expect(await coverageRows(organizationId)).toHaveLength(0);
+  });
+
+  test('backfill counts a failed organization and continues with the rest', async () => {
+    const failingOrganizationId = await createTestOrganization('Backfill failing organization');
+    const healthyOrganizationId = await createTestOrganization('Backfill healthy organization');
+    const healthySubscriptionId = 'sub_backfill_healthy';
+    const healthyInvoiceId = 'in_backfill_healthy';
+    await insertActivePurchase({
+      organizationId: failingOrganizationId,
+      subscriptionStripeId: 'sub_backfill_missing',
+    });
+    await insertActivePurchase({
+      organizationId: healthyOrganizationId,
+      subscriptionStripeId: healthySubscriptionId,
+    });
+    const { stripe, state } = createFakeStripe();
+    state.subscriptions.set(
+      healthySubscriptionId,
+      buildSubscription({
+        id: healthySubscriptionId,
+        organizationId: healthyOrganizationId,
+        latestInvoice: healthyInvoiceId,
+      })
+    );
+    state.invoices.set(
+      healthyInvoiceId,
+      buildInvoice({
+        id: healthyInvoiceId,
+        subscriptionId: healthySubscriptionId,
+        organizationId: healthyOrganizationId,
+        chargeId: 'ch_backfill_healthy',
+      })
+    );
+    const lines: string[] = [];
+
+    const summary = await runPaidSeatCoverageBackfill({
+      execute: true,
+      stripe,
+      now: NOW,
+      log: line => lines.push(line),
+    });
+
+    expect(summary).toMatchObject({
+      organizations: 2,
+      reconciled: 1,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(
+      lines.some(line => line.startsWith(`failed organization ${failingOrganizationId}`))
+    ).toBe(true);
+    expect(await coverageRows(healthyOrganizationId)).toHaveLength(1);
+    expect(await coverageRows(failingOrganizationId)).toHaveLength(0);
   });
 });

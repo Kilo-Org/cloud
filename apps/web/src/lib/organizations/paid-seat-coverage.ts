@@ -385,6 +385,8 @@ async function persistEvaluationLocked(
   if (!row) throw new Error('Failed to persist paid seat coverage projection');
 
   if (evaluation.status === 'active') {
+    // Keep a superseded row while its period still covers now, so a renewal
+    // paid before its replacement period starts does not drop coverage early.
     await tx
       .delete(organization_paid_seat_coverage)
       .where(
@@ -395,7 +397,7 @@ async function persistEvaluationLocked(
             evaluation.subscriptionStripeId
           ),
           ne(organization_paid_seat_coverage.invoice_stripe_id, evaluation.invoiceStripeId),
-          lte(organization_paid_seat_coverage.period_end, evaluation.periodStart)
+          lte(organization_paid_seat_coverage.period_end, options.now.toISOString())
         )
       );
   }
@@ -602,6 +604,8 @@ function isStaleBackfillCoverageRow(
   return false;
 }
 
+const MAX_BACKFILL_LOCK_ATTEMPTS = 5;
+
 export async function reconcilePaidSeatCoverageForBackfill(params: {
   organizationId: string;
   stripe: Stripe;
@@ -613,102 +617,112 @@ export async function reconcilePaidSeatCoverageForBackfill(params: {
 }> {
   try {
     const nowMs = params.now.getTime();
-    return await db.transaction(async tx => {
-      const initialPurchase = await getLatestSeatPurchase(tx, params.organizationId);
-      const coverageSubscriptions = await tx
-        .selectDistinct({
-          subscriptionStripeId: organization_paid_seat_coverage.subscription_stripe_id,
-        })
-        .from(organization_paid_seat_coverage)
-        .where(eq(organization_paid_seat_coverage.organization_id, params.organizationId));
-      const lockedSubscriptionIds = new Set<string>(
-        coverageSubscriptions.map(row => row.subscriptionStripeId)
-      );
-      if (initialPurchase) lockedSubscriptionIds.add(initialPurchase.subscriptionStripeId);
-      for (const subscriptionStripeId of [...lockedSubscriptionIds].sort()) {
-        await lockSubscription(tx, subscriptionStripeId);
-      }
+    for (let attempt = 0; attempt < MAX_BACKFILL_LOCK_ATTEMPTS; attempt++) {
+      const outcome = await db.transaction(async tx => {
+        const initialPurchase = await getLatestSeatPurchase(tx, params.organizationId);
+        const coverageSubscriptions = await tx
+          .selectDistinct({
+            subscriptionStripeId: organization_paid_seat_coverage.subscription_stripe_id,
+          })
+          .from(organization_paid_seat_coverage)
+          .where(eq(organization_paid_seat_coverage.organization_id, params.organizationId));
+        const lockedSubscriptionIds = new Set<string>(
+          coverageSubscriptions.map(row => row.subscriptionStripeId)
+        );
+        if (initialPurchase) lockedSubscriptionIds.add(initialPurchase.subscriptionStripeId);
+        for (const subscriptionStripeId of [...lockedSubscriptionIds].sort()) {
+          await lockSubscription(tx, subscriptionStripeId);
+        }
 
-      let latestPurchase = await getLatestSeatPurchase(tx, params.organizationId);
-      let activeSubscriptionId =
-        latestPurchase?.status === 'active' ? latestPurchase.subscriptionStripeId : null;
-      if (activeSubscriptionId && !lockedSubscriptionIds.has(activeSubscriptionId)) {
-        await lockSubscription(tx, activeSubscriptionId);
-        lockedSubscriptionIds.add(activeSubscriptionId);
-        latestPurchase = await getLatestSeatPurchase(tx, params.organizationId);
-        activeSubscriptionId =
+        const latestPurchase = await getLatestSeatPurchase(tx, params.organizationId);
+        const activeSubscriptionId =
           latestPurchase?.status === 'active' ? latestPurchase.subscriptionStripeId : null;
-      }
+        if (activeSubscriptionId && !lockedSubscriptionIds.has(activeSubscriptionId)) {
+          // A newer active subscription appeared before the sorted locks were
+          // taken. Retry in a new transaction so its lock is acquired in order.
+          return { locked: false as const };
+        }
 
-      let currentInvoiceId: string | null = null;
-      let row: OrganizationPaidSeatCoverage | null = null;
-      let effectiveActiveSubscriptionId: string | null = null;
-      if (activeSubscriptionId) {
-        const subscription = await params.stripe.subscriptions.retrieve(activeSubscriptionId);
-        if (
-          getSeatSubscriptionOrganizationId(subscription) === params.organizationId &&
-          subscription.status === 'active' &&
-          subscription.ended_at == null
-        ) {
-          effectiveActiveSubscriptionId = activeSubscriptionId;
-          const candidates = await findCurrentPaidSeatInvoices({
-            stripe: params.stripe,
-            subscriptionStripeId: activeSubscriptionId,
-            nowSeconds: Math.floor(params.now.getTime() / 1000),
-          });
-          let bestPeriodEndMs = Number.NEGATIVE_INFINITY;
-          for (const candidate of candidates) {
-            await lockInvoice(tx, candidate.invoiceId);
-            const reconciled = await reconcileInvoiceLocked(tx, params.stripe, {
-              invoiceId: candidate.invoiceId,
-              expectedSubscriptionId: activeSubscriptionId,
-              eventVersion: null,
-              now: params.now,
+        let currentInvoiceId: string | null = null;
+        let row: OrganizationPaidSeatCoverage | null = null;
+        let effectiveActiveSubscriptionId: string | null = null;
+        if (activeSubscriptionId) {
+          const subscription = await params.stripe.subscriptions.retrieve(activeSubscriptionId);
+          if (
+            getSeatSubscriptionOrganizationId(subscription) === params.organizationId &&
+            subscription.status === 'active' &&
+            subscription.ended_at == null
+          ) {
+            effectiveActiveSubscriptionId = activeSubscriptionId;
+            const candidates = await findCurrentPaidSeatInvoices({
+              stripe: params.stripe,
+              subscriptionStripeId: activeSubscriptionId,
+              nowSeconds: Math.floor(params.now.getTime() / 1000),
             });
-            if (reconciled?.status === 'active') {
-              const periodEndMs = Date.parse(reconciled.period_end);
-              if (!row || periodEndMs > bestPeriodEndMs) {
-                currentInvoiceId = candidate.invoiceId;
-                row = reconciled;
-                bestPeriodEndMs = periodEndMs;
+            let bestPeriodEndMs = Number.NEGATIVE_INFINITY;
+            for (const candidate of candidates) {
+              await lockInvoice(tx, candidate.invoiceId);
+              const reconciled = await reconcileInvoiceLocked(tx, params.stripe, {
+                invoiceId: candidate.invoiceId,
+                expectedSubscriptionId: activeSubscriptionId,
+                eventVersion: null,
+                now: params.now,
+              });
+              if (reconciled?.status === 'active') {
+                const periodEndMs = Date.parse(reconciled.period_end);
+                if (!row || periodEndMs > bestPeriodEndMs) {
+                  currentInvoiceId = candidate.invoiceId;
+                  row = reconciled;
+                  bestPeriodEndMs = periodEndMs;
+                }
               }
             }
           }
         }
-      }
 
-      const lockedIds = [...lockedSubscriptionIds];
-      if (lockedIds.length === 0) {
-        return { currentInvoiceId, row, removedRows: 0 };
-      }
+        const lockedIds = [...lockedSubscriptionIds];
+        if (lockedIds.length === 0) {
+          return {
+            locked: true as const,
+            result: { currentInvoiceId, row, removedRows: 0 },
+          };
+        }
 
-      const rows = await tx
-        .select()
-        .from(organization_paid_seat_coverage)
-        .where(
-          and(
-            eq(organization_paid_seat_coverage.organization_id, params.organizationId),
-            inArray(organization_paid_seat_coverage.subscription_stripe_id, lockedIds)
+        const rows = await tx
+          .select()
+          .from(organization_paid_seat_coverage)
+          .where(
+            and(
+              eq(organization_paid_seat_coverage.organization_id, params.organizationId),
+              inArray(organization_paid_seat_coverage.subscription_stripe_id, lockedIds)
+            )
           )
-        )
-        .for('update');
-      const staleIds = rows
-        .filter(candidate =>
-          isStaleBackfillCoverageRow(candidate, {
-            currentActiveSubscriptionId: effectiveActiveSubscriptionId,
-            currentInvoiceId,
-            nowMs,
-          })
-        )
-        .map(candidate => candidate.id);
-      if (staleIds.length > 0) {
-        await tx
-          .delete(organization_paid_seat_coverage)
-          .where(inArray(organization_paid_seat_coverage.id, staleIds));
-      }
+          .for('update');
+        const staleIds = rows
+          .filter(candidate =>
+            isStaleBackfillCoverageRow(candidate, {
+              currentActiveSubscriptionId: effectiveActiveSubscriptionId,
+              currentInvoiceId,
+              nowMs,
+            })
+          )
+          .map(candidate => candidate.id);
+        if (staleIds.length > 0) {
+          await tx
+            .delete(organization_paid_seat_coverage)
+            .where(inArray(organization_paid_seat_coverage.id, staleIds));
+        }
 
-      return { currentInvoiceId, row, removedRows: staleIds.length };
-    });
+        return {
+          locked: true as const,
+          result: { currentInvoiceId, row, removedRows: staleIds.length },
+        };
+      });
+      if (outcome.locked) return outcome.result;
+    }
+    throw new Error(
+      `Paid seat coverage backfill could not lock the current subscription for organization ${params.organizationId}`
+    );
   } catch (error) {
     logPaidSeatCoverageFailure({
       operation: 'backfill',

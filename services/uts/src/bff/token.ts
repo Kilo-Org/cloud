@@ -28,12 +28,7 @@ import {
 } from './client-auth';
 import type { Minted } from '../grants/store';
 import { WEB_MINT_CLIENT as WEB_CLIENT, type WebClientDeps } from './deps';
-import {
-  accountHeld,
-  invalidSession,
-  sessionFields,
-  webClientUnavailable,
-} from './responses';
+import { accountHeld, invalidSession, sessionFields, webClientUnavailable } from './responses';
 import type { WebSession } from './store';
 
 /**

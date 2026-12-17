@@ -85,8 +85,10 @@ export async function enqueueBouncerUsageEvent(
 // ----- claim ------------------------------------------------------------------
 
 /**
- * Claims due `pending` rows in a bounded batch, oldest first, `FOR UPDATE SKIP LOCKED` so
- * concurrent drainers never double-claim. A row is due when `next_attempt_at` is null or past.
+ * Claims due `pending` rows in a bounded batch, `FOR UPDATE SKIP LOCKED` so concurrent drainers
+ * never double-claim. A row is due when `next_attempt_at` is null or past. First-attempt rows
+ * (`next_attempt_at` null) come first, then due retries ordered by `next_attempt_at`, with
+ * `created_at` and `id` as tie-breakers.
  */
 export async function claimDueBouncerUsageEvents(
   database: BouncerUsageEventOutboxDatabase,
@@ -100,7 +102,7 @@ export async function claimDueBouncerUsageEvents(
       FROM ${bouncer_usage_event_outbox}
       WHERE ${bouncer_usage_event_outbox.status} = 'pending'
         AND coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) <= now()
-      ORDER BY ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
+      ORDER BY coalesce(${bouncer_usage_event_outbox.next_attempt_at}, '-infinity'::timestamptz) ASC, ${bouncer_usage_event_outbox.created_at} ASC, ${bouncer_usage_event_outbox.id} ASC
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )`)

@@ -14,6 +14,7 @@ import type { AgentReadScope } from './browser-agent-frames';
 import { KILO_BROWSER_TOOL_PREFIX } from './browser-tool-contract';
 import type {
   BrowserToolDialog,
+  BrowserToolPageLoadEvent,
   BrowserToolResolvedTarget,
   BrowserToolUniqueTarget,
   BrowserToolViewportState,
@@ -102,6 +103,12 @@ export interface BrowserToolPageActionSession {
   readonly takeDialog: () => BrowserToolDialog | undefined;
   readonly takeFileChooser?: () => BrowserToolFileChooser | undefined;
   /**
+   * Main-frame CDP Page lifecycle events, wired to `BrowserToolSession` on the
+   * debugger backend. Optional so minimal test fakes that never navigate keep
+   * working; absent, the wait falls back to the old readyState polling.
+   */
+  readonly watchPageLoad?: (listener: (event: BrowserToolPageLoadEvent) => void) => () => void;
+  /**
    * The tab's viewport identity. Every caller view of a tab shares the tab
    * session's object, so a resize override belongs to the tab. A session
    * without it (a fake) is its own viewport.
@@ -164,7 +171,11 @@ const cdpResolveNodeResponseSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
 });
 /** `Page.navigate` sets `errorText` when the navigation could not start or resolve. */
-const cdpNavigateResponseSchema = z.object({ errorText: z.string().optional() });
+const cdpNavigateResponseSchema = z.object({
+  errorText: z.string().optional(),
+  // Omitted or empty for a same-document navigation (CDP specification).
+  loaderId: z.string().optional(),
+});
 const navigationHistorySchema = z.object({
   currentIndex: z.number(),
   entries: z.array(
@@ -310,7 +321,7 @@ const runPageExpression = async (
   return parsed.data.result?.value;
 };
 
-const waitForPageLoad = async (
+const waitForPageLoadByPolling = async (
   session: BrowserToolPageActionSession,
   now: () => number,
   timeoutMs = DEFAULT_PAGE_LOAD_TIMEOUT_MS
@@ -334,6 +345,89 @@ const waitForPageLoad = async (
     // eslint-disable-next-line no-await-in-loop -- polling a page condition is inherently sequential
     await sleep(PAGE_LOAD_POLL_INTERVAL_MS);
   }
+};
+
+type PageLoadWaitMode = 'cross-document' | 'history';
+
+interface PageLoadWatcher {
+  readonly stop: () => void;
+  readonly waitForLoad: () => Promise<void>;
+}
+
+/**
+ * Subscribes before the navigation command is sent so a fast load event that
+ * fires before the command response is not missed. A stale main-frame
+ * `frameStoppedLoading` from a prior load cannot settle a cross-document
+ * navigation until that navigation's own main-frame `frameNavigated` is seen.
+ */
+const beginPageLoadWatch = (
+  session: BrowserToolPageActionSession,
+  now: () => number,
+  mode: PageLoadWaitMode
+): PageLoadWatcher => {
+  const { watchPageLoad } = session;
+
+  if (watchPageLoad === undefined) {
+    return {
+      stop: () => {
+        // Nothing to unsubscribe when the session exposes no page-load watcher.
+      },
+      waitForLoad: () => waitForPageLoadByPolling(session, now),
+    };
+  }
+
+  let settled = false;
+  let sawMainFrameNavigated = false;
+  let resolveWait: (() => void) | undefined = undefined;
+  // eslint-disable-next-line promise/avoid-new -- an event waiter needs a deferred settled by CDP events or the timeout
+  const loaded = new Promise<void>(resolve => {
+    resolveWait = resolve;
+  });
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+
+  const settle = (): void => {
+    if (settled) {
+      return;
+    }
+
+    settled = true;
+
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+
+    resolveWait?.();
+  };
+
+  timer = setTimeout(settle, DEFAULT_PAGE_LOAD_TIMEOUT_MS);
+
+  const unsubscribe = watchPageLoad(event => {
+    if (settled) {
+      return;
+    }
+
+    if (event === 'load' || event === 'navigated-within-document' || event === 'detached') {
+      settle();
+      return;
+    }
+
+    if (event === 'frame-navigated') {
+      sawMainFrameNavigated = true;
+      return;
+    }
+
+    if (event === 'stopped-loading' && (mode === 'history' || sawMainFrameNavigated)) {
+      settle();
+    }
+  });
+
+  return {
+    stop: () => {
+      clearTimeout(timer);
+      unsubscribe();
+    },
+    waitForLoad: () => loaded,
+  };
 };
 
 const readPageIdentity = async (
@@ -360,11 +454,22 @@ const readPageIdentity = async (
 const navigateToUrl = async (
   session: BrowserToolPageActionSession,
   url: string
-): Promise<string | undefined> => {
+): Promise<{ readonly errorText?: string; readonly loaderId?: string }> => {
   const parsed = cdpNavigateResponseSchema.safeParse(await session.send('Page.navigate', { url }));
-  const errorText = parsed.success ? parsed.data.errorText : undefined;
 
-  return errorText === undefined || errorText.trim() === '' ? undefined : errorText;
+  if (!parsed.success) {
+    return {};
+  }
+
+  const errorText =
+    parsed.data.errorText === undefined || parsed.data.errorText.trim() === ''
+      ? undefined
+      : parsed.data.errorText;
+
+  return {
+    ...(errorText === undefined ? {} : { errorText }),
+    ...(parsed.data.loaderId === undefined ? {} : { loaderId: parsed.data.loaderId }),
+  };
 };
 
 const resolveElementObjectId = async (
@@ -444,15 +549,24 @@ const runNavigate = async (
     return fail('browser_navigate needs a url.');
   }
 
-  const navigationError = await navigateToUrl(session, url);
+  const watcher = beginPageLoadWatch(session, now, 'cross-document');
 
-  if (navigationError !== undefined) {
-    return fail(`browser_navigate could not load ${url}: ${navigationError}`);
+  try {
+    const navigation = await navigateToUrl(session, url);
+
+    if (navigation.errorText !== undefined) {
+      return fail(`browser_navigate could not load ${url}: ${navigation.errorText}`);
+    }
+
+    // A same-document navigation omits loaderId (or sends it empty): there is no new document load to wait for.
+    if (navigation.loaderId !== undefined && navigation.loaderId !== '') {
+      await watcher.waitForLoad();
+    }
+
+    return done(await readPageIdentity(session));
+  } finally {
+    watcher.stop();
   }
-
-  await waitForPageLoad(session, now);
-
-  return done(await readPageIdentity(session));
 };
 
 const runNavigateBack = async (
@@ -472,14 +586,20 @@ const runNavigateBack = async (
     return fail('There is no previous page in the history.');
   }
 
-  await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
-  await waitForPageLoad(session, now);
-  const identity = await readPageIdentity(session);
+  const watcher = beginPageLoadWatch(session, now, 'history');
 
-  return done({
-    title: identity.title === '' ? (previous.title ?? '') : identity.title,
-    url: identity.url === '' ? (previous.url ?? '') : identity.url,
-  });
+  try {
+    await session.send('Page.navigateToHistoryEntry', { entryId: previous.id });
+    await watcher.waitForLoad();
+    const identity = await readPageIdentity(session);
+
+    return done({
+      title: identity.title === '' ? (previous.title ?? '') : identity.title,
+      url: identity.url === '' ? (previous.url ?? '') : identity.url,
+    });
+  } finally {
+    watcher.stop();
+  }
 };
 
 const runResize = async (

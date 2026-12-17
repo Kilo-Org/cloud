@@ -79,7 +79,13 @@ const createDebuggerApi = ({
   commands: { method: string; params: Record<string, unknown> | undefined }[];
   detachCalls: number[];
   emitDetach: (tabId: number, reason?: string) => void;
-  emitEvent: (tabId: number, method: string, params?: Record<string, unknown>) => void;
+  // eslint-disable-next-line max-params -- optional sessionId mirrors the flattened child-session source
+  emitEvent: (
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+    sessionId?: string
+  ) => void;
   setDocumentNodeId: (nextDocumentNodeId: number) => void;
   setFrameTree: (payload: Record<string, unknown>) => void;
   setVisibilityState: (nextVisibilityState: string) => void;
@@ -186,9 +192,10 @@ const createDebuggerApi = ({
         listener({ tabId }, reason);
       }
     },
-    emitEvent: (tabId, method, params) => {
+    // eslint-disable-next-line max-params -- optional sessionId mirrors the flattened child-session source
+    emitEvent: (tabId, method, params, sessionId) => {
       for (const listener of eventListeners) {
-        listener({ tabId }, method, params);
+        listener(sessionId === undefined ? { tabId } : { sessionId, tabId }, method, params);
       }
     },
     setDocumentNodeId: nextDocumentNodeId => {
@@ -1376,6 +1383,50 @@ describe('browser tool session', () => {
 
     expect(debuggerApi.detachCalls).toStrictEqual([7]);
     expect(session.consoleMessages()).toStrictEqual([]);
+  });
+
+  it('watches main-frame page load events and wakes watchers on detach or dispose', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+
+    const events: string[] = [];
+    const stop = session.watchPageLoad(event => {
+      events.push(event);
+    });
+
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', { frame: { id: 'main' } });
+    debuggerApi.emitEvent(7, 'Page.frameNavigated', { frame: { id: 'child', parentId: 'main' } });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'child' });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.frameStoppedLoading', { frameId: 'main' }, 'oopif-session');
+    debuggerApi.emitEvent(8, 'Page.loadEventFired', { timestamp: 1 });
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 1 }, 'oopif-session');
+    debuggerApi.emitEvent(7, 'Page.navigatedWithinDocument', { frameId: 'main' });
+    debuggerApi.emitEvent(7, 'Page.loadEventFired', { timestamp: 2 });
+
+    expect(events).toStrictEqual([
+      'frame-navigated',
+      'stopped-loading',
+      'navigated-within-document',
+      'load',
+    ]);
+
+    debuggerApi.emitDetach(7);
+    expect(events.at(-1)).toBe('detached');
+
+    stop();
+
+    const second: string[] = [];
+    const stopSecond = session.watchPageLoad(event => {
+      second.push(event);
+    });
+
+    await session.attach();
+    await session.dispose();
+
+    expect(second).toStrictEqual(['detached']);
+    stopSecond();
   });
 
   it('refuses a tab the debugger cannot attach to', async () => {

@@ -1,7 +1,11 @@
-/* eslint-disable jest/no-conditional-in-test, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/prefer-called-once -- Fake session and tabs API return verbatim async responses so each per-tool assertion reads the union's own branch; the config also mandates toHaveBeenCalledTimes for single calls. */
+/* eslint-disable jest/no-conditional-in-test, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined, vitest/max-expects, vitest/prefer-called-once -- Fake session and tabs API return verbatim async responses so each per-tool assertion reads the union's own branch; the config also mandates toHaveBeenCalledTimes for single calls. */
 import { describe, expect, it, vi } from 'vitest';
 import { AGENT_TAB_OUTSIDE_GROUP_ERROR, RUN_CODE_UNSUPPORTED_ERROR } from './browser-agent-checks';
-import type { BrowserToolDialog, BrowserToolResolvedTarget } from './browser-tool-session';
+import type {
+  BrowserToolDialog,
+  BrowserToolPageLoadEvent,
+  BrowserToolResolvedTarget,
+} from './browser-tool-session';
 import {
   BROWSER_TOOL_NO_DIALOG_ERROR,
   BROWSER_TOOL_NO_FILE_CHOOSER_ERROR,
@@ -91,6 +95,62 @@ const createFakeSession = () => {
     setResolvedTarget: (next: BrowserToolResolvedTarget | undefined) => {
       resolvedTarget = next;
     },
+  };
+};
+
+/** Lets the navigation command resolve and reach its page-load wait. */
+const flushPendingWork = (): Promise<void> =>
+  // eslint-disable-next-line promise/avoid-new -- deterministic wait for the navigation command to settle
+  new Promise<void>(resolve => {
+    setTimeout(resolve, 0);
+  });
+
+/** Tracks whether a navigation call has settled without awaiting it. */
+const trackSettlement = (promise: Promise<EvalTabResult>) => {
+  const state = { settled: false };
+  const result = (async () => {
+    const value = await promise;
+    state.settled = true;
+    return value;
+  })();
+
+  return { result, state };
+};
+
+const createWatchableSession = () => {
+  const base = createFakeSession();
+  const listeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
+  const sendsAtWatch: number[] = [];
+  let unsubscribeCount = 0;
+  const watchPageLoad = vi.fn((listener: (event: BrowserToolPageLoadEvent) => void) => {
+    sendsAtWatch.push(base.sends.length);
+    listeners.add(listener);
+
+    return () => {
+      unsubscribeCount += 1;
+      listeners.delete(listener);
+    };
+  });
+  const session: BrowserToolPageActionSession = { ...base.session, watchPageLoad };
+
+  return {
+    ...base,
+    emitPageLoad: (event: BrowserToolPageLoadEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    },
+    readyStatePolls: () =>
+      base.sends.filter(
+        entry =>
+          entry.method === 'Runtime.evaluate' &&
+          entry.params?.['expression'] === 'document.readyState'
+      ).length,
+    sendsAtWatch,
+    session,
+    unsubscribeCount: () => unsubscribeCount,
+    watchPageLoad,
+    watcherCount: () => listeners.size,
   };
 };
 
@@ -207,6 +267,119 @@ describe('browser-tool-page-actions', () => {
       // The failed navigation must not read the previous page's title/url as success.
       expect(methods()).not.toContain('Runtime.evaluate');
     });
+
+    it('waits for Page.loadEventFired without polling document.readyState', async () => {
+      const tabs = tabsWithOnePage();
+      const {
+        emitPageLoad,
+        handlers,
+        readyStatePolls,
+        sendsAtWatch,
+        session,
+        unsubscribeCount,
+        watcherCount,
+      } = createWatchableSession();
+
+      handlers.set('Page.navigate', () => ({ loaderId: 'loader-1' }));
+
+      const { result: resultPromise, state } = trackSettlement(
+        runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        })
+      );
+
+      await flushPendingWork();
+
+      // Subscribed before Page.navigate was sent, and still waiting for the load event.
+      expect(sendsAtWatch).toStrictEqual([0]);
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('load');
+
+      await expect(resultPromise).resolves.toStrictEqual({
+        ok: true,
+        value: { title: 'Example', url: 'https://example.com/' },
+      });
+      expect(readyStatePolls()).toBe(0);
+      expect(unsubscribeCount()).toBe(1);
+      expect(watcherCount()).toBe(0);
+    });
+
+    it('does not wait for load events on a same-document navigation', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, readyStatePolls, session, unsubscribeCount, watcherCount } =
+        createWatchableSession();
+
+      handlers.set('Page.navigate', () => ({ loaderId: '' }));
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://example.com/next#section' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({
+        ok: true,
+        value: { title: 'Example', url: 'https://example.com/' },
+      });
+      expect(readyStatePolls()).toBe(0);
+      expect(unsubscribeCount()).toBe(1);
+      expect(watcherCount()).toBe(0);
+    });
+
+    it('ignores a stale frameStoppedLoading until the main frame navigates', async () => {
+      const tabs = tabsWithOnePage();
+      const { emitPageLoad, handlers, readyStatePolls, session, watcherCount } =
+        createWatchableSession();
+
+      handlers.set('Page.navigate', () => ({ loaderId: 'loader-1' }));
+
+      const { result: resultPromise, state } = trackSettlement(
+        runPageBrowserTool('browser_navigate', { url: 'https://example.com/next' }, session, {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        })
+      );
+
+      await flushPendingWork();
+
+      emitPageLoad('stopped-loading');
+      await flushPendingWork();
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('frame-navigated');
+      emitPageLoad('stopped-loading');
+
+      const outcome = await resultPromise;
+      expect(outcome.ok).toBe(true);
+      expect(readyStatePolls()).toBe(0);
+      expect(watcherCount()).toBe(0);
+    });
+
+    it('unsubscribes its page load watcher when navigation fails', async () => {
+      const tabs = tabsWithOnePage();
+      const { handlers, readyStatePolls, session, unsubscribeCount, watcherCount } =
+        createWatchableSession();
+
+      handlers.set('Page.navigate', () => ({ errorText: 'net::ERR_FAILED' }));
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://missing.example.com/' },
+        session,
+        { tabId: 1, tabsApi: tabs.tabsApi }
+      );
+
+      expect(result).toStrictEqual({
+        error: 'browser_navigate could not load https://missing.example.com/: net::ERR_FAILED',
+        ok: false,
+      });
+      expect(readyStatePolls()).toBe(0);
+      expect(unsubscribeCount()).toBe(1);
+      expect(watcherCount()).toBe(0);
+    });
   });
 
   describe('browser_navigate_back', () => {
@@ -235,6 +408,38 @@ describe('browser-tool-page-actions', () => {
         ok: true,
         value: { title: 'Example', url: 'https://example.com/' },
       });
+    });
+
+    it('waits for history navigation load events without polling document.readyState', async () => {
+      const tabs = tabsWithOnePage();
+      const { emitPageLoad, handlers, readyStatePolls, session, unsubscribeCount, watcherCount } =
+        createWatchableSession();
+
+      handlers.set('Page.getNavigationHistory', () => ({
+        currentIndex: 1,
+        entries: [
+          { id: 11, title: 'A', url: 'https://a.example.com/' },
+          { id: 22, title: 'B', url: 'https://b.example.com/' },
+        ],
+      }));
+
+      const { result: resultPromise, state } = trackSettlement(
+        runPageBrowserTool('browser_navigate_back', {}, session, {
+          tabId: 1,
+          tabsApi: tabs.tabsApi,
+        })
+      );
+
+      await flushPendingWork();
+      expect(state.settled).toBe(false);
+
+      emitPageLoad('stopped-loading');
+
+      const outcome = await resultPromise;
+      expect(outcome.ok).toBe(true);
+      expect(readyStatePolls()).toBe(0);
+      expect(unsubscribeCount()).toBe(1);
+      expect(watcherCount()).toBe(0);
     });
 
     it('reports no previous page instead of navigating', async () => {

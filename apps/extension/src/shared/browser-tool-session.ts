@@ -389,6 +389,18 @@ export type BrowserToolUniqueTarget = Exclude<
 export type BrowserToolBackend = 'debugger' | 'scripting';
 
 /**
+ * One main-frame page lifecycle event a navigation watcher can wait on. The
+ * session filters out other tabs, flattened child sessions, and non-main
+ * subframes before notifying listeners.
+ */
+export type BrowserToolPageLoadEvent =
+  | 'frame-navigated'
+  | 'navigated-within-document'
+  | 'load'
+  | 'stopped-loading'
+  | 'detached';
+
+/**
  * One browser tool call's outcome. The scripting backend returns errors as
  * values so a tool the platform cannot express surfaces as a tool error
  * instead of an exception.
@@ -596,6 +608,13 @@ export interface BrowserToolSession {
    * action that opened a dialog is not answered until the dialog is.
    */
   readonly watchDialogs: (listener: (dialog: BrowserToolDialog) => void) => () => void;
+  /**
+   * Calls `listener` for main-frame page lifecycle events (navigation,
+   * load completion, bfcache stop, same-document navigation) and wakes it on
+   * detach/dispose, returning the function that stops it. Events from other
+   * tabs, flattened child sessions, and subframes are never delivered.
+   */
+  readonly watchPageLoad: (listener: (event: BrowserToolPageLoadEvent) => void) => () => void;
   /** Returns the downloads seen since the last call and clears them. */
   readonly takeDownloads: () => readonly BrowserToolDownload[];
   /**
@@ -710,6 +729,7 @@ const FRAME_TREE_METHOD = 'Page.getFrameTree';
 /** A frame that left the tree, so its recorded origin can go with it. */
 const FRAME_DETACHED_METHOD = 'Page.frameDetached';
 const frameDetachedParamsSchema = z.object({ frameId: z.string() });
+const frameIdParamsSchema = z.object({ frameId: z.string() });
 
 const frameNavigatedParamsSchema = z.object({
   frame: z.object({
@@ -1702,6 +1722,8 @@ export const createBrowserToolSession = ({
   let dialog: BrowserToolDialog | undefined = undefined;
   // Calls racing their page action against a dialog: the action that opened one is not answered until it is closed.
   const dialogListeners = new Set<(opened: BrowserToolDialog) => void>();
+  // Navigation waits subscribe before sending their command; detach and dispose wake them so they cannot hang.
+  const pageLoadListeners = new Set<(event: BrowserToolPageLoadEvent) => void>();
   // Monotonic ref numbering for scripting snapshots, so refs stay e1, e2, ... rather than restarting per snapshot.
   let scriptingRefCount = 0;
   // Console messages pushed since the last main-frame navigation, for `all: false`.
@@ -2010,6 +2032,8 @@ export const createBrowserToolSession = ({
     const parsed = frameTreeResponseSchema.safeParse(answer);
 
     if (parsed.success) {
+      // The tree root is the tab's main frame, so a session attached mid-page can still filter subframe load events.
+      mainFrameId ??= parsed.data.frameTree.frame.id;
       recordFrameTree(parsed.data.frameTree);
     }
   };
@@ -2041,12 +2065,18 @@ export const createBrowserToolSession = ({
     }
   };
 
+  const emitPageLoad = (event: BrowserToolPageLoadEvent): void => {
+    for (const listener of pageLoadListeners) {
+      listener(event);
+    }
+  };
+
   // Only a main-frame navigation replaces the document; a subframe navigation leaves the main document's node ids valid and its network boundary untouched.
-  const handleFrameNavigated = (params: Record<string, unknown> | undefined): void => {
+  const handleFrameNavigated = (params: Record<string, unknown> | undefined): boolean => {
     const parsed = frameNavigatedParamsSchema.safeParse(params);
 
     if (!parsed.success) {
-      return;
+      return false;
     }
 
     const { frame } = parsed.data;
@@ -2057,7 +2087,7 @@ export const createBrowserToolSession = ({
     }
 
     if (frame.parentId !== undefined) {
-      return;
+      return false;
     }
 
     if (frame.id !== undefined) {
@@ -2072,6 +2102,8 @@ export const createBrowserToolSession = ({
     }
 
     invalidateDocument();
+
+    return true;
   };
 
   // Flattened auto-attach reports every related target: the OOPIFs are the ones typed `iframe`. Their target id is their frame id.
@@ -2187,7 +2219,38 @@ export const createBrowserToolSession = ({
     }
 
     if (method === 'Page.frameNavigated') {
-      handleFrameNavigated(params);
+      if (source.sessionId !== undefined) {
+        return;
+      }
+
+      if (handleFrameNavigated(params)) {
+        emitPageLoad('frame-navigated');
+      }
+
+      return;
+    }
+
+    if (method === 'Page.loadEventFired') {
+      if (source.sessionId === undefined) {
+        emitPageLoad('load');
+      }
+
+      return;
+    }
+
+    if (method === 'Page.frameStoppedLoading' || method === 'Page.navigatedWithinDocument') {
+      if (source.sessionId !== undefined) {
+        return;
+      }
+
+      const parsed = frameIdParamsSchema.safeParse(params);
+
+      if (parsed.success && parsed.data.frameId === mainFrameId) {
+        emitPageLoad(
+          method === 'Page.frameStoppedLoading' ? 'stopped-loading' : 'navigated-within-document'
+        );
+      }
+
       return;
     }
 
@@ -2245,6 +2308,8 @@ export const createBrowserToolSession = ({
 
     if (reason === DETACH_REASON_TARGET_CLOSED) {
       void dispose();
+    } else {
+      emitPageLoad('detached');
     }
   };
 
@@ -2270,6 +2335,8 @@ export const createBrowserToolSession = ({
   const doDispose = async (): Promise<void> => {
     disposed = true;
     clearState();
+    emitPageLoad('detached');
+    pageLoadListeners.clear();
     unsubscribe();
 
     // An attach already in flight finishes enabling domains after this call's first turn; wait for it so the debugger it acquired is released instead of leaking. `doAttach` detaches itself when it sees `disposed`.
@@ -2957,6 +3024,14 @@ export const createBrowserToolSession = ({
 
     return () => {
       dialogListeners.delete(listener);
+    };
+  };
+
+  const watchPageLoad = (listener: (event: BrowserToolPageLoadEvent) => void): (() => void) => {
+    pageLoadListeners.add(listener);
+
+    return () => {
+      pageLoadListeners.delete(listener);
     };
   };
 
@@ -4079,6 +4154,7 @@ export const createBrowserToolSession = ({
       watchDialogs,
       watchDownloads,
       watchFetchPauses,
+      watchPageLoad,
     };
   };
 
@@ -4130,5 +4206,6 @@ export const createBrowserToolSession = ({
     watchDialogs,
     watchDownloads,
     watchFetchPauses,
+    watchPageLoad,
   };
 };

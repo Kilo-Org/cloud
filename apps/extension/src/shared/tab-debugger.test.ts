@@ -685,6 +685,33 @@ describe('tab debugger helpers', () => {
     ]);
   });
 
+  it('does not poison queued captures after a capture fails', async () => {
+    let activeTabId = 1;
+    const captureVisibleTab = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('capture failed'))
+      .mockResolvedValueOnce(restoreFailingPngDataUrl);
+    const tabsApi: BrowserTabsApi = {
+      captureVisibleTab,
+      get: tabId => ({ id: tabId, title: 'Target', url: 'https://example.com/', windowId: 3 }),
+      query: () => [{ id: activeTabId, title: 'Active', url: 'https://kilo.ai/', windowId: 3 }],
+      update: tabId => {
+        activeTabId = tabId;
+        return { id: tabId, title: 'Tab', url: 'https://example.com/', windowId: 3 };
+      },
+    };
+
+    const first = getViewportScreenshotWithTabsApi({ tabId: 7, tabsApi });
+    const second = getViewportScreenshotWithTabsApi({ tabId: 8, tabsApi });
+
+    await expect(first).rejects.toThrow('capture failed');
+    await expect(second).resolves.toMatchObject({
+      ok: true,
+      value: { dataUrl: restoreFailingPngDataUrl },
+    });
+    expect(captureVisibleTab).toHaveBeenCalledTimes(2);
+  });
+
   it('returns an empty tool list when the WebMCP API is absent', async () => {
     setModelContext(undefined);
 
@@ -1005,6 +1032,45 @@ describe('tab debugger helpers', () => {
       })
     ).toBe(true);
     expect(isTabDebuggerResponse({ error: TAB_NOT_INSPECTABLE_ERROR, ok: false })).toBe(true);
+  });
+
+  it('accepts browser tool responses with valid optional fields', () => {
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        permission: { items: [], stepToken: 'step-1' },
+        result: { ok: true, value: { snapshot: 'page' } },
+        type: BROWSER_TOOL_MESSAGE,
+        withheldFrames: ['https://frame.example/'],
+      })
+    ).toBe(true);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        originChanged: { from: 'https://a.example/', to: 'https://b.example/' },
+        result: { ok: true, value: { snapshot: 'page' } },
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(true);
+  });
+
+  it('rejects browser tool responses with malformed optional fields', () => {
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        permission: 'admin',
+        result: { ok: true, value: null },
+        type: BROWSER_TOOL_MESSAGE,
+      })
+    ).toBe(false);
+    expect(
+      isTabDebuggerResponse({
+        ok: true,
+        result: { ok: true, value: null },
+        type: BROWSER_TOOL_MESSAGE,
+        withheldFrames: 'https://frame.example/',
+      })
+    ).toBe(false);
   });
 
   it('rejects a browser tool request without a tool name, arguments or caller', () => {

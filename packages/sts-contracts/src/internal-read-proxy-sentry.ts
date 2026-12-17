@@ -225,6 +225,24 @@ export const SentryReleasesGetRequestSchema = z.strictObject({
   version: SentryReleaseVersionSchema,
 });
 
+export const SentryStatsCategorySchema = z.enum([
+  'error',
+  'transaction',
+  'replay',
+  'attachment',
+  'profile',
+]);
+export const SentryStatsGetRequestSchema = z.strictObject({
+  statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).default('30d'),
+  category: SentryStatsCategorySchema.default('error'),
+});
+export const SentryStatsRowSchema = z.strictObject({
+  project: z.string(),
+  category: z.string(),
+  outcome: z.string(),
+  quantity: z.number().finite().nonnegative(),
+});
+
 const OptionalText = z.string().nullable().optional();
 const OptionalInt = z.number().int().nullable().optional();
 const ProjectRefSchema = z.strictObject({ id: z.string(), slug: z.string(), name: OptionalText });
@@ -348,6 +366,11 @@ export const InternalReadProxySentryResultSchema = z.union([
   z.strictObject({ ...Page, events: z.array(SentryEventProjectionSchema) }),
   z.strictObject({ ...Ok, event: SentryEventProjectionSchema }),
   z.strictObject({ ...Ok, release: SentryReleaseProjectionSchema }),
+  z.strictObject({
+    ...Ok,
+    rowCount: z.number().int().nonnegative(),
+    stats: z.array(SentryStatsRowSchema),
+  }),
   InternalReadProxyServiceErrorSchema,
 ]);
 export type InternalReadProxySentryResult = z.infer<typeof InternalReadProxySentryResultSchema>;

@@ -1,5 +1,5 @@
 {
-  "id": "289a86ba-0a4b-409a-a02d-7f56cb8fa80e",
+  "id": "5e7dea69-f54c-4cee-aadd-0ea3a4749992",
   "prevId": "5b41ab4d-7eeb-4a3d-8c4f-be4c0ae8202b",
   "version": "7",
   "dialect": "postgresql",
@@ -7183,6 +7183,22 @@
             }
           ],
           "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "sign_ins_browser_session_idx": {
+          "name": "sign_ins_browser_session_idx",
+          "columns": [
+            {
+              "expression": "browser_session_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "(browser_session_id IS NOT NULL)",
           "concurrently": false,
           "method": "btree",
           "with": {}

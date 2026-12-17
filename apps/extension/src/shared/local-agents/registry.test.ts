@@ -4,7 +4,6 @@ import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
   LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   createLocalAgentControllerRegistry,
-  loadLocalAgentConnectedAgents,
   loadLocalAgentControllers,
   localAgentControllersSchema,
 } from './registry';
@@ -69,14 +68,20 @@ describe('controller registry', () => {
     });
 
     expect(opened.sessionHandle).toMatch(/^[\da-f-]{36}$/u);
-    await expect(loadLocalAgentConnectedAgents(storage)).resolves.toStrictEqual([
+    await expect(loadLocalAgentControllers(storage)).resolves.toStrictEqual([
       {
-        cliVersion: '1.2.3',
+        connectedAt: 1000,
         controllerId: CONTROLLER_ID,
-        cwd: '/Users/igor/Projects/kilo',
-        sessionHandle: opened.sessionHandle,
-        sessionId: 'session-1',
-        title: 'Fix the tests',
+        sessions: [
+          {
+            cliVersion: '1.2.3',
+            cwd: '/Users/igor/Projects/kilo',
+            openedAt: 1000,
+            sessionHandle: opened.sessionHandle,
+            sessionId: 'session-1',
+            title: 'Fix the tests',
+          },
+        ],
         transport: 'loopback',
       },
     ]);
@@ -94,8 +99,8 @@ describe('controller registry', () => {
     });
 
     await expect(registry.closeSession(CONTROLLER_ID, opened.sessionHandle)).resolves.toBe(true);
-    await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
-    await expect(registry.listControllers()).resolves.toHaveLength(1);
+    const [kept] = await registry.listControllers();
+    expect(kept?.sessions).toStrictEqual([]);
   });
 
   it('names the controller that owns a session handle', async () => {
@@ -186,7 +191,7 @@ describe('controller registry', () => {
     expect(revoked.map(entry => entry.controllerId).toSorted()).toStrictEqual(
       [CONTROLLER_ID, SECOND_CONTROLLER_ID, THIRD_CONTROLLER_ID].toSorted()
     );
-    await expect(loadLocalAgentConnectedAgents(storage)).resolves.toStrictEqual([]);
+    await expect(loadLocalAgentControllers(storage)).resolves.toStrictEqual([]);
   });
 
   it('serialises concurrent writes so no session is lost', async () => {
@@ -206,7 +211,8 @@ describe('controller registry', () => {
     );
 
     expect(new Set(handles.map(handle => handle.sessionHandle)).size).toBe(3);
-    await expect(registry.listConnectedAgents()).resolves.toHaveLength(3);
+    const [controller] = await registry.listControllers();
+    expect(controller?.sessions).toHaveLength(3);
   });
 
   it('remembers a Stop all in storage, so a restarted worker still knows it, and nothing else', async () => {

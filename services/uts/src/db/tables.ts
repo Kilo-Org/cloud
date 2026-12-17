@@ -2136,6 +2136,9 @@ export const signIns = uts.table(
   },
   table => [
     index('sign_ins_account_idx').using('btree', table.accountId, table.signedInAt),
+    index('sign_ins_browser_session_idx')
+      .using('btree', table.browserSessionId)
+      .where(sql`(browser_session_id IS NOT NULL)`),
     index('sign_ins_notice_idx')
       .using('btree', table.noticeId)
       .where(sql`(notice_id IS NOT NULL)`),

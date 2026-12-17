@@ -115,15 +115,22 @@ export const initAnalytics = async (
   }
 
   const apiKey = readApiKey();
-  const hasApiKey = apiKey !== undefined;
-  const hasEmail = email.trim().length > 0;
-
-  if (!hasApiKey) {
+  if (apiKey === undefined) {
     console.info('PostHog analytics disabled: VITE_POSTHOG_API_KEY is not set.');
+    return false;
   }
 
-  const optedOut = await loadAnalyticsOptOut(storageArea);
-  const firefoxUsageDataGranted = await getFirefoxUsageDataGranted();
+  const hasEmail = email.trim().length > 0;
+  const isDev = isDevBuild();
+  if (!hasEmail || isDev) {
+    return false;
+  }
+
+  const [optedOut, firefoxUsageDataGranted, extensionVersion] = await Promise.all([
+    loadAnalyticsOptOut(storageArea),
+    getFirefoxUsageDataGranted(),
+    readExtensionVersion(),
+  ]);
 
   if (lifecycleEpoch !== epochAtStart) {
     return false;
@@ -131,25 +138,17 @@ export const initAnalytics = async (
 
   const canStart = shouldStartAnalytics({
     firefoxUsageDataGranted,
-    hasApiKey,
+    hasApiKey: true,
     hasEmail,
-    isDev: isDevBuild(),
+    isDev,
     optedOut,
   });
 
-  if (!canStart || apiKey === undefined) {
+  if (!canStart) {
     return false;
   }
 
   const client = createPostHogClient(apiKey);
-  const extensionVersion = await readExtensionVersion();
-
-  if (lifecycleEpoch !== epochAtStart) {
-    // Discard without identify — inert with flags/capture disabled.
-    client.reset();
-    return false;
-  }
-
   publishIdentity(client, email, {
     browser: isFirefoxBuild() ? 'firefox' : 'chrome',
     extensionVersion,

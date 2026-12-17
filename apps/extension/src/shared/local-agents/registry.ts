@@ -27,16 +27,6 @@ export type LocalAgentSessionInput = {
   cliVersion: string;
 };
 
-export type LocalAgentConnectedAgent = {
-  controllerId: string;
-  transport: LocalAgentTransport;
-  sessionHandle: string;
-  sessionId: string;
-  title: string;
-  cwd: string;
-  cliVersion: string;
-};
-
 const sessionSchema = z.object({
   cliVersion: z.string(),
   cwd: z.string(),
@@ -73,7 +63,6 @@ type LocalAgentRegistryState = z.infer<typeof localAgentControllersSchema>;
 
 export type LocalAgentControllerRegistry = {
   listControllers(): Promise<LocalAgentController[]>;
-  listConnectedAgents(): Promise<LocalAgentConnectedAgent[]>;
   /** False, and nothing recorded, for a controller the user disconnected. */
   registerController(input: {
     controllerId: string;
@@ -132,24 +121,6 @@ export const loadLocalAgentControllers = async (
 
   return controllers;
 };
-
-const connectedAgentsOf = (controllers: LocalAgentController[]): LocalAgentConnectedAgent[] =>
-  controllers.flatMap(controller =>
-    controller.sessions.map(session => ({
-      cliVersion: session.cliVersion,
-      controllerId: controller.controllerId,
-      cwd: session.cwd,
-      sessionHandle: session.sessionHandle,
-      sessionId: session.sessionId,
-      title: session.title,
-      transport: controller.transport,
-    }))
-  );
-
-export const loadLocalAgentConnectedAgents = async (
-  storage: LocalAgentStorageArea
-): Promise<LocalAgentConnectedAgent[]> =>
-  connectedAgentsOf(await loadLocalAgentControllers(storage));
 
 const replaceSessions = (
   entry: LocalAgentController,
@@ -222,8 +193,6 @@ export const createLocalAgentControllerRegistry = ({
 
         return closed;
       }),
-
-    listConnectedAgents: async () => connectedAgentsOf(await loadLocalAgentControllers(storage)),
 
     listControllers: () => loadLocalAgentControllers(storage),
 

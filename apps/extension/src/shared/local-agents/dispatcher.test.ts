@@ -1,4 +1,4 @@
-/* eslint-disable require-await, typescript/require-await, typescript-eslint/consistent-type-definitions -- the fake bridge is a table of vi.fn spies, whose async shape matches the real bridge */
+/* eslint-disable max-lines, require-await, typescript/require-await, typescript-eslint/consistent-type-definitions -- the fake bridge is a table of vi.fn spies, whose async shape matches the real bridge */
 import { describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import type {
@@ -119,6 +119,12 @@ const openSession = async (
   return String(result['sessionHandle']);
 };
 
+const openSessions = async (registry: LocalAgentControllerRegistry) => {
+  const controllers = await registry.listControllers();
+
+  return controllers.flatMap(controller => controller.sessions);
+};
+
 describe('local agent dispatcher', () => {
   it('hands the registry handle to the runtime session', async () => {
     const { dispatcher, fake } = await createHarness();
@@ -139,7 +145,7 @@ describe('local agent dispatcher', () => {
     await expect(dispatcher.handle(CONTROLLER, 'session.open', sessionInput)).rejects.toThrow(
       'no runtime'
     );
-    await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
+    await expect(openSessions(registry)).resolves.toStrictEqual([]);
   });
 
   it('routes a call only for the controller that opened the session', async () => {
@@ -183,7 +189,7 @@ describe('local agent dispatcher', () => {
       dispatcher.handle(CONTROLLER, 'session.close', { sessionHandle })
     ).resolves.toStrictEqual({});
     expect(fake.closeSession).toHaveBeenCalledWith({ controllerId: CONTROLLER, sessionHandle });
-    await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
+    await expect(openSessions(registry)).resolves.toStrictEqual([]);
 
     await expect(
       dispatcher.handle(CONTROLLER, 'session.close', { sessionHandle })
@@ -200,12 +206,12 @@ describe('local agent dispatcher', () => {
       'runtime down'
     );
     // The row is the only handle Stop all and disconnect have: it must survive a failed close.
-    await expect(registry.listConnectedAgents()).resolves.toHaveLength(1);
+    await expect(openSessions(registry)).resolves.toHaveLength(1);
 
     await expect(
       dispatcher.handle(CONTROLLER, 'session.close', { sessionHandle })
     ).resolves.toStrictEqual({});
-    await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
+    await expect(openSessions(registry)).resolves.toStrictEqual([]);
   });
 
   it('answers user_stopped before session_lost when the user ended the session', async () => {

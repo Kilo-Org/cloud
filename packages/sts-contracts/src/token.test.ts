@@ -468,6 +468,7 @@ describe('STS scope registry', () => {
           'internal-read-proxy:subjects.revoke',
           'internal-read-proxy:sentry.read',
           'internal-read-proxy:axiom.read',
+          'internal-read-proxy:billing.read',
           'internal-read-proxy:db.explain',
           'internal-read-proxy:posthog.read',
           'internal-read-proxy:pylon.read',

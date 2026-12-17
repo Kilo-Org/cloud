@@ -72,6 +72,7 @@ const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
   r2: 'node scripts/kilo-read.mjs login --service r2 && node scripts/kilo-read.mjs r2 ls',
   'analytics-engine':
     'node scripts/kilo-read.mjs login --service analytics-engine && node scripts/kilo-read.mjs ae "SELECT count() FROM o11y_api_metrics"',
+  billing: 'node scripts/kilo-read.mjs login --service billing',
   posthog:
     'node scripts/kilo-read.mjs login --service posthog && node scripts/kilo-read.mjs posthog flags --active STALE',
   pylon:

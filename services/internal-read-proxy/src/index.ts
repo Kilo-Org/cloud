@@ -10,6 +10,7 @@ import {
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
+  STS_INTERNAL_READ_PROXY_BILLING_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
   STS_INTERNAL_READ_PROXY_POSTHOG_READ,
   STS_INTERNAL_READ_PROXY_PYLON_READ,
@@ -76,7 +77,7 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 };
 
 type WorkloadDataRoute = Readonly<{
-  service: 'axiom' | 'db' | 'pylon' | 'sentry' | 'posthog';
+  service: 'axiom' | 'billing' | 'db' | 'posthog' | 'pylon' | 'sentry';
   scope: string;
   workloads: readonly string[];
 }>;
@@ -112,6 +113,7 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
       INTERNAL_READ_PROXY_PATHS.sentryEventsGet,
       INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      INTERNAL_READ_PROXY_PATHS.sentryStatsGet,
     ] as const
   ).map((path): readonly [string, WorkloadDataRoute] => [
     path,
@@ -135,6 +137,21 @@ const WORKLOAD_DATA_ROUTES: ReadonlyMap<string, WorkloadDataRoute> = new Map<
       service: 'posthog',
       scope: STS_INTERNAL_READ_PROXY_POSTHOG_READ.scope,
       workloads: KWF_POSTHOG_WORKLOADS,
+    },
+  ]),
+  ...(
+    [
+      INTERNAL_READ_PROXY_PATHS.billingCloudflareUsage,
+      INTERNAL_READ_PROXY_PATHS.billingVercelCharges,
+      INTERNAL_READ_PROXY_PATHS.billingAwsCost,
+      INTERNAL_READ_PROXY_PATHS.billingAxiomIngest,
+    ] as const
+  ).map((path): readonly [string, WorkloadDataRoute] => [
+    path,
+    {
+      service: 'billing',
+      scope: STS_INTERNAL_READ_PROXY_BILLING_READ.scope,
+      workloads: ['kwf-scanner'],
     },
   ]),
   ...(

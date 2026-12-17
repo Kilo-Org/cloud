@@ -2381,24 +2381,24 @@ describe('browser tool session scripting backend', () => {
     });
 
     await session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] });
-    // Both documents name their button `body > button`; only the frame id tells them apart.
+    // Both documents name their button `html > body > button`; only the frame id tells them apart.
     await expect(session.resolveTarget('e3')).resolves.toStrictEqual({
       frameId: 4,
       kind: 'selector',
       nodeId: 0,
-      selector: 'body > button',
+      selector: 'html > body > button',
     });
     await expect(session.resolveTarget('e1')).resolves.toStrictEqual({
       kind: 'selector',
       nodeId: 0,
-      selector: 'body > button',
+      selector: 'html > body > button',
     });
     // The input exists only in the frame, so its match is counted in the frame's document.
     await expect(session.resolveTarget('e4')).resolves.toStrictEqual({
       frameId: 4,
       kind: 'selector',
       nodeId: 0,
-      selector: 'body > input',
+      selector: 'html > body > input',
     });
 
     mainWorldFrames.length = 0;
@@ -2431,7 +2431,7 @@ describe('browser tool session scripting backend', () => {
       frameId: 4,
       kind: 'selector',
       nodeId: 0,
-      selector: 'body > button',
+      selector: 'html > body > button',
     });
   });
 

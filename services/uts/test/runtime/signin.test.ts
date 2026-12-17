@@ -22,10 +22,7 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
-import {
-  CLI_ORG_SSO_CONTINUATION,
-  cliOrgSsoReturnTo,
-} from '../../src/signin/cli-org-continuation';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';

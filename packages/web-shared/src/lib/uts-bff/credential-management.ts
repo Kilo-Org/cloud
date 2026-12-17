@@ -592,7 +592,9 @@ export async function manageOrgOidcPolicies(
       }
       if (response.status === 404) return credentialError(404, 'credential_not_found');
       if (response.status === 400) return credentialError(400, 'invalid_credential');
-      if (response.status === 429) return credentialError(429, 'credential_rate_limited', retryAfter);
+      if (response.status === 429) {
+        return credentialError(429, 'credential_rate_limited', retryAfter);
+      }
       return unavailable(retryAfter);
     }
     const json = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);

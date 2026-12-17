@@ -4453,7 +4453,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     }
   );
 
-  test('a fee-only charge.refunded records the fee refund without suspending the organization agreement', async () => {
+  test('a delayed fee-only charge.refunded with extra refunded amount still records the fee refund without suspending the organization agreement', async () => {
     await cleanupDbForTest();
     const user = await insertTestUser();
     const organization = await createOrganization('Organization fee refund', user.id);
@@ -4540,7 +4540,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       customer: user.stripe_customer_id,
       payment_intent: 'pi_invoice_context',
       amount: 1_995,
-      amount_refunded: 95,
+      amount_refunded: 200,
       refunds: { object: 'list', data: [feeRefund], has_more: false, url: '' },
     });
     try {

@@ -1797,40 +1797,36 @@ export async function processStripePaymentEventHook(event: Stripe.Event) {
 
       const client = await getStripeClient();
       const invoice = await getStripeChargeInvoice(client, charge);
-      await handlePaidSeatCoverageChargeRefundEvent({
-        invoice,
-        eventCreated: event.created,
-        stripe: client,
-      });
       const feeRefund = await observeServiceFeeChargeRefunded({
         store: createServiceFeeStores().assessments,
         charge: { ...charge, invoice: invoice?.id ?? null },
         stripe: client,
       });
-      if (
-        feeRefund.assessment &&
+      const feeAssessment = feeRefund.assessment;
+      const feeOnlyRefund =
+        feeAssessment !== null &&
         (await isServiceFeeOnlyRefundedCharge({
           charge,
-          chargedFeeMinor: feeRefund.assessment.chargedFeeMinor,
+          chargedFeeMinor: feeAssessment.chargedFeeMinor,
           stripe: client,
-        }))
-      ) {
-        break;
+        }));
+      if (!feeOnlyRefund) {
+        await suspendOrganizationKiloPassForAdverseCharge(charge.id);
+        const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
+        if (referralAdverseCharge?.saleKind === 'kilo-pass') {
+          await markPersonalKiloPassReferralPaymentAdverse({
+            sourcePaymentId: referralAdverseCharge.invoiceId,
+            paymentProvider: ImpactReferralPaymentProvider.Stripe,
+            reason: 'refund',
+            occurredAt: new Date(charge.created * 1000),
+          });
+        }
       }
-      await suspendOrganizationKiloPassForAdverseCharge(charge.id);
-      const referralAdverseCharge = await getAffiliateDisputeChargeContext(charge.id);
-      if (!referralAdverseCharge) {
-        break;
-      }
-
-      if (referralAdverseCharge.saleKind === 'kilo-pass') {
-        await markPersonalKiloPassReferralPaymentAdverse({
-          sourcePaymentId: referralAdverseCharge.invoiceId,
-          paymentProvider: ImpactReferralPaymentProvider.Stripe,
-          reason: 'refund',
-          occurredAt: new Date(charge.created * 1000),
-        });
-      }
+      await handlePaidSeatCoverageChargeRefundEvent({
+        invoice,
+        eventCreated: event.created,
+        stripe: client,
+      });
       break;
     }
 

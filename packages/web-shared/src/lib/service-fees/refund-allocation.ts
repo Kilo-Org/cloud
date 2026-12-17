@@ -130,16 +130,9 @@ export function getVerifiedServiceFeeOnlyRefundIds(params: {
   let feeRefundedMinor = 0;
   const verified = new Set<string>();
   for (const refund of live) {
-    const allocation = parseServiceFeeRefundAllocationMetadata(refund.metadata);
-    if (
-      !allocation ||
-      allocation.productMinor !== 0 ||
-      allocation.feeMinor <= 0 ||
-      refund.amount !== allocation.feeMinor
-    ) {
-      continue;
-    }
-    feeRefundedMinor += refund.amount;
+    const feeOnlyAmount = getFeeOnlyRefundAmountMinor(refund);
+    if (feeOnlyAmount === null) continue;
+    feeRefundedMinor += feeOnlyAmount;
     verified.add(refund.id);
   }
   if (verified.size === 0 || feeRefundedMinor > chargedFeeMinor) return new Set();
@@ -147,25 +140,11 @@ export function getVerifiedServiceFeeOnlyRefundIds(params: {
 }
 
 /**
- * True when every live refund on the charge is a verified fee-only refund.
- * Ambiguous, unverified, or over-cap refunds return false.
- */
-export function isServiceFeeOnlyRefundedChargeEvidence(params: {
-  charge: Pick<Stripe.Charge, 'amount' | 'amount_refunded'>;
-  chargedFeeMinor: number;
-  refunds: readonly Stripe.Refund[];
-}): boolean {
-  const liveCount = params.refunds.filter(isLiveRefund).length;
-  if (liveCount === 0) return false;
-  return getVerifiedServiceFeeOnlyRefundIds(params).size === liveCount;
-}
-
-/**
  * True when the charge's refunds returned only service fee and left the
  * purchase intact, so they must not trigger adverse-payment handling. Every
  * live refund must claim fee only in its metadata and its amount must equal
  * that fee, the fee refunds together cannot exceed the charged fee, and the
- * charge cannot be fully refunded.
+ * charge cannot be fully refunded. Matches the legacy guard decision.
  */
 export async function isServiceFeeOnlyRefundedCharge(params: {
   charge: Pick<Stripe.Charge, 'id' | 'amount' | 'amount_refunded'>;
@@ -175,12 +154,31 @@ export async function isServiceFeeOnlyRefundedCharge(params: {
   if (params.chargedFeeMinor <= 0 || params.charge.amount_refunded >= params.charge.amount) {
     return false;
   }
-  const refunds = await listAllChargeRefunds(params.stripe, params.charge.id);
-  return isServiceFeeOnlyRefundedChargeEvidence({
-    charge: params.charge,
-    chargedFeeMinor: params.chargedFeeMinor,
-    refunds,
-  });
+  const live = (await listAllChargeRefunds(params.stripe, params.charge.id)).filter(isLiveRefund);
+  if (live.length === 0) return false;
+
+  let feeRefundedMinor = 0;
+  for (const refund of live) {
+    const feeOnlyAmount = getFeeOnlyRefundAmountMinor(refund);
+    if (feeOnlyAmount === null) return false;
+    feeRefundedMinor += feeOnlyAmount;
+  }
+  return feeRefundedMinor <= params.chargedFeeMinor;
+}
+
+function getFeeOnlyRefundAmountMinor(
+  refund: Pick<Stripe.Refund, 'amount' | 'metadata'>
+): number | null {
+  const allocation = parseServiceFeeRefundAllocationMetadata(refund.metadata);
+  if (
+    !allocation ||
+    allocation.productMinor !== 0 ||
+    allocation.feeMinor <= 0 ||
+    refund.amount !== allocation.feeMinor
+  ) {
+    return null;
+  }
+  return refund.amount;
 }
 
 function parseMinorMetadata(value: unknown): number | null {

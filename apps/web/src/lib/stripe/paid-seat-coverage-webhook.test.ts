@@ -48,6 +48,9 @@ jest.mock('@/lib/kiloclaw/stripe-handlers', () => ({
   handleKiloClawScheduleEvent: jest.fn(async () => undefined),
   handleKiloClawInvoicePaid: jest.fn(async () => undefined),
 }));
+jest.mock('@/lib/impact/kilo-pass-referrals', () => ({
+  markPersonalKiloPassReferralPaymentAdverse: jest.fn(async () => undefined),
+}));
 
 import {
   handlePaidSeatCoverageChargeRefundEvent,
@@ -58,6 +61,8 @@ import {
   handlePaidSeatCoverageSubscriptionEvent,
 } from '@/lib/organizations/paid-seat-coverage';
 import { handleSubscriptionEvent } from '@/lib/organizations/organization-seats';
+import { handleOrganizationKiloPassPaymentAdverseForInvoice } from '@/lib/kilo-pass-org/stripe-adapter';
+import { markPersonalKiloPassReferralPaymentAdverse } from '@/lib/impact/kilo-pass-referrals';
 import {
   isServiceFeeOnlyRefundedCharge,
   observeServiceFeeChargeRefunded,
@@ -65,6 +70,8 @@ import {
 import { processStripePaymentEventHook } from '@/lib/stripe';
 
 const seatPriceId = [...SEAT_PRICE_IDS][0]!;
+const kiloPassPriceId =
+  process.env.STRIPE_KILO_PASS_TIER_19_MONTHLY_PRICE_ID ?? 'price_test_kilo_pass_tier_19_monthly';
 const eventCreated = 1_800_000_000;
 
 function organizationEventBase() {
@@ -106,6 +113,39 @@ function seatInvoice(overrides: Partial<Stripe.Invoice> = {}): Stripe.Invoice {
     },
     ...overrides,
   } as unknown as Stripe.Invoice;
+}
+
+function organizationKiloPassRefundInvoice(): Stripe.Invoice {
+  return seatInvoice({
+    lines: {
+      object: 'list',
+      data: [
+        {
+          pricing: {
+            type: 'price_details',
+            price_details: { price: kiloPassPriceId, product: 'prod_kilo_pass_test' },
+            unit_amount_decimal: null,
+          },
+        },
+      ],
+      has_more: false,
+      url: '/v1/invoices/in_seat_webhook/lines',
+    } as unknown as Stripe.Invoice['lines'],
+    parent: {
+      type: 'subscription_details',
+      quote_details: null,
+      subscription_details: {
+        subscription: 'sub_seat_webhook',
+        metadata: {
+          type: 'kilo-pass-org',
+          organizationId: 'org_seat_webhook',
+          kiloUserId: 'user_seat_webhook',
+          tier: 'tier_19',
+          cadence: 'monthly',
+        },
+      },
+    } as Stripe.Invoice['parent'],
+  });
 }
 
 function seatSubscriptionEventSubscription(): Stripe.Subscription {
@@ -284,7 +324,7 @@ describe('paid seat coverage webhook dispatch', () => {
   );
 
   test('charge.refunded dispatches the invoice to the coverage handler even for a fee-only refund', async () => {
-    const invoice = seatInvoice();
+    const invoice = organizationKiloPassRefundInvoice();
     jest.mocked(getStripeChargeInvoice).mockResolvedValue(invoice);
     jest
       .mocked(observeServiceFeeChargeRefunded)
@@ -303,7 +343,54 @@ describe('paid seat coverage webhook dispatch', () => {
         data: { object: charge, previous_attributes: {} },
       } as Stripe.Event);
 
+      expect(observeServiceFeeChargeRefunded).toHaveBeenCalled();
       expect(isServiceFeeOnlyRefundedCharge).toHaveBeenCalled();
+      expect(handleOrganizationKiloPassPaymentAdverseForInvoice).not.toHaveBeenCalled();
+      expect(markPersonalKiloPassReferralPaymentAdverse).not.toHaveBeenCalled();
+      expect(handlePaidSeatCoverageChargeRefundEvent).toHaveBeenCalledWith({
+        invoice,
+        eventCreated,
+        stripe: expect.anything(),
+      });
+    } finally {
+      retrieveCharge.mockRestore();
+    }
+  });
+
+  test('charge.refunded runs legacy fee, suspension, and referral handling before a rejecting coverage handler', async () => {
+    const invoice = organizationKiloPassRefundInvoice();
+    jest.mocked(getStripeChargeInvoice).mockResolvedValue(invoice);
+    jest
+      .mocked(observeServiceFeeChargeRefunded)
+      .mockResolvedValueOnce({ assessment: { chargedFeeMinor: 500 } } as never);
+    jest.mocked(isServiceFeeOnlyRefundedCharge).mockResolvedValueOnce(false);
+    jest
+      .mocked(handlePaidSeatCoverageChargeRefundEvent)
+      .mockRejectedValueOnce(new Error('coverage failed'));
+    const client = await getStripeClient();
+    const retrieveCharge = jest
+      .spyOn(client.charges, 'retrieve')
+      .mockResolvedValue(seatCharge() as never);
+    const charge = seatCharge();
+
+    try {
+      await expect(
+        processStripePaymentEventHook({
+          ...organizationEventBase(),
+          type: 'charge.refunded',
+          data: { object: charge, previous_attributes: {} },
+        } as Stripe.Event)
+      ).rejects.toThrow('coverage failed');
+
+      expect(observeServiceFeeChargeRefunded).toHaveBeenCalled();
+      expect(isServiceFeeOnlyRefundedCharge).toHaveBeenCalled();
+      expect(handleOrganizationKiloPassPaymentAdverseForInvoice).toHaveBeenCalledWith(invoice);
+      expect(markPersonalKiloPassReferralPaymentAdverse).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourcePaymentId: invoice.id,
+          reason: 'refund',
+        })
+      );
       expect(handlePaidSeatCoverageChargeRefundEvent).toHaveBeenCalledWith({
         invoice,
         eventCreated,

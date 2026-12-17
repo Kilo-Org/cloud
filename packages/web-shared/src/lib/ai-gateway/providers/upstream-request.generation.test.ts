@@ -164,7 +164,7 @@ describe('fetchGeneration', () => {
     expect(captureMessage).not.toHaveBeenCalled();
   });
 
-  it('reports only the HTTP status for an unsuccessful lookup', async () => {
+  it('logs only the HTTP status for an unsuccessful lookup without sending a Sentry event', async () => {
     const cancel = jest.fn();
     const response = new Response(new ReadableStream({ cancel }), {
       status: 429,
@@ -178,12 +178,7 @@ describe('fetchGeneration', () => {
     await expect(result).resolves.toBeUndefined();
     expect(cancel).toHaveBeenCalledTimes(1);
     expect(captureException).not.toHaveBeenCalled();
-    expect(captureMessage).toHaveBeenCalledTimes(1);
-    expect(captureMessage).toHaveBeenCalledWith('Timed out fetching openrouter generation', {
-      level: 'info',
-      tags: { source: 'openrouter_generation_fetch' },
-      extra: { status: 429 },
-    });
+    expect(captureMessage).not.toHaveBeenCalled();
   });
 
   it.each([

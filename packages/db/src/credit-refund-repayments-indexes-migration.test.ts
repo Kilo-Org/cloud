@@ -181,7 +181,7 @@ describe('credit transactions refund principal indexes', () => {
     if (!previous) throw new Error('missing previous journal entry');
     expect(previous.tag).toBe('0487_active_partial_indexes');
     expect(entry.when).toBeGreaterThan(1797484000000);
-    for (const earlier of journal.entries.slice(0, -1)) {
+    for (const earlier of journal.entries.slice(0, entry.idx)) {
       expect(entry.when).toBeGreaterThan(earlier.when);
     }
 

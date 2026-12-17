@@ -830,7 +830,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `BLACKLIST_DOMAINS_APP` | `vercel:kilocode-app` (`BLACKLIST_DOMAINS`) | — | `hotanmi.com\|wangzhoxia.org\|dugi.tokyo\|soraka.edu.kg\|kryst…` | Production non-secret Vercel config for BLACKLIST_DOMAINS (kilocode-app). |
 | `BOT_TOKEN_POLICIES` | `worker:uts` | — | `bundled:production` | Cloudflare Worker Wrangler non-secret variable `BOT_TOKEN_POLICIES`. |
 | `BYOC_AWS_IDS` | `worker:cloud-agent-next` | — | `org:*` | Cloudflare Worker Wrangler non-secret variable `BYOC_AWS_IDS`. |
-| `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `false` | Enable signed production proxy releases after deployment. |
+| `BYOC_PROXY_RELEASE_ENABLED` | `github:repo` | — | `true` | Enable signed production proxy releases after deployment. |
 | `BYOK_KMS_EXPECTED_ORIGIN` | `vercel:kilocode-app`, `vercel:kilocode-ai-gateway` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel configuration variable `BYOK_KMS_EXPECTED_ORIGIN` shared by kilocode-app and kilocode-ai-gateway. |
 | `BYOK_KMS_SERVICE_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://3zd10mddkwkcfp6y.lambda-web.global.on.aws` | Production non-secret Vercel config for BYOK_KMS_SERVICE_URL. |
 | `CF_ACCESS_AUD` | `worker:kilo-ops-dev` | — | `7f6eda4c0714f6ea2afb74a3f055db65659b67571a913eab42468636a9b8c8be` | Cloudflare Worker Wrangler non-secret variable `CF_ACCESS_AUD`. |

@@ -23,7 +23,7 @@ signing key and the existing signing endpoint.
    signed-data preimage (`SSHSIG`, `git`, empty reserved field, `sha512`, commit SHA-512
    digest). It verifies the raw signature against the stored public key, then returns the
    `-----BEGIN SSH SIGNATURE-----` armor. Commit bytes never reach KMS (4096-byte limit) and
-   no private key exists outside KMS. Credential/cache reads, role assumption and signing
+   no private key exists outside KMS. Cloudflare federation and signing
    share one 10-second deadline, below the sandbox helper's 15-second request timeout, so a
    slow AWS call returns a typed refusal instead of making Git time out.
 
@@ -70,97 +70,21 @@ a KMS key, never both.
   A process crash or database outage before the outbox write can leave a tagged key for
   operator reconciliation. Confirm that no authorization references it before retiring it.
 
-## IAM least privilege
+## Runtime configuration
 
-Provision a dedicated AWS member account and region for this signing workload. Keep unrelated
-customer-managed keys out of the signing account. Use separate roles and STS bootstrap
-credentials per workload.
+The Web server reads `GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN` and
+`GITHUB_COMMIT_SIGNING_KMS_REGION` at request time. It exchanges the Vercel invocation
+identity for a temporary AWS session. Scheduled cleanup uses the same path.
+A request or cleanup batch can reuse its session until one minute before expiration.
 
-AWS requires `kms:TagResource` to create a tagged key. The same grant can let the Web
-role tag an existing key within scope, and those tags grant access to that key. Request
-tags alone cannot isolate unrelated keys in a shared account. Without a dedicated account,
-enforce an equivalent resource boundary before enabling generation. Verify both roles with
-a disposable key and confirm the Web role cannot tag or schedule deletion of an unrelated
-key and the signer cannot sign with one.
+The production deployment syncs the Web role and shared signing region from
+`config/env/vercel.yaml`. The Worker account comes from `config/env/workers.yaml`.
+Run `pnpm env:sync` after editing these manifests.
 
-Example policies for a dedicated account follow.
-
-Signer role (assumed by `git-token-service` only):
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "kms:Sign",
-      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/kilo:service": "git-token-service",
-          "aws:ResourceTag/kilo:purpose": "github-commit-signing",
-          "kms:SigningAlgorithm": "ED25519_SHA_512",
-          "kms:MessageType": "RAW"
-        }
-      }
-    }
-  ]
-}
-```
-
-Key admin role (assumed by the Web server only; no `kms:Sign`):
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "kms:CreateKey",
-      "Resource": "*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestedRegion": "<region>",
-          "kms:CallerAccount": "<signing-account>",
-          "kms:KeySpec": "ECC_NIST_EDWARDS25519",
-          "kms:KeyUsage": "SIGN_VERIFY",
-          "aws:RequestTag/kilo:service": "git-token-service",
-          "aws:RequestTag/kilo:purpose": "github-commit-signing"
-        }
-      }
-    },
-    {
-      "Effect": "Allow",
-      "Action": "kms:TagResource",
-      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
-      "Condition": {
-        "StringEquals": {
-          "kms:KeySpec": "ECC_NIST_EDWARDS25519",
-          "kms:KeyUsage": "SIGN_VERIFY",
-          "aws:RequestTag/kilo:service": "git-token-service",
-          "aws:RequestTag/kilo:purpose": "github-commit-signing"
-        }
-      }
-    },
-    {
-      "Effect": "Allow",
-      "Action": ["kms:GetPublicKey", "kms:ScheduleKeyDeletion"],
-      "Resource": "arn:aws:kms:<region>:<signing-account>:key/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/kilo:service": "git-token-service",
-          "aws:ResourceTag/kilo:purpose": "github-commit-signing"
-        }
-      }
-    }
-  ]
-}
-```
-
-The bootstrap principals should only be able to assume these roles from the owning workload.
-`kms:GetPublicKey` may be granted to the signer role scoped the same way if a future health
-check needs it; signing itself needs only `kms:Sign`. Scope `aws:RequestedRegion` to the
-configured region if the deployment uses a narrower policy.
+The production Worker uses the AWS federated credentials binding in `wrangler.jsonc`.
+Keep its role and region consistent with the account and region that the Worker checks
+before signing. Cloudflare manages temporary credentials and signs each KMS request.
+Legacy signing continues to work without the binding.
 
 ## Cost and quotas
 
@@ -195,24 +119,34 @@ least-privilege role, and AWS CloudTrail `kms:Sign` audit events.
 
 ## Rollout and rollback
 
-1. Apply the additive migration (`0499_github_signing_kms`).
-2. Provision IAM roles and policies. Configure these STS workload secrets.
-   - `web`: `GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS` and
-     `GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN`
-   - `git-token-service`: `GITHUB_COMMIT_SIGNING_KMS_SIGNER_CREDENTIALS` and
-     `GITHUB_COMMIT_SIGNING_KMS_SIGNER_ROLE_ARN`
+Hold the merge until both workloads have their federation configuration and a verified rollback target.
+If the release is already on main, hold production deployment, including CI completion, scheduled and manual runs.
+Pausing only the scheduled reconciler leaves CI completion active. Web promotion can run in parallel with Worker deployment.
+Keep Web promotion on hold until the serving signer passes verification.
 
-   Set `GITHUB_COMMIT_SIGNING_KMS_REGION` on `kilocode-app`.
-3. Deploy `git-token-service` (KMS signer + legacy compatibility + cleanup enqueue).
-4. Deploy `apps/web` (KMS generation/removal, upload removed, cleanup cron, UI).
+Keep the existing broker grants and their backing values while any older version serves traffic or remains a rollback target.
+New versions use only federation for KMS operations. Remove the grants in a separate release after live verification and rollback retirement.
 
-To stop new keys and replacements, disable `kms:CreateKey` for the Web key-admin role.
-Keep the permissions for existing-key signing and retirement. Keep KMS-aware versions of Web
-and `git-token-service` deployed while any KMS authorization or pending cleanup exists.
+1. Verify migration `0499_github_signing_kms`. Check the account and region of all active and queued keys.
+   Keep both settings stable while records exist.
+2. Deploy the signer first. Verify the serving Worker version has the `GITHUB_COMMIT_SIGNING_KMS` binding and matching account and region.
+   Verify an authorized disposable signature before enabling generation on Web.
+3. Promote Web. Verify the Web role and region. Generate a key. Check the key origin, spec, tags and SSH fingerprint.
+   Register the public key as a GitHub signing key. Sign a commit through the normal sandbox flow.
+   Verify the commit locally and confirm GitHub shows **Verified**.
+4. Repeat after 15 minutes to check renewal on both paths. Rotate the key and confirm stale grants fail.
+   Remove the replacement and confirm seven-day deletion scheduling. Verify the hourly cleanup retries a deferred key
+   and removes its row. Confirm an existing uploaded key still signs with the same fingerprint.
 
-Only roll back to a release that predates KMS after generation has stopped, all KMS keys
-have been removed from authorization records through the KMS-aware lifecycle, and the cleanup
-outbox has drained. The older revocation writers cannot clear the new ARN field and can fail
-the signing-key constraint. Verify revocation, removal, disconnect, and account deletion
-before any rollback that retains KMS records. Existing uploaded keys keep their legacy
-signing path throughout.
+### If verification fails
+
+Stop generation and replacement. Preserve signing and retirement for existing keys.
+
+- During the first cutover, keep the previous Web release serving or restore it if promotion already occurred.
+  If the signer failed, restore its previous working version with its original configuration.
+  Confirm both revisions can still read their broker values. If no previous version supported the affected keys,
+  keep generation disabled and repair federation before retrying.
+- After a successful cutover, restore the last working federated versions and configuration.
+
+Verify signing and cleanup before resuming generation. Never downgrade past KMS support while active keys or queued cleanups remain.
+Verify removal, revocation, disconnect and account deletion after rollback.

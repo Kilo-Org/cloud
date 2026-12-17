@@ -111,6 +111,174 @@ describe('the response pause', () => {
 
     expect(isDownloadResponse(binary)).toBe(true);
   });
+
+  it('resolves duplicate Content-Type headers like Chromium and fails closed on malformed types', () => {
+    const duplicate = pausedOf({
+      documentURL: 'https://app.example/report.bin',
+      requestId: 'r7',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'content-type', value: 'application/octet-stream' },
+      ],
+    });
+
+    expect(duplicate.mediaType).toBe('application/octet-stream');
+    expect(isDownloadResponse(duplicate)).toBe(true);
+
+    // A trailing blank or malformed header cannot mask the unrendered type before it.
+    const trailingJunk = pausedOf({
+      documentURL: 'https://app.example/report.bin',
+      requestId: 'r8',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'Content-Type', value: 'application/octet-stream' },
+        { name: 'Content-Type', value: '' },
+        { name: 'Content-Type', value: 'not a mime type' },
+      ],
+    });
+
+    expect(isDownloadResponse(trailingJunk)).toBe(true);
+
+    const malformedOnly = pausedOf({
+      documentURL: 'https://app.example/report',
+      requestId: 'r9',
+      responseHeaders: [{ name: 'Content-Type', value: 'not a mime type' }],
+    });
+
+    expect(isDownloadResponse(malformedOnly)).toBe(true);
+
+    const blankOnly = pausedOf({
+      documentURL: 'https://app.example/report',
+      requestId: 'r10',
+      responseHeaders: [{ name: 'Content-Type', value: '   ' }],
+    });
+
+    expect(blankOnly.mediaType).toBeUndefined();
+    expect(isDownloadResponse(blankOnly)).toBe(false);
+  });
+
+  it('treats any non-blank non-inline Content-Disposition as a download', () => {
+    for (const disposition of [
+      'form-data; name="report"',
+      'download; filename="report.txt"',
+      'filename=report.txt',
+      '; filename=report.txt',
+      'inline, attachment; filename="report.txt"',
+      'attachment; filename="report.txt"',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/report.txt',
+        requestId: 'r11',
+        responseHeaders: [
+          { name: 'Content-Disposition', value: disposition },
+          { name: 'Content-Type', value: 'text/html' },
+        ],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(true);
+    }
+
+    const blank = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r12',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: '   ' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(blank)).toBe(false);
+  });
+
+  it('evaluates duplicate Content-Disposition headers and names the attachment file', () => {
+    const duplicate = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r13',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline; filename="page.html"' },
+        { name: 'Content-Disposition', value: 'form-data' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(duplicate)).toBe(true);
+
+    const named = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r14',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline; filename="page.html"' },
+        { name: 'Content-Disposition', value: 'attachment; filename="q4.pdf"' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(named)).toBe(true);
+    expect(downloadResponseName(named)).toBe('q4.pdf');
+
+    // Repeated inline or blank headers stay inline: they are not joined into a bogus non-inline type.
+    const repeatedInline = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r15',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedInline)).toBe(false);
+
+    const repeatedBlank = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r16',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: '' },
+        { name: 'Content-Disposition', value: '   ' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedBlank)).toBe(false);
+  });
+
+  it('allows only MIME types Chromium renders inline as documents', () => {
+    for (const mediaType of [
+      'text/csv',
+      'text/vcard',
+      'text/calendar',
+      'text/rtf',
+      'font/woff2',
+      'image/tiff',
+      'audio/midi',
+      'video/x-msvideo',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/file',
+        requestId: 'r15',
+        responseHeaders: [{ name: 'Content-Type', value: mediaType }],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(true);
+    }
+
+    for (const mediaType of [
+      'text/html',
+      'text/plain',
+      'application/pdf',
+      'image/png',
+      'audio/mpeg',
+      'video/mp4',
+    ]) {
+      const pause = pausedOf({
+        documentURL: 'https://app.example/document',
+        requestId: 'r16',
+        responseHeaders: [{ name: 'Content-Type', value: mediaType }],
+      });
+
+      expect(isDownloadResponse(pause)).toBe(false);
+    }
+  });
 });
 
 describe('the settle that keeps the pause armed', () => {

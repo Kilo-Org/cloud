@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { withCronRunLock } from '@/lib/cron-run-lock';
 import { buildUsageDailyDays } from '@/lib/usage-daily-rollup';
 import { buildUsageHourlyHours } from '@/lib/usage-hourly-rollup';
@@ -43,17 +42,19 @@ function listed<T>(items: T[]): { items: T[]; count: number } {
  * of the budget.
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid usage-hourly-rollup CRON authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      sentryLogger(
+        'cron',
+        'warning'
+      )(
+        'SECURITY: Invalid usage-hourly-rollup CRON authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+    }
+    return refusal;
   }
 
   const run = await withCronRunLock(RUN_LOCK_NAME, RUN_LOCK_TTL_MS, async () => {

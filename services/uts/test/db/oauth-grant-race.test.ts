@@ -1,8 +1,13 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sql } from 'drizzle-orm';
 import type pg from 'pg';
 import { expect, it } from 'vitest';
-import { IdentityStore } from '../../src/db/client';
+import { IdentityStore, TRANSACTION_LOCK_TIMEOUT } from '../../src/db/client';
+import {
+  REFRESH_GRANT_LOCK_TIMEOUT_MS,
+  readFirstPartyRefresh,
+} from '../../src/grants/refresh-queries';
 import type {
   ExchangeCodeInput,
   FirstPartyRefreshInput,
@@ -10,7 +15,14 @@ import type {
   ThirdPartyRefreshInput,
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
-import { insertAccount, insertGatePass, proofOf, TestDatabase } from './harness';
+import {
+  insertAccount,
+  insertDeviceSession,
+  insertGatePass,
+  proofOf,
+  TestDatabase,
+  waitForLockWaiters,
+} from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /** The in-memory organization authority each store in this file reads. */
@@ -69,6 +81,94 @@ async function race<T>(
   }
   if (candidates === undefined) throw new Error('race did not start');
   return candidates;
+}
+
+type FirstPartyGrantFixture = { grantId: string; tokenHash: Uint8Array; jkt: Uint8Array };
+
+async function insertFirstPartyGrant(owner: pg.Client, accountId: string) {
+  const deviceSessionId = await insertDeviceSession(owner, accountId);
+  const grantId = randomUUID();
+  const tokenHash = randomBytes(32);
+  const jkt = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+       token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+     VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5,
+       array['kilo-api:profile.read']::text[], now() + interval '1 hour',
+       now() + interval '30 days')`,
+    [grantId, accountId, deviceSessionId, tokenHash, jkt]
+  );
+  return { grantId, tokenHash, jkt } satisfies FirstPartyGrantFixture;
+}
+
+async function firstPartyGrantFixture() {
+  const db = await TestDatabase.create();
+  const owner = await db.connectAsOwner();
+  const appA = await db.connect('uts_app_a');
+  const appB = await db.connect('uts_app_b');
+  const accountId = await insertAccount(owner);
+  const grant = await insertFirstPartyGrant(owner, accountId);
+  return {
+    db,
+    owner,
+    accountId,
+    grant,
+    grantsA: identityStoreGrants(new IdentityStore(appA), authorityFixture.ports),
+    grantsB: identityStoreGrants(new IdentityStore(appB), authorityFixture.ports),
+  };
+}
+
+const refreshInput = (grant: FirstPartyGrantFixture): FirstPartyRefreshInput => ({
+  environment,
+  tokenHash: grant.tokenHash,
+  grantId: grant.grantId,
+  clientId: 'kilo-cli',
+  proof: proofOf(grant.jkt),
+  scopes: null,
+  resources: null,
+});
+
+const introspectInput = (grant: FirstPartyGrantFixture) => ({
+  tokenHash: grant.tokenHash,
+  clientId: 'kilo-cli',
+  proof: proofOf(grant.jkt),
+});
+
+async function rejectionOf(work: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await work();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected the call to fail');
+}
+
+/** Runs `work` while `owner` holds `lock` for `holdMs`, then commits the lock. */
+async function whileRowLocked<T>(
+  owner: pg.Client,
+  lock: string,
+  values: unknown[],
+  holdMs: number,
+  work: () => Promise<T>
+): Promise<{ result: T; waited: number }> {
+  const {
+    rows: [{ pid }],
+  } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await owner.query('BEGIN');
+  let open = true;
+  try {
+    await owner.query(lock, values);
+    const started = Date.now();
+    const pending = work();
+    void pending.catch(() => undefined);
+    await waitForLockWaiters(owner, pid, 1);
+    await delay(holdMs);
+    await owner.query('COMMIT');
+    open = false;
+    return { result: await pending, waited: Date.now() - started };
+  } finally {
+    if (open) await owner.query('ROLLBACK').catch(() => undefined);
+  }
 }
 
 async function capture() {
@@ -320,6 +420,127 @@ async function capture() {
     await db.drop();
   }
 }
+
+it('waits for a short concurrent grant lock instead of failing immediately', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const refreshed = await whileRowLocked(
+      fixture.owner,
+      'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+    );
+    expect(refreshed.result).toMatchObject({ outcome: 'issued' });
+    expect(refreshed.waited).toBeGreaterThanOrEqual(50);
+
+    const introspected = await whileRowLocked(
+      fixture.owner,
+      'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsB.introspect(introspectInput(fixture.grant))
+    );
+    expect(introspected.result).toMatchObject({
+      outcome: 'active',
+      grantId: fixture.grant.grantId,
+    });
+    expect(introspected.waited).toBeGreaterThanOrEqual(50);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('waits for a short concurrent revocation and reads the committed revoked row', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const revokedRefresh = await whileRowLocked(
+      fixture.owner,
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [fixture.grant.grantId],
+      60,
+      () => fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+    );
+    expect(revokedRefresh.result).toEqual({ outcome: 'invalid_grant' });
+    expect(revokedRefresh.waited).toBeGreaterThanOrEqual(50);
+
+    const second = await insertFirstPartyGrant(fixture.owner, fixture.accountId);
+    const revokedIntrospect = await whileRowLocked(
+      fixture.owner,
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [second.grantId],
+      60,
+      () => fixture.grantsB.introspect(introspectInput(second))
+    );
+    expect(revokedIntrospect.result).toEqual({ outcome: 'inactive' });
+    expect(revokedIntrospect.waited).toBeGreaterThanOrEqual(50);
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('aborts a stalled grant lock at the bounded timeout with retryable 55P03', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    await fixture.owner.query('BEGIN');
+    let open = true;
+    try {
+      await fixture.owner.query(
+        'SELECT 1 FROM uts.refresh_grants WHERE id = $1 FOR NO KEY UPDATE',
+        [fixture.grant.grantId]
+      );
+      // Measure each caller separately against the stalled lock: PostgreSQL applies lock_timeout
+      // per lock acquisition, so two waiters on the same tuple would stack tuple + xid waits.
+      const refreshStarted = Date.now();
+      const refreshError = await rejectionOf(() =>
+        fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))
+      );
+      const refreshElapsed = Date.now() - refreshStarted;
+      const introspectStarted = Date.now();
+      const introspectError = await rejectionOf(() =>
+        fixture.grantsB.introspect(introspectInput(fixture.grant))
+      );
+      const introspectElapsed = Date.now() - introspectStarted;
+      await fixture.owner.query('COMMIT');
+      open = false;
+      expect(refreshError).toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+      expect(introspectError).toMatchObject({ failure: 'retryable', sqlState: '55P03' });
+      for (const elapsed of [refreshElapsed, introspectElapsed]) {
+        expect(elapsed).toBeGreaterThanOrEqual(REFRESH_GRANT_LOCK_TIMEOUT_MS - 100);
+        expect(elapsed).toBeLessThan(900);
+      }
+    } finally {
+      if (open) await fixture.owner.query('ROLLBACK').catch(() => undefined);
+    }
+    expect(await fixture.grantsA.refreshFirstParty(refreshInput(fixture.grant))).toMatchObject({
+      outcome: 'issued',
+    });
+  } finally {
+    await fixture.db.drop();
+  }
+});
+
+it('restores the transaction lock timeout after a bounded grant read', async () => {
+  const fixture = await firstPartyGrantFixture();
+  try {
+    const store = new IdentityStore(await fixture.db.connect('uts_app_a'));
+    for (const lock of ['bounded_update', 'bounded_share'] as const) {
+      await store.transaction(async tx => {
+        await readFirstPartyRefresh(tx, fixture.grant.tokenHash, lock);
+        const { rows } = await tx.execute<{ lock_timeout: string }>(
+          sql`SELECT current_setting('lock_timeout') AS lock_timeout`
+        );
+        expect(rows).toEqual([{ lock_timeout: TRANSACTION_LOCK_TIMEOUT }]);
+      });
+    }
+  } finally {
+    await fixture.db.drop();
+  }
+});
 
 it('pins the committed grant effects of two queued Drizzle writers', async () => {
   const baseline = await capture();

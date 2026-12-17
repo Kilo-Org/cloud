@@ -9,6 +9,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_ENDPOINTS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
@@ -126,6 +127,39 @@ export function appSignInHref(environment: Parameters<typeof resourceOriginOf>[0
 export function appProfileHref(environment: Parameters<typeof resourceOriginOf>[0]): string | null {
   const origin = appOriginOf(environment);
   return origin === null ? null : `${origin}/profile`;
+}
+
+/** Who asked for the grant the per-account cap refused: a Kilo app, or a third-party app. */
+export type GrantLimitClient = 'first_party' | 'third_party';
+
+/**
+ * Where the user frees a slot of the per-account grant cap: the Web devices page for a Kilo app,
+ * or this issuer's apps page for a third-party app. Null when the Web has no origin.
+ */
+export function grantLimitManageHref(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string | null {
+  if (client === 'third_party') {
+    return `${UTS_ENDPOINTS[environment].issuer}${UTS_APPS_PAGE_PATH}`;
+  }
+  const origin = appOriginOf(environment);
+  return origin === null ? null : `${origin}/account/sessions`;
+}
+
+/**
+ * The OAuth `error_description` of the per-account grant cap. A removed grant keeps its slot for
+ * 20 minutes (`grantIssuanceAllowed`), so the copy names that wait instead of an immediate retry.
+ */
+export function grantLimitDescription(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string {
+  const href = grantLimitManageHref(environment, client);
+  const where = href === null ? 'in your Kilo account settings' : `at ${href}`;
+  return client === 'third_party'
+    ? `too many active app grants; disconnect an app ${where} and try again in about 20 minutes`
+    : `too many active sign-ins; sign out of a device ${where} and try again in about 20 minutes`;
 }
 
 /**
@@ -1177,6 +1211,9 @@ ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`
 }
+<a class="button" id="device-manage-devices" target="_blank" rel="noopener noreferrer" hidden>${
+      thirdParty === undefined ? 'Manage signed-in devices' : 'Manage connected apps'
+    }</a>
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>

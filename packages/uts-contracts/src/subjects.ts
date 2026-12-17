@@ -420,13 +420,15 @@ export const EmailSyncRequestSchema = z.strictObject({
   move: z.strictObject({ kind: z.literal('unconfirmed') }).optional(),
 });
 
+const AppUserSubjectSchema = SubjectSchema.refine(
+  id => !id.startsWith('uts_'),
+  'an app user id never takes the uts_ prefix'
+);
+
 /** The exact legacy credential removed by Web. No replacement credential is accepted here. */
 export const CredentialRemovalRequestSchema = z.strictObject({
   ...AuthorityCommon,
-  subject: SubjectSchema.refine(
-    id => !id.startsWith('uts_'),
-    'an app user id never takes the uts_ prefix'
-  ),
+  subject: AppUserSubjectSchema,
   credential: z.discriminatedUnion('kind', [
     z.strictObject({
       kind: z.literal('identity'),
@@ -439,6 +441,18 @@ export const CredentialRemovalRequestSchema = z.strictObject({
   assurance: z.strictObject({ kind: z.literal('not_attested') }),
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
+
+/**
+ * Web reset the account to sign-in by its mailbox alone: every other method and every passkey is
+ * gone. UTS keeps or adds the `email` method of `primary_email` only where that address is the
+ * account's own, unclaimed and usable under its domain's policy, and quarantines it otherwise.
+ */
+export const CredentialResetRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: AppUserSubjectSchema,
+  primary_email: EmailSchema,
+});
+export type CredentialResetRequest = z.infer<typeof CredentialResetRequestSchema>;
 
 /** The longest list of accounts a membership removal notifies. */
 export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
@@ -500,7 +514,12 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
 }
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum(['email', 'credential-removal', 'membership-removed']);
+export const AuthorityKindSchema = z.enum([
+  'email',
+  'credential-removal',
+  'credential-reset',
+  'membership-removed',
+]);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**

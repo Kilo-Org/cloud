@@ -1010,6 +1010,34 @@ describe('device approval on the issuer host', () => {
     expect(page.element('device-deny').disabled).toBe(true);
   });
 
+  it('links the Devices page on the grant cap, in a new tab, until the next attempt', async () => {
+    const manage = 'http://localhost:3000/account/sessions';
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [
+          { status: 403, data: { error: 'grant_limit', manage_url: manage } },
+          { status: 503, data: { error: 'temporarily_unavailable' } },
+        ],
+      },
+    });
+    const link = page.element('device-manage-devices');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.'
+    );
+    expect(link.getAttribute('href')).toBe(manage);
+    expect(link.hidden).toBe(false);
+    // A later attempt that fails another way never keeps the stale link.
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain('Try again in a moment.');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('href')).toBeNull();
+  });
+
   it('disables both buttons after an approval', async () => {
     const page = await load(approval('typed'), {
       capabilities: { relatedOrigins: true },

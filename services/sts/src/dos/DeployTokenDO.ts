@@ -451,6 +451,10 @@ function reservedScriptTagViolation(
     ) {
       return name;
     }
+    for (const [reservedTag, reservedScript] of Object.entries(pins.reservedScriptTags)) {
+      if (reservedScript.script !== name) continue;
+      if (reservedScript.ownerWorkload !== workload || tag !== reservedTag) return name;
+    }
   }
   return undefined;
 }
@@ -745,7 +749,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         .filter(
           group =>
             !pins.allowedGroups.some(
-              allowed => allowed.id === group.id && allowed.scope === group.scope
+              allowed =>
+                allowed.id === group.id &&
+                allowed.scope === group.scope &&
+                allowed.name === group.name
             )
         )
         .map(group => group.id),

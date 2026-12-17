@@ -519,11 +519,11 @@ const PAY_ORIGIN = 'https://pay.example.com';
  * frame it embeds (frame 4). MAIN-world code runs in the document its target
  * frame names; the ISOLATED probe answers the frame tree.
  */
-const createFramedScriptingSession = () => {
+const createFramedScriptingSession = (payUrl = `${PAY_ORIGIN}/`) => {
   const shop = new JSDOM('<body><button>Top</button><iframe></iframe></body>', {
     url: `${SHOP_ORIGIN}/`,
   });
-  const pay = new JSDOM('<body><button>Buy</button><input></body>', { url: `${PAY_ORIGIN}/` });
+  const pay = new JSDOM('<body><button>Buy</button><input></body>', { url: payUrl });
   const documents = new Map([
     [0, shop],
     [4, pay],
@@ -1626,6 +1626,54 @@ describe('browser tool session scripting backend', () => {
     expect(listeners).toHaveLength(0);
   });
 
+  it.each([
+    'https:allowed.example/path',
+    'https:/allowed.example/path',
+    String.raw`https:\allowed.example/path`,
+  ])('parses %s without a base before falling back to the current tab URL', async url => {
+    type Updated = (tabId: number, changeInfo: { readonly status?: string }) => void;
+    const listeners: Updated[] = [];
+    const updates: unknown[] = [];
+    let shown = { title: 'Tab', url: 'https://current.example/page' };
+    const tabsApi: BrowserTabsApi = {
+      get: tabId => ({ id: tabId, ...shown }),
+      onUpdated: {
+        addListener: listener => {
+          listeners.push(listener);
+        },
+        removeListener: () => {
+          listeners.length = 0;
+        },
+      },
+      query: () => [],
+      update: (tabId, properties) => {
+        updates.push(properties);
+        shown = { title: 'Allowed', url: 'https://allowed.example/path' };
+
+        return { id: tabId };
+      },
+    };
+    const session = createBrowserToolSession({
+      scriptingApi: createScriptingApi().api,
+      tabId: 7,
+      tabsApi,
+    });
+    const navigated = session.callTool('browser_navigate', { url });
+
+    await vi.waitFor(() => {
+      expect(updates).toStrictEqual([{ url: 'https://allowed.example/path' }]);
+    });
+    for (const listener of listeners) {
+      listener(7, { status: 'loading' });
+      listener(7, { status: 'complete' });
+    }
+
+    await expect(navigated).resolves.toStrictEqual({
+      ok: true,
+      value: { title: 'Allowed', url: 'https://allowed.example/path' },
+    });
+  });
+
   it('answers a same-document navigation once its url changes, without a load', async () => {
     type Updated = (
       tabId: number,
@@ -2313,6 +2361,44 @@ describe('browser tool session scripting backend', () => {
     });
     await expect(session.resolveTarget('e2')).resolves.toBeUndefined();
     expect(isolatedKinds).toStrictEqual(['frame']);
+  });
+
+  it('withholds a granted frame that navigated to another granted origin after the frame tree was probed', async () => {
+    const { session } = createFramedScriptingSession(`${SHOP_ORIGIN}/`);
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+  });
+
+  it('does not advance the snapshot ref count for a frame that navigated to an ungranted origin', async () => {
+    const { session } = createFramedScriptingSession('https://evil.example.com/');
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e1]',
+        '- iframe [ref=e2] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
+
+    await expect(
+      session.callTool('browser_snapshot', {}, { readableOrigins: [SHOP_ORIGIN, PAY_ORIGIN] })
+    ).resolves.toStrictEqual({
+      ok: true,
+      value: [
+        '- button "Top" [ref=e3]',
+        '- iframe [ref=e4] [origin withheld: https://pay.example.com]',
+      ].join('\n'),
+    });
   });
 
   it('resolves the hosted frame from the frames read after the snapshot, not the call’s earlier inventory', async () => {

@@ -62,32 +62,33 @@ const mockEmitScheduledJobEvent = jest.mocked(emitScheduledJobEvent);
 describe('GET /api/cron/cleanup-device-auth', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it.each(['empty', 'denied'])(
-    'refuses a literal empty bearer with an %s selected secret',
-    async failure => {
-      const originalRead = globalThis.__kilocodeServerSecretRead;
-      const request = new Request('http://localhost/api/cron/cleanup-device-auth');
-      // WHATWG Headers trims the trailing space; preserve it here to exercise the comparison.
-      jest.spyOn(request.headers, 'get').mockReturnValue('Bearer ');
-      installServerSecretRead(
-        Object.assign(
-          async () => {
-            if (failure === 'denied') throw new Error('selected read denied');
-            return '';
-          },
-          { fromSts: () => true }
-        )
-      );
+  // An empty selected secret is unreadable (retryable 503); any other read failure is a 401.
+  it.each([
+    ['empty', 503],
+    ['denied', 401],
+  ])('refuses a literal empty bearer with an %s selected secret as %i', async (failure, status) => {
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    const request = new Request('http://localhost/api/cron/cleanup-device-auth');
+    // WHATWG Headers trims the trailing space; preserve it here to exercise the comparison.
+    jest.spyOn(request.headers, 'get').mockReturnValue('Bearer ');
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          if (failure === 'denied') throw new Error('selected read denied');
+          return '';
+        },
+        { fromSts: () => true }
+      )
+    );
 
-      try {
-        expect((await GET(request)).status).toBe(401);
-        expect(cleanupExpiredDeviceAuthRequests).not.toHaveBeenCalled();
-      } finally {
-        globalThis.__kilocodeServerSecretRead = originalRead;
-        jest.restoreAllMocks();
-      }
+    try {
+      expect((await GET(request)).status).toBe(status);
+      expect(cleanupExpiredDeviceAuthRequests).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+      jest.restoreAllMocks();
     }
-  );
+  });
 
   it.each([false, true])('emits cleanup counts when provenance sweep fails: %s', async fails => {
     if (fails) {

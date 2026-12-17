@@ -81,6 +81,11 @@ void test('local Session Ingest receives the shared NextAuth secret its verifier
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });
 
+void test('local Git token service excludes production AWS federation', () => {
+  const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
+  assert.equal(Object.hasOwn(config, 'federated_credentials'), false);
+});
+
 void test('local Git token service configures both assertion verifiers', () => {
   const config = renderLocalWorker(path.join(repoRoot, 'services/git-token-service'), 0);
   assert.equal(typeof config.vars?.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS, 'string');

@@ -170,16 +170,28 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
     const expiredKeys: string[] = [];
     const dueUsage: Array<[string, UsageRetryEntry]> = [];
     let nextAlarm = Infinity;
+    let canReclaim = true;
     for (const [key, entry] of entries) {
       if (key.startsWith(USAGE_PREFIX)) {
+        canReclaim = false;
         const retry = UsageRetryEntrySchema.parse(entry);
         if (retry.nextAttemptAt <= now) dueUsage.push([key, retry]);
         else nextAlarm = Math.min(nextAlarm, retry.nextAttemptAt);
         continue;
       }
-      if (!('storedAt' in entry)) continue;
+      if (!('storedAt' in entry)) {
+        canReclaim = false;
+        continue;
+      }
       if (now - entry.storedAt >= ENTRY_TTL_MS) expiredKeys.push(key);
-      else nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
+      else {
+        canReclaim = false;
+        nextAlarm = Math.min(nextAlarm, entry.storedAt + ENTRY_TTL_MS);
+      }
+    }
+    if (dueUsage.length === 0 && canReclaim) {
+      await this.ctx.storage.deleteAll();
+      return;
     }
     for (let start = 0; start < expiredKeys.length; start += DELETE_BATCH_SIZE) {
       await this.ctx.storage.delete(expiredKeys.slice(start, start + DELETE_BATCH_SIZE));
@@ -192,7 +204,19 @@ export class AutoRoutingDecisionCacheDO extends DurableObject<Env> {
       const nextAttemptAt = await this.attemptUsage(key, retry);
       if (nextAttemptAt !== null) nextAlarm = Math.min(nextAlarm, nextAttemptAt);
     }
-    if (!Number.isFinite(nextAlarm)) return;
+    if (!Number.isFinite(nextAlarm)) {
+      // attemptUsage() awaited external I/O, so re-check for writes that landed meanwhile.
+      if (dueUsage.length > 0) {
+        const remaining = await this.ctx.storage.list({ limit: 1 });
+        if (remaining.size === 0) {
+          if ((await this.ctx.storage.getAlarm()) !== null) {
+            await this.ctx.storage.deleteAlarm();
+          }
+          await this.ctx.storage.deleteAll();
+        }
+      }
+      return;
+    }
     // attemptUsage() awaits external I/O, so a concurrent write may have armed an earlier run
     // (including one that already became due while awaiting); never overwrite it.
     await this.scheduleAlarm(nextAlarm);

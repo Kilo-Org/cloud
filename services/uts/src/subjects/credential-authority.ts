@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { and, eq, exists, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { accounts, passkeyCredentials, signInMethods } from '../db/schema';
+import { accounts, passkeyCredentials, pendingMailboxMoves, signInMethods } from '../db/schema';
 import type { FeedMode } from '../grants/end';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForDomain } from '../sso-authority/ports';
@@ -112,6 +113,45 @@ export function lockMailboxes(tx: UtsDb, ...addresses: (string | undefined)[]) {
 export async function lockCredentialMailbox(tx: UtsDb, email: string) {
   await lockSsoDomain(tx, mailboxDomain(email), 'shared');
   await lockMailboxes(tx, email);
+}
+
+const MailboxConflictsRow = z.object({
+  otherPending: z.boolean(),
+  anyPending: z.boolean(),
+  holder: z.boolean(),
+  otherMethod: z.boolean(),
+});
+
+/**
+ * Who else claims `email`, read in one statement once its mailbox lock is held: a pending move of
+ * this subject or of the address (`otherPending` when another subject's), another account's
+ * primary address, and another account's `email` sign-in method for it.
+ */
+export async function mailboxConflicts(tx: UtsDb, subject: string, email: string) {
+  const p = pendingMailboxMoves;
+  const m = signInMethods;
+  const {
+    rows: [row],
+  } = await tx.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+      ) AS "otherPending",
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE subject = ${subject} OR primary_email = ${email}
+      ) AS "anyPending",
+      EXISTS (
+        SELECT 1 FROM ${accounts}
+        WHERE primary_email = ${email} AND id <> ${subject}
+      ) AS holder,
+      EXISTS (
+        SELECT 1 FROM ${m}
+        WHERE provider = 'email' AND provider_subject = ${email} AND account_id <> ${subject}
+      ) AS "otherMethod"
+  `);
+  return MailboxConflictsRow.parse(row);
 }
 
 /**

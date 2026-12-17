@@ -754,8 +754,22 @@
     {
       "idx": 107,
       "version": "7",
-      "when": 1797542956472,
-      "tag": "0107_factory_workflow_binding",
+      "when": 1797518600010,
+      "tag": "0107_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797518600011,
+      "tag": "0108_credential_reset_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797547534871,
+      "tag": "0109_factory_workflow_binding",
       "breakpoints": true
     }
   ]

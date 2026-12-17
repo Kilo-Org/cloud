@@ -20,6 +20,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
+import { grantLimitDescription } from '../signin/pages';
 import {
   type MintClient,
   type ScopeRegistry,
@@ -174,14 +175,13 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
-  access_denied: 'too many grants; disconnect an existing sign-in and retry',
   interaction_required: 'organization_sso_required',
   invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | keyof typeof GRANT_ERRORS
   | 'grant_limit'
   | 'org_denied'
   | 'dpop_mismatch'
@@ -189,13 +189,16 @@ type GrantErrorOutcome =
   | 'dpop_replay';
 
 /** The grant errors a refusal answers with; `dpop_replay` answers a refused proof instead. */
-type GrantErrorCode = keyof typeof GRANT_ERRORS;
+type GrantErrorCode = keyof typeof GRANT_ERRORS | 'access_denied';
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
   if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
+
+/** The outcomes every caller can refuse without knowing the environment. */
+type PlainGrantErrorOutcome = Exclude<GrantErrorOutcome, 'grant_limit'>;
 
 /** The wire error of any outcome, as a refusal line names it. */
 function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpop_proof' {
@@ -207,7 +210,7 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  * token answer like any invalid grant, so the response tells an attacker nothing more. A proof
  * whose `jti` the grant recorded before answers `invalid_dpop_proof`, as a refused proof does.
  */
-export function grantError(outcome: GrantErrorOutcome): Response {
+export function grantError(outcome: PlainGrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
   if (outcome === 'org_denied') {
     return oauthError(
@@ -216,8 +219,24 @@ export function grantError(outcome: GrantErrorOutcome): Response {
       'the account is not a member of the selected organization'
     );
   }
-  const error = grantErrorCode(outcome);
-  return oauthError(error, 400, GRANT_ERRORS[error]);
+  if (outcome === 'dpop_mismatch' || outcome === 'reuse_detected') {
+    return oauthError('invalid_grant', 400, GRANT_ERRORS.invalid_grant);
+  }
+  return oauthError(outcome, 400, GRANT_ERRORS[outcome]);
+}
+
+/**
+ * The refusal of a stored grant's outcome. The per-account grant cap keeps the RFC 6749
+ * `access_denied` code and names the page where the client's user frees a slot.
+ */
+function storedGrantError(
+  outcome: GrantErrorOutcome,
+  config: UtsConfig,
+  client: MintClient
+): Response {
+  if (outcome !== 'grant_limit') return grantError(outcome);
+  const kind = client.kind === 'third_party' ? 'third_party' : 'first_party';
+  return oauthError('access_denied', 400, grantLimitDescription(config.environment, kind));
 }
 
 /**
@@ -252,7 +271,7 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 export function refuseGrant(
   grantType: string,
   client: MintClient,
-  outcome: GrantErrorOutcome
+  outcome: PlainGrantErrorOutcome
 ): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
@@ -270,14 +289,16 @@ export function refuseStoredGrant(
   auditedByStatement = false
 ): Response {
   logGrantRefusal(grantType, client, outcome);
-  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) return grantError(outcome);
+  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
+    return storedGrantError(outcome, deps.config, client);
+  }
   auditTokenRefusal(deps.refusals, deps.config.environment, {
     grantType,
     clientKind: client.kind,
     reason: outcome,
     clientId: client.clientId,
   });
-  return grantError(outcome);
+  return storedGrantError(outcome, deps.config, client);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };

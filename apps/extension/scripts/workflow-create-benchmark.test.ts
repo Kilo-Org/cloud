@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { BenchEvent } from '../src/shared/agent-workflow-bench-scoring';
 import {
   buildAttemptRecord,
+  buildAttemptResult,
   cleanupAttempt,
   CleanupBlockerError,
   createConversationStoreReader,
@@ -409,6 +410,119 @@ describe('benchmark attempt records', () => {
       success: true,
       failureReason: null,
       transcript: redactedTranscript,
+    });
+  });
+
+  it('defaults omitted turn duration and correctness to null', () => {
+    const record = buildAttemptRecord({
+      attempt: 5,
+      scenarioId: 'scenario-z',
+      mode: 'safe',
+      headless: true,
+      startedAtIso: '2026-01-03T00:00:00.000Z',
+      gitHead: 'ghi789',
+      followUpDate: '2026-04-01',
+      creditAccount: 'Kilo',
+      requests: makeRequests(),
+      savedAtOffsetMs: null,
+      createSentOffsetMs: 0,
+      attemptStartMs: Date.now(),
+      followUpSent: false,
+      events: makeEvents(),
+      offsetByEventId: makeOffsets(),
+      success: false,
+      failureReason: 'deadline',
+    });
+
+    expect({
+      correctness: record.correctness,
+      turnTotalSeconds: record.turnTotalSeconds,
+    }).toStrictEqual({ correctness: null, turnTotalSeconds: null });
+  });
+
+  it('attaches raw events and workflows on completion only when raw artifacts are enabled', () => {
+    const events = makeEvents();
+    const workflows = [
+      {
+        description: 'desc',
+        id: 'workflow-1',
+        name: 'Workflow',
+        scopeOrigin: 'https://example.com',
+        script: 'return { done: true }',
+      },
+    ];
+    const input = {
+      attempt: 6,
+      scenarioId: 'scenario-w',
+      mode: 'safe' as const,
+      headless: true,
+      startedAtIso: '2026-01-04T00:00:00.000Z',
+      gitHead: 'jkl012',
+      followUpDate: '2026-05-01',
+      creditAccount: '',
+      requests: makeRequests(),
+      savedAtOffsetMs: 2500,
+      createSentOffsetMs: 1000,
+      attemptStartMs: Date.now(),
+      followUpSent: false,
+      events,
+      offsetByEventId: makeOffsets(),
+      success: true,
+      failureReason: null,
+    };
+
+    const withRaw = buildAttemptResult(input, { includeRaw: true, workflows });
+    expect(withRaw).toMatchObject({
+      kind: 'record',
+      record: { failureReason: null, success: true },
+      raw: { events, workflows },
+    });
+
+    const withoutRaw = buildAttemptResult(input, { includeRaw: false, workflows });
+    expect('raw' in withoutRaw).toBe(false);
+    expect(withoutRaw).toMatchObject({
+      kind: 'record',
+      record: { failureReason: null, success: true },
+    });
+  });
+
+  it('attaches raw events without workflows on failure only when raw artifacts are enabled', () => {
+    const events = makeEvents();
+    const input = {
+      attempt: 7,
+      scenarioId: 'scenario-f',
+      mode: 'dangerous' as const,
+      headless: false,
+      startedAtIso: '2026-01-05T00:00:00.000Z',
+      gitHead: 'mno345',
+      followUpDate: '2026-06-01',
+      creditAccount: '',
+      requests: makeRequests(),
+      savedAtOffsetMs: null,
+      createSentOffsetMs: 0,
+      attemptStartMs: Date.now(),
+      followUpSent: false,
+      events,
+      offsetByEventId: makeOffsets(),
+      turnTotalSeconds: null,
+      correctness: null,
+      success: false,
+      failureReason: 'deadline',
+    };
+
+    const withRaw = buildAttemptResult(input, { includeRaw: true });
+    expect(withRaw).toMatchObject({
+      kind: 'record',
+      record: { failureReason: 'deadline', success: false },
+      raw: { events },
+    });
+    expect(withRaw).not.toHaveProperty('raw.workflows');
+
+    const withoutRaw = buildAttemptResult(input, { includeRaw: false });
+    expect('raw' in withoutRaw).toBe(false);
+    expect(withoutRaw).toMatchObject({
+      kind: 'record',
+      record: { failureReason: 'deadline', success: false },
     });
   });
 });

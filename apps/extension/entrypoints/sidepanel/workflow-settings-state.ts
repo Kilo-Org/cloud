@@ -1,4 +1,5 @@
 import { atom } from 'jotai';
+import { formatWorkflowScope } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, AgentWorkflowParam } from '@/src/shared/agent-workflows';
 import { formatLocalListDate } from './format-local-date';
 
@@ -44,7 +45,7 @@ export const toWorkflowSettingsListItem = (workflow: AgentWorkflow): WorkflowSet
   isApproved: workflow.approvedScriptHash !== undefined,
   name: workflow.name,
   params: workflow.params ?? [],
-  scope: workflow.scopeOrigin + (workflow.pathPrefix ?? ''),
+  scope: formatWorkflowScope(workflow),
 });
 
 export const deriveWorkflowSettingsView = ({

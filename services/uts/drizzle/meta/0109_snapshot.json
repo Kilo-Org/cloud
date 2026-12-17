@@ -1,5 +1,5 @@
 {
-  "id": "d54d2929-f9a6-44fc-93b6-084605ca7bb3",
+  "id": "b3fd1c67-dfeb-4715-b6f0-400b564a3909",
   "prevId": "9664580f-26cb-4d5a-b4d2-f536a6a395e3",
   "version": "7",
   "dialect": "postgresql",
@@ -10027,7 +10027,8 @@
         "email_sync",
         "membership_sync",
         "sso_organization_sync",
-        "credential_removal_sync"
+        "credential_removal_sync",
+        "credential_reset_sync"
       ]
     },
     "uts.ticket_purpose": {

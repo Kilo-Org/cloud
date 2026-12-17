@@ -1,10 +1,16 @@
 /* eslint-disable max-lines, import/max-dependencies -- one session factory owns both backends: the debugger channel, and on Firefox the scripting tools with their probes, frame splice and redaction */
 import { z } from 'zod';
-import { buildWorkflowPageCode } from './agent-workflow-runner';
+import {
+  buildWorkflowPageCode,
+  scriptEnvelopeSchema,
+  workflowScriptResultSchema,
+} from './agent-workflow-runner';
+import type { WorkflowScriptEnvelope } from './agent-workflow-runner';
 import { TAB_TAKEN_ERROR } from './browser-caller';
 import {
   dropPathsSchema,
   dropTargetSchema,
+  originPatternMatches,
   STALE_REF_ERROR,
   toBrowserOrigin,
   webMcpCallArgumentError,
@@ -42,6 +48,7 @@ import type {
   ChromeDebuggerEventListener,
   ChromeDebuggerTarget,
   EvalTabResult,
+  TabIsolatedWorldCache,
   WebMcpToolDescriptor,
 } from './tab-debugger';
 
@@ -910,6 +917,7 @@ return __finish({
   frames: aria.frames,
   lines: aria.lines,
   nextRef: aria.nextRef,
+  origin: location.origin,
   refs: aria.refs,
   title: document.title,
   url: location.href,
@@ -1200,26 +1208,6 @@ interface ScriptingCallContext {
   readonly scope?: BrowserToolCallScope | undefined;
 }
 
-const scriptingEnvelopeSchema = z.object({
-  dryRunActions: z.array(z.unknown()).optional(),
-  error: z.string().optional(),
-  ok: z.boolean(),
-  value: z.unknown().optional(),
-});
-
-type ScriptingEnvelope = z.infer<typeof scriptingEnvelopeSchema>;
-
-/**
- * The page scripts are run through `buildWorkflowPageCode`, so the script's
- * return value is the workflow `{ done: true, result }` shape. The tool
- * handlers want the payload itself; unwrap it here in one place instead of in
- * every builder.
- */
-const scriptingWorkflowResultSchema = z.object({
-  done: z.literal(true),
-  result: z.unknown(),
-});
-
 const viewportScreenshotSchema = z.object({
   dataUrl: z.string(),
   devicePixelRatio: z.number(),
@@ -1254,25 +1242,26 @@ const runScriptingPageScript = async ({
     skipSerializabilityCheck: true,
     tabId,
     timeoutMs,
+    world: 'MAIN',
   });
 
   if (!result.ok) {
     return { error: result.error, ok: false };
   }
 
-  const parsed = scriptingEnvelopeSchema.safeParse(result.value);
+  const parsed = scriptEnvelopeSchema.safeParse(result.value);
 
   if (!parsed.success) {
     return { error: 'The page action returned an invalid result.', ok: false };
   }
 
-  const envelope: ScriptingEnvelope = parsed.data;
+  const envelope: WorkflowScriptEnvelope = parsed.data;
 
   if (!envelope.ok) {
     return { error: envelope.error ?? 'The page action failed.', ok: false };
   }
 
-  const workflowResult = scriptingWorkflowResultSchema.safeParse(envelope.value);
+  const workflowResult = workflowScriptResultSchema.safeParse(envelope.value);
 
   return { ok: true, value: workflowResult.success ? workflowResult.data.result : envelope.value };
 };
@@ -1400,7 +1389,9 @@ const browserToolSnapshotResultSchema = z.object({
     .default([]),
   lines: z.array(z.string()),
   nextRef: z.number(),
+  origin: z.string().optional(),
   refs: z.array(z.object({ ref: z.string(), selector: z.string() })),
+  url: z.string().optional(),
 });
 const browserToolWebMcpDiscoverySchema = z.object({
   documentId: z.string(),
@@ -1588,6 +1579,8 @@ export const createBrowserToolSession = ({
   let consoleMessagesSinceNavigation = 0;
   // `Runtime.executionContextId` → frame id, so a console entry can be attributed to its frame.
   const frameIdByExecutionContext = new Map<number, string>();
+  // One isolated world per top-level document for workflow evals; reusing it keeps CDP worlds from accumulating across evals.
+  const isolatedWorld: TabIsolatedWorldCache = { executionContextId: undefined };
   // Out-of-process iframes auto-attached under this tab, keyed by frame id (for an OOPIF the frame id is the target id). `Page.getFrameTree` omits them, so this map is the tab's only record of them.
   const childFrames = new Map<string, BrowserToolChildFrame>();
   /** Each frame's security origin, as `Page.frameNavigated` reports it: the browser's own inheritance. */
@@ -1638,10 +1631,12 @@ export const createBrowserToolSession = ({
   const clearState = (): void => {
     consoleBuffer.length = 0;
     consoleMessagesSinceNavigation = 0;
+    frameIdByExecutionContext.clear();
     networkById.clear();
     mainFrameId = undefined;
     childFrames.clear();
     frameOrigins.clear();
+    isolatedWorld.executionContextId = undefined;
     clearRefs();
     documentNodeId = undefined;
     dialog = undefined;
@@ -1653,6 +1648,7 @@ export const createBrowserToolSession = ({
     documentNodeId = undefined;
     consoleMessagesSinceNavigation = 0;
     webMcpDiscovery = undefined;
+    isolatedWorld.executionContextId = undefined;
     clearRefs();
   };
 
@@ -1705,6 +1701,10 @@ export const createBrowserToolSession = ({
 
     if (parsed.success) {
       frameIdByExecutionContext.delete(parsed.data.executionContextId);
+
+      if (isolatedWorld.executionContextId === parsed.data.executionContextId) {
+        isolatedWorld.executionContextId = undefined;
+      }
     }
   };
 
@@ -2014,6 +2014,12 @@ export const createBrowserToolSession = ({
 
     if (method === 'Runtime.executionContextDestroyed') {
       handleExecutionContextDestroyed(params);
+      return;
+    }
+
+    if (method === 'Runtime.executionContextsCleared') {
+      frameIdByExecutionContext.clear();
+      isolatedWorld.executionContextId = undefined;
       return;
     }
 
@@ -2624,6 +2630,7 @@ export const createBrowserToolSession = ({
       scriptingApi,
       tabId,
       timeoutMs: SCRIPTING_ACTION_TIMEOUT_MS,
+      world: 'MAIN',
     });
 
     if (!result.ok) {
@@ -2953,11 +2960,30 @@ export const createBrowserToolSession = ({
 
         const part = parsed?.success === true ? parsed.data : undefined;
 
-        if (part !== undefined) {
-          scriptingRefCount = part.nextRef;
+        if (part === undefined) {
+          return;
         }
 
-        return part;
+        // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
+        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
+        const executedOrigin = toBrowserOrigin(part.url) ?? declared;
+
+        if (
+          executedOrigin === undefined ||
+          executedOrigin === '' ||
+          !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
+        ) {
+          return;
+        }
+
+        scriptingRefCount = part.nextRef;
+
+        return {
+          frames: part.frames,
+          lines: part.lines,
+          origin: executedOrigin,
+          refs: part.refs,
+        };
       },
       readableOrigins: scope.readableOrigins,
       rootFrameId: frameId ?? MAIN_FRAME_ID,
@@ -3107,9 +3133,13 @@ export const createBrowserToolSession = ({
     let destination: URL | undefined = undefined;
 
     try {
-      destination = new URL(url, current?.url);
+      destination = new URL(url);
     } catch {
-      return { error: `Invalid URL: ${url}`, ok: false };
+      try {
+        destination = new URL(url, current?.url);
+      } catch {
+        return { error: `Invalid URL: ${url}`, ok: false };
+      }
     }
 
     const scheme = destination.protocol.slice(0, -1);
@@ -3864,6 +3894,7 @@ export const createBrowserToolSession = ({
 
     return evaluateTabCode({
       code,
+      isolatedWorld,
       send: (method, params) => Promise.resolve(debuggerApi.sendCommand(target, method, params)),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });

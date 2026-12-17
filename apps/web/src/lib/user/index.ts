@@ -253,7 +253,6 @@ import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import {
-  authPassesDeletionFence,
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
@@ -1149,15 +1148,15 @@ export async function createOrUpdateUser(
             .where(eq(kilocode_users.id, userByEmail.id))
             .for('update');
           if (!locked || isBlockedAccount(locked)) return { outcome: 'refused' } as const;
-          if (
-            !(await authPassesDeletionFence({
-              email: locked.google_user_email,
-              userId: locked.id,
-              executor: tx,
-              precomputed: precomputedWorkosHmac,
-            }))
-          )
-            return { outcome: 'refused' } as const;
+          const fence = await deletionFenceVerdict({
+            email: locked.google_user_email,
+            userId: locked.id,
+            executor: tx,
+            precomputed: precomputedWorkosHmac,
+          });
+          // A fence that could not be evaluated is retryable; only an active deletion refuses.
+          if (fence === 'unavailable') return { outcome: 'unavailable' } as const;
+          if (fence === 'active') return { outcome: 'refused' } as const;
           // Recheck domain SSO authority under its lock in the settlement
           // transaction: the pre-write resolution can lose the domain to a
           // concurrent claim/release, and a later refusal cannot undo a link.
@@ -1174,6 +1173,7 @@ export async function createOrUpdateUser(
           }
           return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
         });
+        if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
         await releaseWorkosSettlement(settled);
@@ -1665,14 +1665,13 @@ export async function linkAccountToExistingUser(
   const existingUser = await findUserById(existingKiloUserId);
   if (!existingUser) return failureResult('USER-NOT-FOUND');
 
-  if (
-    !(await authPassesDeletionFence({
-      email: authProviderData.google_user_email,
-      userId: existingKiloUserId,
-    }))
-  ) {
-    return failureResult('SYSTEM_ERROR');
-  }
+  const fence = await deletionFenceVerdict({
+    email: authProviderData.google_user_email,
+    userId: existingKiloUserId,
+  });
+  // A fence that could not be evaluated is retryable; only an active deletion refuses.
+  if (fence === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
+  if (fence === 'active') return failureResult('SYSTEM_ERROR');
 
   const providersBeforeLink = await getUserAuthProviders(existingKiloUserId);
   const isNoOpRelink = providersBeforeLink.some(
@@ -3476,7 +3475,11 @@ export async function getWorkOSOrganization(domain: string) {
   return null;
 }
 
-type LinkAuthErrors = 'ACCOUNT-ALREADY-LINKED' | 'PROVIDER-ALREADY-LINKED' | 'LINKING-FAILED';
+type LinkAuthErrors =
+  | 'ACCOUNT-ALREADY-LINKED'
+  | 'PROVIDER-ALREADY-LINKED'
+  | 'LINKING-FAILED'
+  | 'SIGNUP-UNAVAILABLE';
 /** `linkedAt` is when the link row was written, or null when the identical account was already linked. */
 export type LinkAuthProviderResult = Result<{ linkedAt: string | null }, LinkAuthErrors>;
 
@@ -3544,15 +3547,15 @@ export async function linkAuthProviderToUser(
       .where(eq(kilocode_users.id, kiloUserId))
       .for('update');
     if (!locked || isBlockedAccount(locked)) return null;
-    if (
-      !(await authPassesDeletionFence({
-        email: authProviderData.email,
-        userId: kiloUserId,
-        executor: tx,
-        precomputed: precomputedHmac,
-      }))
-    )
-      return null;
+    const fence = await deletionFenceVerdict({
+      email: authProviderData.email,
+      userId: kiloUserId,
+      executor: tx,
+      precomputed: precomputedHmac,
+    });
+    // A fence that could not be evaluated is retryable; only an active deletion refuses.
+    if (fence === 'unavailable') return 'unavailable' as const;
+    if (fence === 'active') return null;
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
@@ -3562,6 +3565,7 @@ export async function linkAuthProviderToUser(
   const linkedRows = webAuthorityEnabled()
     ? await withWebAuthorityWriter(linkLocked)
     : await db.transaction(linkLocked);
+  if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
   if (linkedRows === null) return failureResult('LINKING-FAILED');
   const [newAuthProvider] = linkedRows;
 

@@ -2,6 +2,7 @@ import { storage } from '#imports';
 import { useAtomValue, useStore } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { formatWorkflowScope } from '@/src/shared/agent-workflows';
 import type { AgentWorkflow, PendingAgentWorkflowDraft } from '@/src/shared/agent-workflows';
 import { loadAgentWorkflows, loadPendingWorkflowDraft } from '@/src/shared/agent-workflows-storage';
 import {
@@ -206,10 +207,7 @@ export const PendingWorkflowSaveCard = (): JSX.Element | null => {
                 <div className="space-y-1">
                   <p className="type-label text-foreground-muted">Runs on</p>
                   <p className="type-body break-all text-foreground">
-                    {pendingDraft.scopeOrigin}
-                    {pendingDraft.pathPrefix !== undefined && pendingDraft.pathPrefix !== ''
-                      ? pendingDraft.pathPrefix
-                      : ''}
+                    {formatWorkflowScope(pendingDraft)}
                   </p>
                 </div>
 

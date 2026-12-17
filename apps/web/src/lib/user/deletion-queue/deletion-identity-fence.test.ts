@@ -5,8 +5,8 @@ import {
 import { user_deletion_requests } from '@kilocode/db/schema';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  authPassesDeletionFence,
   assertNoActiveDeletionFence,
+  deletionFenceVerdict,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -41,7 +41,7 @@ describe('deletion identity fence', () => {
     await expect(assertNoActiveDeletionFence({ email: user.google_user_email })).rejects.toThrow(
       /active user deletion/
     );
-    await expect(authPassesDeletionFence({ email: user.google_user_email })).resolves.toBe(false);
+    await expect(deletionFenceVerdict({ email: user.google_user_email })).resolves.toBe('active');
   });
 
   it('checks active deletion by user ID even when the incoming email is different', async () => {
@@ -55,8 +55,8 @@ describe('deletion identity fence', () => {
     });
 
     await expect(
-      authPassesDeletionFence({ email: 'different@example.com', userId: user.id })
-    ).resolves.toBe(false);
+      deletionFenceVerdict({ email: 'different@example.com', userId: user.id })
+    ).resolves.toBe('active');
   });
 
   it.each(['', 'malformed-key'])(
@@ -68,8 +68,8 @@ describe('deletion identity fence', () => {
       });
 
       await expect(
-        authPassesDeletionFence({ email: 'anyone@example.com', executor: { select } })
-      ).resolves.toBe(false);
+        deletionFenceVerdict({ email: 'anyone@example.com', executor: { select } })
+      ).resolves.toBe('unavailable');
       expect(select).not.toHaveBeenCalled();
     }
   );
@@ -81,8 +81,8 @@ describe('deletion identity fence', () => {
     });
 
     await expect(
-      authPassesDeletionFence({ email: 'anyone@example.com', executor: { select } })
-    ).resolves.toBe(false);
+      deletionFenceVerdict({ email: 'anyone@example.com', executor: { select } })
+    ).resolves.toBe('unavailable');
     expect(select).not.toHaveBeenCalled();
   });
 
@@ -105,12 +105,12 @@ describe('deletion identity fence', () => {
       });
 
       await expect(
-        authPassesDeletionFence({
+        deletionFenceVerdict({
           email: 'anyone@example.com',
           userId: 'other-user',
           executor: { select },
         })
-      ).resolves.toBe(false);
+      ).resolves.toBe('unavailable');
       expect(select).not.toHaveBeenCalled();
       expect(captureException).toHaveBeenCalledWith(
         new Error('Deletion fence credential unavailable'),
@@ -128,8 +128,8 @@ describe('deletion identity fence', () => {
     });
     // A fresh module captures the legacy environment fallback at initialization.
     await jest.isolateModulesAsync(async () => {
-      const { authPassesDeletionFence: authenticate } = await import('./deletion-identity-fence');
-      await expect(authenticate({ email: 'anyone@example.com' })).resolves.toBe(true);
+      const { deletionFenceVerdict: verdict } = await import('./deletion-identity-fence');
+      await expect(verdict({ email: 'anyone@example.com' })).resolves.toBe('clear');
     });
     expect(captureException).toHaveBeenCalledWith(
       new Error('USER_DELETION_AUDIT_HMAC_KEY must decode to at least 32 bytes'),
@@ -139,7 +139,7 @@ describe('deletion identity fence', () => {
 
   it('blocks auth when the fence lookup throws unexpectedly', async () => {
     await expect(
-      authPassesDeletionFence({
+      deletionFenceVerdict({
         email: 'anyone@example.com',
         executor: {
           select: () => {
@@ -147,6 +147,6 @@ describe('deletion identity fence', () => {
           },
         } as never,
       })
-    ).resolves.toBe(false);
+    ).resolves.toBe('unavailable');
   });
 });

@@ -251,7 +251,7 @@ const createSession = (
     'Runtime.evaluate': params => {
       const expression = typeof params?.['expression'] === 'string' ? params['expression'] : '';
 
-      if (expression.includes('activeElement')) {
+      if (expression.includes('activeElement') && !expression.includes("probe('presence', '')")) {
         if (options.focusedNodeName === 'IFRAME') {
           return { result: { objectId: 'obj-focused' } };
         }

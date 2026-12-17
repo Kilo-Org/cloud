@@ -169,6 +169,29 @@ describe('webmcp tool discovery', () => {
     expect(mocks.sendMessage).toHaveBeenCalledWith({ tabId: 7, type: WEB_MCP_DISCOVER_MESSAGE });
   });
 
+  it('accepts a discovery result with a string tabOrigin', async () => {
+    mocks.sendMessage.mockReset();
+    const withOrigin = { ...discoveryResult, tabOrigin: 'https://example.com' };
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: withOrigin },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toStrictEqual(withOrigin);
+  });
+
+  it('returns undefined when tabOrigin is not a string', async () => {
+    mocks.sendMessage.mockReset();
+    mocks.sendMessage.mockResolvedValueOnce({
+      ok: true,
+      result: { ok: true, value: { ...discoveryResult, tabOrigin: 42 } },
+      type: WEB_MCP_DISCOVER_MESSAGE,
+    });
+
+    await expect(discoverWebMcpTools(7)).resolves.toBeUndefined();
+  });
+
   it('returns undefined on a non-ok response', async () => {
     mocks.sendMessage.mockReset();
     mocks.sendMessage.mockResolvedValueOnce({ error: 'tab closed', ok: false });

@@ -253,8 +253,12 @@ describe('External OIDC JWT verification (ES256)', () => {
     ).toBe(true);
     expect(matchOidcExtraClaims({ groups: 'root' }, payload)).toBe(false);
     const protoClaims = Object.fromEntries([['__proto__', 'polluted']]);
-    expect(matchOidcExtraClaims(protoClaims, payload)).toBe(false);
-    expect(matchOidcExtraClaims({ 'google.__proto__.x': 'y' }, payload)).toBe(false);
+    const payloadWithOwnProto = Object.fromEntries([['__proto__', 'polluted']]);
+    expect(matchOidcExtraClaims(protoClaims, payloadWithOwnProto)).toBe(false);
+    expect(matchOidcExtraClaims({ toString: String(Object.prototype.toString) }, payload)).toBe(
+      false
+    );
+    expect(matchOidcExtraClaims({ 'google.constructor': String(Object) }, payload)).toBe(false);
   });
 
   it('verifies ES384-signed OIDC JWTs', async () => {

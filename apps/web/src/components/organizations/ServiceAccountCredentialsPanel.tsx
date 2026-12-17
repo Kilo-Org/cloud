@@ -215,6 +215,7 @@ export function ServiceAccountCredentialsPanel({
     if (!preset) return;
     setIssuer(preset.issuer);
     setAudience('');
+    setSubjectPattern('');
     setExtraClaimRows(preset.starterClaims.map(row => ({ ...row })));
   }
 
@@ -693,6 +694,8 @@ export function ServiceAccountCredentialsPanel({
                       )
                     }
                     placeholder="Claim key (e.g. repository_id, google.compute_engine.project_id)"
+                    aria-label="Extra claim key"
+                    maxLength={64}
                     className="text-xs"
                   />
                   <Input
@@ -705,6 +708,8 @@ export function ServiceAccountCredentialsPanel({
                       )
                     }
                     placeholder="Expected value"
+                    aria-label="Extra claim value"
+                    maxLength={255}
                     className="text-xs"
                   />
                   <Button

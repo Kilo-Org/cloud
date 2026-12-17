@@ -10,7 +10,7 @@ import {
   getConversationScrollKey,
   groupConversationEvents,
 } from './agent-conversation';
-import type { GroupedConversationItem } from './agent-conversation';
+import type { AgentConversationEvent, GroupedConversationItem } from './agent-conversation';
 
 describe('agent conversation events', () => {
   it('creates stable conversation events for messages and browser tools', () => {
@@ -293,5 +293,96 @@ describe('agent conversation events', () => {
     expect(groupConversationEvents([toolCall, toolResult])).toStrictEqual([
       { result: toolResult, toolCall, type: 'tool-exchange' },
     ]);
+  });
+
+  it('pairs only the first duplicate tool result and emits later ones standalone', () => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const firstResult = createToolResult({
+      ok: true,
+      toolCallId: toolCall.id,
+      value: 'first',
+    });
+    const secondResult = createToolResult({
+      ok: false,
+      error: 'duplicate',
+      toolCallId: toolCall.id,
+    });
+
+    expect(groupConversationEvents([toolCall, firstResult, secondResult])).toStrictEqual([
+      { result: firstResult, toolCall, type: 'tool-exchange' },
+      { event: secondResult, type: 'event' },
+    ]);
+  });
+
+  it('emits orphan tool results as standalone events', () => {
+    const toolResult = createToolResult({
+      ok: true,
+      toolCallId: 'missing-call',
+      value: 'orphan',
+    });
+
+    expect(groupConversationEvents([toolResult])).toStrictEqual([
+      { event: toolResult, type: 'event' },
+    ]);
+  });
+
+  it('preserves emission order when a tool result appears before its call', () => {
+    const toolCall = createToolCall({
+      arguments: { url: 'https://example.com' },
+      name: 'kilo_browser_navigate',
+      tabId: 7,
+    });
+    const toolResult = createToolResult({
+      ok: true,
+      toolCallId: toolCall.id,
+      value: 'early',
+    });
+
+    expect(groupConversationEvents([toolResult, toolCall])).toStrictEqual([
+      { event: toolResult, type: 'event' },
+      { result: toolResult, toolCall, type: 'tool-exchange' },
+    ]);
+  });
+
+  it('performs a linear number of event property accesses on large transcripts', () => {
+    const callCount = 200;
+    let accessCount = 0;
+    const events: AgentConversationEvent[] = [];
+
+    for (let index = 0; index < callCount; index += 1) {
+      const toolCall = createToolCall({
+        arguments: { url: `https://example.com/${index}` },
+        name: 'kilo_browser_navigate',
+        tabId: 7,
+      });
+      const toolResult = createToolResult({
+        ok: true,
+        toolCallId: toolCall.id,
+        value: index,
+      });
+      events.push(toolCall, toolResult);
+    }
+
+    const instrumented = events.map(
+      (event) =>
+        new Proxy(event, {
+          get(target, property, receiver) {
+            accessCount += 1;
+            return Reflect.get(target, property, receiver);
+          },
+        })
+    );
+
+    const grouped = groupConversationEvents(instrumented);
+
+    expect(grouped).toHaveLength(callCount);
+    expect(
+      grouped.every((item) => item.type === 'tool-exchange' && item.result !== undefined)
+    ).toBe(true);
+    expect(accessCount).toBeLessThan(events.length * 20);
   });
 });

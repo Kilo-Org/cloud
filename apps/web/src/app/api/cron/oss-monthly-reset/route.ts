@@ -113,7 +113,6 @@ export async function GET(request: Request) {
       name: organizations.name,
       total_microdollars_acquired: organizations.total_microdollars_acquired,
       microdollars_used: organizations.microdollars_used,
-      settings: organizations.settings,
     })
     .from(organizations)
     .where(

@@ -3224,7 +3224,8 @@
     "scopes": [
       "uts:bot-token.mint",
       "internal-read-proxy:axiom.read",
-      "internal-read-proxy:db.explain"
+      "internal-read-proxy:db.explain",
+      "internal-read-proxy:sentry.read"
     ],
     "dynamic": [
       {

@@ -9,7 +9,11 @@ export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
  * this list; projects outside it are filtered or answered `not_found`. Add a slug here (only
  * here) when a new Kilo project joins the org.
  */
-export const INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS = ['web', 'web_app'] as const;
+export const INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS = [
+  'kilocode-web',
+  'kilo-app',
+  'kilo-cloud-agent',
+] as const;
 export type InternalReadProxySentryAllowedProjectSlug =
   (typeof INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS)[number];
 export function isAllowedSentryProjectSlug(
@@ -183,6 +187,7 @@ export function isAllowedSentryQuery(query: string): boolean {
   return true;
 }
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
+export const SentryIssuesSortSchema = z.enum(['date', 'new', 'priority', 'freq', 'user']);
 export const SentryIssuesListRequestSchema = z
   .strictObject({
     project: SentryProjectSlugSchema.optional(),
@@ -191,12 +196,14 @@ export const SentryIssuesListRequestSchema = z
       .max(512)
       .refine(isAllowedSentryQuery, 'Sentry query uses a disallowed filter key')
       .optional(),
+    sort: SentryIssuesSortSchema.optional(),
     statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).optional(),
     ...Window,
     ...Cursor,
     ...Limit,
   })
   .superRefine(refineSentryWindow);
+
 export const SentryIssuesGetRequestSchema = z.union([
   z.strictObject({ issueId: SentryIssueIdSchema }),
   z.strictObject({ shortId: SentryShortIdSchema }),

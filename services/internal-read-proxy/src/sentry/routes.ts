@@ -44,6 +44,7 @@ type AuditFields = {
   eventId?: string;
   cursor?: string;
   query?: string;
+  sort?: string;
   statsPeriod?: string;
   limit?: number;
   environment?: string;
@@ -54,14 +55,26 @@ type AuditFields = {
 };
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
-  const { project, issueId, shortId, eventId, query, environment, start, end, full, version } =
-    body;
+  const {
+    project,
+    issueId,
+    shortId,
+    eventId,
+    query,
+    sort,
+    environment,
+    start,
+    end,
+    full,
+    version,
+  } = body;
   const preview: string[] = [operation];
   if (project !== undefined) preview.push(`project=${auditId(project)}`);
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
   if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
+  if (sort !== undefined) preview.push(`sort=${sort}`);
   // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
   // PAT/bot key must not reach audit text); the request hash still binds the exact value.
   if (version !== undefined) preview.push('version=?');
@@ -72,6 +85,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     issueId,
     shortId,
     eventId,
+    sort,
     statsPeriod: body.statsPeriod,
     cursor: body.cursor,
     limit: body.limit,
@@ -83,6 +97,7 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     full,
     version,
   });
+
   const target =
     project === undefined ? undefined : SentryAuditTargetSchema.safeParse(auditId(project)).data;
   return {

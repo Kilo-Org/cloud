@@ -266,7 +266,7 @@ describe('GET /admin/api/users/heuristic-analysis/raw', () => {
       JSON.stringify({ createdAt: SAME_TIMESTAMP, id: 'not-a-uuid' })
     ).toString('base64url');
 
-    const invalidQueries = [
+    const invalidQueries: Array<Record<string, string>> = [
       { page: '2', limit: '2', since: 'all' },
       { page: '2', limit: '2', since: 'all', cursor: '' },
       { page: '2', limit: '2', since: 'all', cursor: 'not-a-cursor' },
@@ -281,9 +281,9 @@ describe('GET /admin/api/users/heuristic-analysis/raw', () => {
 
     mockedPrimaryDbSelect.mockClear();
     for (const query of invalidQueries) {
-      const response = await GET(
-        createRawRequest(new URLSearchParams({ userId: user.id, ...query }))
-      );
+      const params = new URLSearchParams(query);
+      params.set('userId', user.id);
+      const response = await GET(createRawRequest(params));
       expect(response.status).toBe(400);
     }
     expect(mockedReadDbSelect).not.toHaveBeenCalled();

@@ -100,10 +100,11 @@ export class ScmCapabilityIssueError extends Error {
    */
   readonly ambiguousInstallation: boolean;
   /**
-   * The GitLab integration names an instance the broker cannot serve. A retry cannot clear it
-   * until the integration changes; its `kind` stays `transient` for existing callers.
+   * The broker cannot serve this GitLab repository: its URL does not parse, or the integration
+   * names an instance the broker cannot reach. A retry cannot clear it until the environment or
+   * integration changes; its `kind` stays `transient` for existing callers.
    */
-  readonly unsupportedInstance: boolean;
+  readonly unservableGitLab?: 'invalid_gitlab_url' | 'unsupported_gitlab_instance';
 
   constructor(
     platform: ScmPlatform,
@@ -118,7 +119,11 @@ export class ScmCapabilityIssueError extends Error {
     this.kind = kind;
     this.ambiguousInstallation =
       platform === 'github' && isAmbiguousInstallation(reason, rejectionProvenance);
-    this.unsupportedInstance = platform === 'gitlab' && reason === 'unsupported_gitlab_instance';
+    if (
+      platform === 'gitlab' &&
+      (reason === 'invalid_gitlab_url' || reason === 'unsupported_gitlab_instance')
+    )
+      this.unservableGitLab = reason;
     this.githubCapabilityDenialReason =
       platform === 'github' &&
       !this.ambiguousInstallation &&

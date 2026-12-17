@@ -89,6 +89,18 @@ describe('AWS builder input preparation', () => {
     });
   });
 
+  it('fails the build once for a GitLab repository URL the broker cannot parse', async () => {
+    const refusal = {
+      refused: 'input_unavailable',
+      detail: 'The GitLab repository URL is not supported',
+    };
+    const error = () => new ScmCapabilityIssueError('gitlab', 'invalid_gitlab_url');
+    await expect(prepareWith(error())).resolves.toEqual(refusal);
+    await expect(
+      prepareWith(new EnvironmentMemberCredentialError('team/repo', { cause: error() }))
+    ).resolves.toEqual(refusal);
+  });
+
   it('classifies an additional repository failure by its cause', async () => {
     const member = (cause: unknown) =>
       new EnvironmentMemberCredentialError('acme/other', { cause });

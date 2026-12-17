@@ -44,14 +44,19 @@ type PreparationDeps = {
   scm: Partial<Record<'aws-ec2' | 'cloudflare-containers', BuildScmServices>>;
 };
 
+const UNSERVABLE_GITLAB = {
+  invalid_gitlab_url: 'The GitLab repository URL is not supported',
+  unsupported_gitlab_instance: 'The GitLab instance is not supported',
+} as const;
+
 /** A known refusal is final for the build; anything else stays retryable within its deadline. */
 function refusalOf(error: unknown): PreparationRefusal {
   const cause = error instanceof EnvironmentMemberCredentialError ? error.cause : error;
   if (cause instanceof BuildInactiveError) return { refused: 'gone' };
   if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
     return { refused: 'repository_unauthorized' };
-  if (cause instanceof ScmCapabilityIssueError && cause.unsupportedInstance)
-    return { refused: 'input_unavailable', detail: 'The GitLab instance is not supported' };
+  if (cause instanceof ScmCapabilityIssueError && cause.unservableGitLab)
+    return { refused: 'input_unavailable', detail: UNSERVABLE_GITLAB[cause.unservableGitLab] };
   if (
     cause instanceof AwsScmContainmentError ||
     cause instanceof BuildRepositoryUnsupportedError ||

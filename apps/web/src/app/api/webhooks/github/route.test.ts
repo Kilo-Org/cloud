@@ -187,13 +187,9 @@ describe('GitHub webhook route', () => {
   });
 
   it('skips authorization and bot dispatch when the handler reports no installation', async () => {
-    mockHandleGitHubWebhookWithContext.mockResolvedValue(
-      webhookContext({ installationId: null })
-    );
+    mockHandleGitHubWebhookWithContext.mockResolvedValue(webhookContext({ installationId: null }));
 
-    const response = await POST(
-      githubRequest('pull_request', { action: 'opened' }) as never
-    );
+    const response = await POST(githubRequest('pull_request', { action: 'opened' }) as never);
     await flushAfterCallbacks();
 
     expect(response.status).toBe(200);

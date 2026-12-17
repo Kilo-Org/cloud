@@ -106,12 +106,7 @@ async function resolve(
       return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
     return parsed.data;
   } catch (error) {
-    const errorClass = error instanceof Error ? error.name : typeof error;
-    const reason = timedOut
-      ? 'deadline'
-      : errorClass === 'TimeoutError'
-        ? 'dependency_timeout'
-        : 'binding_error';
+    const { errorClass, reason } = classifyDependencyError(error, timedOut);
     console.error('Session sync auth dependency failure', {
       operation: 'cloud-agent-upload',
       errorClass,
@@ -120,6 +115,33 @@ async function resolve(
     });
     return failure(503, 'auth_unavailable', 'Cloud Agent upload authorization is unavailable');
   }
+}
+
+function classifyDependencyError(
+  error: unknown,
+  timedOut: boolean
+): { errorClass: string; reason: 'deadline' | 'dependency_timeout' | 'binding_error' } {
+  const errorClass =
+    typeof error === 'object' &&
+    error !== null &&
+    'name' in error &&
+    typeof error.name === 'string' &&
+    error.name.length > 0
+      ? error.name
+      : error instanceof Error
+        ? error.name
+        : typeof error;
+  if (timedOut) return { errorClass, reason: 'deadline' };
+  const message =
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string'
+      ? error.message
+      : '';
+  const isDependencyTimeout =
+    errorClass === 'TimeoutError' || /\b(?:timed out|timeout|deadline exceeded)\b/i.test(message);
+  return { errorClass, reason: isDependencyTimeout ? 'dependency_timeout' : 'binding_error' };
 }
 
 function principal(authorization: { userID: string; organizationID?: string }): Principal {

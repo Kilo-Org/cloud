@@ -183,6 +183,32 @@ describe('authorizeCloudAgentUpload retry handling', () => {
     });
   });
 
+  it('classifies plain binding timeout Errors and cross-realm TimeoutErrors as dependency_timeout', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const plainTimeout = await setup(async () => {
+      throw new Error('Cloud Agent upload authorization timed out');
+    });
+    expect(plainTimeout).toBeInstanceOf(Response);
+    expect(error).toHaveBeenLastCalledWith('Session sync auth dependency failure', {
+      operation: 'cloud-agent-upload',
+      errorClass: 'Error',
+      reason: 'dependency_timeout',
+      durationMs: expect.any(Number),
+    });
+
+    const crossRealmTimeout = await setup(async () => {
+      throw { name: 'TimeoutError', message: 'aborted' };
+    });
+    expect(crossRealmTimeout).toBeInstanceOf(Response);
+    expect(error).toHaveBeenLastCalledWith('Session sync auth dependency failure', {
+      operation: 'cloud-agent-upload',
+      errorClass: 'TimeoutError',
+      reason: 'dependency_timeout',
+      durationMs: expect.any(Number),
+    });
+  });
+
   it('waits past five seconds for a slow binding and times out at its own deadline', async () => {
     vi.useFakeTimers({ now: Date.parse('2026-12-17T00:00:00Z') });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

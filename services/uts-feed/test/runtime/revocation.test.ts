@@ -22,6 +22,7 @@ import {
   type SignerKeysBinding,
   type WidgetGrantReadsBinding,
 } from '@kilocode/uts-contracts';
+import { FEED_FETCH_TIMEOUT_MS } from '@kilocode/verify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
@@ -334,6 +335,23 @@ describe('head', () => {
     expect(retried.calls).toEqual(['head 1']);
   });
 
+  it('cancels the hedge timer when feed 0 answers before the hedge delay', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const reads = feedReads([okHead('head-0-fast'), okHead('head-1-unused')]);
+      const ctx = createExecutionContext();
+      expect(await serveHead(reads.binding, config, ctx)).toMatchObject({
+        status: 'ok',
+        head: named('head-0-fast'),
+      });
+      await vi.advanceTimersByTimeAsync(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS);
+      await waitOnExecutionContext(ctx);
+      expect(reads.calls).toEqual(['head 0']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('hedges to feed 1 after a short delay while feed 0 still stalls', async () => {
     vi.useFakeTimers({ now: Date.now() });
     try {
@@ -403,8 +421,10 @@ describe('head', () => {
   });
 
   it('keeps the hedged head failover inside the verifier stage budget', () => {
-    // The verifier gives a whole head fetch 2.5 s (FEED_FETCH_TIMEOUT_MS in packages/verify).
-    expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(2_500);
+    // The verifier gives a whole head fetch FEED_FETCH_TIMEOUT_MS (packages/verify).
+    expect(FEED_HEAD_HEDGE_DELAY_MS + FEED_HEAD_TIMEOUT_MS).toBeLessThanOrEqual(
+      FEED_FETCH_TIMEOUT_MS
+    );
   });
 
   it('skips a failed object for 30 seconds, unless every object failed', async () => {

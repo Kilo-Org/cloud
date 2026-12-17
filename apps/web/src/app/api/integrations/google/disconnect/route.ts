@@ -5,6 +5,8 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/organizations/interactive-sso-context';
 import { getActiveInstance, getActiveOrgInstance } from '@/lib/kiloclaw/instance-registry';
 import {
   clearKiloClawGoogleOAuthConnection,
@@ -42,10 +44,11 @@ export async function POST(request: NextRequest) {
     }
 
     // Disconnect revokes stored OAuth credentials, so authenticated owners can perform it after billing access expires.
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL), 303);
     }
+    const { user } = auth;
 
     const organizationIdParam = request.nextUrl.searchParams.get('organizationId');
     if (organizationIdParam) {
@@ -58,6 +61,7 @@ export async function POST(request: NextRequest) {
       }
       organizationId = parsedOrgId.data;
       await ensureMemberOrganizationAccess(user, organizationId);
+      await assertOrganizationSso(buildInteractiveOrganizationSsoContext(auth), organizationId);
     }
 
     const instance = organizationId

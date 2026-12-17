@@ -1,5 +1,9 @@
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
+import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { eq } from 'drizzle-orm';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
 import {
@@ -49,8 +53,29 @@ const mockedCaptureMessage = jest.mocked(captureMessage);
 const mockedCaptureException = jest.mocked(captureException);
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
-const ORG_ID = 'a32ba169-8d90-43f6-98ee-95e509a1b06b';
+const ORG_ID = randomUUID();
 const INSTANCE_ID = '62f96e7b-e010-4a4f-badb-85af870b9fd9';
+const createdOrganizationIds: string[] = [];
+
+async function createOrganizationFixture(
+  domains: readonly string[],
+  values: Partial<typeof organizations.$inferInsert> = {}
+) {
+  const [organization] = await db
+    .insert(organizations)
+    .values({ name: `Google callback fixture ${randomUUID()}`, ...values })
+    .returning();
+  createdOrganizationIds.push(organization.id);
+  if (domains.length > 0) {
+    await db.insert(organization_sso_domains).values(
+      domains.map(domain => ({
+        organization_id: organization.id,
+        domain,
+      }))
+    );
+  }
+  return organization;
+}
 
 function makeRequest(pathWithQuery: string) {
   return new NextRequest(`http://localhost:3000${pathWithQuery}`);
@@ -64,6 +89,21 @@ function expectRedirectLocation(response: Response, expectedPathWithQuery: strin
 }
 
 describe('GET /api/integrations/google/callback', () => {
+  beforeAll(async () => {
+    await db.insert(organizations).values({ id: ORG_ID, name: 'Google callback base org' });
+  });
+
+  afterAll(async () => {
+    await db.delete(organizations).where(eq(organizations.id, ORG_ID));
+  });
+
+  afterEach(async () => {
+    for (const organizationId of createdOrganizationIds.toReversed()) {
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    }
+    createdOrganizationIds.length = 0;
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
 
@@ -228,6 +268,128 @@ describe('GET /api/integrations/google/callback', () => {
     expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
     expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
     expect(mockedCaptureException).toHaveBeenCalledWith(expect.any(Error), expect.any(Object));
+  });
+
+  test('rejects a non-SSO browser session for an SSO-enforced organization without exchanging tokens', async () => {
+    const organization = await createOrganizationFixture([`${randomUUID()}.example.test`]);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: organization.id },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: organization.id,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${organization.id}/claw/settings?error=connection_failed`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      { id: USER_ID },
+      organization.id
+    );
+    expect(mockedRequireOrganizationKiloClawComputeEntitlement).not.toHaveBeenCalled();
+    expect(mockedGetInstanceById).not.toHaveBeenCalled();
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+    expect(mockedUpdateGoogleOAuthConnection).not.toHaveBeenCalled();
+  });
+
+  test('rejects a session signed through another organization for an SSO-enforced organization', async () => {
+    const organization = await createOrganizationFixture([`${randomUUID()}.example.test`]);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      ssoSourceOrganizationId: randomUUID(),
+    } as never);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: organization.id },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${organization.id}/claw/settings?error=connection_failed`
+    );
+    expect(mockedExchangeGoogleOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).not.toHaveBeenCalled();
+  });
+
+  test('completes an SSO-enforced organization callback for a session signed through it', async () => {
+    const organization = await createOrganizationFixture([`${randomUUID()}.example.test`]);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      ssoSourceOrganizationId: organization.id,
+    } as never);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: organization.id },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: organization.id,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${organization.id}/claw/settings?success=google_connected`
+    );
+    expect(mockedExchangeGoogleOAuthCode).toHaveBeenCalledWith('abc', ['calendar_read']);
+    expect(mockedUpsertKiloClawGoogleOAuthConnection).toHaveBeenCalled();
+  });
+
+  test('allows a non-SSO browser session for an organization without mandatory SSO', async () => {
+    const organization = await createOrganizationFixture([]);
+    mockedVerifyGoogleOAuthState.mockResolvedValue({
+      owner: { type: 'org', id: organization.id },
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      capabilities: ['calendar_read'],
+    });
+    mockedGetInstanceById.mockResolvedValue({
+      id: INSTANCE_ID,
+      userId: USER_ID,
+      organizationId: organization.id,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(
+      makeRequest('/api/integrations/google/callback?code=abc&state=signed-org') as never
+    );
+
+    expect(response.status).toBe(307);
+    expectRedirectLocation(
+      response,
+      `/organizations/${organization.id}/claw/settings?success=google_connected`
+    );
   });
 
   test('redirects org success flow to org claw settings', async () => {

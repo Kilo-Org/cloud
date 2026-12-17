@@ -4,6 +4,8 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { buildInteractiveOrganizationSsoContext } from '@/lib/organizations/interactive-sso-context';
 import { requireKiloClawAccess } from '@/lib/kiloclaw/access-gate';
 import { requireOrganizationKiloClawComputeEntitlement } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { getInstanceById } from '@/lib/kiloclaw/instance-registry';
@@ -98,10 +100,11 @@ function oauthSentryContext(searchParams: URLSearchParams): {
  */
 export async function GET(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const { user } = auth;
 
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
@@ -134,6 +137,10 @@ export async function GET(request: NextRequest) {
 
     if (verifiedState.owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, verifiedState.owner.id);
+      await assertOrganizationSso(
+        buildInteractiveOrganizationSsoContext(auth),
+        verifiedState.owner.id
+      );
     } else if (verifiedState.owner.id !== user.id) {
       return NextResponse.redirect(new URL('/claw/settings?error=unauthorized', APP_URL));
     }

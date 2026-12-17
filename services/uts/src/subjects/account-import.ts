@@ -78,6 +78,14 @@ export function absentAccountSsoReplacementNeeded(
   return ssoRequired && fences.some(fence => fence.legacyClass === 'sso');
 }
 
+/**
+ * Whether a tombstone records a revocation, whose time an account imported later must keep as its
+ * revocation cutoff: a revoke, or a credential reset that found no account.
+ */
+export function tombstoneRevokes(operation: string): boolean {
+  return operation === 'revoke' || operation === 'credential_reset_sync';
+}
+
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
   await lockSsoDomain(tx, domain, 'shared');
   const h = authorityHolds;
@@ -296,7 +304,7 @@ async function coreImport(
   const status = blocked ? 'blocked' : 'active';
   const cutoff = tombstones.reduce<string | null>(
     (latest, row) =>
-      row.operation === 'revoke' && (latest === null || row.createdAt > latest)
+      tombstoneRevokes(row.operation) && (latest === null || row.createdAt > latest)
         ? row.createdAt
         : latest,
     null

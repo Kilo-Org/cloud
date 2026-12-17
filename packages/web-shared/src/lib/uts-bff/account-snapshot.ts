@@ -146,8 +146,9 @@ const METHOD_ROWS = UTS_LEGACY_IMPORT_METHOD_LIMIT + 1;
 /** The passkey cap of the pre-mirror import, whose passkeys are not capped by the mirror limit. */
 const LEGACY_PASSKEY_CAP = UTS_LEGACY_IMPORT_PASSKEY_LIMIT;
 /**
- * Effects that revoke credentials without changing the method set. One must settle before a mirror
- * snapshot publishes, or its delayed delivery ends the sessions the replacement issues. A method
+ * Effects that must settle before a mirror snapshot publishes, or their delayed delivery ends the
+ * sessions the replacement issues: those that revoke credentials without changing the method set,
+ * and a credential reset, which carries the account's whole method set itself. A single method
  * removal is the opposite: the snapshot must publish first, because a removal that lands ahead of
  * its replacement can quarantine an account whose last mirrored method it removes.
  */
@@ -155,6 +156,7 @@ const SESSION_ENDING_AUTHORITY_EFFECTS = [
   'end-browser-sessions',
   'end-device-sessions',
   'revoke-api-credentials',
+  'credential-reset',
 ] as const;
 
 type MethodChecks = { needsRegistration: boolean; refreshesPrimary: boolean; primaryEmail: string };

@@ -708,6 +708,20 @@
       "when": 1797518600003,
       "tag": "0100_oidc_trust_policies_org_created_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1797518600004,
+      "tag": "0101_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 102,
+      "version": "7",
+      "when": 1797518600005,
+      "tag": "0102_credential_reset_guards",
+      "breakpoints": true
     }
   ]
 }

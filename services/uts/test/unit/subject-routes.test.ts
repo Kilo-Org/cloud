@@ -18,6 +18,7 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
   CredentialRemovalInput,
+  CredentialResetInput,
   MembershipRemovalInput,
   SubjectStore,
   SyncRow,
@@ -53,6 +54,7 @@ type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
+  credentialReset?: SyncRow | Error;
   membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
@@ -60,10 +62,12 @@ type Stub = {
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
   removals: CredentialRemovalInput[];
+  resets: CredentialResetInput[];
   memberships: MembershipRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
   const removals: CredentialRemovalInput[] = [];
+  const resets: CredentialResetInput[] = [];
   const memberships: MembershipRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
@@ -83,6 +87,11 @@ function deps(stub: Stub = {}): InternalDeps & {
     async syncCredentialRemoval(input) {
       removals.push(input);
       return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
+    },
+    async syncCredentialReset(input) {
+      resets.push(input);
+      if (stub.credentialReset instanceof Error) throw stub.credentialReset;
+      return stub.credentialReset ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async syncMembershipRemoval(input) {
       memberships.push(input);
@@ -119,6 +128,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     importSubjects: subjects,
     published,
     removals,
+    resets,
     memberships,
   };
 }
@@ -513,6 +523,70 @@ describe('credential removal authority', () => {
     expect(routeDeps.published).toEqual([[entry]]);
     expect(
       await call(post(path, body, bearer), deps({ credentialRemoval, publish: 'unpublished' }))
+    ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
+describe('credential reset authority', () => {
+  const path = '/internal/authority/credential-reset';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'system:account-recovery',
+    source_version: 9,
+    primary_email: 'user@example.com',
+  };
+
+  it('requires Web authority and a strict mailbox-only payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, primary_email: undefined },
+      { ...body, primary_email: 'User@example.com' },
+      { ...body, subject: `uts_${'a'.repeat(26)}` },
+      { ...body, keep: [{ provider: 'workos' }] },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.resets).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.resets).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('publishes the quarantine before refusing, and retries an unavailable policy read', async () => {
+    const credentialReset = {
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+      feedEntries: [entry],
+    } satisfies SyncRow;
+    const routeDeps = deps({ credentialReset });
+    expect(await call(post(path, body, bearer), routeDeps)).toEqual({
+      status: 409,
+      retryAfter: null,
+      body: {
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+        operation_id: body.operation_id,
+      },
+    });
+    expect(routeDeps.published).toEqual([[entry]]);
+    const unavailable = new IdentityStoreError('retryable', {
+      sqlState: '40001',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    expect(
+      await call(post(path, body, bearer), deps({ credentialReset: unavailable }))
     ).toMatchObject({ status: 503, retryAfter: '2' });
   });
 });

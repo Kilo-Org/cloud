@@ -1,5 +1,6 @@
 import {
   CredentialRemovalRequestSchema,
+  CredentialResetRequestSchema,
   EmailSyncRequestSchema,
   MembershipRemovedRequestSchema,
   SubjectOperationRequestSchema,
@@ -36,6 +37,7 @@ export const webAuthorityPayloads = {
   }),
   email: EmailSyncRequestSchema.omit(common),
   'credential-removal': CredentialRemovalRequestSchema.omit(common),
+  'credential-reset': CredentialResetRequestSchema.omit(common),
   'membership-removed': MembershipRemovedRequestSchema.omit(common),
 };
 
@@ -88,6 +90,7 @@ export function invalidatesWebAccountCopy(
     case 'end-device-sessions':
     case 'revoke-api-credentials':
     case 'credential-removal':
+    case 'credential-reset':
       return true;
     case 'email':
       return event.body.move?.kind === 'unconfirmed';

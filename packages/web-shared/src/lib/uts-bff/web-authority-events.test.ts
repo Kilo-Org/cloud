@@ -18,6 +18,7 @@ describe('invalidatesWebAccountCopy', () => {
           assurance: { kind: 'not_attested' },
         },
       },
+      { kind: 'credential-reset', body: { actor, primary_email: 'user@example.test' } },
     ];
     for (const event of events) expect(invalidatesWebAccountCopy(event)).toBe(true);
   });

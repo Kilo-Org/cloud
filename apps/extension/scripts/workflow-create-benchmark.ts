@@ -127,19 +127,19 @@ interface ConversationShape {
 
 interface TurnSnapshot {
   readonly eventCount: number;
-  readonly events: readonly RawRecord[];
-  readonly lastEvent: RawRecord | undefined;
+  readonly events: readonly BenchEvent[];
+  readonly lastEvent: BenchEvent | undefined;
   readonly stopVisible: boolean;
   readonly dialogOpen: boolean;
   readonly updatedAt: string;
 }
 
 interface EventCollector {
-  readonly events: RawRecord[];
+  readonly events: BenchEvent[];
   readonly offsetByEventId: Map<string, number>;
   readonly toolNameByCallId: Map<string, string>;
   saveSeenAtMs: number | null;
-  ingest(rawEvents: readonly RawRecord[], nowOffsetMs: number): void;
+  ingest(events: readonly BenchEvent[], nowOffsetMs: number): void;
   hasSaveSuccess(): boolean;
 }
 
@@ -265,7 +265,9 @@ interface AgentPhaseResult {
 
 class UsageError extends Error {}
 
-class StorageParseError extends Error {}
+export class StorageParseError extends Error {}
+
+export class TimeoutError extends Error {}
 
 class BatchBlockerError extends Error {
   readonly stage: BlockerStage;
@@ -335,7 +337,7 @@ const errorToReason = (error: unknown): string => {
 const secondsOf = (offsetMs: number | null | undefined): number | null =>
   offsetMs === null || offsetMs === undefined ? null : Math.round(offsetMs / 1000);
 
-const withTimeout = async <Value>(
+export const withTimeout = async <Value>(
   promise: Promise<Value>,
   timeoutMs: number,
   message: string
@@ -346,7 +348,7 @@ const withTimeout = async <Value>(
       promise,
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
-          reject(new Error(message));
+          reject(new TimeoutError(message));
         }, timeoutMs);
       }),
     ]);
@@ -644,7 +646,7 @@ const benchEventSchema = z.discriminatedUnion('type', [
     .strip(),
 ]);
 
-const snapshotTurn = async (sidePanel: Page): Promise<TurnSnapshot> => {
+export const snapshotTurn = async (sidePanel: Page): Promise<TurnSnapshot> => {
   // A wedged panel must fail the attempt, not hang the poll loop forever.
   const store = await withTimeout(
     readConversationStore(sidePanel),
@@ -676,12 +678,11 @@ const snapshotTurn = async (sidePanel: Page): Promise<TurnSnapshot> => {
   // Validate every event against the benchmark event contract at the
   // storage-read boundary, before any poll ingests it. A malformed record
   // becomes a storage-parse failure instead of poisoning the collector.
-  for (const raw of rawEvents) {
-    if (!benchEventSchema.safeParse(raw).success) {
-      throw new StorageParseError('conversation storage contains an event that failed validation');
-    }
+  const parsedEvents = benchEventSchema.array().safeParse(rawEvents);
+  if (!parsedEvents.success) {
+    throw new StorageParseError('conversation storage contains an event that failed validation');
   }
-  const events = rawEvents;
+  const events = parsedEvents.data.map(toBenchEventFromParsed);
   let updatedAt = '';
   if (typeof conversation['updatedAt'] === 'string') {
     updatedAt = conversation['updatedAt'];
@@ -734,16 +735,12 @@ const runSetupStep = async <Value>(
     throw new Error(`${label} timed out: the 30-second setup stage budget was exhausted`);
   }
   const operation = op();
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await Promise.race([
+    return await withTimeout(
       operation,
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`${label} timed out: the 30-second setup stage budget was exhausted`));
-        }, budget.remainingMs());
-      }),
-    ]);
+      budget.remainingMs(),
+      `${label} timed out: the 30-second setup stage budget was exhausted`
+    );
   } catch (error) {
     try {
       await operation;
@@ -752,10 +749,6 @@ const runSetupStep = async <Value>(
       // outcome that made the race return.
     }
     throw error;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
   }
 };
 
@@ -775,14 +768,14 @@ type LaunchContextResult =
       readonly pendingCleanup: Promise<void>;
     }
   | {
-      readonly context: BrowserContext;
+      readonly context?: BrowserContext;
       readonly cleanupFailure?: string;
       readonly error: unknown;
       readonly headless: boolean;
       readonly kind: 'failed';
     };
 
-const launchContext = async (userDataDir: string): Promise<LaunchContextResult> => {
+export const launchContext = async (userDataDir: string): Promise<LaunchContextResult> => {
   const launchOptions: { args: string[] } = {
     args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
   };
@@ -798,20 +791,22 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
     context = await withTimeout(headedLaunch, 60_000, 'browser launch timed out after 60s');
   } catch (headedError) {
     let headedContext: BrowserContext | undefined;
-    try {
-      headedContext = await withTimeout(
-        headedLaunch,
-        30_000,
-        'the headed browser launch did not settle within 30s'
-      );
-    } catch (settleError) {
-      if (settleError instanceof Error && settleError.message.includes('did not settle')) {
-        return {
-          error: headedError,
-          headless: false,
-          kind: 'pending-cleanup',
-          pendingCleanup: closeWhenReady(headedLaunch),
-        };
+    if (headedError instanceof TimeoutError) {
+      try {
+        headedContext = await withTimeout(
+          headedLaunch,
+          30_000,
+          'the headed browser launch did not settle within 30s'
+        );
+      } catch (settleError) {
+        if (settleError instanceof TimeoutError) {
+          return {
+            error: headedError,
+            headless: false,
+            kind: 'pending-cleanup',
+            pendingCleanup: closeWhenReady(headedLaunch),
+          };
+        }
       }
     }
     if (headedContext !== undefined) {
@@ -819,7 +814,7 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
       try {
         await withTimeout(closePromise, 30_000, 'headed browser close timed out');
       } catch (closeError) {
-        if (closeError instanceof Error && closeError.message.includes('timed out')) {
+        if (closeError instanceof TimeoutError) {
           return {
             error: closeError,
             headless: false,
@@ -845,23 +840,25 @@ const launchContext = async (userDataDir: string): Promise<LaunchContextResult> 
       headless = true;
       context = await withTimeout(headlessLaunch, 60_000, 'browser launch timed out after 60s');
     } catch (headlessError) {
+      if (headlessError instanceof TimeoutError) {
+        return {
+          error: headlessError,
+          headless: true,
+          kind: 'pending-cleanup',
+          pendingCleanup: closeWhenReady(headlessLaunch),
+        };
+      }
       return {
         error: headlessError,
         headless: true,
-        kind: 'pending-cleanup',
-        pendingCleanup: closeWhenReady(headlessLaunch),
+        kind: 'failed',
       };
     }
   }
   try {
     const [existingServiceWorker] = context.serviceWorkers();
     const serviceWorker =
-      existingServiceWorker ??
-      (await withTimeout(
-        context.waitForEvent('serviceworker', { timeout: 30_000 }),
-        30_000,
-        'service worker discovery timed out after 30s'
-      ));
+      existingServiceWorker ?? (await context.waitForEvent('serviceworker', { timeout: 30_000 }));
     const extensionId = new URL(serviceWorker.url()).host;
     return { kind: 'ready', context, extensionId, headless };
   } catch (error) {
@@ -1317,22 +1314,21 @@ const classifyRequestPhases = (
 // ── Conversation polling (abortable) ────────────────────────────────────────
 
 const isSaveSuccess = (
-  event: RawRecord,
+  event: BenchEvent,
   toolNameByCallId: ReadonlyMap<string, string>
 ): boolean => {
-  if (event['type'] !== 'tool-result' || event['ok'] !== true) {
+  if (event.type !== 'tool-result' || event.ok !== true) {
     return false;
   }
-  const toolCallId = event['toolCallId'];
-  if (typeof toolCallId !== 'string' || toolNameByCallId.get(toolCallId) !== 'save_workflow') {
+  if (toolNameByCallId.get(event.toolCallId) !== 'save_workflow') {
     return false;
   }
-  const value = event['value'];
+  const value = event.value;
   return isRecord(value) && value['saved'] === true;
 };
 
-const createEventCollector = (): EventCollector => {
-  const events: RawRecord[] = [];
+export const createEventCollector = (): EventCollector => {
+  const events: BenchEvent[] = [];
   const offsetByEventId = new Map<string, number>();
   const toolNameByCallId = new Map<string, string>();
   const seenIds = new Set<string>();
@@ -1342,17 +1338,16 @@ const createEventCollector = (): EventCollector => {
     offsetByEventId,
     toolNameByCallId,
     saveSeenAtMs: null,
-    ingest(rawEvents, nowOffsetMs) {
-      for (const raw of rawEvents) {
-        const id = raw['id'];
-        if (typeof id !== 'string' || id === '' || seenIds.has(id)) {
+    ingest(incoming, nowOffsetMs) {
+      for (const event of incoming) {
+        if (event.id === '' || seenIds.has(event.id)) {
           continue;
         }
-        seenIds.add(id);
-        offsetByEventId.set(id, nowOffsetMs);
-        events.push(raw);
-        if (raw['type'] === 'tool-call' && typeof raw['name'] === 'string') {
-          toolNameByCallId.set(id, raw['name']);
+        seenIds.add(event.id);
+        offsetByEventId.set(event.id, nowOffsetMs);
+        events.push(event);
+        if (event.type === 'tool-call') {
+          toolNameByCallId.set(event.id, event.name);
         }
       }
       if (collector.saveSeenAtMs !== null) {
@@ -1373,10 +1368,9 @@ const createEventCollector = (): EventCollector => {
   return collector;
 };
 
-const isTerminalLastEvent = (event: RawRecord | undefined): boolean =>
+export const isTerminalLastEvent = (event: BenchEvent | undefined): boolean =>
   event !== undefined &&
-  ((event['type'] === 'message' && event['role'] === 'assistant') ||
-    event['type'] === 'tool-result');
+  ((event.type === 'message' && event.role === 'assistant') || event.type === 'tool-result');
 
 const pollAgentPhase = async (options: {
   sidePanel: Page;
@@ -1420,8 +1414,8 @@ const pollAgentPhase = async (options: {
       if (
         snapshot.eventCount === startEventCount + 1 &&
         snapshot.lastEvent !== undefined &&
-        snapshot.lastEvent['type'] === 'message' &&
-        snapshot.lastEvent['role'] === 'user'
+        snapshot.lastEvent.type === 'message' &&
+        snapshot.lastEvent.role === 'user'
       ) {
         lastChangedAt = Date.now();
       }
@@ -1497,14 +1491,6 @@ const toBenchEventFromParsed = (event: z.infer<typeof benchEventSchema>): BenchE
         ...(event.value === undefined ? {} : { value: event.value }),
       };
   }
-};
-
-const validateEvents = (value: readonly RawRecord[]): BenchEvent[] => {
-  const parsed = benchEventSchema.array().safeParse(value);
-  if (!parsed.success) {
-    throw new StorageParseError('conversation storage failed validation');
-  }
-  return parsed.data.map(toBenchEventFromParsed);
 };
 
 const validateWorkflows = (value: unknown): BenchWorkflow[] => {
@@ -2037,37 +2023,20 @@ const buildFailedAttemptRecord = (input: {
   followUpSent: boolean;
 }): AttemptRecord => {
   classifyRequestPhases(input.requests, input.savedAtOffsetMs);
-  let transcript: readonly RedactedEvent[] = [];
-  let toolCallCount = 0;
-  let toolErrorCount = 0;
-  let toolErrors: readonly ToolErrorRecord[] = [];
-  let toolCallsByName: Record<string, number> = {};
-  let snapshotResultBytes: readonly number[] = [];
-  let readCallsBeforeFirstSave = 0;
-  let saveWorkflowCallCount = 0;
-  let autoRunObserved = false;
-  let failureReason = input.failureReason;
-  try {
-    const bench = validateEvents(input.collector.events);
-    const correlation = correlateToolExchanges(bench);
-    const metrics = computeMetrics(bench, input.collector.offsetByEventId, correlation);
-    toolCallCount = metrics.toolCallCount;
-    toolErrorCount = metrics.toolErrorCount;
-    toolErrors = metrics.toolErrors;
-    toolCallsByName = metrics.toolCallsByName;
-    snapshotResultBytes = metrics.snapshotResultBytes;
-    readCallsBeforeFirstSave = metrics.readCallsBeforeFirstSave;
-    saveWorkflowCallCount = metrics.saveWorkflowCallCount;
-    autoRunObserved = selectLastValidRun(correlation.exchanges) !== undefined;
-    transcript = redactTranscript(bench, input.collector.offsetByEventId, correlation);
-  } catch (error) {
-    // A storage validation failure must surface as `storage-parse`, not as a
-    // silent default artifact. The sanitized defaults above stay: no raw
-    // storage content ever enters a failed attempt artifact.
-    if (error instanceof StorageParseError) {
-      failureReason = 'storage-parse';
-    }
-  }
+  const bench = input.collector.events;
+  const correlation = correlateToolExchanges(bench);
+  const metrics = computeMetrics(bench, input.collector.offsetByEventId, correlation);
+  const {
+    toolCallCount,
+    toolErrorCount,
+    toolErrors,
+    toolCallsByName,
+    snapshotResultBytes,
+    readCallsBeforeFirstSave,
+    saveWorkflowCallCount,
+  } = metrics;
+  const autoRunObserved = selectLastValidRun(correlation.exchanges) !== undefined;
+  const transcript = redactTranscript(bench, input.collector.offsetByEventId, correlation);
   return {
     attempt: input.attempt,
     scenarioId: input.scenarioId,
@@ -2101,7 +2070,7 @@ const buildFailedAttemptRecord = (input: {
     followUpSent: input.followUpSent,
     correctness: null,
     success: false,
-    failureReason,
+    failureReason: input.failureReason,
     transcript,
   };
 };
@@ -2264,8 +2233,7 @@ const runAttempt = async (input: {
     const turnTotalSeconds =
       createTurnEndedAtMs === null ? null : Math.round((createTurnEndedAtMs - submitAtMs) / 1000);
 
-    const createEvents = validateEvents(collector.events);
-    const createCorrelation = correlateToolExchanges(createEvents);
+    const createCorrelation = correlateToolExchanges(collector.events);
     const autoRunObserved =
       !isTaskScenario(scenario) &&
       selectLastValidRun(createCorrelation.exchanges, {
@@ -2301,7 +2269,7 @@ const runAttempt = async (input: {
       return fail('deadline');
     }
 
-    const finalBenchEvents = validateEvents(finalSnapshot.events);
+    const finalBenchEvents = finalSnapshot.events;
     const workflows = isTaskScenario(scenario)
       ? []
       : validateWorkflows(await readExtensionLocalStorage(sidePanel, 'kiloAgentWorkflows'));

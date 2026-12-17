@@ -2906,6 +2906,13 @@ export const botRuntimeDelegations = uts.table(
   table => [
     index('bot_runtime_delegations_deadline_idx').using('btree', table.deadline),
     index('bot_runtime_delegations_work_grant_idx').using('btree', table.workGrantId),
+    index('bot_runtime_delegations_automation_source_active_idx')
+      .using(
+        'btree',
+        sql`((automation_source ->> 'subject'::text))`,
+        sql`((automation_source ->> 'organizationId'::text))`
+      )
+      .where(sql`((revoked_at IS NULL) AND (automation_source IS NOT NULL))`),
     foreignKey({
       columns: [table.workGrantId],
       foreignColumns: [workSources.grantId],

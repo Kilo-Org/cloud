@@ -15,6 +15,7 @@ import type {
   OrganizationFeatures,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { readOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { readLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { readEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readAnthropicUserProfilesSettings } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/settings';
 import { readConfiguredAnthropicUserProfileHashKey } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
@@ -26,6 +27,7 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { canPinAlias } from '@kilocode/worker-utils/gateway-alias-targets';
 import { TRPCError } from '@trpc/server';
 import { desc, eq, gte, inArray, isNull, or, sql } from 'drizzle-orm';
 
@@ -73,6 +75,11 @@ export const adminGatewayConfigRouter = createTRPCRouter({
       await mergeIntoConfig(config);
       return config;
     }),
+
+  getLatestAliasTargets: adminProcedure.query(async () => {
+    const targets = await readLatestAliasTargets(db);
+    return [...targets.values()].filter(({ alias }) => canPinAlias(alias));
+  }),
 
   getOrganizationFeatures: adminProcedure.query(async () => {
     return readOrganizationFeatures(db);

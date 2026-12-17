@@ -19,6 +19,29 @@ REVOKE ALL ON FUNCTION uts.is_current_workos_relink(text, text, text) FROM PUBLI
 --> statement-breakpoint
 GRANT EXECUTE ON FUNCTION uts.is_current_workos_relink(text, text, text) TO uts_app;
 --> statement-breakpoint
+-- Acquire ACCESS EXCLUSIVE on sign_in_methods, which ALTER POLICY needs, with bounded NOWAIT
+-- retries so live sign-ins never queue behind this DDL.
+DO $$
+DECLARE
+  attempt integer := 0;
+BEGIN
+  LOOP
+    attempt := attempt + 1;
+    BEGIN
+      LOCK TABLE uts.sign_in_methods IN ACCESS EXCLUSIVE MODE NOWAIT;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF attempt >= 60 THEN
+        RAISE;
+      END IF;
+      PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
+END
+$$;
+--> statement-breakpoint
+SET LOCAL lock_timeout = '5s';
+--> statement-breakpoint
 ALTER POLICY web_managed_sign_in_methods ON uts.sign_in_methods WITH CHECK (
   EXISTS (
     SELECT 1 FROM uts.accounts AS account WHERE account.id = account_id AND account.imported_at IS NULL

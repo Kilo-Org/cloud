@@ -1064,17 +1064,18 @@ describe('stream consumption invariants', () => {
     expect(completion.content).toBe('tail');
   });
 
-  it('ignores SSE data that trails [DONE] without a record separator', async () => {
+  it('ignores complete and unterminated SSE records that trail [DONE]', async () => {
     const encoder = new TextEncoder();
     const contentDeltas: string[] = [];
+    const streamText =
+      'data: [DONE]\n\ndata: {"choices":[{"delta":{"content":"late-complete"}}]}\n\n' +
+      'data: {"choices":[{"delta":{"content":"late-partial"}}]}';
     const fetch: FetchLike = () =>
       Promise.resolve(
         new Response(
           new ReadableStream<Uint8Array>({
             start(controller) {
-              controller.enqueue(
-                encoder.encode('data: [DONE]\n\ndata: {"choices":[{"delta":{"content":"late"}}]}')
-              );
+              controller.enqueue(encoder.encode(streamText));
               controller.close();
             },
           }),

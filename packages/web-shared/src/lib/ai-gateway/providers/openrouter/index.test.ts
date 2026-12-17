@@ -796,30 +796,30 @@ describe('alias pricing', () => {
   });
 });
 
-describe('alias free class', () => {
+describe('alias catalog flags', () => {
   const freeTarget = buildModel({
     id: 'vendor/model:free',
     pricing: { prompt: '0', completion: '0' },
   });
   const paidTarget = buildModel({ id: 'vendor/paid-model' });
-  const freeAlias = buildModel({
+  const freeTargetAlias = buildModel({
     id: '~vendor/free-latest',
     pricing: { prompt: '0', completion: '0' },
   });
-  const paidAlias = buildModel({ id: '~vendor/paid-latest' });
+  const paidTargetAlias = buildModel({ id: '~vendor/paid-latest' });
 
   beforeEach(() => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
-      [freeAlias.id]: {
-        id: freeAlias.id,
-        name: freeAlias.name,
+      [freeTargetAlias.id]: {
+        id: freeTargetAlias.id,
+        name: freeTargetAlias.name,
         endpoints: [],
         alias_target: { slug: freeTarget.id },
       },
       [freeTarget.id]: { id: freeTarget.id, name: freeTarget.name, endpoints: [] },
-      [paidAlias.id]: {
-        id: paidAlias.id,
-        name: paidAlias.name,
+      [paidTargetAlias.id]: {
+        id: paidTargetAlias.id,
+        name: paidTargetAlias.name,
         endpoints: [],
         alias_target: { slug: paidTarget.id },
       },
@@ -832,25 +832,50 @@ describe('alias free class', () => {
     jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   });
 
-  it('classifies an alias row by the model it serves', async () => {
+  it('keeps an ordinary alias to a free model out of the free class', async () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
-          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
         })
       )
     ) as unknown as typeof fetch;
 
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
-    expect(models.data.find(model => model.id === freeAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === freeTargetAlias.id)).toMatchObject({
+      isFree: false,
+      mayTrainOnYourPrompts: true,
+    });
+    expect(models.data.find(model => model.id === freeTarget.id)).toMatchObject({
       isFree: true,
       mayTrainOnYourPrompts: true,
     });
-    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === paidTargetAlias.id)).toMatchObject({
       isFree: false,
       mayTrainOnYourPrompts: false,
     });
+  });
+
+  it('does not advertise free access when a free alias has a known paid target', async () => {
+    const alias = buildModel({ id: '~vendor/latest-free' });
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({
+      [alias.id]: {
+        id: alias.id,
+        name: alias.name,
+        endpoints: [],
+        alias_target: { slug: paidTarget.id },
+      },
+      [paidTarget.id]: { id: paidTarget.id, name: paidTarget.name, endpoints: [] },
+    });
+    global.fetch = jest.fn(async () =>
+      createMockResponse({
+        jsonData: cataloguePayload([alias, paidTarget]),
+      })
+    ) as unknown as typeof fetch;
+
+    const models = await getEnhancedOpenRouterModels({ countryCode: null });
+    expect(models.data.find(model => model.id === alias.id)?.isFree).toBe(false);
   });
 
   it('reports the training flag of the model an alias serves', async () => {
@@ -858,7 +883,7 @@ describe('alias free class', () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
-          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
         })
       )
     ) as unknown as typeof fetch;
@@ -866,7 +891,7 @@ describe('alias free class', () => {
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
     // The listing reports one training flag per served model, whatever id the row carries.
-    expect(models.data.find(model => model.id === paidAlias.id)).toMatchObject({
+    expect(models.data.find(model => model.id === paidTargetAlias.id)).toMatchObject({
       isFree: false,
       mayTrainOnYourPrompts: true,
     });
@@ -876,7 +901,7 @@ describe('alias free class', () => {
     });
   });
 
-  it('marks configured expensive models and aliases that serve them, unless they are free', async () => {
+  it('marks configured expensive targets and their aliases only when the target is paid', async () => {
     jest.mocked(getCustomPricingConfig).mockResolvedValue({
       free_models: [],
       expensive_models: [paidTarget.id, freeTarget.id],
@@ -884,7 +909,7 @@ describe('alias free class', () => {
     global.fetch = jest.fn(() =>
       Promise.resolve(
         createMockResponse({
-          jsonData: cataloguePayload([freeAlias, freeTarget, paidAlias, paidTarget]),
+          jsonData: cataloguePayload([freeTargetAlias, freeTarget, paidTargetAlias, paidTarget]),
         })
       )
     ) as unknown as typeof fetch;
@@ -895,9 +920,9 @@ describe('alias free class', () => {
     const nameOf = (id: string) => models.data.find(model => model.id === id)?.name;
 
     expect(nameOf(paidTarget.id)).toBe('Test Model ($$$$)');
-    expect(nameOf(paidAlias.id)).toBe('Test Model ($$$$)');
+    expect(nameOf(paidTargetAlias.id)).toBe('Test Model ($$$$)');
     expect(nameOf(freeTarget.id)).toBe('Test Model');
-    expect(nameOf(freeAlias.id)).toBe('Test Model');
+    expect(nameOf(freeTargetAlias.id)).toBe('Test Model');
   });
 });
 

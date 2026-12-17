@@ -4329,13 +4329,10 @@ describe('sandbox v1 workspace credential grant', () => {
     const alias = await acknowledgePrepare();
     if (alias === undefined) throw new Error('Expected a workspace network alias');
     await expect(resolve(alias)).resolves.toMatchObject({ value: 'fixture-value' });
-    // The profile dropped its last network secret: the Worker sends no secrets at all.
+    // The profile dropped its last network secret: the Worker sends credentials with no secrets.
     await stub.prepareWorkspaceSandbox({
       spec: prepareSpec,
-      credentials: {
-        sessionId: prepareSpec.sessionId,
-        git: { token: 'not-a-real-token', platform: 'github' },
-      },
+      credentials: { sessionId: prepareSpec.sessionId },
     });
     expect(await acknowledgePrepare()).toBeUndefined();
     await expect(resolve(alias)).resolves.toBeNull();

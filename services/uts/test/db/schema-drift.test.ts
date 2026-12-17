@@ -253,6 +253,7 @@ describe('Drizzle declarations match the PostgreSQL catalog', () => {
         ['org_id', 0],
         ['scopes', 0],
         ['selected_sso_activation', 0],
+        ['service_account_id', 0],
       ],
     ]);
     const { rows } = await owner.query<{ name: string; value: unknown }>(`

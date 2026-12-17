@@ -131,7 +131,10 @@ export async function sendUpstreamWithFailover(
   let stopReason: RouteFailoverAttempt['stop_reason'];
   let recordedAttempt: SendUpstreamAttemptResult | null = null;
   for (;;) {
-    if (attempt.type === 'unknown-gateway-model') {
+    if (
+      attempt.type === 'unknown-gateway-model' ||
+      (attempt.type === 'error' && attempt.modelUnavailable)
+    ) {
       stopReason = 'model-unavailable';
       break;
     }

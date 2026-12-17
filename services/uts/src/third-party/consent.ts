@@ -437,7 +437,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         /^bot-sa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(rawSa);
       const isInferenceOnly =
         pending.scopes.length === 1 && pending.scopes[0] === KILO_GATEWAY_INFERENCE_SCOPE;
-      if ((!isCreateRequest && !isCanonicalSa) || !isInferenceOnly || orgId === null || !deps.orgs) {
+      if (
+        (!isCreateRequest && !isCanonicalSa) ||
+        !isInferenceOnly ||
+        orgId === null ||
+        !deps.orgs
+      ) {
         return { status: 'denied' };
       }
       let callerMembership;

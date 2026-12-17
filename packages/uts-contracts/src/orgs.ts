@@ -89,7 +89,6 @@ export const UtsOrgsListItemSchema = z.strictObject({
   name: UtsOrganizationNameSchema,
   role: OrgRoleSchema,
   ssoEnforcement: SsoEnforcementSchema,
-  canManageServiceAccounts: z.boolean().optional(),
   serviceAccounts: z.array(UtsOrgServiceAccountSchema).max(UTS_ORG_SERVICE_ACCOUNTS_MAX).optional(),
 });
 export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;

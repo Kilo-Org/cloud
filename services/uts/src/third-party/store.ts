@@ -526,7 +526,7 @@ export function identityStoreThirdParty(
         id: organization.id,
         name: organization.name,
         lastConsented: organization.id === lastOrganization,
-        ...(organization.canManageServiceAccounts === true
+        ...(organization.role === 'owner' || organization.role === 'admin'
           ? { canManageServiceAccounts: true }
           : {}),
         ...(organization.serviceAccounts !== undefined && organization.serviceAccounts.length > 0

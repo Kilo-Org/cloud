@@ -223,7 +223,7 @@ export function stsServiceAccountCreator(
         path: UTS_ORG_SERVICE_ACCOUNT_CREATE_PATH,
         body: input,
       },
-      'uts.service_account_create.failed',
+      'uts.orgs_directory.failed',
       brokerProof
     );
     const parsed = UtsOrgServiceAccountCreateResponseSchema.safeParse(answer?.body);

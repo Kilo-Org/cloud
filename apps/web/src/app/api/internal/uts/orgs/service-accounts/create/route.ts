@@ -53,10 +53,10 @@ export async function POST(request: Request): Promise<Response> {
       .where(eq(users.id, appUserId))
       .limit(1);
     if (!caller || caller.is_bot || isBlockedAccount(caller)) {
-      return Response.json({ outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse, {
-        status: 403,
-        headers,
-      });
+      return Response.json(
+        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
+        { status: 403, headers }
+      );
     }
 
     const memberships = await loadEffectiveMembershipNames(
@@ -76,10 +76,10 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
     if (highestRole !== 'owner' && highestRole !== 'admin') {
-      return Response.json({ outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse, {
-        status: 403,
-        headers,
-      });
+      return Response.json(
+        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
+        { status: 403, headers }
+      );
     }
 
     const created = await createOrganizationServiceAccount({
@@ -102,14 +102,14 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
     if (error instanceof ServiceAccountNotFoundError) {
-      return Response.json({ outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse, {
-        status: 403,
-        headers,
-      });
+      return Response.json(
+        { outcome: 'forbidden' } satisfies UtsOrgServiceAccountCreateResponse,
+        { status: 403, headers }
+      );
     }
-    return Response.json({ outcome: 'retry' } satisfies UtsOrgServiceAccountCreateResponse, {
-      status: 503,
-      headers,
-    });
+    return Response.json(
+      { outcome: 'retry' } satisfies UtsOrgServiceAccountCreateResponse,
+      { status: 503, headers }
+    );
   }
 }

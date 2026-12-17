@@ -77,6 +77,9 @@ function createFakeStorage() {
     setAlarm: async (time: number) => {
       alarm = time;
     },
+    deleteAlarm: vi.fn(async () => {
+      alarm = null;
+    }),
     clearAlarmForTest: () => {
       alarm = null;
     },
@@ -94,7 +97,13 @@ function createFakeStorage() {
         entries.delete(key);
       }
     }),
-    list: vi.fn(async () => new Map(entries)),
+    deleteAll: vi.fn(async () => {
+      entries.clear();
+    }),
+    list: vi.fn(async (options?: { limit?: number }) => {
+      const all = [...entries] as Array<[string, unknown]>;
+      return new Map(options?.limit === undefined ? all : all.slice(0, options.limit));
+    }),
   };
 }
 
@@ -275,6 +284,45 @@ describe('AutoRoutingDecisionCacheDO', () => {
 
     expect(storage.entries.size).toBe(0);
     await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('reclaims storage with one deleteAll when every entry expired', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    await cacheDO.putEntry('model:old', classification);
+    vi.advanceTimersByTime(31 * 60 * 1000);
+    storage.delete.mockClear();
+    storage.list.mockClear();
+
+    storage.clearAlarmForTest();
+    await cacheDO.alarm();
+
+    expect(storage.deleteAll).toHaveBeenCalledTimes(1);
+    expect(storage.delete).not.toHaveBeenCalled();
+    expect(storage.list).toHaveBeenCalledTimes(1);
+    expect(storage.entries.size).toBe(0);
+  });
+
+  it('reclaims storage when an alarm fires on an already-empty object', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    storage.clearAlarmForTest();
+
+    await cacheDO.alarm();
+
+    expect(storage.deleteAll).toHaveBeenCalledTimes(1);
+    expect(storage.delete).not.toHaveBeenCalled();
+  });
+
+  it('preserves unrecognized entries without calling deleteAll', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    await cacheDO.putEntry('model:old', classification);
+    storage.entries.set('unknown', { value: classification });
+    vi.advanceTimersByTime(31 * 60 * 1000);
+    storage.clearAlarmForTest();
+
+    await cacheDO.alarm();
+
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect([...storage.entries.keys()]).toEqual(['unknown']);
   });
 });
 
@@ -465,6 +513,98 @@ describe('classifier usage retries', () => {
       expect.stringContaining('"event":"auto_routing_classifier_usage_dropped"')
     );
     await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('reclaims storage after the last due usage retry succeeds', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const usage = await classifierUsage();
+    fetchMock.mockRejectedValueOnce(new Error('connection lost'));
+    await cacheDO.recordClassifierUsage(usage);
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'recorded',
+        result: {
+          usageId: usage.core.id,
+          createdAt: usage.core.created_at,
+          newMicrodollarsUsed: usage.core.cost,
+        },
+      })
+    );
+    vi.advanceTimersByTime(1000);
+    storage.clearAlarmForTest();
+    await cacheDO.alarm();
+
+    expect(storage.entries.size).toBe(0);
+    expect(storage.deleteAll).toHaveBeenCalledTimes(1);
+    await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('reclaims storage after a usage retry reaches the retention horizon', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const usage = await classifierUsage();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    fetchMock.mockResolvedValue(Response.json({ status: 'not_recorded', result: null }));
+    await cacheDO.recordClassifierUsage(usage);
+    vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+    storage.clearAlarmForTest();
+    await cacheDO.alarm();
+
+    expect(storage.entries.size).toBe(0);
+    expect(storage.deleteAll).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalled();
+    await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('clears a stale alarm before reclaiming after a usage retry finishes', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const usage = await classifierUsage();
+    fetchMock.mockRejectedValueOnce(new Error('connection lost'));
+    await cacheDO.recordClassifierUsage(usage);
+    fetchMock.mockImplementationOnce(async () => {
+      await storage.setAlarm(Date.now() + 500);
+      return Response.json({
+        status: 'recorded',
+        result: {
+          usageId: usage.core.id,
+          createdAt: usage.core.created_at,
+          newMicrodollarsUsed: usage.core.cost,
+        },
+      });
+    });
+    vi.advanceTimersByTime(1000);
+    storage.clearAlarmForTest();
+    await cacheDO.alarm();
+
+    expect(storage.deleteAll).toHaveBeenCalledTimes(1);
+    expect(storage.deleteAlarm).toHaveBeenCalledTimes(1);
+    await expect(storage.getAlarm()).resolves.toBeNull();
+  });
+
+  it('preserves concurrent writes that land while a usage retry awaits I/O', async () => {
+    const { cacheDO, storage } = createCacheDO();
+    const usage = await classifierUsage();
+    fetchMock.mockRejectedValueOnce(new Error('connection lost'));
+    await cacheDO.recordClassifierUsage(usage);
+    const concurrentAlarm = Date.now() + 500;
+    fetchMock.mockImplementationOnce(async () => {
+      storage.entries.set('model:concurrent', { value: classification, storedAt: Date.now() });
+      await storage.setAlarm(concurrentAlarm);
+      return Response.json({
+        status: 'recorded',
+        result: {
+          usageId: usage.core.id,
+          createdAt: usage.core.created_at,
+          newMicrodollarsUsed: usage.core.cost,
+        },
+      });
+    });
+    vi.advanceTimersByTime(1000);
+    storage.clearAlarmForTest();
+    await cacheDO.alarm();
+
+    expect(storage.deleteAll).not.toHaveBeenCalled();
+    expect(storage.entries.has('model:concurrent')).toBe(true);
+    await expect(storage.getAlarm()).resolves.toBe(concurrentAlarm);
   });
 });
 

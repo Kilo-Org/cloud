@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
@@ -73,6 +74,10 @@ export async function syncWorkosRelink(
   if (workload !== 'web' || subject.startsWith('uts_')) rejectAuthorityEffect('22023');
   const operationId = request.operation_id.toLowerCase();
   const ref = identityRef('workos', providerSubject);
+  // A replay must name the same relink, not only the same identity.
+  const requestDigest = createHash('sha256')
+    .update(JSON.stringify([providerSubject, email, connectionId, deletePasskeys]))
+    .digest();
   await lockSubject(tx, subject);
   const effect = await beginAuthorityEffect(tx, {
     subject,
@@ -98,10 +103,15 @@ export async function syncWorkosRelink(
   if (repeated !== null) {
     const ops = subjectOperations;
     const [receipt] = await tx
-      .select({ ref: ops.credentialTargetRef, recovery: ops.credentialRecoveryRequired })
+      .select({
+        ref: ops.credentialTargetRef,
+        digest: ops.requestDigest,
+        recovery: ops.credentialRecoveryRequired,
+      })
       .from(ops)
       .where(eq(ops.operationId, operationId));
-    if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
+    if (!receipt.ref?.equals(ref) || !receipt.digest?.equals(requestDigest))
+      rejectAuthorityEffect('22023');
     const [current] = await tx.select({ status: a.status }).from(a).where(eq(a.id, subject));
     const feedEntries =
       current?.status === 'active'
@@ -159,6 +169,7 @@ export async function syncWorkosRelink(
     await recordOperation(tx, operationId, operation, subject, version, [], {
       ref,
       recoveryRequired: false,
+      requestDigest,
     });
     const result = { outcome: 'no_subject' as const, feedEntries: [] };
     if (effect.kind === 'held')
@@ -185,7 +196,7 @@ export async function syncWorkosRelink(
     holders.every(row => row.accountId === subject) &&
     (present === undefined || present.connectionId === connectionId);
   const settled = stale || account.recovery;
-  if (!settled && eligible && connection.kind === 'retry') throw remainingAuthorityUnavailable();
+  if (!stale && connection.kind === 'retry') throw remainingAuthorityUnavailable();
   const workosKept =
     eligible && connection.kind === 'ok' && connection.verifiedDomains.has(mailboxDomain(email));
   const quarantine = !settled && !workosKept;
@@ -239,6 +250,7 @@ export async function syncWorkosRelink(
   await recordOperation(tx, operationId, operation, subject, version, feedEntries, {
     ref,
     recoveryRequired: attributes.recoveryRequired,
+    requestDigest,
   });
   const result = attributes.recoveryRequired
     ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)

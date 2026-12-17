@@ -785,6 +785,13 @@
       "when": 1797518600014,
       "tag": "0111_workos_relink_guards",
       "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797518600015,
+      "tag": "0112_subject_operation_request_digest",
+      "breakpoints": true
     }
   ]
 }

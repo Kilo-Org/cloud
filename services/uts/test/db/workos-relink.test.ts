@@ -258,9 +258,14 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
     expect(await relink(body)).toMatchObject({ outcome: 'already_applied' });
     expect(await cutoffOf(subject)).toBe(cutoff);
     expect(await relinkAudits(subject)).toHaveLength(1);
-    await expect(
-      relink({ ...body, provider_subject: `other-${body.provider_subject}` })
-    ).rejects.toMatchObject({ sqlState: '22023' });
+    for (const changed of [
+      { provider_subject: `other-${body.provider_subject}` },
+      { verified_email: `other-${email}` },
+      { workos_connection_id: `other-${connection}` },
+      { delete_passkeys: false },
+    ]) {
+      await expect(relink({ ...body, ...changed })).rejects.toMatchObject({ sqlState: '22023' });
+    }
 
     expect(await copy(first)).toEqual({ outcome: 'refused', error: 'stale' });
     const method = async () =>
@@ -572,6 +577,34 @@ describe('a WorkOS relink that cannot keep its method', () => {
     expect(await relinkAudits(subject)).toEqual([
       expect.objectContaining({ workosAdded: true, recoveryRequired: true }),
     ]);
+  });
+
+  it('retries without writing anything when the connection read fails for an account in recovery', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+
+    await expect(
+      relink(relinkBody(subject, email, connection, 101), appWithoutSso)
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ passkeys: 1, account: quarantined });
+    expect(before.methods).toHaveLength(2);
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await relinkAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'workos_relink_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
   });
 
   it('retries without writing anything when the connection read fails and decides the outcome', async () => {

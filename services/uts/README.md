@@ -1766,13 +1766,16 @@ the account lacks it. The method is kept or added only when the connection serve
 `verified_email` as the live authority answers it, that address is the account's own primary
 address with no mailbox move pending, and no other account holds the identity; otherwise it is
 removed too and the account is quarantined (`409 refused credential_recovery_required`). Every
-session and user credential is revoked only when the relink removed something. An account already
-in recovery stays quarantined; an account Web never copied keeps its methods and is quarantined; an
-account UTS does not hold gets a tombstone. A relink older than the account's copy version changes
+session and user credential is revoked when the relink removed something or quarantines the
+account; a relink that keeps the account active and removes nothing revokes nothing. An account
+already in recovery stays quarantined; an account Web never copied keeps its methods and is
+quarantined; an account UTS does not hold gets a tombstone. A replay of the same `operation_id`
+must carry the same `provider_subject`, `verified_email`, `workos_connection_id` and
+`delete_passkeys`, or it is refused (`400`). A relink older than the account's copy version changes
 nothing and answers `already_applied`. A newer status or email version does not make it stale: a
 block, unblock or mailbox effect carries no methods, and Web's drain sends an access block ahead of
-an older relink still waiting to be delivered. A failed read of the connection, where it decides
-the outcome, answers `503` and writes nothing.
+an older relink still waiting to be delivered. A failed read of the connection answers `503` and
+writes nothing, unless the relink is older than the account's copy version.
 
 **Before enabling migration beyond the canary:** Do not admit migrated traffic solely because
 an import succeeded or an outbox is drained. An asynchronous event cannot protect requests in

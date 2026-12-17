@@ -1411,6 +1411,7 @@ describe('relation privileges', () => {
         'source_version',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'SELECT')),
       ...[
         'operation_id',
@@ -1421,6 +1422,7 @@ describe('relation privileges', () => {
         'expires_at',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')

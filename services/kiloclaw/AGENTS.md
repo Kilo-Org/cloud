@@ -197,12 +197,12 @@ Cutover, in the order that keeps every caller working:
    workloads, so they mint the token instead of sending the shared key. Only then does `kiloclaw`
    stop reading the shared internal key; a plain copy of it is not a de-privileging step, because
    the value would still be the core secret.
-3. Dual admission has to be explicit. `internalCredentialAcceptance` reads every accept mode but
-   `disabled` as `sts-only` when the receiver is built with `production: true`, so setting
-   `INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts` on the production deployment does NOT create a dual
-   window. For the cutover release, build the receiver without the production pin, deploy it, and
-   prove every sender's call and the STS proof route; then redeploy with the production pin and
-   `sts-only`. Remove the production pin in the same PR that removes the legacy compare.
+3. Done: `kiloclawServiceReceiver` is pinned with `production: env => env.WORKER_ENV ===
+   'production'`, so production admits only scoped STS tokens and `internalApiMiddleware` refuses
+   `x-internal-api-key` on every platform route, mapped or not. The production deployment sets no
+   `INTERNAL_CREDENTIAL_ACCEPT`; outside production the selector (default `legacy-only`) keeps the
+   local `x-internal-api-key` check, and the platform branch of `requireEnvVars` requires
+   `INTERNAL_API_SECRET` only outside production.
 4. `validateRequiredEnv` (`src/index.ts:126-138`) and the platform branch of `requireEnvVars`
    (`src/index.ts:327-353`) must check the STS binding instead of the plain variables at that
    point, and rotating either core value in `/shared` no longer requires touching `kiloclaw`.

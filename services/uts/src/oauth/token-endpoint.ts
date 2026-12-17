@@ -439,7 +439,7 @@ export async function clientAttestationRefusal(
   request: Request,
   params: Params,
   issuer: string,
-  attesters: ClientAttesters | undefined
+  readAttesters: (() => ClientAttesters) | undefined
 ): Promise<Response | null> {
   if (
     !request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) &&
@@ -447,6 +447,7 @@ export async function clientAttestationRefusal(
   ) {
     return null;
   }
+  const attesters = readAttesters?.();
   if (attesters?.status !== 'ready') {
     return oauthError('invalid_client', 401, 'client attestation is not accepted');
   }
@@ -991,7 +992,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
             request,
             form.params,
             deps.config.endpoints.issuer,
-            deps.clientAttesters?.()
+            deps.clientAttesters
           )))
         : null;
     if (web !== null) {

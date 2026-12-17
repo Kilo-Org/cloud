@@ -14,6 +14,7 @@ import {
   isOidcScope,
   oidcClaimsOf,
 } from '@kilocode/uts-contracts';
+import { CLIENT_ATTESTATION_ALGORITHMS } from '../attest/client-attestation';
 import type { UtsConfig } from '../env';
 import type { OAuthService } from '../oauth/routes';
 
@@ -81,6 +82,13 @@ export function authorizationServerMetadata(
       ...(attestReady ? [UTS_ATTEST_JWT_CLIENT_AUTH] : []),
     ],
     ...(webClientReady ? { token_endpoint_auth_signing_alg_values_supported: ['EdDSA'] } : {}),
+    // draft-ietf-oauth-attestation-based-client-auth-11 section 8.
+    ...(attestReady
+      ? {
+          client_attestation_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
+          client_attestation_pop_signing_alg_values_supported: CLIENT_ATTESTATION_ALGORITHMS,
+        }
+      : {}),
     revocation_endpoint_auth_methods_supported: ['none'],
     // First-party clients enforce DPoP out-of-band (including on `/introspect`, which serves
     // first-party DPoP clients only per RFC 7662 section 2.1), while third-party clients are

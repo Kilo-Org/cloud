@@ -23,7 +23,8 @@ import { z } from 'zod';
  * only verifies the header pair.
  */
 
-const ALGORITHMS = ['EdDSA', 'ES256'];
+/** The JWS algorithms UTS accepts on both JWTs, as the metadata publishes them. */
+export const CLIENT_ATTESTATION_ALGORITHMS = ['EdDSA', 'ES256'];
 /** How old a PoP `iat` may be, and how far ahead a skewed clock may put it. */
 export const CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS = 300;
 const CLOCK_TOLERANCE_SECONDS = 30;
@@ -37,37 +38,81 @@ const PublicJwkSchema = z
     message: 'cnf.jwk carries private key material',
   });
 
+const BASE64URL_32_BYTES = /^[A-Za-z0-9_-]{43}$/;
+
+/** One public attester key: Ed25519 for `EdDSA` or P-256 for `ES256`, with its `kid`. */
+const AttesterKeySchema = z.discriminatedUnion('kty', [
+  z.strictObject({
+    kty: z.literal('OKP'),
+    crv: z.literal('Ed25519'),
+    alg: z.literal('EdDSA'),
+    use: z.literal('sig').optional(),
+    kid: z.string().min(1).max(128),
+    x: z.string().regex(BASE64URL_32_BYTES),
+  }),
+  z.strictObject({
+    kty: z.literal('EC'),
+    crv: z.literal('P-256'),
+    alg: z.literal('ES256'),
+    use: z.literal('sig').optional(),
+    kid: z.string().min(1).max(128),
+    x: z.string().regex(BASE64URL_32_BYTES),
+    y: z.string().regex(BASE64URL_32_BYTES),
+  }),
+]);
+
 /**
  * `UTS_CLIENT_ATTESTERS`: a JSON object from each trusted attester's `iss` to its public JWKS
- * (`{"keys":[…]}`, one or two keys for rotation). Unset keeps attestation-based client
- * authentication off; a value that breaks a rule keeps it off too.
+ * (`{"keys":[…]}`, one or two keys with distinct `kid`s for rotation). Unset keeps
+ * attestation-based client authentication off; a value that breaks a rule keeps it off too.
  */
-const ClientAttestersSchema = z.record(
-  z.string().url(),
-  z.object({ keys: z.array(PublicJwkSchema).min(1).max(2) })
-);
+const ClientAttestersSchema = z
+  .record(
+    z.string().url(),
+    z.strictObject({
+      keys: z
+        .array(AttesterKeySchema)
+        .min(1)
+        .max(2)
+        .refine(keys => new Set(keys.map(key => key.kid)).size === keys.length, {
+          message: 'attester key ids must be distinct',
+        }),
+    })
+  )
+  .refine(attesters => Object.keys(attesters).length > 0, { message: 'no attester' });
 
 export type ClientAttesters =
   | { status: 'unconfigured' }
   | { status: 'invalid' }
   | { status: 'ready'; keyOf: (iss: string) => JWTVerifyGetKey | null };
 
-/** The trusted attesters of this Worker's `UTS_CLIENT_ATTESTERS`. */
-export function clientAttesters(env: { UTS_CLIENT_ATTESTERS?: string }): ClientAttesters {
-  const raw = env.UTS_CLIENT_ATTESTERS;
-  if (raw === undefined || raw === '') return { status: 'unconfigured' };
+function parseAttesters(raw: string): ClientAttesters {
   let json: unknown;
   try {
     json = JSON.parse(raw);
   } catch {
-    return { status: 'invalid' };
+    json = null;
   }
   const parsed = ClientAttestersSchema.safeParse(json);
-  if (!parsed.success || Object.keys(parsed.data).length === 0) return { status: 'invalid' };
+  if (!parsed.success) {
+    console.error(JSON.stringify({ event: 'uts.client_attesters_invalid' }));
+    return { status: 'invalid' };
+  }
   const sets = new Map(
     Object.entries(parsed.data).map(([iss, jwks]) => [iss, createLocalJWKSet(jwks)])
   );
   return { status: 'ready', keyOf: iss => sets.get(iss) ?? null };
+}
+
+/** The attesters of the last value this isolate parsed: one value per Worker version. */
+let parsedAttesters: { raw: string; attesters: ClientAttesters } | null = null;
+
+/** The trusted attesters of this Worker's `UTS_CLIENT_ATTESTERS`, parsed once per value. */
+export function clientAttesters(env: { UTS_CLIENT_ATTESTERS?: string }): ClientAttesters {
+  const raw = env.UTS_CLIENT_ATTESTERS;
+  if (raw === undefined || raw === '') return { status: 'unconfigured' };
+  if (parsedAttesters?.raw !== raw) parsedAttesters = { raw, attesters: parseAttesters(raw) };
+  return parsedAttesters.attesters;
 }
 
 const AttestationClaimsSchema = z.object({
@@ -77,8 +122,9 @@ const AttestationClaimsSchema = z.object({
   cnf: z.object({ jwk: PublicJwkSchema }),
 });
 
+/** Draft-11 section 5.1 drops `iss` from the PoP; one a client still sends must name itself. */
 const PopClaimsSchema = z.object({
-  iss: z.string().min(1),
+  iss: z.string().min(1).optional(),
   aud: z.union([z.string(), z.array(z.string())]),
   iat: z.number(),
   jti: z.string().min(1),
@@ -113,7 +159,7 @@ async function verifyJwt(
   try {
     const { payload } = await jwtVerify(token, key, {
       typ,
-      algorithms: ALGORITHMS,
+      algorithms: CLIENT_ATTESTATION_ALGORITHMS,
       currentDate: now,
       clockTolerance: CLOCK_TOLERANCE_SECONDS,
       ...extra,
@@ -164,8 +210,9 @@ export async function verifyClientAttestation(
   try {
     // `cnf.jwk` need not carry `alg`; the PoP header names it, and jwtVerify re-checks it.
     const alg = decodeProtectedHeader(pop).alg;
-    if (alg === undefined || !ALGORITHMS.includes(alg))
+    if (alg === undefined || !CLIENT_ATTESTATION_ALGORITHMS.includes(alg)) {
       return invalid('client attestation PoP alg');
+    }
     const key = await importJWK(claims.data.cnf.jwk, alg);
     if (!(key instanceof CryptoKey)) return invalid('cnf.jwk is not an asymmetric key');
     instanceKey = key;
@@ -183,8 +230,9 @@ export async function verifyClientAttestation(
   if (popClaims.data.iat > Math.floor(now.getTime() / 1000) + CLOCK_TOLERANCE_SECONDS) {
     return invalid('client attestation PoP iat is in the future');
   }
-  if (popClaims.data.iss !== input.clientId)
+  if (popClaims.data.iss !== undefined && popClaims.data.iss !== input.clientId) {
     return invalid('client attestation PoP iss is not client_id');
+  }
   if (input.challenge != null && popClaims.data.challenge !== input.challenge) {
     return invalid('client attestation PoP challenge');
   }

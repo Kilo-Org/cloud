@@ -28,7 +28,9 @@ beforeAll(async () => {
   instanceJwk = await exportJWK(instance.publicKey);
   attesters = clientAttesters({
     UTS_CLIENT_ATTESTERS: JSON.stringify({
-      [ATTESTER]: { keys: [{ ...(await exportJWK(attester.publicKey)), alg: 'ES256' }] },
+      [ATTESTER]: {
+        keys: [{ ...(await exportJWK(attester.publicKey)), alg: 'ES256', kid: 'attester-1' }],
+      },
     }),
   });
 });
@@ -51,19 +53,20 @@ function attestation(
 
 function pop(
   overrides: {
-    iss?: string;
+    /** null leaves `iss` out, as draft-11 section 5.1 does. */
+    iss?: string | null;
     aud?: string;
     typ?: string;
     iat?: number;
     key?: Pair['privateKey'];
   } = {}
 ): Promise<string> {
-  return new SignJWT({ jti: crypto.randomUUID() })
+  const jwt = new SignJWT({ jti: crypto.randomUUID() })
     .setProtectedHeader({ alg: 'ES256', typ: overrides.typ ?? 'oauth-client-attestation-pop+jwt' })
-    .setIssuer(overrides.iss ?? CLIENT_ID)
     .setAudience(overrides.aud ?? ISSUER)
-    .setIssuedAt(overrides.iat ?? NOW_S)
-    .sign(overrides.key ?? instance.privateKey);
+    .setIssuedAt(overrides.iat ?? NOW_S);
+  if (overrides.iss !== null) jwt.setIssuer(overrides.iss ?? CLIENT_ID);
+  return jwt.sign(overrides.key ?? instance.privateKey);
 }
 
 async function verify(att: string, popJwt: string) {
@@ -82,6 +85,14 @@ async function verify(att: string, popJwt: string) {
 describe('verifyClientAttestation', () => {
   it('accepts a valid header pair', async () => {
     expect(await verify(await attestation(), await pop())).toEqual({
+      status: 'valid',
+      clientId: CLIENT_ID,
+      attester: ATTESTER,
+    });
+  });
+
+  it('accepts a draft-11 PoP that carries no iss', async () => {
+    expect(await verify(await attestation(), await pop({ iss: null }))).toEqual({
       status: 'valid',
       clientId: CLIENT_ID,
       attester: ATTESTER,
@@ -164,6 +175,22 @@ describe('clientAttesters', () => {
     ).toBe('invalid');
     expect(attesters.status).toBe('ready');
   });
+
+  it('is invalid when keys share a kid or lack one', async () => {
+    const jwk = { ...(await exportJWK(attester.publicKey)), alg: 'ES256' };
+    const otherJwk = { ...(await exportJWK(other.publicKey)), alg: 'ES256' };
+    expect(
+      clientAttesters({
+        UTS_CLIENT_ATTESTERS: JSON.stringify({
+          [ATTESTER]: { keys: [{ ...jwk, kid: 'same' }, { ...otherJwk, kid: 'same' }] },
+        }),
+      }).status
+    ).toBe('invalid');
+    expect(
+      clientAttesters({ UTS_CLIENT_ATTESTERS: JSON.stringify({ [ATTESTER]: { keys: [jwk] } }) })
+        .status
+    ).toBe('invalid');
+  });
 });
 
 describe('clientAttestationRefusal', () => {
@@ -192,16 +219,19 @@ describe('clientAttestationRefusal', () => {
     });
   }
 
-  it('lets a request without the headers through, whatever the config', async () => {
-    expect(await clientAttestationRefusal(await request(false), params, ISSUER, undefined)).toBe(
+  it('lets a request without the headers through without reading the config', async () => {
+    const unread = () => {
+      throw new Error('the attester config was read');
+    };
+    expect(await clientAttestationRefusal(await request(false), params, ISSUER, unread)).toBe(
       null
     );
   });
 
   it('accepts a valid pair under a ready config', async () => {
-    expect(await clientAttestationRefusal(await request(true), params, ISSUER, attesters)).toBe(
-      null
-    );
+    expect(
+      await clientAttestationRefusal(await request(true), params, ISSUER, () => attesters)
+    ).toBe(null);
   });
 
   it('fails closed with invalid_client when unconfigured or the pair fails', async () => {
@@ -217,7 +247,7 @@ describe('clientAttestationRefusal', () => {
       await request(true),
       params,
       'https://other.test',
-      attesters
+      () => attesters
     );
     expect(wrongIssuer?.status).toBe(401);
   });

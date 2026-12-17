@@ -824,8 +824,8 @@ export const createStepTokenStore = ({
 export const MASKED_VALUE = '[masked]';
 
 export const maskSensitiveValues = (text: string, values: readonly string[]): string =>
-  [...values]
-    .sort((a, b) => b.length - a.length)
+  values
+    .toSorted((left, right) => right.length - left.length)
     .reduce((masked, value) => {
       if (value === '') {
         return masked;

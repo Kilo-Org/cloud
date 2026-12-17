@@ -374,6 +374,7 @@ it('does not forward a live answer after revocation or extend the deadline on na
     ],
   });
   expect(await check(stub)).toEqual(scheduled);
+  vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
   verify.mockResolvedValue(null);
   expect(
     await stub.answer({
@@ -426,6 +427,7 @@ it('persists the one outage retry across eviction, then requires a physical stop
   await evictAllDurableObjects();
   await attach(stub, peer);
   expect(await check(stub)).toEqual(retry);
+  vi.spyOn(peer, 'stopFactoryAllocation').mockResolvedValue('pending');
   await fire(stub);
   expect(await termination(stub)).toMatchObject({ cleanup: { fence: { sessionId } } });
   expect(await stub.getSession()).toMatchObject({

@@ -24,6 +24,7 @@ const state = vi.hoisted(() => ({
     vi.fn<(queryClient?: unknown, subject?: string | null) => Promise<void>>(),
   corrupt: false,
   failingRemovals: new Set<string>(),
+  heldLocks: new Set<string>(),
   lockNames: [] as string[],
   migrate: vi.fn<() => Promise<void>>(),
   nextChecks: [] as unknown[],
@@ -117,17 +118,20 @@ vi.mock('./auth-shell', () => ({
   SignedOutHeaderActions: () => null,
 }));
 
-if (navigator.locks === undefined) {
-  Object.defineProperty(navigator, 'locks', {
-    configurable: true,
-    value: {
-      request: (name: string, callback: () => Promise<unknown>) => {
-        state.lockNames.push(name);
-        return callback();
-      },
+Object.defineProperty(navigator, 'locks', {
+  configurable: true,
+  value: {
+    request: async (name: string, callback: () => Promise<unknown>) => {
+      state.lockNames.push(name);
+      state.heldLocks.add(name);
+      try {
+        return await callback();
+      } finally {
+        state.heldLocks.delete(name);
+      }
     },
-  });
-}
+  },
+});
 
 const activeRecord = (grantId: string) => ({
   account: { grantId, subject: SUBJECT },
@@ -149,6 +153,7 @@ beforeEach(() => {
   state.channel = undefined;
   state.corrupt = false;
   state.failingRemovals = new Set();
+  state.heldLocks = new Set();
   state.lockNames = [];
   state.clearAccountScopedState.mockReset();
   state.clearAccountScopedState.mockResolvedValue();
@@ -411,6 +416,48 @@ describe('UTS panel account lifecycle', () => {
 
     expect(state.lockNames).toContain('kilo-account-stores');
     expect(state.lockNames.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('completes sign-out and releases the stores lock while org revocation is pending', async () => {
+    const pending = Promise.withResolvers<void>();
+    const lockHeldAtRevoke: boolean[] = [];
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.revokeOrgSessions.mockImplementation(() => {
+      lockHeldAtRevoke.push(state.heldLocks.has('kilo-account-stores'));
+      return pending.promise;
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+    expect(await screen.findByRole('button', { name: 'Sign in' })).toBeTruthy();
+    expect(state.revokeOrgSessions).toHaveBeenCalled();
+    expect(lockHeldAtRevoke).toStrictEqual([false]);
+    pending.resolve();
+  });
+
+  it('completes an account switch and releases the stores lock while org revocation is pending', async () => {
+    const pending = Promise.withResolvers<void>();
+    const lockHeldAtRevoke: boolean[] = [];
+    renderApp();
+    await screen.findByText('signed in as synthetic@example.test');
+    state.revokeOrgSessions.mockImplementation(() => {
+      lockHeldAtRevoke.push(state.heldLocks.has('kilo-account-stores'));
+      return pending.promise;
+    });
+    state.storageValues.set(
+      'local:kiloAccountOwner',
+      JSON.stringify({ grantId: GRANT_1, subject: SUBJECT })
+    );
+    state.nextChecks = [signedIn(GRANT_2, 'other@example.test')];
+    state.stored = activeRecord(GRANT_2);
+
+    state.channel?.dispatchEvent(new Event('message'));
+
+    expect(await screen.findByText('signed in as other@example.test')).toBeTruthy();
+    expect(state.revokeOrgSessions).toHaveBeenCalled();
+    expect(lockHeldAtRevoke).toStrictEqual([false]);
+    pending.resolve();
   });
 
   it('offers Retry and Reset on an unreadable credential store instead of a stuck check', async () => {

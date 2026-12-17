@@ -58,7 +58,7 @@ Use local fixtures for rehearsals.
 
 ## Environment and activation
 
-Set protected environment secrets without printing values.
+Set these seven variables in the protected GitHub environment `byoc-proxy-production`.
 
 | Name | Content |
 |---|---|
@@ -67,7 +67,9 @@ Set protected environment secrets without printing values.
 | `PROXY_RELEASE_BUCKET`, `PROXY_STATE_BUCKET` | Dedicated bucket names |
 | `PROXY_BASELINE_ORIGIN` | Optional exact HTTPS origin of existing signed artifacts, without trailing slash |
 | `PROXY_WORKER_ORIGIN` | Direct production Worker HTTPS origin |
-| `PROXY_TARGETS` | Ordered JSON array of approved production targets |
+
+Store only `PROXY_TARGETS` as an environment secret. It contains the private
+installation mapping as an ordered JSON array of approved production targets.
 
 Each entry requires `installation` (UUID), `account` (12 digit string),
 `region`, `environment` equal to `production`, `optIn` equal to true and
@@ -91,7 +93,8 @@ Monitor both Deploy to Production and BYOC proxy release for failure,
 cancellation or timeout. Alert on a nonempty journal after either job finishes.
 Inspect sensitive state only in the restricted account. The updater polls
 every minute. Each wave requires advancing heartbeats for 60 seconds on
-the same link within four minutes. Every wave includes earlier stacks.
+the same link within four minutes. Every wave includes earlier stacks. Before writing the next wave, the job
+checks that each earlier link still has the connection time that passed the last window.
 The check covers authenticated link health, not a full session or egress probe.
 
 A failure restores the exact signed strings from the journal and checks

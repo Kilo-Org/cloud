@@ -167,7 +167,7 @@ async function sustain(io, entries, after) {
     if (ready.every(Boolean)) {
       for (const { target, raw } of entries)
         requireRelease((await io.read(target)) === raw, 'parameter changed');
-      return;
+      return samples;
     }
   }
   throw new Error('health timeout');
@@ -228,6 +228,7 @@ export async function release(io, request) {
   io.failureCode = 'proxy_signing_failed';
   const candidate = { raw: await publish(io, bytes, next), protocol };
   const promoted = [];
+  let lastWindow = new Map();
   io.failureCode = 'proxy_rollout_failed';
   try {
     for (let i = 0; i < plan.length;) {
@@ -243,7 +244,13 @@ export async function release(io, request) {
       // Preflight can take several network round trips. Check the prior waves again at the write boundary.
       const checks = await Promise.all(promoted.map(entry => io.health(entry.target)));
       requireRelease(
-        checks.every((health, index) => healthy(health, promoted[index], io.now())),
+        checks.every((health, index) => {
+          const entry = promoted[index];
+          return (
+            healthy(health, entry, io.now()) &&
+            health.link.connectedAt === lastWindow.get(entry.target)?.connectedAt
+          );
+        }),
         'prior wave unhealthy'
       );
       for (const entry of wave) {
@@ -258,7 +265,7 @@ export async function release(io, request) {
           other: entry.protocol,
         });
       }
-      await sustain(io, promoted, io.now());
+      lastWindow = await sustain(io, promoted, io.now());
       i += wave.length;
     }
     await io.save({ run, pending: [] });

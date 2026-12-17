@@ -275,3 +275,33 @@ test('loss of internal health during customer preflight prevents customer writes
   );
   assert.deepEqual(current, previous);
 });
+
+for (const [stage, prior, next, changed] of [
+  ['internal', 0, 2, 1],
+  ['earlier customer', 1, 3, 3],
+]) {
+  test(stage + ' reconnect during preflight blocks the next wave', async () => {
+    const { io, request, current, previous, writes } = fixture();
+    const read = io.health;
+    let reconnectedAt;
+    io.health = async target => {
+      const health = await read(target);
+      if (writes.length === changed && target === request.targets[next]) {
+        reconnectedAt = io.now();
+        await io.sleep(10000);
+      }
+      if (reconnectedAt && target === request.targets[prior]) {
+        health.link.connectedAt = reconnectedAt;
+      }
+      return health;
+    };
+    await assert.rejects(release(io, request), /prior wave unhealthy/);
+    assert.ok(reconnectedAt);
+    assert.deepEqual(
+      writes.filter(w => !w.restore).map(w => w.i),
+      changed === 1 ? [0] : [0, 1, 2]
+    );
+    assert.deepEqual(current, previous);
+    assert.deepEqual(io.state.pending, []);
+  });
+}

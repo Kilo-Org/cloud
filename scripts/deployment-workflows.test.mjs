@@ -28,6 +28,15 @@ function workflow(name) {
   return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
 }
 
+const proxyEnvironmentInputs = {
+  ROLE: 'PROXY_RELEASE_ROLE',
+  SIGNING_KEY: 'PROXY_SIGNING_KEY',
+  KEY_ID: 'PROXY_KEY_ID',
+  STATE_BUCKET: 'PROXY_STATE_BUCKET',
+  RELEASE_BUCKET: 'PROXY_RELEASE_BUCKET',
+  BASELINE_ORIGIN: 'PROXY_BASELINE_ORIGIN',
+  WORKER_ORIGIN: 'PROXY_WORKER_ORIGIN',
+};
 const production = workflow('deploy-production');
 const redeploy = workflow('redeploy-web');
 const secureProxy = workflow('deploy-ai-gateway-secure-proxy');
@@ -1749,6 +1758,7 @@ test('sync-env-vars manages GitHub repo variables from manifest with no protecte
   // or auto-created environment gets no value and fails closed. They must never be repository
   // variables, because a repository value would reach such a job.
   const environmentWorkflowVars = new Set([
+    ...Object.values(proxyEnvironmentInputs),
     'AWS_BYOC_RELEASE_BAKE_ROLE_ARN',
     'AWS_BYOC_RELEASE_PUBLISH_ROLE_ARN',
   ]);
@@ -7472,6 +7482,11 @@ test('proxy promotion follows recorded production and recovery cannot build a ca
   assert.equal(build.permissions, undefined);
   assert.equal(release.permissions['id-token'], 'write');
   assert.equal(release.environment, 'byoc-proxy-production');
+  const inputs = release.steps.at(-1).env;
+  for (const [name, variable] of Object.entries(proxyEnvironmentInputs)) {
+    assert.equal(inputs[name], '${{ vars.' + variable + ' }}');
+  }
+  assert.equal(inputs.TARGETS, '${{ secrets.PROXY_TARGETS }}');
   assert.equal(release.concurrency['cancel-in-progress'], false);
   assert.match(
     release.steps.at(-1).env.MODE,

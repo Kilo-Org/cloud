@@ -100,12 +100,12 @@ jobs:
           DIGEST: ${{ needs.build.outputs.digest }}
           PROTOCOL: ${{ needs.build.outputs.protocol }}
           AWS_REGION: us-east-1
-          ROLE: ${{ secrets.PROXY_RELEASE_ROLE }}
-          STATE_BUCKET: ${{ secrets.PROXY_STATE_BUCKET }}
-          BASELINE_ORIGIN: ${{ secrets.PROXY_BASELINE_ORIGIN }}
-          RELEASE_BUCKET: ${{ secrets.PROXY_RELEASE_BUCKET }}
-          WORKER_ORIGIN: ${{ secrets.PROXY_WORKER_ORIGIN }}
-          SIGNING_KEY: ${{ secrets.PROXY_SIGNING_KEY }}
-          KEY_ID: ${{ secrets.PROXY_KEY_ID }}
+          ROLE: ${{ vars.PROXY_RELEASE_ROLE }}
+          STATE_BUCKET: ${{ vars.PROXY_STATE_BUCKET }}
+          BASELINE_ORIGIN: ${{ vars.PROXY_BASELINE_ORIGIN }}
+          RELEASE_BUCKET: ${{ vars.PROXY_RELEASE_BUCKET }}
+          WORKER_ORIGIN: ${{ vars.PROXY_WORKER_ORIGIN }}
+          SIGNING_KEY: ${{ vars.PROXY_SIGNING_KEY }}
+          KEY_ID: ${{ vars.PROXY_KEY_ID }}
           TARGETS: ${{ secrets.PROXY_TARGETS }}
         run: node services/cloud-agent-next/deploy/aws/ec2-image/release-production.mjs "$MODE"

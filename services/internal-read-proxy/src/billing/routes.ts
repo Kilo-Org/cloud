@@ -114,24 +114,13 @@ export function billingRoutes(
         invalidBodyMessage: 'invalid Axiom ingest billing body',
         buildAuditMetadata: body => billingAuditMetadata('axiom.ingest', 'axiom.ingest', body),
         async connect(env, deps, body, waitUntil) {
-          const dedicated = await readRequiredProxySecret(env, 'IRP_AXIOM_AUDIT_READ_TOKEN', {
+          const secret = await readRequiredProxySecret(env, 'IRP_AXIOM_AUDIT_READ_TOKEN', {
             waitUntil,
           });
-          let token: string;
-          if (dedicated.ok) {
-            token = dedicated.value;
-          } else if (dedicated.refusal.status === 'not_configured') {
-            const fallback = await readRequiredProxySecret(env, 'IRP_AXIOM_QUERY_TOKEN', {
-              waitUntil,
-            });
-            if (!fallback.ok) return fallback.refusal;
-            token = fallback.value;
-          } else {
-            return dedicated.refusal;
-          }
+          if (!secret.ok) return secret.refusal;
           const fetchImpl = deps.fetch ?? fetch;
           return ({ hardDeadlineMs }) =>
-            executeAxiomIngestBilling({ fetchImpl, token, body, hardDeadlineMs });
+            executeAxiomIngestBilling({ fetchImpl, token: secret.value, body, hardDeadlineMs });
         },
       }),
     ],

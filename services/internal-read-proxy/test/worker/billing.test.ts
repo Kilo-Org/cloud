@@ -118,10 +118,11 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
   it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
       const url = requestUrlOf(input);
-      expect(url).toContain('/billable-usage?from=2026-12-01&to=2026-12-07');
+      expect(url).toContain('/billable-usage?from=2026-11-07&to=2026-12-07');
       return new Response(
         JSON.stringify({
           success: true,
+          errors: null,
           result: [
             {
               ServiceName: 'Workers Paid',
@@ -304,6 +305,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       expect(headers.get('authorization')).toContain('AWS4-HMAC-SHA256');
       return new Response(
         JSON.stringify({
+          NextPageToken: 'page-2-token',
           ResultsByTime: [
             {
               TimePeriod: { Start: '2026-12-01', End: '2026-12-08' },
@@ -338,6 +340,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     );
     expect(response.status).toBe(200);
     expect(json.status).toBe('ok');
+    expect(json.truncated).toBe(true);
     expect(json.rows).toEqual([
       {
         periodStart: '2026-12-01',
@@ -351,7 +354,15 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     ]);
   });
 
-  it('queries Axiom ingest with server-owned APL and falls back to IRP_AXIOM_QUERY_TOKEN', async () => {
+  it('queries Axiom ingest with server-owned APL using dedicated IRP_AXIOM_AUDIT_READ_TOKEN only', async () => {
+    const missingAudit = await callRoute(
+      PATHS.billingAxiomIngest,
+      { startDate: '2026-12-01', endDate: '2026-12-07' },
+      vi.fn(),
+      { IRP_AXIOM_QUERY_TOKEN: ['xaat', 'synthetic-only'].join('-') }
+    );
+    expect(missingAudit.response.status).toBe(503);
+    expect(missingAudit.json.status).toBe('not_configured');
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const payload = JSON.parse(requestBodyTextOf(init)) as { apl?: string };
       expect(payload.apl).toContain("['axiom-audit']");
@@ -380,7 +391,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       PATHS.billingAxiomIngest,
       { startDate: '2026-12-01', endDate: '2026-12-07' },
       fetchMock,
-      { IRP_AXIOM_QUERY_TOKEN: ['xaat', 'synthetic-only'].join('-') }
+      { IRP_AXIOM_AUDIT_READ_TOKEN: ['xaat', 'synthetic-audit-only'].join('-') }
     );
     expect(response.status).toBe(200);
     expect(json.status).toBe('ok');

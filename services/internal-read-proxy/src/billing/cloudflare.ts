@@ -71,9 +71,27 @@ const BillableRowUpstreamSchema = z.object({
 
 const BillableEnvelopeSchema = z.object({
   success: z.boolean().optional(),
-  result: z.array(BillableRowUpstreamSchema).optional(),
-  errors: z.array(z.object({ message: z.string().optional() })).optional(),
+  result: z.array(BillableRowUpstreamSchema).nullable().optional(),
+  errors: z.array(z.object({ message: z.string().optional() })).nullable().optional(),
 });
+
+const BILLABLE_MIN_CYCLE_DAYS = 28;
+const BILLABLE_CYCLE_WIDEN_DAYS = 30;
+
+function billableWindowFor(startDate: string, endDate: string): { from: string; to: string } {
+  const startMs = Date.parse(`${startDate}T00:00:00.000Z`);
+  const endMs = Date.parse(`${endDate}T00:00:00.000Z`);
+  const spanDays = Math.round((endMs - startMs) / (24 * 60 * 60 * 1000)) + 1;
+  if (spanDays >= BILLABLE_MIN_CYCLE_DAYS) {
+    return { from: startDate, to: endDate };
+  }
+  // Cloudflare's billable-usage endpoint returns empty when the window misses the monthly
+  // billing-cycle anchor day; widen short windows back to 31 days so the anchor day is included.
+  const widenedFrom = new Date(endMs - BILLABLE_CYCLE_WIDEN_DAYS * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
+  return { from: widenedFrom, to: endDate };
+}
 
 function toFiniteNumber(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
@@ -106,7 +124,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: workersInvocationsAdaptive(
-                limit: 500
+                limit: 501
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -125,7 +143,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: durableObjectsInvocationsAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -143,7 +161,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: kvOperationsAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -161,7 +179,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: r2OperationsAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_requests_DESC]
               ) {
@@ -179,7 +197,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: d1AnalyticsAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_rowsRead_DESC]
               ) {
@@ -197,7 +215,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: queueMessageOperationsAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { date_geq: $startDate, date_leq: $endDate }
                 orderBy: [sum_billableOperations_DESC]
               ) {
@@ -215,7 +233,7 @@ function buildGraphqlRequest(
           viewer {
             accounts(filter: { accountTag: $accountTag }) {
               rows: containersUsageAdaptiveGroups(
-                limit: 500
+                limit: 501
                 filter: { datetime_geq: $startIso, datetime_lt: $endIso }
                 orderBy: [sum_cpuTimeSec_DESC]
               ) {
@@ -361,9 +379,11 @@ export async function executeCloudflareBilling(args: {
   const deadlineMs = startedAtMs + timeoutMs;
   return await withTimeoutSignal(timeoutMs, async signal => {
     const { kind } = args.body;
+    const billableWindow =
+      kind === 'billable' ? billableWindowFor(args.body.startDate, args.body.endDate) : undefined;
     const url =
-      kind === 'billable'
-        ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(args.body.startDate)}&to=${encodeURIComponent(args.body.endDate)}`
+      billableWindow !== undefined
+        ? `${CF_BILLABLE_USAGE_URL}?from=${encodeURIComponent(billableWindow.from)}&to=${encodeURIComponent(billableWindow.to)}`
         : CF_GRAPHQL_URL;
     const init: RequestInit =
       kind === 'billable'

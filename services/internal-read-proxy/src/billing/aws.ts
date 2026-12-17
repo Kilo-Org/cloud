@@ -22,6 +22,10 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const TIMEOUT_MS = 20_000;
 const DECODER = new TextDecoder();
 
+const AWS_CE_CACHE_TTL_MS = 60 * 60 * 1000;
+const AWS_CE_CACHE_MAX_ENTRIES = 64;
+const awsCeResultCache = new Map<string, { expiresAtMs: number; output: RouteExecutionOutput }>();
+
 let cachedCeSigner: { accessKeyId: string; secretAccessKey: string; client: AwsClient } | undefined;
 
 function awsCeSigner(accessKeyId: string, secretAccessKey: string): AwsClient {
@@ -71,6 +75,7 @@ const MetricValueSchema = z.object({
 });
 
 const CeResponseSchema = z.object({
+  NextPageToken: z.string().nullable().optional(),
   ResultsByTime: z
     .array(
       z.object({
@@ -102,6 +107,11 @@ export async function executeAwsCostExplorer(args: {
   hardDeadlineMs: number;
 }): Promise<RouteExecutionOutput> {
   const startedAtMs = Date.now();
+  const cacheKey = `${args.body.startDate}:${args.body.endDate}:${args.body.granularity}:${args.body.groupBy}`;
+  const cached = awsCeResultCache.get(cacheKey);
+  if (cached !== undefined && cached.expiresAtMs > startedAtMs) {
+    return cached.output;
+  }
   const timeoutMs = Math.min(TIMEOUT_MS, args.hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const deadlineMs = startedAtMs + timeoutMs;
@@ -196,7 +206,9 @@ export async function executeAwsCostExplorer(args: {
       }
     }
     allRows.sort((left, right) => right.unblendedCost - left.unblendedCost);
-    const truncated = allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
+    const hasNextPage =
+      typeof parsed.data.NextPageToken === 'string' && parsed.data.NextPageToken.length > 0;
+    const truncated = hasNextPage || allRows.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
     const rows = allRows.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
     const result: InternalReadProxyBillingAwsCostResult = {
       status: 'ok',
@@ -205,6 +217,17 @@ export async function executeAwsCostExplorer(args: {
       truncated,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    if (output.status === 'ok') {
+      if (awsCeResultCache.size >= AWS_CE_CACHE_MAX_ENTRIES) {
+        const oldest = awsCeResultCache.keys().next().value;
+        if (oldest !== undefined) awsCeResultCache.delete(oldest);
+      }
+      awsCeResultCache.set(cacheKey, {
+        expiresAtMs: Date.now() + AWS_CE_CACHE_TTL_MS,
+        output,
+      });
+    }
+    return output;
   });
 }

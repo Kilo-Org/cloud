@@ -22,7 +22,7 @@ const DECODER = new TextDecoder();
 
 // Server-owned aggregate query only; never exposes raw audit events or caller-supplied APL.
 const AXIOM_INGEST_APL =
-  "['axiom-audit'] | where action == 'usageCalculated' | extend ingest_bytes = tolong(['properties.hourlyIngestBytes']), dataset = tostring(['properties.dataset']) | summarize totalBytes = sum(ingest_bytes), hours = count() by dataset | top 100 by totalBytes desc";
+  "['axiom-audit'] | where action == 'usageCalculated' | extend ingest_bytes = tolong(['properties.hourlyIngestBytes']), dataset = tostring(['properties.dataset']) | summarize totalBytes = sum(ingest_bytes), hours = count() by dataset | top 501 by totalBytes desc";
 
 const UpstreamTableSchema = z.object({
   fields: z.array(z.object({ name: z.string(), type: z.string() })),
@@ -108,6 +108,7 @@ export async function executeAxiomIngestBilling(args: {
     }
     const table = parsed.data.tables[0];
     const rows: BillingAxiomIngestRow[] = [];
+    let truncated = false;
     if (table !== undefined && Array.isArray(table.columns)) {
       const datasetIdx = table.fields.findIndex(field => field.name === 'dataset');
       const bytesIdx = table.fields.findIndex(field => field.name === 'totalBytes');
@@ -115,6 +116,7 @@ export async function executeAxiomIngestBilling(args: {
       const datasetCol = datasetIdx >= 0 ? (table.columns[datasetIdx] ?? []) : [];
       const bytesCol = bytesIdx >= 0 ? (table.columns[bytesIdx] ?? []) : [];
       const hoursCol = hoursIdx >= 0 ? (table.columns[hoursIdx] ?? []) : [];
+      truncated = datasetCol.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
       const count = Math.min(datasetCol.length, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
       for (let index = 0; index < count; index += 1) {
         const rawDataset = datasetCol[index];
@@ -133,7 +135,7 @@ export async function executeAxiomIngestBilling(args: {
       status: 'ok',
       rows,
       rowCount: rows.length,
-      truncated: false,
+      truncated,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
     return encodeRouteOutput(result, MAX_RESPONSE_BYTES);

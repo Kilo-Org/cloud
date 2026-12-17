@@ -13,9 +13,9 @@ import {
   type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
+import { encodeRouteOutput, type ProxyRoute, type ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { redactSensitive, utf8ByteLength } from '../upstream';
+import { UPSTREAM_UNAVAILABLE, redactSensitive, utf8ByteLength } from '../upstream';
 import {
   connectSentry,
   connectSentryArray,
@@ -357,7 +357,7 @@ export function sentryRoutes(
             .object({ projects: z.array(z.object({ id: z.string(), slug: z.string() })) })
             .safeParse(decodedProjects);
           if (!parsedProjects.success) {
-            return projectsOutput;
+            return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
           }
           const slugById = new Map<string, string>();
           for (const project of parsedProjects.data.projects) {
@@ -413,15 +413,7 @@ export function sentryRoutes(
             }
           );
           if (typeof statsExecutor !== 'function') {
-            return {
-              status: statsExecutor.status,
-              httpStatus: 503,
-              retryAfterSeconds:
-                statsExecutor.status === 'unavailable' || statsExecutor.status === 'rate_limited'
-                  ? statsExecutor.retryAfterSeconds
-                  : undefined,
-              encodedBody: new TextEncoder().encode(JSON.stringify(statsExecutor)),
-            };
+            return encodeRouteOutput(statsExecutor);
           }
           return await statsExecutor({ hardDeadlineMs });
         };

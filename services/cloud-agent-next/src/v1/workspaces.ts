@@ -733,11 +733,10 @@ async function managedGitHubCredential(
   auth: V1Auth,
   repository: SandboxRepositoryRequest
 ): Promise<SandboxGitCredential> {
-  const lookup = env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo;
   // No fallback to the generic lookup: it accepts an installation the Sandbox DO would refuse.
-  if (lookup === undefined)
+  if (env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo === undefined)
     throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
-  const result = await lookup.call(env.GIT_TOKEN_SERVICE, {
+  const result = await env.GIT_TOKEN_SERVICE.getCloudAgentAuthForRepo({
     githubRepo: repository.fullName,
     userId: auth.principal.userId,
     ...(auth.principal.orgId === null ? {} : { orgId: auth.principal.orgId }),
@@ -756,7 +755,8 @@ async function managedGitHubCredential(
   throw unavailable('git_credential_unavailable', 'The Git credential is unavailable', 2);
 }
 
-async function gitCredential(
+/** Authorizes one repository for the caller and returns a token that stays in the Worker. */
+export async function gitCredential(
   env: Env,
   auth: V1Auth,
   repository: SandboxRepositoryRequest

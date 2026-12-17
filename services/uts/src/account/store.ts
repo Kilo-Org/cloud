@@ -312,7 +312,7 @@ type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
 function settle<T>(promise: Promise<T>): Promise<Settled<T>> {
   return promise.then(
     value => ({ ok: true as const, value }),
-    error => ({ ok: false as const, error })
+    (error: unknown) => ({ ok: false as const, error })
   );
 }
 

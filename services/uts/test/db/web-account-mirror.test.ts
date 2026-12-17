@@ -1454,6 +1454,123 @@ it('adopts an exact overlapping method and republishes subject revocation for ea
   ).toEqual([{ provider: 'discord' }, { provider: 'email' }]);
 });
 
+function webPasskey(): Snapshot['passkeys'][number] {
+  return {
+    credential_id: randomBytes(32).toString('base64url'),
+    public_key: 'AQID',
+    sign_count: 7,
+    transports: ['internal'],
+    backup_eligible: false,
+    backed_up: false,
+    aaguid: null,
+    name: 'Test passkey',
+    user_handle: Buffer.alloc(32, 1).toString('base64url'),
+    created_at: linkedAt,
+  };
+}
+
+async function revokedCredentialState(subject: string, session: string) {
+  const { rows } = await owner.query(
+    `select a.status, a.credential_recovery_required as recovery,
+       (select array_agg(m.provider::text order by m.provider::text)
+         from uts.sign_in_methods m where m.account_id = a.id) as methods,
+       (select count(*)::int from uts.passkey_credentials k where k.account_id = a.id) as passkeys,
+       s.status as session,
+       a.revoked_before = r.revoked_before as fenced,
+       a.revoked_before >= s.auth_time as cut
+     from uts.accounts a
+     join uts.revocations r on r.kind = 'subject' and r.subject_id = a.id
+     join uts.browser_sessions s on s.id = $2
+     where a.id = $1`,
+    [subject, session]
+  );
+  return rows;
+}
+
+it.each([
+  { label: 'google and github', providers: ['google', 'github'], passkeys: 0 },
+  { label: 'google and a passkey', providers: ['google'], passkeys: 1 },
+  { label: 'google, email and a passkey', providers: ['google', 'email'], passkeys: 1 },
+] as const)(
+  'removes every credential but email from $label under one subject revocation cutoff',
+  async ({ providers, passkeys }) => {
+    const first = account();
+    const subject = first.app_user_id;
+    const [google, email] = first.verified_identities;
+    const identities = {
+      google,
+      email,
+      github: {
+        ...google,
+        provider: 'github' as const,
+        provider_subject: randomUUID(),
+        verified_email: null,
+      },
+    };
+    expect(
+      await write({
+        ...first,
+        verified_identities: providers.map(provider => identities[provider]),
+        passkeys: Array.from({ length: passkeys }, webPasskey),
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    const session = await insertBrowserSession(owner, subject);
+    expect(
+      await write({ ...first, source_version: 101, verified_identities: [email], passkeys: [] })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await revokedCredentialState(subject, session)).toEqual([
+      {
+        status: 'active',
+        recovery: false,
+        methods: ['email'],
+        passkeys: 0,
+        session: 'revoked',
+        fenced: true,
+        cut: true,
+      },
+    ]);
+  }
+);
+
+it.each([
+  { label: 'a block', status: 'blocked', narrowed: false },
+  { label: 'a narrowed verified email', status: 'active', narrowed: true },
+] as const)(
+  'removes a credential beside $label in one snapshot under one subject revocation cutoff',
+  async ({ status, narrowed }) => {
+    const first = account();
+    const subject = first.app_user_id;
+    const [google, email] = first.verified_identities;
+    const github = { ...google, provider: 'github' as const, provider_subject: randomUUID() };
+    expect(await write({ ...first, verified_identities: [google, github, email] })).toMatchObject({
+      outcome: 'imported',
+    });
+    const session = await insertBrowserSession(owner, subject);
+    expect(
+      await write({
+        ...first,
+        status,
+        source_version: 101,
+        verified_identities: [
+          { ...github, verified_email: narrowed ? null : email.verified_email },
+          email,
+        ],
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await revokedCredentialState(subject, session)).toEqual([
+      {
+        status,
+        recovery: false,
+        methods: ['email', 'github'],
+        passkeys: 0,
+        session: 'revoked',
+        fenced: true,
+        cut: true,
+      },
+    ]);
+  }
+);
+
 it('keeps a native passkey through an exact lazy replay', async () => {
   const snapshot = account();
   expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });

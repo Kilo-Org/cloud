@@ -408,11 +408,11 @@ describe('Axiom APL query route', () => {
   it.each(['datasetNames', 'first table', 'second table'])(
     'refuses a response reporting a non-allowlisted source in %s',
     async location => {
-      const datasetNames = location === 'datasetNames' ? ['supabase-production'] : ['vercel'];
+      const datasetNames = location === 'datasetNames' ? ['unlisted-dataset'] : ['vercel'];
       const table = { fields: [{ name: 'message', type: 'string' }], columns: [['a']] };
       const disallowed = {
         ...table,
-        sources: [{ name: 'vercel' }, { name: 'supabase-production' }],
+        sources: [{ name: 'vercel' }, { name: 'unlisted-dataset' }],
       };
       const tables = location === 'first table' ? [disallowed] : [table];
       if (location === 'second table') tables.push(disallowed);

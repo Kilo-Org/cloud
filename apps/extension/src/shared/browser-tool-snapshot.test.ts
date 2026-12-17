@@ -29,20 +29,24 @@ const createFakeSession = ({
   axUnsupported = false,
   boxes = {},
   refs = {},
+  selectorTargets = {},
 }: {
   axNodes?: readonly BrowserAriaNode[];
   axUnsupported?: boolean;
   boxes?: Record<number, { content: number[]; height: number; width: number }>;
   refs?: Record<string, number>;
+  selectorTargets?: Record<string, string>;
 } = {}): {
   commands: RecordedCommand[];
   registeredRefs: BrowserToolRefEntry[][];
   registerOptions: ({ readonly merge?: boolean } | undefined)[];
+  resolveCalls: string[];
   session: BrowserToolPageSession;
 } => {
   const commands: RecordedCommand[] = [];
   const registeredRefs: BrowserToolRefEntry[][] = [];
   const registerOptions: ({ readonly merge?: boolean } | undefined)[] = [];
+  const resolveCalls: string[] = [];
 
   const session: BrowserToolPageSession = {
     attach: async () => undefined,
@@ -54,6 +58,13 @@ const createFakeSession = ({
       registerOptions.push(options);
     },
     resolveTarget: async (target: string) => {
+      resolveCalls.push(target);
+      const selector = selectorTargets[target];
+
+      if (selector !== undefined) {
+        return { kind: 'selector', nodeId: 42, selector };
+      }
+
       const backendNodeId = refs[target];
 
       return backendNodeId === undefined ? undefined : { backendNodeId, kind: 'ref', ref: target };
@@ -91,7 +102,7 @@ const createFakeSession = ({
     },
   };
 
-  return { commands, registerOptions, registeredRefs, session };
+  return { commands, registerOptions, registeredRefs, resolveCalls, session };
 };
 
 const axNode = (node: {
@@ -324,7 +335,22 @@ describe('captureBrowserAriaSnapshot', () => {
 
     expect(capture.text).toContain('- heading "Hello"[level=1]');
     expect(capture.text).toContain('- button "Go" [ref=e1]');
-    expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'html > body > main > button' }]);
+    expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'body > main > button' }]);
+  });
+
+  it('reuses the resolved target selector when falling back to the DOM walker', async () => {
+    document.body.innerHTML =
+      '<main><section id="target"><label>Name <input></label><button aria-hidden="true">Hidden</button><button>Go</button></section><button>Other</button></main>';
+
+    const { resolveCalls, session } = createFakeSession({
+      axUnsupported: true,
+      selectorTargets: { '#target': '#target' },
+    });
+
+    const capture = await captureBrowserAriaSnapshot(session, { target: '#target' });
+
+    expect(capture.text).toBe(['- textbox "Name" [ref=e1]', '- button "Go" [ref=e2]'].join('\n'));
+    expect(resolveCalls).toStrictEqual(['#target']);
   });
 
   it('nests the DOM fallback lines only under printed lines too', async () => {

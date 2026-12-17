@@ -164,13 +164,33 @@ export async function fetchIssuerJwks(
 
   if (!canForceRefresh) {
     if (cached && cached.expiresAt > currentNow) {
+      console.info(
+        JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'hit', issuer: normalizedIssuer })
+      );
       return cached.jwks;
     }
     const negativeUntil = negativeCache.get(normalizedIssuer);
     if (negativeUntil !== undefined && negativeUntil > currentNow) {
+      console.info(
+        JSON.stringify({
+          event: 'oidc_jwks_cache',
+          outcome: 'negative_hit',
+          issuer: normalizedIssuer,
+        })
+      );
       throw new Error('OIDC issuer temporarily unavailable (cached failure)');
     }
+    console.info(
+      JSON.stringify({ event: 'oidc_jwks_cache', outcome: 'miss', issuer: normalizedIssuer })
+    );
   } else {
+    console.info(
+      JSON.stringify({
+        event: 'oidc_jwks_cache',
+        outcome: 'force_refresh',
+        issuer: normalizedIssuer,
+      })
+    );
     if (
       !lastForceRefreshAt.has(normalizedIssuer) &&
       lastForceRefreshAt.size >= JWKS_CACHE_MAX_ENTRIES

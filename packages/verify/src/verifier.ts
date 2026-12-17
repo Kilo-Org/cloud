@@ -580,7 +580,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
           : createCredentialResolver({
               lookup: config.uts.botKeys.lookup,
               parse: record => BotKeyRecordSchema.parse(record),
-              cacheFound: false,
+              cacheFound: true,
               shared: null,
             }),
     };
@@ -864,7 +864,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     refreshFeed: boolean,
     credential:
       | { kind: 'pat'; record: PatRecord; hash: string; forget: () => void }
-      | { kind: 'bot_key'; record: BotKeyRecord }
+      | { kind: 'bot_key'; record: BotKeyRecord; forget: () => void }
   ): Promise<VerifyFailure | null> {
     const read = await issuer.feed.read(scope, refreshFeed);
     if (read.status === 'unavailable') {
@@ -874,7 +874,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const revokedId =
       credential.kind === 'pat' ? credential.record.patId : credential.record.botKeyId;
     if (read.list.revokedPatIds.has(revokedId)) {
-      if (credential.kind === 'pat') credential.forget();
+      credential.forget();
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
     }
     if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
@@ -1016,7 +1016,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const loadFailure = await loadUtsIssuer(issuer, scope);
     if (loadFailure !== null) return loadFailure;
 
-    const resolved = await botKeys.resolve(await hashSecret(parsed.botKey), request, null);
+    const hash = await hashSecret(parsed.botKey);
+    const resolved = await botKeys.resolve(hash, request, null);
     switch (resolved.status) {
       case 'rate_limited':
         return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');
@@ -1029,11 +1030,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const record = resolved.record;
 
-    // Decide on the feed as it is now, so a revocation installed during the lookup counts. Bot
-    // key revocations publish under the PAT id set (design 5.3, revocation entries).
+    // Decide on the feed as it is now, so a revocation installed during the lookup counts and
+    // evicts the cached record. Bot key revocations publish under the PAT id set (design 5.3).
     const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
       kind: 'bot_key',
       record,
+      forget: () => botKeys.forget(hash),
     });
     if (failed !== null) return failed;
     return {

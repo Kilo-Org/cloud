@@ -7,7 +7,7 @@ import type { IdentityStore } from '../db/client';
 import { matchOidcExtraClaims, matchOidcSubject } from './match';
 import { fetchIssuerJwks } from './ssrf-jwks';
 import { listActiveOidcPoliciesForBot, touchOidcPolicyLastUsed } from './store';
-import { decodeUnverifiedOidcIssuer, verifyExternalOidcJwt } from './verify-jwt';
+import { decodeUnverifiedOidcIssuer, verifyExternalOidcJwtDetailed } from './verify-jwt';
 
 export const WORKLOAD_OIDC_ALLOWED_SCOPE = 'kilo-gateway:inference';
 export const WORKLOAD_OIDC_AUDIENCE = 'kilo-gateway';
@@ -46,12 +46,17 @@ export type SignWorkloadInferenceToken = (claims: {
   expiresInSeconds: number;
 }) => Promise<string>;
 
+export type ServiceAccountActiveStatus = 'active' | 'inactive' | 'unavailable';
+
 export async function exchangeWorkloadOidcToken(params: {
   store: IdentityStore;
   utsIssuer: string;
   request: WorkloadOidcExchangeRequest;
   signInferenceToken: SignWorkloadInferenceToken;
-  isServiceAccountActive: (orgId: string, botUserId: string) => Promise<boolean>;
+  isServiceAccountActive: (
+    orgId: string,
+    botUserId: string
+  ) => Promise<ServiceAccountActiveStatus>;
   fetchImpl?: typeof fetch;
 }): Promise<WorkloadOidcMintResult | WorkloadOidcMintError> {
   const { store, utsIssuer, request, signInferenceToken, isServiceAccountActive, fetchImpl } =
@@ -111,9 +116,19 @@ export async function exchangeWorkloadOidcToken(params: {
     };
   }
 
+  // Start the active service-account check in parallel with JWKS fetch & JWT verification once
+  // the request names a bot-sa- ID with at least one active policy for this issuer. Its outcome
+  // is ignored on failed JWT paths and its rejection is always caught so no oracle or unhandled
+  // rejection is possible.
+  const speculativeOrgId = policies[0]!.orgId;
+  const speculativeActiveCheck: Promise<ServiceAccountActiveStatus> = Promise.resolve()
+    .then(() => isServiceAccountActive(speculativeOrgId, request.serviceAccountId))
+    .catch(() => 'unavailable' as const);
+
   // Always verify strictly against each stored policy's trusted issuer URL.
   let matchedPolicy: (typeof policies)[number] | null = null;
   let issuerUnavailable = false;
+  let refreshedThisRequest = false;
   for (const policy of policies) {
     const expectedAudience = policy.audience ?? utsIssuer;
     let jwks;
@@ -124,18 +139,20 @@ export async function exchangeWorkloadOidcToken(params: {
       continue;
     }
 
-    let verified = await verifyExternalOidcJwt(request.subjectToken, jwks, {
+    let outcome = await verifyExternalOidcJwtDetailed(request.subjectToken, jwks, {
       issuer: policy.issuer,
       audience: expectedAudience,
     });
-    if (!verified) {
-      // Retry once with cooldown-throttled forceRefresh in case the issuer rotated its JWKS.
+    if (!outcome.ok && outcome.refreshable && !refreshedThisRequest) {
+      // Retry at most once per request with cooldown-throttled forceRefresh ONLY when jose
+      // reports a key mismatch or signature verification failure (possible JWKS rotation).
+      refreshedThisRequest = true;
       try {
         const refreshedJwks = await fetchIssuerJwks(policy.issuer, {
           fetcher: fetchImpl,
           forceRefresh: true,
         });
-        verified = await verifyExternalOidcJwt(request.subjectToken, refreshedJwks, {
+        outcome = await verifyExternalOidcJwtDetailed(request.subjectToken, refreshedJwks, {
           issuer: policy.issuer,
           audience: expectedAudience,
         });
@@ -143,14 +160,14 @@ export async function exchangeWorkloadOidcToken(params: {
         // Do not convert a definitive token failure into 503 if forceRefresh fails.
       }
     }
-    if (!verified) {
+    if (!outcome.ok) {
       continue;
     }
 
-    if (!matchOidcSubject(policy.subjectPattern, verified.payload.sub)) {
+    if (!matchOidcSubject(policy.subjectPattern, outcome.jwt.payload.sub)) {
       continue;
     }
-    if (!matchOidcExtraClaims(policy.extraClaims, verified.payload)) {
+    if (!matchOidcExtraClaims(policy.extraClaims, outcome.jwt.payload)) {
       continue;
     }
 
@@ -185,8 +202,21 @@ export async function exchangeWorkloadOidcToken(params: {
     Math.max(UTS_OIDC_MIN_TTL_SECONDS, requestedTtl)
   );
 
-  const accountActive = await isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId);
-  if (!accountActive) {
+  const accountStatus =
+    matchedPolicy.orgId === speculativeOrgId
+      ? await speculativeActiveCheck
+      : await Promise.resolve()
+          .then(() => isServiceAccountActive(matchedPolicy.orgId, matchedPolicy.botUserId))
+          .catch(() => 'unavailable' as const);
+  if (accountStatus === 'unavailable') {
+    return {
+      ok: false,
+      status: 503,
+      error: 'temporarily_unavailable',
+      description: 'Unable to verify service account status',
+    };
+  }
+  if (accountStatus !== 'active') {
     return {
       ok: false,
       status: 400,

@@ -61,7 +61,8 @@ export async function handleWorkloadOidcGrant(
       },
       isServiceAccountActive: async (orgId, botUserId) => {
         const membership = await orgMembershipOf(deps.ports.orgs, botUserId, orgId);
-        return membership.kind === 'ok';
+        if (membership.kind === 'unavailable') return 'unavailable';
+        return membership.kind === 'ok' ? 'active' : 'inactive';
       },
       signInferenceToken: async claims => {
         const now = Math.floor(Date.now() / 1000);

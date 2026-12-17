@@ -11,6 +11,7 @@ import {
 import { LatestAliasTargetsConfigSchema, type LatestAliasTarget } from '@kilocode/db/schema-types';
 import {
   latestAliasTargetsConfig,
+  validStoredAliasTarget,
   type LatestAliasTargets,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { ai_gateway_config } from '@kilocode/db/schema';
@@ -47,14 +48,16 @@ type StableMove = { alias: string; previousTarget: string };
  * immediately before the move, so it stays a candidate and its pool keeps warning about the
  * retired target instead of silently following the new one.
  */
-function stableMoves(
+async function stableMoves(
   previous: LatestAliasTargets,
   next: readonly LatestAliasTarget[]
-): StableMove[] {
+): Promise<StableMove[]> {
   const moves: StableMove[] = [];
   for (const entry of next) {
     const stored = previous.get(entry.alias);
     if (!stored || stored.target === entry.target) continue;
+    // Repairing a free alias must not copy its old paid target into a permanent pool pin.
+    if (!(await validStoredAliasTarget(stored))) continue;
     moves.push({ alias: entry.alias, previousTarget: stored.target });
   }
   return moves;
@@ -351,7 +354,7 @@ export async function promoteAliasTargets(params: {
   next: readonly LatestAliasTarget[];
   previous: LatestAliasTargets;
 }): Promise<AliasPromotionResult> {
-  const moves = stableMoves(params.previous, params.next);
+  const moves = await stableMoves(params.previous, params.next);
   const aliases = moves.map(move => move.alias);
   const movesByAlias = new Map(moves.map(move => [move.alias, move] as const));
   const previousTargets = [...new Set(moves.map(move => move.previousTarget))].sort();

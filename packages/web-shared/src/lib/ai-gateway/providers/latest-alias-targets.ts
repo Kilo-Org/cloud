@@ -49,7 +49,7 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
 
 // OpenRouter can advertise a paid slug for a free alias while serving the alias itself for free.
 // Check existing pins too: a refresh can be delayed or refused, or pricing may have changed.
-async function validStoredTarget(
+export async function validStoredAliasTarget(
   entry: LatestAliasTarget | undefined
 ): Promise<LatestAliasTarget | undefined> {
   if (!entry || !(await isFreeModel(entry.alias))) return entry;
@@ -68,7 +68,7 @@ export async function applyLatestAliasTargets(
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
     if (!isLatestAliasId(alias) || !model.alias_target) continue;
-    const stored = await validStoredTarget(targets.get(alias));
+    const stored = await validStoredAliasTarget(targets.get(alias));
     const target = stored && Object.hasOwn(models, stored.target) ? stored.target : undefined;
     if (model.alias_target.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
@@ -104,7 +104,7 @@ export async function updateLatestAliasTargets(params: {
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target?.slug;
     if (liveTarget && (await isFreeModel(alias)) && !(await isFreeModel(liveTarget))) continue;
-    const stored = await validStoredTarget(previous.get(alias));
+    const stored = await validStoredAliasTarget(previous.get(alias));
     if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {
       if (stored) entries.push(stored);
       continue;

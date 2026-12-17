@@ -124,6 +124,33 @@ it('sends bound recovery beside the OAuth body and preserves Web’s explicit ac
   expect(init?.body).toBe(JSON.stringify(input));
 });
 
+it('names the step-up capability only for a caller that renders the providers Web names', async () => {
+  const providers = ['linkedin'];
+  const calls = standIn(() =>
+    Response.json({ outcome: 'mailbox_step_up', accountId: 'original-account', providers })
+  );
+  const resolve = signInResolver(
+    sts(issued('fixture-token', futureSeconds())),
+    config,
+    createExecutionContext()
+  );
+  const email = { provider: 'email' as const, subject: 'person@example.com' };
+  expect(await resolve(email, { oauthStepUp: true })).toEqual({
+    outcome: 'mailbox_step_up',
+    accountId: 'original-account',
+    providers,
+  });
+  await resolve(input, { mailboxRecovery: 'offer', oauthStepUp: true });
+  await resolve(input, { mailboxRecovery: 'offer' });
+  await resolve(email);
+  expect(calls.map(call => call.capabilities)).toEqual([
+    'mailbox_unverified,oauth_step_up_v1',
+    'mailbox_unverified,bound_mailbox_recovery_v1,oauth_step_up_v1',
+    'mailbox_unverified,bound_mailbox_recovery_v1',
+    'mailbox_unverified',
+  ]);
+});
+
 describe('lazy import failures', () => {
   it('logs a missing binding without calling Web', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);

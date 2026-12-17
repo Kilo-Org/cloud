@@ -8,7 +8,9 @@ import {
   UTS_SIGNED_IN_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_CALLBACK_PATH,
+  UtsOAuthProviderSchema,
   firstPartyClient,
+  type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -23,7 +25,7 @@ import {
   type CliOrgSsoBinding,
 } from './cli-org-continuation';
 import type { EmailSignIn } from './email/delivery';
-import { issueMailboxRecovery } from './email/recovery';
+import { CLEARED_MAILBOX_PROOF, issueMailboxRecovery, readMailboxProof } from './email/recovery';
 import type { TurnstileCheck } from './email/turnstile';
 import { clientGeoContext, type ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { mailAddress, maskedAddress } from './email/address';
@@ -45,6 +47,7 @@ import {
   type SignInChoices,
   continuePage,
   emailRecoveryPage,
+  existingMethodsPage,
   messagePage,
   ssoContinuationPage,
   unavailablePage,
@@ -102,6 +105,44 @@ export type SignInMethods = {
 
 const MAIN_TILES = 5;
 
+/** One line per step-up page or settlement; it names no account, address or subject. */
+export function logStepUp(
+  event:
+    | 'oauth_step_up'
+    | 'oauth_step_up_unavailable'
+    | 'email_in_use_step_up'
+    | 'email_in_use_step_up_unavailable'
+    | 'mailbox_proof_retry'
+    | 'mailbox_proof_refused'
+    | 'mailbox_proof_settled',
+  provider: FlowProvider | 'email'
+): void {
+  console.warn(JSON.stringify({ event: `uts.signin.${event}`, provider }));
+}
+
+function isTileProvider(settings: SignInConfig, provider: UtsOAuthProvider): boolean {
+  return provider !== 'anthropic' && settings.providers[provider].status === 'on';
+}
+
+/**
+ * The providers Web named for an account that this sign-in page can start, in tile order. An
+ * unknown, disabled or repeated name is dropped.
+ */
+export function offeredStepUpProviders(
+  methods: SignInMethods,
+  names: readonly string[]
+): UtsOAuthProvider[] {
+  const offered = new Set<UtsOAuthProvider>();
+  for (const name of names) {
+    const provider = UtsOAuthProviderSchema.safeParse(name);
+    if (provider.success && isTileProvider(methods.settings, provider.data))
+      offered.add(provider.data);
+  }
+  return [...offered].sort(
+    (left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place
+  );
+}
+
 /**
  * What the sign-in page offers: every configured method, returning to `returnTo`, and the method
  * the request's browser last signed in with (`lastMethodOf`) for its "Last used" badge.
@@ -116,9 +157,7 @@ export function signInChoices(
 ): SignInChoices {
   const { settings, config } = methods;
   const ssoOn = settings.sso.status === 'on';
-  const tiles = UTS_OAUTH_PROVIDERS.filter(
-    provider => provider !== 'anthropic' && settings.providers[provider].status === 'on'
-  )
+  const tiles = UTS_OAUTH_PROVIDERS.filter(provider => isTileProvider(settings, provider))
     .sort((left, right) => PROVIDER_TILES[left].place - PROVIDER_TILES[right].place)
     .map(provider => ({ provider, name: PROVIDER_TILES[provider].name }));
   return {
@@ -362,7 +401,7 @@ const REFUSALS: Record<SignInRefusal, { status: number; message: string }> = {
   link_required: {
     status: 409,
     message:
-      'An account with this email address already exists. Sign in with a method that account already uses, then add this one in your account settings.',
+      'An account with this email address already exists. Sign in with a method that account already uses, including any under "Other sign-in options", then add this one in your account settings.',
   },
   account_managed_by_web: {
     status: 409,
@@ -453,6 +492,7 @@ export function lazyImportRefusal(
     | 'email_in_use'
     | 'refused'
     | 'mailbox_unverified'
+    | 'mailbox_step_up'
     | 'sso_required'
     | 'retry'
     | 'credential',
@@ -1222,6 +1262,7 @@ export async function finishFlow(
               providerClientId: proved.profile?.clientId,
               observedAt,
               ...(methods.email.status === 'on' ? { mailboxRecovery: 'offer' } : {}),
+              oauthStepUp: true,
             }
           );
         }
@@ -1232,6 +1273,93 @@ export async function finishFlow(
             methods.email.status === 'on' &&
             result.accountId !== undefined
           ) {
+            const accountId = result.accountId;
+            const proof = await readMailboxProof(request, methods.email.hashKey, storedReturnTo);
+            const local =
+              proof === null || proof.claims.accountId !== accountId
+                ? null
+                : await methods.store(store => store.localSignInOwner('email', proof.claims.email));
+            if (proof !== null && local !== null && (local === undefined || local === accountId)) {
+              const refusedWith = (response: Response) => {
+                logStepUp('mailbox_proof_refused', provider);
+                response.headers.append('Set-Cookie', CLEARED_MAILBOX_PROOF);
+                return withCleared(response);
+              };
+              // The earlier of the two proofs bounds the reset cutoff the settlement checks.
+              const at =
+                Date.parse(proof.claims.observedAt) <= Date.parse(observedAt)
+                  ? proof.claims.observedAt
+                  : observedAt;
+              const settled = await resolve(
+                { provider, subject: proved.subject },
+                {
+                  observedAt: at,
+                  mailboxRecovery: { accountId, email: proof.claims.email },
+                }
+              );
+              if (
+                settled.outcome === 'retry' ||
+                settled.outcome === 'mailbox_unverified' ||
+                (settled.outcome === 'ready' && settled.mailboxRecovery !== true)
+              ) {
+                logStepUp('mailbox_proof_retry', provider);
+                return withCleared(unavailablePage(true, pageBack(storedReturnTo), deviceRecovery));
+              }
+              if (settled.outcome === 'sso_required')
+                return refusedWith(
+                  lazyImportRefusal(
+                    'sso_required',
+                    storedReturnTo,
+                    proof.claims.email,
+                    false,
+                    'signup_unavailable',
+                    methods.settings.sso.status === 'on',
+                    provider
+                  )
+                );
+              if (settled.outcome !== 'ready' || settled.accountId !== accountId)
+                return refusedWith(
+                  refusalPage('link_required', pageBack(storedReturnTo), deviceRecovery)
+                );
+              const sessionToken = randomCredential();
+              const sessionTokenHash = await sha256(sessionToken);
+              const signedIn = await methods.store(async store =>
+                (await store.consumeFlow(stateHash, binderHash, provider))
+                  ? store.finishResolvedEmail({
+                      environment: methods.config.environment,
+                      sessionTokenHash,
+                      network: requestNetwork(request),
+                      proof: {
+                        outcome: 'redeemed_email',
+                        email: proof.claims.email,
+                        returnTo: storedReturnTo,
+                        turnstilePassed: false,
+                        mailboxRecovery: proof.sealed,
+                      },
+                      method: proof.claims.method,
+                      expectedAccount: accountId,
+                      recoveryObservedAt: at,
+                    })
+                  : null
+              );
+              if (signedIn === null)
+                return refusedWith(refusalPage('invalid_state', null, deviceRecovery));
+              if (signedIn.outcome !== 'signed_in')
+                return refusedWith(
+                  refusalPage(
+                    signedIn.outcome === 'account_missing' ? 'link_required' : signedIn.outcome,
+                    pageBack(storedReturnTo),
+                    deviceRecovery
+                  )
+                );
+              logStepUp('mailbox_proof_settled', provider);
+              const back = continuedReturnPath(signedIn.returnTo);
+              return signedInRedirect(sessionToken, completedReturnPath(back.returnTo), 'email', [
+                cleared,
+                CLEARED_MAILBOX_PROOF,
+                ...back.cookies,
+              ]);
+            }
             const recovery = await issueMailboxRecovery(methods.email.hashKey, {
               accountId: result.accountId,
               provider,
@@ -1250,6 +1378,27 @@ export async function finishFlow(
               recovery.selector
             );
             response.headers.append('Set-Cookie', recovery.cookie);
+            return withCleared(response);
+          }
+          if (result.outcome === 'email_in_use' && result.providers !== undefined) {
+            const offered = offeredStepUpProviders(methods, result.providers);
+            if (offered.length === 0) {
+              logStepUp('email_in_use_step_up_unavailable', provider);
+              return withCleared(
+                refusalPage('link_required', pageBack(storedReturnTo), deviceRecovery)
+              );
+            }
+            const dest = continuedReturnPath(storedReturnTo);
+            const response = existingMethodsPage({
+              tone: 'alert',
+              status: 409,
+              notice: `You already have a Kilo account with this email${email ? ` (${maskedAddress(email)})` : ''}. Continue with a sign-in method that account already uses.`,
+              providers: offered,
+              returnTo: returnPathOf(dest.returnTo),
+              back: plainReturnPath(storedReturnTo),
+            });
+            for (const cookie of dest.cookies) response.headers.append('Set-Cookie', cookie);
+            logStepUp('email_in_use_step_up', provider);
             return withCleared(response);
           }
           const profile = proved.profile;

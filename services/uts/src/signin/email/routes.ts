@@ -17,6 +17,8 @@ import {
   flowBinder,
   logSignInOutcome,
   lazyImportRefusal,
+  logStepUp,
+  offeredStepUpProviders,
   provedSignupJa4,
   readForm,
   refusalPage,
@@ -38,6 +40,7 @@ import {
   emailCheckPage,
   emailLinkLandingPage,
   escapeHtml,
+  existingMethodsPage,
   messagePage,
   page,
   ssoChoicePage,
@@ -61,7 +64,7 @@ import {
 import { mailAddress, maskedAddress } from './address';
 import { emailHashes, emailHashOf, newCode } from './codes';
 import { sendSignInEmail } from './delivery';
-import { openMailboxRecovery, readMailboxRecovery } from './recovery';
+import { issueMailboxProof, openMailboxRecovery, readMailboxRecovery } from './recovery';
 import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 import { startSso } from '../sso/routes';
@@ -788,6 +791,7 @@ async function completeRedeemedEmail(
   method: ResolvedEmailSignIn['method'],
   session: Pick<ResolvedEmailSignIn, 'environment' | 'network' | 'sessionTokenHash'>
 ) {
+  const observedAt = new Date().toISOString();
   const resolve = methods.resolve;
   if (resolve === undefined) throw new Error('Redeemed email has no resolver');
   const restartPath =
@@ -829,7 +833,46 @@ async function completeRedeemedEmail(
       store.localSignInOwner('email', proof.email)
     );
     if (expectedAccount === undefined) {
-      const resolved = await resolve({ provider: 'email', subject: proof.email });
+      const resolved = await resolve(
+        { provider: 'email', subject: proof.email },
+        { oauthStepUp: true }
+      );
+      if (resolved.outcome === 'mailbox_step_up') {
+        const offered = offeredStepUpProviders(methods, resolved.providers);
+        const mail = methods.email;
+        if (offered.length === 0 || mail.status !== 'on') {
+          logStepUp('oauth_step_up_unavailable', 'email');
+          return refusalPage('link_required', plainReturnPath(proof.returnTo));
+        }
+        // The provider callback that finishes this sign-in has no sealed value to open, so the
+        // device code opens here into this browser's continuation.
+        const dest = await openReturnPath(mail.hashKey, proof.returnTo);
+        const returnTo = returnPathOf(dest.returnTo);
+        const proofCookie = await issueMailboxProof(mail.hashKey, {
+          accountId: resolved.accountId,
+          email: proof.email,
+          method,
+          observedAt,
+          returnTo,
+        });
+        if (proofCookie === null) return unavailablePage(false, plainReturnPath(dest.returnTo));
+        const response = existingMethodsPage({
+          tone: 'status',
+          status: 200,
+          notice:
+            'Your email address is confirmed. To finish signing in, continue with a sign-in method your Kilo account already uses, in this browser within 10 minutes.',
+          providers: offered,
+          returnTo,
+          back:
+            proof.returnTo === UTS_SIGNED_IN_PATH
+              ? appSignInHref(session.environment)
+              : changeMethodHref(plainReturnPath(dest.returnTo)),
+        });
+        response.headers.append('Set-Cookie', proofCookie);
+        for (const cookie of dest.cookies) response.headers.append('Set-Cookie', cookie);
+        logStepUp('oauth_step_up', 'email');
+        return response;
+      }
       if (resolved.outcome !== 'ready') {
         // A verified mailbox with no account gets the create card with no second email. The card
         // skips its own Turnstile only when the redeemed challenge's start passed one: a native

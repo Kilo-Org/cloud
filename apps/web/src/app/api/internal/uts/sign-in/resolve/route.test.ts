@@ -547,6 +547,137 @@ it('logs one category without mailbox or identity data when ordinary email enrol
   }
 });
 
+const stepUpHeaders = () => ({
+  ...workerHeaders,
+  'x-uts-resolve-capabilities': 'mailbox_unverified,oauth_step_up_v1',
+  'x-uts-provider-observed-at': new Date().toISOString(),
+});
+
+const providersOf = async (id: string) =>
+  (
+    await db
+      .select({ provider: user_auth_provider.provider })
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, id))
+      .orderBy(user_auth_provider.provider)
+  ).map(row => row.provider);
+
+it('names the providers that prove an unverified account to a step-up caller, and enrolls nothing', async () => {
+  const fixture = await seed('linkedin');
+  await db.insert(user_auth_provider).values({
+    provider: 'claude',
+    provider_account_id: randomUUID(),
+    kilo_user_id: fixture.id,
+    email: 'other@example.com',
+    avatar_url: '',
+  });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(
+      await (await call({ provider: 'email', subject: fixture.email }, stepUpHeaders())).json()
+    ).toEqual({
+      outcome: 'mailbox_step_up',
+      accountId: fixture.id,
+      providers: ['anthropic', 'linkedin'],
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.step_up',
+          provider: 'email',
+          reason: 'primary_unverified',
+          providers: ['anthropic', 'linkedin'],
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await providersOf(fixture.id)).toEqual(['claude', 'linkedin']);
+});
+
+it('refuses a step-up caller when the unverified account holds no OAuth provider', async () => {
+  const fixture = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: `${fixture.id}@example.com`,
+    kilo_user_id: fixture.id,
+    email: `${fixture.id}@example.com`,
+    avatar_url: '',
+  });
+  expect(
+    await (await call({ provider: 'email', subject: fixture.email }, stepUpHeaders())).json()
+  ).toEqual({ outcome: 'refused' });
+  expect(await providersOf(fixture.id)).toEqual(['email']);
+});
+
+it('names the colliding account providers only to a step-up caller', async () => {
+  const fixture = await seed('linkedin');
+  const collision = { provider: 'google', subject: randomUUID(), emailHint: fixture.email };
+  expect(await (await call(collision)).json()).toEqual({ outcome: 'email_in_use' });
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await (await call(collision, stepUpHeaders())).json()).toEqual({
+      outcome: 'email_in_use',
+      providers: ['linkedin'],
+    });
+    expect(warn.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'uts.sign_in_resolve.step_up',
+          provider: 'google',
+          reason: 'collision_primary_unverified',
+          providers: ['linkedin'],
+        }),
+      ],
+    ]);
+  } finally {
+    warn.mockRestore();
+  }
+  expect(mockSend).not.toHaveBeenCalled();
+  expect(await providersOf(fixture.id)).toEqual(['linkedin']);
+});
+
+it('keeps the plain collision answer when the colliding account can enroll its mailbox', async () => {
+  const fixture = await seed('google');
+  expect(
+    await (
+      await call(
+        { provider: 'github', subject: randomUUID(), emailHint: fixture.email },
+        stepUpHeaders()
+      )
+    ).json()
+  ).toEqual({ outcome: 'email_in_use' });
+});
+
+it('refuses a step-up collision the mailbox fences would refuse', async () => {
+  const quarantined = await seed('linkedin');
+  await db.insert(uts_web_authority_versions).values({
+    stream: 'user',
+    subject: quarantined.id,
+    source_version: 42,
+    mailbox_unconfirmed: true,
+  });
+  const noOAuth = await seed(null);
+  await db.insert(user_auth_provider).values({
+    provider: 'email',
+    provider_account_id: `${noOAuth.id}@example.com`,
+    kilo_user_id: noOAuth.id,
+    email: `${noOAuth.id}@example.com`,
+    avatar_url: '',
+  });
+  for (const fixture of [quarantined, noOAuth])
+    expect(
+      await (
+        await call(
+          { provider: 'google', subject: randomUUID(), emailHint: fixture.email },
+          stepUpHeaders()
+        )
+      ).json()
+    ).toEqual({ outcome: 'refused' });
+});
+
 it('refuses an email sign-in for an account with an active deletion request', async () => {
   const fixture = await seed('google');
   await db.insert(user_deletion_requests).values({

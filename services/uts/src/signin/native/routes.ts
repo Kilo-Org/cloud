@@ -298,6 +298,7 @@ async function resolvedAccount(
         terminal: true,
       };
     case 'refused':
+    case 'mailbox_step_up':
       return { refusal: refusal('account_blocked', 'the account cannot sign in'), terminal: true };
     case 'email_in_use':
     case 'missing':

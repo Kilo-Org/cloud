@@ -480,19 +480,49 @@ export function signUpStepUpPage(view: {
   providers: readonly UtsOAuthProvider[];
   returnTo: string;
 }): Response {
-  const query = escapeHtml(new URLSearchParams({ return_to: view.returnTo }).toString());
-  const tiles = view.providers
+  return page(
+    'Sign in to Kilo',
+    'signup-step-up',
+    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+  );
+}
+
+function stepUpTiles(providers: readonly UtsOAuthProvider[], returnTo: string): string {
+  const query = escapeHtml(new URLSearchParams({ return_to: returnTo }).toString());
+  const tiles = providers
     .map(
       provider =>
         `<li><a class="button button-outline" href="${escapeHtml(utsProviderStartPath(provider))}?${query}">${marked(PROVIDER_MARKS[provider], `Continue with ${providerDisplayName(provider)}`)}</a></li>`
     )
     .join('');
+  return `<ul class="providers" role="list">${tiles}</ul>`;
+}
+
+/**
+ * The account's own sign-in providers as the next step of a sign-in that cannot finish with the
+ * method used. Every tile is shown directly and only links, so the page posts no form.
+ */
+export function existingMethodsPage(view: {
+  tone: 'status' | 'alert';
+  status: 200 | 409;
+  notice: string;
+  providers: readonly UtsOAuthProvider[];
+  returnTo: string;
+  back: string;
+}): Response {
+  const notice =
+    view.tone === 'alert'
+      ? `<p class="notice notice-error" role="alert">${escapeHtml(view.notice)}</p>`
+      : `<p class="notice" role="status">${escapeHtml(view.notice)}</p>`;
   return page(
     'Sign in to Kilo',
-    'signup-step-up',
-    `<p class="notice notice-error" role="alert">Creating your account requires verifying this email with one of the sign-in methods below.</p>
-<ul class="providers" role="list">${tiles}</ul>
-<p><a href="${escapeHtml(view.returnTo)}" class="back-link">Back</a></p>`
+    'oauth-step-up',
+    `${notice}
+${stepUpTiles(view.providers, view.returnTo)}
+<p><a href="${escapeHtml(view.back)}" class="back-link">Back</a></p>`,
+    view.status
   );
 }
 

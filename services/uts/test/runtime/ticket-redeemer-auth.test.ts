@@ -16,14 +16,13 @@ import { env } from './test-env';
 const caller = 'uts-ticket-test';
 const kid = 'uts-ticket-redeemer-test';
 
-function redeemer(mode: string | undefined, props: unknown = { caller }, overrides?: Partial<Env>) {
+function redeemer(props: unknown = { caller }, overrides?: Partial<Env>) {
   const ctx = Object.assign(createExecutionContext(), { props });
   const identityStore = vi.fn(() => env.IDENTITY_STORE);
   const entrypoint = new TicketRedeemer(ctx, {
     ...env,
     STS_URL: LOCAL_STS_ISSUER,
     ...overrides,
-    UTS_TICKET_RPC_AUTH_MODE: mode,
     get IDENTITY_STORE() {
       return identityStore();
     },
@@ -81,27 +80,22 @@ describe('TicketRedeemer RPC admission', () => {
     );
   }
 
-  it.each(['expand', 'enforce'])('admits a valid token in %s', async mode => {
+  it('admits a valid token', async () => {
     serveKeys();
-    const rpc = redeemer(mode);
+    const rpc = redeemer();
     expect(await rpc.redeem(await token())).toEqual({ status: 'invalid_ticket' });
     expect(rpc.identityStore).toHaveBeenCalled();
   });
 
-  it.each(['expand', undefined])('admits legacy calls in %s mode', async mode => {
-    const rpc = redeemer(mode);
-    expect(await rpc.redeem()).toEqual({ status: 'invalid_ticket' });
-  });
-
-  it('refuses a missing token in enforce mode before accessing the identity store', async () => {
-    const rpc = redeemer('enforce');
+  it('refuses a missing token before accessing the identity store', async () => {
+    const rpc = redeemer();
     expect(await rpc.redeem()).toEqual({ status: 'refused' });
     expect(rpc.identityStore).not.toHaveBeenCalled();
   });
 
-  it.each(['expand', 'enforce'])('refuses bad credentials without fallback in %s', async mode => {
+  it('refuses bad credentials without fallback', async () => {
     serveKeys();
-    const rpc = redeemer(mode);
+    const rpc = redeemer();
     for (const auth of [
       null,
       'not-a-jwt',
@@ -113,26 +107,17 @@ describe('TicketRedeemer RPC admission', () => {
     expect(rpc.identityStore).not.toHaveBeenCalled();
   });
 
-  it.each(['expand', 'enforce'])(
-    'refuses an unlisted workload in %s even with matching props',
-    async mode => {
-      serveKeys();
-      const rpc = redeemer(mode, { caller: 'web' });
-      expect(await rpc.redeem(await token('web'))).toEqual({ status: 'refused' });
-      expect(rpc.identityStore).not.toHaveBeenCalled();
-    }
-  );
-
-  it('requires binding caller props even with a valid token', async () => {
+  it('refuses an unlisted workload even with matching props', async () => {
     serveKeys();
-    const rpc = redeemer('expand', {});
-    expect(await rpc.redeem(await token())).toEqual({ status: 'refused' });
+    const rpc = redeemer({ caller: 'web' });
+    expect(await rpc.redeem(await token('web'))).toEqual({ status: 'refused' });
     expect(rpc.identityStore).not.toHaveBeenCalled();
   });
 
-  it.each(['', 'invalid'])('fails closed on mode %j', async mode => {
-    const rpc = redeemer(mode);
-    expect(await rpc.redeem()).toEqual({ status: 'unavailable' });
+  it('requires binding caller props even with a valid token', async () => {
+    serveKeys();
+    const rpc = redeemer({});
+    expect(await rpc.redeem(await token())).toEqual({ status: 'refused' });
     expect(rpc.identityStore).not.toHaveBeenCalled();
   });
 
@@ -143,7 +128,6 @@ describe('TicketRedeemer RPC admission', () => {
       .mockImplementation(async () => new Response(null, { status: 503 }));
     const workload = 'cloud-agent-next';
     const rpc = redeemer(
-      'expand',
       { caller: workload },
       {
         UTS_ENVIRONMENT: 'production',

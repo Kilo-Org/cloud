@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitLabCredentialBrokerHandlerModule from './gitlab-credential-broker-handler.js';
@@ -627,10 +628,15 @@ describe('GitLab credential broker HTTP authorization', () => {
   });
 });
 
+const rpcContext = {
+  props: RPC_TEST_PROPS,
+  waitUntil: () => undefined,
+} as unknown as ExecutionContext;
+
 function createService(overrides: Record<string, unknown> = {}): GitTokenRPCEntrypoint {
-  return new GitTokenRPCEntrypoint(
-    {} as ExecutionContext,
-    {
+  return withCloudAgentRpcTokens(
+    new GitTokenRPCEntrypoint(rpcContext, {
+      ...RPC_TEST_STS_ENV,
       STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
       GITHUB_APP_SLUG: 'kiloconnect',
       GITHUB_APP_CLIENT_ID: 'synthetic-app-id',
@@ -640,7 +646,7 @@ function createService(overrides: Record<string, unknown> = {}): GitTokenRPCEntr
       }),
       GITHUB_APP_BOT_USER_ID: '240665456',
       ...overrides,
-    } as unknown as CloudflareEnv
+    } as unknown as CloudflareEnv)
   );
 }
 
@@ -2496,14 +2502,14 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
   });
 
   it('returns a sanitized declared failure when capability key configuration is invalid', async () => {
-    const service = new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
+    const service = withCloudAgentRpcTokens(
+      new GitTokenRPCEntrypoint(rpcContext, {
+        ...RPC_TEST_STS_ENV,
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         GITHUB_APP_SLUG: 'kiloconnect',
         GITHUB_APP_BOT_USER_ID: '240665456',
         STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key' }),
-      } as unknown as CloudflareEnv
+      } as unknown as CloudflareEnv)
     );
 
     await expect(
@@ -4079,12 +4085,12 @@ describe('GitTokenRPCEntrypoint GitLab session capability RPCs', () => {
   });
 
   it('returns a sanitized declared failure when the capability key is invalid', async () => {
-    const service = new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
+    const service = withCloudAgentRpcTokens(
+      new GitTokenRPCEntrypoint(rpcContext, {
+        ...RPC_TEST_STS_ENV,
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
         STS: testSts({ SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: 'not-a-valid-key' }),
-      } as unknown as CloudflareEnv
+      } as unknown as CloudflareEnv)
     );
 
     await expect(

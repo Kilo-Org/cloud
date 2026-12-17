@@ -1,4 +1,3 @@
-/* eslint-disable max-lines -- card states + draft form push past 300, and splitting would scatter related logic */
 import { storage } from '#imports';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { useEffect, useRef, useState } from 'react';
@@ -18,7 +17,6 @@ import { dismissLayer, useEscapeKey } from './use-dismiss';
 const SAVE_ERROR_MESSAGE = "Couldn't save memory. Try again.";
 const LOAD_ERROR_MESSAGE = "Couldn't load memories. Try again.";
 const FULL_MESSAGE = 'Memory is full. Delete memories to save new ones.';
-const CONFIRMATION_MESSAGE = 'Saved to memory';
 const TRUNCATION_NOTICE = 'Selection truncated to 8,000 characters';
 const secondaryButtonClass =
   'type-label h-8 rounded-md border border-border bg-surface-overlay px-3 text-foreground-on-secondary transition hover:bg-surface-hover focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background disabled:cursor-not-allowed disabled:bg-surface-selected disabled:text-foreground-subtle';
@@ -31,7 +29,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
   const [approvalEntry, setApprovalEntry] = useAtom(pendingApprovalAtom);
   const settingsDialogOpen = useAtomValue(settingsDialogOpenAtom);
   const setSettingsOpen = useSetAtom(settingsDialogOpenAtom);
-  const [savedConfirmation, setSavedConfirmation] = useState(false);
   const [saveError, setSaveError] = useState<string | undefined>();
   const [note, setNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -51,14 +48,11 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
 
     const draftKey = `${pendingDraft.createdAt}:${pendingDraft.text}`;
     if (lastDraftKeyRef.current !== null && lastDraftKeyRef.current !== draftKey) {
-      setSavedConfirmation(false);
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
       setFullOutcome(false);
       settledRef.current = false;
     } else if (lastDraftKeyRef.current === null) {
-      // Fresh draft while confirmation may still be showing from a prior save.
-      setSavedConfirmation(false);
       setSaveError(undefined);
       setNote(pendingDraft.note ?? '');
       setFullOutcome(false);
@@ -75,7 +69,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     memories,
     pendingDraft,
     saveError,
-    savedConfirmation,
   });
 
   const showsDraftForm =
@@ -107,32 +100,13 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
     if (pendingDraft !== undefined) {
       void applyApprovalDecision(storage, 'memory', pendingDraft, false);
     }
-    setSavedConfirmation(false);
     setSaveError(undefined);
     setNote('');
     setFullOutcome(false);
     reload();
   };
 
-  const handleDone = (): void => {
-    setSavedConfirmation(false);
-    setSaveError(undefined);
-    setNote('');
-    setFullOutcome(false);
-  };
-
-  useEscapeKey(
-    !settingsDialogOpen && view.kind !== 'hidden',
-    () => {
-      if (view.kind === 'confirmation') {
-        handleDone();
-        return;
-      }
-
-      handleCancel();
-    },
-    dismissLayer.card
-  );
+  useEscapeKey(!settingsDialogOpen && view.kind !== 'hidden', handleCancel, dismissLayer.card);
 
   if (view.kind === 'hidden') {
     return null;
@@ -161,8 +135,9 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
           setApprovalEntry(undefined);
         }
         setSaveError(undefined);
-        setSavedConfirmation(true);
         setNote('');
+        setFullOutcome(false);
+        reload();
         return;
       }
 
@@ -206,16 +181,6 @@ export const PendingMemorySaveCard = (): JSX.Element | null => {
       role="dialog"
     >
       <div className="flex max-h-full w-full max-w-sm flex-col rounded-xl border border-border bg-surface-raised p-3 shadow-lg shadow-black/50">
-        {view.kind === 'confirmation' ? (
-          <div className="flex flex-col gap-3">
-            <p className="type-body text-foreground">{CONFIRMATION_MESSAGE}</p>
-            <div className="flex justify-end">
-              <button className={primaryButtonClass} onClick={handleDone} type="button">
-                Done
-              </button>
-            </div>
-          </div>
-        ) : null}
         {view.kind === 'loadError' ? (
           <div className="flex flex-col gap-3">
             <p className="type-body text-status-red-400">{LOAD_ERROR_MESSAGE}</p>

@@ -920,18 +920,51 @@ describe('sendUpstreamWithFailover attempts', () => {
         expect(routes[0]).not.toHaveBeenCalled();
       });
 
-      it.each([created + progress, rejected])(
-        'releases a slow stream within 250 ms (case %#)',
-        async prefix => {
+      const openCodeGo = route('go-key', 'opencode-go');
+      it.each([
+        ['ChatGPT', chatGpt, frame('error', 2, { error: sharingLimit })],
+        ['OpenCode Go', openCodeGo, refusal],
+      ] as const)(
+        'falls back on a delayed %s refusal after empty progress',
+        async (_, primary, errorFrame) => {
+          jest.useFakeTimers({ doNotFake: ['performance'] });
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+          streamAttempt(readable);
+          const kilo = kiloRoute();
+          answerAfter(10, servedAttempt());
+          const pending = sendUpstreamWithFailover(
+            { ...requestInput, providerContext: primary },
+            failoverTo(kilo)
+          );
+          await writer.write(new TextEncoder().encode(created + progress));
+          await jest.advanceTimersByTimeAsync(999);
+          await writer.write(new TextEncoder().encode(errorFrame));
+          await writer.close();
+          expect((await pending).providerContext).toBe(kilo);
+        }
+      );
+
+      it.each([
+        ['ChatGPT', chatGpt, created + progress, 1_000],
+        ['OpenCode Go', openCodeGo, rejected, 1_000],
+        ['ordinary BYOK', route('key'), created + progress, 250],
+        ['ordinary BYOK without EOF', route('key'), rejected, 250],
+      ] as const)(
+        'releases a slow %s stream within its deadline',
+        async (_, primary, prefix, deadline) => {
           jest.useFakeTimers({ doNotFake: ['performance'] });
           const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
           const writer = writable.getWriter();
           const response = streamAttempt(readable);
           const routes = failoverTo(kiloRoute());
-          const pending = sendUpstreamWithFailover(requestInput, routes);
+          const pending = sendUpstreamWithFailover(
+            { ...requestInput, providerContext: primary },
+            routes
+          );
           await writer.write(new TextEncoder().encode(prefix));
-          await jest.advanceTimersByTimeAsync(250);
-          expect((await pending).providerContext).toBe(chatGpt);
+          await jest.advanceTimersByTimeAsync(deadline);
+          expect((await pending).providerContext).toBe(primary);
           expect(routes[0]).not.toHaveBeenCalled();
           await writer.close();
           expect(await response.text()).toBe(prefix);

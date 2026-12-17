@@ -4,22 +4,19 @@ import type { GrantsAccess } from '../grants/store';
 import { jsonResponse } from '../responses';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
-import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
-import { requestClient } from './clients';
-import type { DpopProof } from './dpop';
+import { grantIdOfFirstPartyRefreshToken, sha256 } from '../token/credentials';
+import { requestFirstPartyClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
-import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
+import { firstPartyProof, replayedDpopProof } from './proof';
 
 /**
- * POST /introspect (RFC 7662): the synchronous liveness answer for the refresh credentials UTS
- * issues (design 5.4). The caller is the client the token was issued to. RFC 7662 section 2.1
- * needs the caller authorized: a first-party client proves its device key with a DPoP proof for
- * this endpoint, which must match the grant's key; a third-party client holds the token itself,
- * 32 random bytes that cannot be guessed. An access token, like any unknown, expired, revoked or
- * foreign token, answers `{ active: false }`: services verify access tokens locally (design 7).
- * The endpoint runs one statement, which writes no audit row; for a first-party grant it records
- * the proof's `jti`, so the proof is accepted once.
+ * POST /introspect (RFC 7662): the synchronous liveness answer for first-party refresh
+ * credentials (design 5.4). Per RFC 7662 section 2.1, every caller must authorize its request:
+ * first-party clients prove their device key with a single-use DPoP proof for this endpoint that
+ * matches the grant's bound key. Third-party public clients (`none` auth) are refused with
+ * `unauthorized_client`. An access token, like any unknown, expired, revoked or foreign token,
+ * answers `{ active: false }`: services verify access tokens locally (design 7).
  */
 
 export type IntrospectDeps = { config: UtsConfig; grants: GrantsAccess };
@@ -36,23 +33,14 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
-  const identity = requestClient(form.params);
-  if (identity instanceof Response) return identity;
+  const client = requestFirstPartyClient(form.params);
+  if (client instanceof Response) return client;
   const token = form.params.one('token');
   if (token.status !== 'present') {
     return oauthError('invalid_request', 400, 'token is required once');
   }
 
-  const firstParty = identity.kind === 'first_party';
-  if (!firstParty) {
-    const refused = refuseThirdPartyProof(request);
-    if (refused !== null) return refused;
-  }
-  if (
-    firstParty
-      ? grantIdOfFirstPartyRefreshToken(token.value) === null
-      : !isRandomCredential(token.value)
-  ) {
+  if (grantIdOfFirstPartyRefreshToken(token.value) === null) {
     return answer(INACTIVE);
   }
   const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_introspect');
@@ -62,20 +50,15 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     });
   }
 
-  let proof: DpopProof | null = null;
-  const clientId = firstParty ? identity.client.clientId : identity.clientId;
-  if (firstParty) {
-    const verified = await firstPartyProof(
-      request,
-      `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
-    );
-    if (verified instanceof Response) return verified;
-    proof = verified;
-  }
+  const proof = await firstPartyProof(
+    request,
+    `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
+  );
+  if (proof instanceof Response) return proof;
 
   try {
     const result = await deps.grants(async grants =>
-      grants.introspect({ tokenHash: await sha256(token.value), clientId, proof })
+      grants.introspect({ tokenHash: await sha256(token.value), clientId: client.clientId, proof })
     );
     if (result.outcome !== 'active') {
       if (result.outcome === 'temporarily_unavailable') return temporarilyUnavailable();
@@ -84,7 +67,7 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     return answer({
       active: true,
       token_type: 'refresh_token',
-      client_id: clientId,
+      client_id: client.clientId,
       sub: result.subjectId,
       scope: result.scopes.join(' '),
       iat: Math.floor(result.issuedAt.getTime() / 1000),

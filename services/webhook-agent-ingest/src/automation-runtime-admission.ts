@@ -27,7 +27,7 @@ export class WebhookRuntimeAdmission extends WorkerEntrypoint<Env> {
 
     const admission = await webhookAdmissionRpcReceiver.admit(auth, this.env, route, {
       waitUntil: p => this.ctx.waitUntil(p),
-      mode: this.env.WEBHOOK_RPC_AUTH_MODE,
+      mode: 'enforce',
       expectedCaller: caller.data.caller,
     });
     if (admission.status === 'unavailable') {

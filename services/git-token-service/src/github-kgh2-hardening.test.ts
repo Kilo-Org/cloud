@@ -1,4 +1,5 @@
 import { testSts } from './sts-test-fixture';
+import { RPC_TEST_PROPS, RPC_TEST_STS_ENV, withCloudAgentRpcTokens } from './rpc-test-auth';
 import { createAppAuth } from '@octokit/auth-app';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as GitHubEgressModule from './github-egress.js';
@@ -91,22 +92,25 @@ describe('kgh2 user-source scoping, GraphQL filtering, and repository-only insta
   let tokenCache: SyntheticTokenCache;
 
   function createService(overrides: Record<string, unknown> = {}) {
-    return new GitTokenRPCEntrypoint(
-      {} as ExecutionContext,
-      {
-        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
-        GITHUB_APP_ID: '12345',
-        GITHUB_APP_CLIENT_ID: 'synthetic-client',
-        GITHUB_APP_SLUG: 'kilo-code-bot',
-        GITHUB_APP_BOT_USER_ID: '240665456',
-        TOKEN_CACHE: tokenCache,
-        STS: testSts({
-          GITHUB_APP_PRIVATE_KEY: 'synthetic-private-key',
-          GITHUB_APP_CLIENT_SECRET: 'synthetic-client-secret',
-          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: CAPABILITY_KEY,
-        }),
-        ...overrides,
-      } as unknown as CloudflareEnv
+    return withCloudAgentRpcTokens(
+      new GitTokenRPCEntrypoint(
+        { props: RPC_TEST_PROPS } as unknown as ExecutionContext,
+        {
+          ...RPC_TEST_STS_ENV,
+          STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
+          GITHUB_APP_ID: '12345',
+          GITHUB_APP_CLIENT_ID: 'synthetic-client',
+          GITHUB_APP_SLUG: 'kilo-code-bot',
+          GITHUB_APP_BOT_USER_ID: '240665456',
+          TOKEN_CACHE: tokenCache,
+          STS: testSts({
+            GITHUB_APP_PRIVATE_KEY: 'synthetic-private-key',
+            GITHUB_APP_CLIENT_SECRET: 'synthetic-client-secret',
+            SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: CAPABILITY_KEY,
+          }),
+          ...overrides,
+        } as unknown as CloudflareEnv
+      )
     );
   }
 

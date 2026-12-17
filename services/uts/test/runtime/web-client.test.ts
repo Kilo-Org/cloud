@@ -318,7 +318,7 @@ describe('kilo-web client authentication', () => {
 
   it.each([
     ['another audience', { aud: `${ISSUER}/account/browser-sessions/read` }, {}],
-    ['an audience list', { aud: [TOKEN_URL] }, {}],
+    ['a multi-element audience list', { aud: [TOKEN_URL, 'https://other.example/token'] }, {}],
     ['another issuer', { iss: 'kilo-cli' }, {}],
     ['another subject', { sub: 'someone' }, {}],
     ['an expired assertion', { iat: now() - 400, exp: now() - 100 }, {}],
@@ -350,9 +350,53 @@ describe('kilo-web client authentication', () => {
       }),
       webDeps(sessions)
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
     expect(sessions.calls).toEqual([]);
+  });
+
+  it('accepts a single-element array aud per RFC 7523 section 3 and refuses multi-element aud', async () => {
+    const sessions = fakeSessions({
+      exchangeCode: async () => ({ outcome: 'invalid_grant' }),
+    });
+    const singleArray = await signed(KEY, {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: [TOKEN_URL],
+      iat: now(),
+      exp: now() + 120,
+      jti: `jti-${crypto.randomUUID()}`,
+    });
+    const accepted = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: singleArray,
+      }),
+      webDeps(sessions)
+    );
+    expect(await errorOf(accepted)).toBe('invalid_grant');
+    expect(sessions.calls).toHaveLength(1);
+
+    const multiArray = await signed(KEY, {
+      iss: 'kilo-web',
+      sub: 'kilo-web',
+      aud: [TOKEN_URL, 'https://other.example/token'],
+      iat: now(),
+      exp: now() + 120,
+      jti: `jti-${crypto.randomUUID()}`,
+    });
+    const rejected = await call(
+      formRequest('/token', {
+        ...exchangeFields,
+        client_assertion_type: UTS_CLIENT_ASSERTION_TYPE,
+        client_assertion: multiArray,
+      }),
+      webDeps(sessions)
+    );
+    expect(rejected.status).toBe(400);
+    expect(await errorOf(rejected)).toBe('invalid_client');
+    expect(sessions.calls).toHaveLength(1);
   });
 
   it('refuses an assertion signed by a key the set does not hold', async () => {
@@ -386,7 +430,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', { ...exchangeFields, ...(await assertionFields(TOKEN_URL)) }),
       webDeps(sessions)
     );
-    expect(replay.status).toBe(401);
+    expect(replay.status).toBe(400);
     expect(await errorOf(replay)).toBe('invalid_client');
     const refresh = await call(
       formRequest('/token', {
@@ -404,7 +448,7 @@ describe('kilo-web client authentication', () => {
       formRequest('/token', { ...exchangeFields, client_id: 'kilo-web' }),
       webDeps(fakeSessions())
     );
-    expect(response.status).toBe(401);
+    expect(response.status).toBe(400);
     expect(await errorOf(response)).toBe('invalid_client');
   });
 });

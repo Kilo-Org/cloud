@@ -57,10 +57,15 @@ describe('DPoP proof verification', () => {
     expect(await verify(new Request(TOKEN_URL, { method: 'POST' }))).toEqual({ status: 'missing' });
   });
 
-  it('ignores the query of htu and refuses another path or host', async () => {
-    expect((await verify(request((await proof({ htu: `${TOKEN_URL}?a=1` })).token))).status).toBe(
-      'valid'
-    );
+  it('refuses a query or fragment in htu and refuses another path or host', async () => {
+    expect(await verify(request((await proof({ htu: `${TOKEN_URL}?a=1` })).token))).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
+    expect(await verify(request((await proof({ htu: `${TOKEN_URL}#frag` })).token))).toEqual({
+      status: 'invalid',
+      reason: 'htu',
+    });
     const other = await proof({ htu: 'https://uts.kiloapps.io/revoke' });
     expect(await verify(request(other.token))).toEqual({ status: 'invalid', reason: 'htu' });
     const host = await proof({ htu: 'https://evil.example.com/token' });

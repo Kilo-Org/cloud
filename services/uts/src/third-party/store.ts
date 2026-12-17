@@ -311,6 +311,24 @@ export function identityStoreThirdParty(
     const connection = target?.connection ?? null;
     return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
   };
+  /**
+   * The consent pre-reads: one browser-session target for both the organization authority and
+   * the session's connection authority, resolved concurrently. Without an SSO port neither
+   * authority applies, so the session query is skipped altogether.
+   */
+  const consentPrefetch = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority: boolean
+  ): Promise<[OrgAuthorityAnswer | null, OrgAuthority | null | undefined]> => {
+    if (sso === null) return [null, undefined];
+    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const connection = target?.connection ?? null;
+    return await Promise.all([
+      consentAuthority(orgs, sso, target?.accountId ?? null, orgId, requireSsoAuthority),
+      connection === null ? null : ssoAuthorityForConnection(sso, connection),
+    ]);
+  };
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -544,24 +562,18 @@ export function identityStoreThirdParty(
     },
 
     checkOrgConsentSso: async (sessionTokenHash, orgId) => {
-      const session = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
-      const authority = await consentAuthority(orgs, sso, session?.accountId ?? null, orgId, false);
-      const sessionSso = await sessionSsoFor(sessionTokenHash);
+      const [authority, sessionSso] = await consentPrefetch(sessionTokenHash, orgId, false);
       return await store.drizzle(db =>
         checkOrgConsentSso(db, sessionTokenHash, orgId, authority, sessionSso)
       );
     },
 
     grantConsent: async input => {
-      const session = await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
-      const authority = await consentAuthority(
-        orgs,
-        sso,
-        session?.accountId ?? null,
+      const [authority, sessionSso] = await consentPrefetch(
+        input.sessionTokenHash,
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       return await store.transaction(tx => grantConsent(tx, input, authority, sessionSso));
     },
 

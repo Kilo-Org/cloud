@@ -34,7 +34,7 @@ export function responseUsageContext(usageContext: MicrodollarUsageContext): Res
     api_kind: usageContext.api_kind,
     is_free: usageContext.is_free,
     user_byok: usageContext.user_byok,
-    custom_llm_pricing: usageContext.custom_llm_pricing,
+    pricing: usageContext.pricing,
   };
 }
 

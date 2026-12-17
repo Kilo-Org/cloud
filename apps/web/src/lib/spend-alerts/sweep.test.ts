@@ -963,6 +963,23 @@ describe('sweepHourlyBuckets window', () => {
     expect(text).toContain('IS DISTINCT FROM EXCLUDED.cost_microdollars');
   });
 
+  it('joins enabled spend alert settings in the outer select while rewriting every active scope', async () => {
+    const now = new Date('2026-09-16T16:32:00.000Z');
+    const { database, statements } = captureRollup();
+
+    await sweepHourlyBuckets(database, { now });
+
+    expect(statements).toHaveLength(1);
+    const { sql: text } = rendered(statements[0]);
+    // The upsert still writes every re-derived scope, but the candidate set
+    // returned to the sweep is narrowed to scopes with enabled settings.
+    expect(text).toMatch(
+      /INNER JOIN "spend_alert_settings"\s+ON "spend_alert_settings"\."scope_key" = rederived\.scope_key\s+AND "spend_alert_settings"\."enabled" = true/
+    );
+    expect(text).toContain('INSERT INTO "spend_alert_hourly"');
+    expect(text).toContain('SELECT scope_key, hour_start, cost_microdollars, now()');
+  });
+
   it('returns every re-derived scope, with whether its bucket was rewritten', async () => {
     const rows = [
       { scope_key: 'user:changed', changed: true },

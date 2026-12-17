@@ -32,6 +32,7 @@ import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
+  FEED_OBJECT_TIMEOUT_MS,
   feedCacheKey,
   getHeldList,
   hasHeldList,
@@ -2183,5 +2184,172 @@ describe('FeedReader entrypoint', () => {
     const ctx = createExecutionContext();
     expect(await readerJwks(env, ctx)).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
     await waitOnExecutionContext(ctx);
+  });
+});
+
+describe('shard timeout logging', () => {
+  it('logs a recovered head failover timeout at warn with the feed shard id', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([() => new Promise(() => undefined), okHead('head-1')]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok', head: named('head-1') });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
+      );
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs an unrecovered head timeout at error with the feed shard id for every failed shard', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const stalled = () => new Promise(() => undefined);
+      const reads = feedReads([stalled, stalled]);
+      const pending = head(reads.binding);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS * 2);
+      expect(await pending).toEqual({ status: 'unavailable' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 0 })
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.head.timed_out', feed: 1 })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs a recovered single-list failover timeout at warn with the feed shard id', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async () => undefined);
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([], [() => new Promise(() => undefined), okList]);
+      const pending = list(reads.binding, listHash);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok' });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs an unrecovered single-list timeout at error and failed shard reads with their feed shard id', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async () => undefined);
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = feedReads([], [() => new Promise(() => undefined), () => failing()]);
+      const pending = list(reads.binding, listHash);
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toEqual({ status: 'unavailable' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.list.failed',
+          error: 'Error: Durable Object overloaded',
+          feed: 1,
+        })
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('includes the feed shard id on invalid_answer logs', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const reads = feedReads([], [async () => ({ status: 'bogus' }), okList]);
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.list.invalid_answer', feed: 0 })
+    );
+  });
+
+  it('logs a recovered batched-list failover timeout at warn with the feed shard id', async () => {
+    const entries = [
+      await listEntry('batch-stalled', 'g-batch-stalled'),
+      await listEntry('batch-secondary', 'g-batch-secondary'),
+    ];
+    const served = new Map(entries.map(entry => [entry.hash, entry.text]));
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async () => undefined);
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const reads = batchReads([
+        () => new Promise(() => undefined),
+        async requested => ({
+          status: 'ok',
+          lists: requested.map(hash => ({
+            status: 'ok' as const,
+            list: served.get(hash) ?? '',
+          })),
+        }),
+      ]);
+      const pending = lists(
+        reads.binding,
+        entries.map(entry => entry.hash)
+      );
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS);
+      expect(await pending).toMatchObject({ status: 'ok' });
+      expect(reads.calls).toEqual(['lists 0', 'lists 1']);
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs an unrecovered batched-list timeout at error with the feed shard id', async () => {
+    const entries = [
+      await listEntry('batch-lost-0', 'g-batch-lost-0'),
+      await listEntry('batch-lost-1', 'g-batch-lost-1'),
+    ];
+    vi.useFakeTimers({ now: Date.now() });
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async () => undefined);
+    try {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const stalled = () => new Promise(() => undefined);
+      const reads = batchReads([stalled, stalled]);
+      const pending = lists(
+        reads.binding,
+        entries.map(entry => entry.hash)
+      );
+      await vi.advanceTimersByTimeAsync(FEED_OBJECT_TIMEOUT_MS * 2);
+      expect(await pending).toEqual({ status: 'unavailable' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 0 })
+      );
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.list.timed_out', feed: 1 })
+      );
+    } finally {
+      matchSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

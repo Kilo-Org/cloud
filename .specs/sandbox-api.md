@@ -173,9 +173,17 @@ environment or profile pass through as given.
    transient reason MUST keep the grant and retry with backoff.
 5. The Sandbox DO MUST revoke the grant when the workspace is deleted, when its
    compute stops, when a preparation fails, and when the allocation is
-   replaced. A wake MUST issue a new grant with new aliases.
+   replaced. A wake MUST issue a new grant with new aliases. When an
+   allocation connects to a ready workspace that clones repositories and no
+   usable grant serves it, such as a replacement that restores the retained
+   disk without a preparation, the Sandbox DO MUST issue a grant before chats
+   bind to it again.
 6. A chat MUST use the workspace grant for repository access and MUST NOT mint
-   its own repository authority.
+   its own repository authority. A chat on a workspace that clones
+   repositories MUST fail at once with `repository_access_failed` when the
+   workspace has no grant it can use, both when the chat starts and when the
+   chat's own grant is renewed. Only a workspace preparation, or an
+   allocation that connects to a ready workspace, issues another grant.
 7. A repository the platform cannot reach through a contained capability, such
    as self-hosted GitLab on `aws-ec2`, or one the broker denies, MUST fail the
    preparation with `repository_access_denied` before compute starts where the
@@ -363,11 +371,18 @@ allocation:
 2. Durable process handles, workspace file operations, previews, events, turn
    digests, and environment and profile management ship in later changes.
 3. The public SDK and CLI ship after the HTTP surface.
-4. Chats on a version 1 workspace still mint their own repository authority;
-   *Repository credentials* rule 6 ships in a later change. Commands a caller
-   runs with exec or spawn do not receive repository credentials yet.
+4. Commands a caller runs with exec or spawn do not receive repository
+   credentials yet.
 
 ## Changelog
+
+### 2026-12-17 -- Chats use the workspace grant
+
+- *Repository credentials* rule 6 now applies: a chat on a version 1 workspace
+  gets the workspace aliases and mints no repository authority. A chat fails
+  at once when the workspace has no grant it can use.
+- *Repository credentials* rule 5: an allocation that connects to a ready
+  workspace with no usable grant gets one before chats bind to it.
 
 ### 2026-12-17 -- Repository authorization at create
 

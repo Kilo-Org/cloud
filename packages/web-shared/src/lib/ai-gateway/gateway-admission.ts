@@ -458,7 +458,7 @@ export function gatewayUsageContextBase(
       caller.kind === 'signed-in' && !organizationBot ? caller.user.google_user_email : undefined,
     prior_microdollar_usage: organizationBot ? 0 : caller.user.microdollars_used,
     requestStartedAt: opts.requestStartedAt,
-    custom_llm_pricing: null,
+    pricing: null,
     promptInfo: { system_prompt_kind: null },
     reasoning_setting: null,
     inference_region: null,

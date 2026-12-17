@@ -653,7 +653,7 @@ describe('GitHubTokenService', () => {
       'other',
     ],
   ] as const)(
-    'preserves the expected GitHub %s token failure as %s with cause %s without exposing credentials',
+    'logs classified GitHub %s token denial (%s) as a warning with cause %s without exposing credentials',
     async (status, message, reason, causeCode) => {
       const secret = 'sensitive-upstream-credential';
       const upstreamError = Object.assign(new Error(`provider detail: ${secret}`), {
@@ -663,6 +663,7 @@ describe('GitHubTokenService', () => {
       });
       const auth = vi.fn().mockRejectedValue(upstreamError);
       vi.mocked(createAppAuth).mockReturnValue(Object.assign(auth, { hook: vi.fn() }));
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const tokenCache = createTokenCache();
       const service = new GitHubTokenService({
@@ -685,9 +686,10 @@ describe('GitHubTokenService', () => {
         message: 'Failed to generate GitHub installation token',
       });
       expectNoUpstreamDetail(error, [secret, message]);
-      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(secret);
-      expect(consoleError).toHaveBeenCalledOnce();
-      expect(consoleError).toHaveBeenCalledWith(
+      expect(JSON.stringify(consoleWarn.mock.calls)).not.toContain(secret);
+      expect(consoleError).not.toHaveBeenCalled();
+      expect(consoleWarn).toHaveBeenCalledOnce();
+      expect(consoleWarn).toHaveBeenCalledWith(
         JSON.stringify({
           message: 'Failed to generate GitHub installation token',
           status,
@@ -705,44 +707,50 @@ describe('GitHubTokenService', () => {
       status: 403,
       message: 'API rate limit exceeded for installation ID 12345.',
       causeCode: 'rate_limit',
+      level: 'error',
     },
-    { status: 429, message: 'Too Many Requests', causeCode: 'rate_limit' },
+    { status: 429, message: 'Too Many Requests', causeCode: 'rate_limit', level: 'error' },
     {
       status: 429,
       message:
         'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
       causeCode: 'secondary_rate_limit',
+      level: 'error',
     },
     {
       status: 403,
       message:
         'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.',
       causeCode: 'secondary_rate_limit',
+      level: 'error',
     },
     {
       status: 403,
       message: 'You have triggered an abuse detection mechanism.',
       causeCode: 'secondary_rate_limit',
+      level: 'error',
     },
     {
       status: 403,
       message: 'This installation has been suspended',
       causeCode: 'installation_suspended',
+      level: 'warn',
     },
     {
       status: 403,
       message:
         'The organization has an IP allow list enabled, and your IP address is not permitted to access this resource.',
       causeCode: 'ip_allow_list',
+      level: 'warn',
     },
-    { status: 403, message: 'Forbidden', causeCode: 'forbidden' },
-    { status: 403, message: undefined, causeCode: 'forbidden' },
-    { status: 404, message: 'Not Found', causeCode: 'other' },
-    { status: 422, message: 'Validation Failed', causeCode: 'other' },
-    { status: 500, message: 'Server Error', causeCode: 'other' },
+    { status: 403, message: 'Forbidden', causeCode: 'forbidden', level: 'error' },
+    { status: 403, message: undefined, causeCode: 'forbidden', level: 'error' },
+    { status: 404, message: 'Not Found', causeCode: 'other', level: 'warn' },
+    { status: 422, message: 'Validation Failed', causeCode: 'other', level: 'error' },
+    { status: 500, message: 'Server Error', causeCode: 'other', level: 'error' },
   ])(
-    'logs cause $causeCode for HTTP $status without the provider message',
-    async ({ status, message, causeCode }) => {
+    'logs cause $causeCode for HTTP $status at $level level without the provider message',
+    async ({ status, message, causeCode, level }) => {
       const upstreamError = Object.assign(new Error('provider detail'), {
         status,
         ...(message === undefined ? {} : { response: { data: { message } } }),
@@ -750,6 +758,7 @@ describe('GitHubTokenService', () => {
       vi.mocked(createAppAuth).mockReturnValue(
         Object.assign(vi.fn().mockRejectedValue(upstreamError), { hook: vi.fn() })
       );
+      const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
       const service = new GitHubTokenService({
         STS_BROKER_CALLER_HMAC_KEY: 'synthetic-sts-worker-test-broker-key',
@@ -759,14 +768,13 @@ describe('GitHubTokenService', () => {
 
       await service.getTokenForRepo('123', 'repository').catch(() => {});
 
-      expect(consoleError).toHaveBeenCalledOnce();
-      const logged = JSON.parse(consoleError.mock.calls[0]![0] as string) as Record<
-        string,
-        unknown
-      >;
+      const expected = level === 'warn' ? consoleWarn : consoleError;
+      const unexpected = level === 'warn' ? consoleError : consoleWarn;
+      expect(expected).toHaveBeenCalledOnce();
+      expect(unexpected).not.toHaveBeenCalled();
+      const logged = JSON.parse(expected.mock.calls[0]![0] as string) as Record<string, unknown>;
       expect(logged).toMatchObject({ status, causeCode });
-      if (message !== undefined)
-        expect(JSON.stringify(consoleError.mock.calls)).not.toContain(message);
+      if (message !== undefined) expect(JSON.stringify(expected.mock.calls)).not.toContain(message);
     }
   );
 

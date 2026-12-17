@@ -100,6 +100,11 @@ vars:
       -----END CERTIFICATE-----
     targets:
       - github:repo
+  BYOC_PROXY_RELEASE_ENABLED:
+    description: Enable signed production proxy releases after deployment.
+    production: 'false'
+    targets:
+      - github:repo
   DEPLOY_RECONCILER_PAUSED:
     description: Emergency toggle to pause the scheduled deploy reconciler.
     production: 'false'

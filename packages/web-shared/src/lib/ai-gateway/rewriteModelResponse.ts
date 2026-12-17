@@ -1,5 +1,4 @@
 import { api_request_log_2, type User } from '@kilocode/db/schema';
-import type { ModelPricing } from '@kilocode/db/schema-types';
 import { detectToolCallArgumentErrors } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-errors';
 import { redactApiRequestLogRequest } from '@kilocode/web-shared/lib/ai-gateway/api-request-log-redaction';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -58,7 +57,7 @@ export type RewriteModelResponseParams = {
   kind: GatewayRequest['kind'];
   isFree: boolean;
   userByok: boolean;
-  customLlmPricing: ModelPricing | null;
+  pricing: ResponseUsageContext['pricing'];
   logging: RequestLoggingParams;
   responseTransforms: ProviderResponseTransforms | null;
   providerMetadataCapture?: Pick<
@@ -210,7 +209,7 @@ export async function rewriteModelResponse({
   kind,
   isFree,
   userByok,
-  customLlmPricing,
+  pricing,
   logging,
   responseTransforms,
   providerMetadataCapture,
@@ -225,7 +224,7 @@ export async function rewriteModelResponse({
     api_kind: kind,
     is_free: isFree,
     user_byok: userByok,
-    custom_llm_pricing: customLlmPricing,
+    pricing,
   };
   const responseIds: ResponseIdRewrite = {
     usageId: logging.usage_id,

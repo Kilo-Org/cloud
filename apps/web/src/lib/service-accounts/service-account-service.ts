@@ -204,6 +204,8 @@ export async function createOrganizationServiceAccount(input: {
     await tx.insert(kilocode_users).values({
       id: kiloUserId,
       google_user_email: email,
+      normalized_email: email,
+      email_domain: SERVICE_ACCOUNT_EMAIL_DOMAIN,
       google_user_name: trimmedName,
       google_user_image_url: '',
       is_bot: true,

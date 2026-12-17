@@ -4,6 +4,7 @@ import {
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   STS_INTERNAL_READ_PROXY_AXIOM_READ,
   STS_INTERNAL_READ_PROXY_DB_EXPLAIN,
+  STS_INTERNAL_READ_PROXY_PYLON_READ,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   type BundleResult,
 } from '@kilocode/sts-contracts';
@@ -24,6 +25,8 @@ const AXIOM_TOKEN_NAME = 'IRP_AXIOM_QUERY_TOKEN';
 const UPSTREAM_AXIOM_TOKEN = ['xaat', 'synthetic-only'].join('-');
 const SENTRY_TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_SENTRY_TOKEN = ['sntrys', 'synthetic-only'].join('_');
+const PYLON_TOKEN_NAME = 'IRP_PYLON_READ_TOKEN';
+const UPSTREAM_PYLON_TOKEN = ['pylon', 'synthetic', 'only'].join('-');
 const STS_BEARER = 'sts-kwf-scanner-jwt';
 const AXIOM_BODY = {
   apl: "['cloudflare-logpush'] | summarize count()",
@@ -101,6 +104,7 @@ async function setup(
     secrets: {
       [AXIOM_TOKEN_NAME]: { value: UPSTREAM_AXIOM_TOKEN, version: 1 },
       [SENTRY_TOKEN_NAME]: { value: UPSTREAM_SENTRY_TOKEN, version: 1 },
+      [PYLON_TOKEN_NAME]: { value: UPSTREAM_PYLON_TOKEN, version: 1 },
     },
     missing: [],
   };
@@ -168,7 +172,7 @@ async function setup(
   };
 }
 
-async function queryAudit(service: 'axiom' | 'db' | 'sentry', tokenId: string) {
+async function queryAudit(service: 'axiom' | 'db' | 'pylon' | 'sentry', tokenId: string) {
   const events = [];
   const sources = [
     tokenLedgerStub(env, CONFIG, service),
@@ -292,6 +296,38 @@ describe('kwf-scanner STS workload authentication', () => {
         'issues.list project=kilocode-web sort=freq query=?'
       );
       expect(event.data.attributes.requestSha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+  });
+
+  it('admits kwf-scanner on /v1/pylon/issues/search with the pylon.read scope and durable audit events', async () => {
+    const fetchUpstream = vi.fn<typeof fetch>(async () =>
+      Response.json({ data: [], pagination: { cursor: null, has_next_page: false } })
+    );
+    const verifier = stsVerifier();
+    const proxy = await setup(fetchUpstream, verifier);
+    const res = await proxy.post(PATHS.pylonIssuesSearch, {
+      startTime: '2026-11-17T20:00:00.000Z',
+      endTime: '2026-12-17T20:00:00.000Z',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'ok', nextCursor: null, issues: [] });
+    expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    expect(verifier.verify).toHaveBeenCalledWith(
+      `Bearer ${STS_BEARER}`,
+      { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_PYLON_READ.scope },
+      expect.anything()
+    );
+    expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
+    const events = await queryAudit('pylon', proxy.jti);
+    expect(events.map(e => e.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    for (const event of events) {
+      expect(event.data.actor).toEqual({ kind: 'workload', id: 'kwf-scanner' });
+      expect(event.data.attributes.requestPreview).toBe(
+        'issues.search timeField=updated_at limit=100'
+      );
     }
   });
 

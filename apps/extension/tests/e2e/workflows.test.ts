@@ -759,8 +759,6 @@ test('memory and workflow can be used together', async () => {
 
       // Approve the memory card.
       await memoryCard.getByRole('button', { name: 'Save memory' }).click();
-      await expect(memoryCard.getByText('Saved to memory')).toBeVisible();
-      await memoryCard.getByRole('button', { name: 'Done' }).click();
       await expect(memoryCard).toBeHidden();
 
       await expect(sidePanel.getByText('Memory saved for the new price.')).toBeVisible();

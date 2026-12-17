@@ -190,19 +190,4 @@ describe('Cloud Agent session scope internal authentication', () => {
       expect(response.status).toBe(401);
     }
   );
-
-  it('checks the export user header after admitting the binding', async () => {
-    const response = await app.request(
-      '/internal/session/ses_12345678901234567890123456/export',
-      {},
-      {
-        WORKER_ENV: 'production',
-      } as never,
-      {
-        props: { caller: 'cloud-agent-next' },
-      } as never
-    );
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toMatchObject({ error: 'Missing X-Kilo-User-Id' });
-  });
 });

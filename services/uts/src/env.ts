@@ -267,7 +267,6 @@ export type Env = {
   UTS_FEED_RPC_HMAC_KEY_PREVIOUS?: string;
   /** Rollout switch for pairwise feed RPC proofs: `expand` (default) or `enforce`. */
   UTS_FEED_RPC_AUTH_MODE?: string;
-  UTS_TICKET_RPC_AUTH_MODE?: string;
   STS_ISSUER?: string;
   STS_URL?: string;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;

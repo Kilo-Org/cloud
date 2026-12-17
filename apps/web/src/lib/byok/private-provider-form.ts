@@ -135,6 +135,12 @@ function optional<T, U>(value: T | undefined, convert: (value: T) => U): U | nul
   return value === undefined ? null : convert(value);
 }
 
+function modelPricing(
+  model?: ByokPrivateModel | ImportedByokPrivateModel
+): PrivateModelRow['pricing'] {
+  return model?.pricing ? { internalId: model.internal_id.trim(), tiers: model.pricing } : null;
+}
+
 export function toPrivateModelRow(
   model?: ByokPrivateModel | ImportedByokPrivateModel
 ): PrivateModelRow {
@@ -144,6 +150,7 @@ export function toPrivateModelRow(
     rowKey: `model-${nextRowKey}`,
     id: model?.id ?? '',
     internal_id: model?.internal_id ?? '',
+    pricing: modelPricing(model),
     name: model?.name ?? '',
     context_length: model ? String(model.context_length) : '',
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
@@ -361,6 +368,7 @@ function toPrivateModel(
   form: PrivateProviderForm,
   fail: Fail
 ): Record<string, unknown> {
+  const internalId = row.internal_id.trim();
   const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
   const endpoint = getModelEndpoint(row, form.type);
   const extraBody = row.extra_body === null ? undefined : buildExtraBody(row.extra_body, fail);
@@ -377,7 +385,8 @@ function toPrivateModel(
   }
   return {
     id: row.id.trim(),
-    internal_id: row.internal_id.trim(),
+    internal_id: internalId,
+    ...(row.pricing?.internalId === internalId && { pricing: row.pricing.tiers }),
     ...(row.name.trim() && { name: row.name.trim() }),
     context_length: toNumber(row.context_length),
     max_completion_tokens: toNumber(row.max_completion_tokens),
@@ -736,6 +745,7 @@ function updateImportedRow(
   }
   return {
     ...row,
+    pricing: modelPricing(model) ?? row.pricing,
     name: guessed.has('name') ? row.name : (model.name ?? row.name),
     context_length: guessed.has('context_length')
       ? row.context_length

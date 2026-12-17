@@ -40,6 +40,8 @@ import {
   ReasoningOptionsField,
 } from './fields';
 import { REASONING_FORMAT_OPTIONS } from './ProviderAdvancedSettings';
+import { ModelPricing } from './ModelPricing';
+import { editTier, parseModelPricing, type PriceDraft } from '@/lib/byok/private-model-pricing';
 
 function RequestOverride({
   label,
@@ -263,7 +265,27 @@ export function ModelEditorDialog({
   const endpoint = getModelEndpoint(row, form.type);
   // An empty upstream id saves as the model id, which also picks the suggested endpoint.
   const savedRow = { ...row, internal_id: row.internal_id.trim() || row.id.trim() };
-  const save = () => onSave(savedRow);
+  const [editedPrices, setEditedPrices] = useState<PriceDraft[] | null>(null);
+  const [showPricingErrors, setShowPricingErrors] = useState(false);
+  const prices =
+    editedPrices ??
+    (row.pricing?.internalId === savedRow.internal_id ? row.pricing.tiers.map(editTier) : []);
+  const pricing = parseModelPricing(prices);
+  const save = () => {
+    if (!pricing.success) {
+      setShowPricingErrors(true);
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLInputElement>(`[id^="${idPrefix}-pricing-"][aria-invalid=true]`)
+          ?.focus()
+      );
+      return;
+    }
+    onSave({
+      ...savedRow,
+      pricing: pricing.data ? { internalId: savedRow.internal_id, tiers: pricing.data } : null,
+    });
+  };
 
   return (
     <Dialog open onOpenChange={open => !open && onClose()}>
@@ -381,6 +403,12 @@ export function ModelEditorDialog({
               onChange={reasoning_options => update({ reasoning_options })}
             />
           ) : null}
+          <ModelPricing
+            id={`${idPrefix}-pricing`}
+            tiers={prices}
+            onChange={setEditedPrices}
+            error={showPricingErrors ? pricing.error?.issues[0] : undefined}
+          />
           <ModelOverrides
             row={row}
             form={form}

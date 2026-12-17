@@ -46,11 +46,20 @@ export function decodeUnverifiedOidcIssuer(token: string): string | null {
   }
 }
 
-export async function verifyExternalOidcJwt(
+export type VerifyOidcJwtOutcome =
+  | { ok: true; jwt: VerifiedOidcJwt }
+  | { ok: false; refreshable: boolean };
+
+const REFRESHABLE_JOSE_ERROR_CODES = new Set([
+  'ERR_JWKS_NO_MATCHING_KEY',
+  'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+]);
+
+export async function verifyExternalOidcJwtDetailed(
   token: string,
   jwks: JwksDocument,
   expected: { issuer: string; audience: string; nowSeconds?: number }
-): Promise<VerifiedOidcJwt | null> {
+): Promise<VerifyOidcJwtOutcome> {
   const normalizedExpectedIssuer = expected.issuer.replace(/\/+$/, '');
   const localJwks = createLocalJWKSet(jwks as unknown as JSONWebKeySet);
 
@@ -72,18 +81,34 @@ export async function verifyExternalOidcJwt(
       typeof payload.exp !== 'number' ||
       payload.aud === undefined
     ) {
-      return null;
+      return { ok: false, refreshable: false };
     }
 
     return {
-      header: {
-        alg: protectedHeader.alg,
-        ...(protectedHeader.kid !== undefined ? { kid: protectedHeader.kid } : {}),
-        ...(protectedHeader.typ !== undefined ? { typ: protectedHeader.typ } : {}),
+      ok: true,
+      jwt: {
+        header: {
+          alg: protectedHeader.alg,
+          ...(protectedHeader.kid !== undefined ? { kid: protectedHeader.kid } : {}),
+          ...(protectedHeader.typ !== undefined ? { typ: protectedHeader.typ } : {}),
+        },
+        payload: payload as VerifiedOidcJwt['payload'],
       },
-      payload: payload as VerifiedOidcJwt['payload'],
     };
-  } catch {
-    return null;
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err && typeof err.code === 'string'
+        ? err.code
+        : '';
+    return { ok: false, refreshable: REFRESHABLE_JOSE_ERROR_CODES.has(code) };
   }
+}
+
+export async function verifyExternalOidcJwt(
+  token: string,
+  jwks: JwksDocument,
+  expected: { issuer: string; audience: string; nowSeconds?: number }
+): Promise<VerifiedOidcJwt | null> {
+  const outcome = await verifyExternalOidcJwtDetailed(token, jwks, expected);
+  return outcome.ok ? outcome.jwt : null;
 }

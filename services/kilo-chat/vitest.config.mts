@@ -7,10 +7,6 @@ const sts = testStsWorker('kilo-chat', {
   R2_SECRET_ACCESS_KEY: 'SECRET-TEST',
 });
 
-// Self-referencing symbol: miniflare resolves this to the current (runner) worker,
-// letting the destroy-sandbox test call the RPC method on our own entrypoint.
-const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
-
 export default defineConfig({
   plugins: [
     cloudflareTest({
@@ -32,7 +28,6 @@ export default defineConfig({
           KILOCLAW: 'kiloclaw-stub',
           EVENT_SERVICE: 'event-service-stub',
           NOTIFICATIONS: 'notifications-stub',
-          KILO_CHAT_SELF: kCurrentWorker,
         },
         workers: [
           ...sts.workers,

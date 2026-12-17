@@ -130,10 +130,9 @@ export function deviceCodeGrant(
             : { token: refreshToken, expiresAt: result.refreshExpiresAt },
           'device_code'
         );
-        // The third-party code is consumed and its family created before signing. Answering a
-        // retryable failure would look like a code reuse on the retry and revoke that family, so
-        // tell the client to start the device sign-in again instead.
-        if (firstParty === undefined && response.status >= 500) {
+        // The device code is consumed before signing. Answering a retryable 5xx would make the
+        // client replay the spent code and revoke its grant, so tell the client to start again.
+        if (response.status >= 500) {
           return oauthError(
             'invalid_grant',
             400,

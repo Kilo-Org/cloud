@@ -8,6 +8,7 @@ export const ACCOUNT_SCOPED_STORE_KEYS = [
   'local:kiloAgentConversations',
   'local:kiloAgentDrafts',
   'local:kiloRemoteMcpServers',
+  'local:kiloRemoteMcpTools',
 ] as const;
 
 export type AccountScopedStoreKey = (typeof ACCOUNT_SCOPED_STORE_KEYS)[number];

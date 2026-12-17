@@ -42,13 +42,16 @@ async function main() {
   let failedOrgs = 0;
 
   try {
-    const unboundOrgs = await utsSql<UnboundOrgRow[]>`
-      SELECT org_id::text AS org_id, count(*)::text AS key_count
-      FROM uts.org_bot_keys
-      WHERE bot_user_id IS NULL
-      GROUP BY org_id
-      ORDER BY org_id
-    `;
+    const unboundOrgs = await utsSql.begin(async tx => {
+      await tx`SET LOCAL ROLE uts_owner`;
+      return tx<UnboundOrgRow[]>`
+        SELECT org_id::text AS org_id, count(*)::text AS key_count
+        FROM uts.org_bot_keys
+        WHERE bot_user_id IS NULL
+        GROUP BY org_id
+        ORDER BY org_id
+      `;
+    });
 
     console.log(
       `Found ${unboundOrgs.length} organization(s) with unbound legacy org_bot_keys (mode=${apply ? 'APPLY' : 'DRY_RUN'}).`
@@ -191,12 +194,15 @@ async function main() {
           continue;
         }
 
-        const updated = await utsSql`
-          UPDATE uts.org_bot_keys
-          SET bot_user_id = ${botUserId}
-          WHERE org_id = ${orgId}::uuid
-            AND bot_user_id IS NULL
-        `;
+        const updated = await utsSql.begin(async tx => {
+          await tx`SET LOCAL ROLE uts_owner`;
+          return tx`
+            UPDATE uts.org_bot_keys
+            SET bot_user_id = ${botUserId}
+            WHERE org_id = ${orgId}::uuid
+              AND bot_user_id IS NULL
+          `;
+        });
 
         console.log(
           `[APPLY] org=${orgId} bound ${updated.count} legacy org_bot_keys row(s) to ${botUserId}`

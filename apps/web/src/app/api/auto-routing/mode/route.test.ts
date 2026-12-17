@@ -325,6 +325,55 @@ describe('/api/auto-routing/mode', () => {
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
+  test('a legacy organization-bound token cannot read or update the personal mode when organizationId is omitted', async () => {
+    const organization = await createTestOrganization('Bound mode', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+    } as never);
+
+    for (const response of [
+      await GET(request()),
+      await PUT(request('', { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Organization does not match the credential',
+      });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+    expect(mockedRequireActiveSubscription).not.toHaveBeenCalled();
+  });
+
+  test('a legacy organization-bound token still works for its bound organization and is rejected for another', async () => {
+    const organization = await createTestOrganization('Bound mode target', user.id, 0);
+    const otherOrganization = await createTestOrganization('Other mode target', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      signedOrganizationId: organization.id,
+    } as never);
+
+    const boundQuery = `?organizationId=${organization.id.toUpperCase()}`;
+    expect((await GET(request(boundQuery))).status).toBe(200);
+    expect((await PUT(request(boundQuery, { mode: 'best_accuracy' }))).status).toBe(200);
+
+    const otherQuery = `?organizationId=${otherOrganization.id}`;
+    for (const response of [
+      await GET(request(otherQuery)),
+      await PUT(request(otherQuery, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({
+        error: 'Organization does not match the credential',
+      });
+    }
+    expect(mockedGetMode).toHaveBeenCalledTimes(1);
+    expect(mockedUpdateMode).toHaveBeenCalledTimes(1);
+  });
+
   test('a legacy organization request keeps the raw URL id for the owner', async () => {
     const organization = await createTestOrganization('Legacy raw owner', user.id, 0);
     const upper = organization.id.toUpperCase();

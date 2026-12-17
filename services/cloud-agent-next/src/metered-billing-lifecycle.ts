@@ -141,6 +141,10 @@ function isDefiniteAdmissionRejection(error: unknown): boolean {
   );
 }
 
+function isTerminalShadowDenial(error: unknown): boolean {
+  return error instanceof ContainerUsageAdmissionError && error.code === 'shadow_not_admitted';
+}
+
 function stoppedAtFromState(
   state: { status: string; lastChange?: number },
   observedAtMs = Date.now()
@@ -212,7 +216,7 @@ export class MeteredBillingLifecycle {
         const reusable =
           this.host.isContainerRunning() || Date.now() - active.startEpochMs < ADMISSION_REUSE_MS;
         if (acknowledgedGeneration === active.generation && reusable) {
-          return { success: true };
+          return { success: true, billingGeneration: active.generation };
         }
       }
 
@@ -225,7 +229,7 @@ export class MeteredBillingLifecycle {
             remainingMicrodollars: block.remainingMicrodollars,
           };
         }
-        return { success: true };
+        return { success: true, billingGeneration: active.generation };
       }
 
       if (this.host.isContainerRunning()) {
@@ -265,14 +269,16 @@ export class MeteredBillingLifecycle {
       } catch (error) {
         // Only a definite rejection of this fresh generation means the interval cannot exist.
         // An uncertain error must keep the generation so a later attempt can settle it.
-        if (isDefiniteAdmissionRejection(error)) {
+        if (isTerminalShadowDenial(error)) {
+          await this.stopTerminalDeniedGeneration(identity);
+        } else if (isDefiniteAdmissionRejection(error)) {
           await clearBillingContext(this.host.storage);
         }
         return billingAdmissionFailureFromError(error);
       }
       await this.host.storage.put(START_ACK_GENERATION_STORAGE_KEY, context.generation);
       await this.host.storage.delete(BILLING_BLOCK_STORAGE_KEY);
-      return { success: true };
+      return { success: true, billingGeneration: context.generation };
     });
   }
 
@@ -551,6 +557,14 @@ export class MeteredBillingLifecycle {
     _context: BillingContext,
     cause?: BillingGenerationCloseCause
   ): void {
+    if (cause?.nonRetryableSkuAdmissionCode === 'shadow_not_admitted') {
+      // The meter refused this physical run. Release its compute and do not
+      // start a replacement generation that the same denial would reject.
+      this.runShadowTask(identity, 'terminal shadow admission cleanup', async () => {
+        await this.stopTerminalDeniedGeneration(identity);
+      });
+      return;
+    }
     if (cause?.nonRetryableSkuAdmissionCode) {
       // The stored attribution cannot start on this SKU. Drop it on the
       // billing queue instead of immediately starting a replacement
@@ -563,6 +577,33 @@ export class MeteredBillingLifecycle {
       return;
     }
     this.schedulePendingGenerationIfRunning(identity);
+  }
+
+  /**
+   * A terminal admission denial ends this physical run. Stop the running
+   * container before clearing the generation so the stop can still find it,
+   * then clear pending attribution and replacement state so a later task
+   * cannot start a replacement loop.
+   */
+  private async stopTerminalDeniedGeneration(identity: BillingIdentity): Promise<void> {
+    if (this.host.isContainerRunning()) {
+      try {
+        await this.host.stopContainer({ code: 'BILLING_UNAVAILABLE' });
+      } catch (error) {
+        this.logShadowFailure(identity, error, 'terminal admission stop');
+      }
+    }
+    await clearBillingContext(this.host.storage);
+    await this.host.storage.delete(PENDING_ATTRIBUTION_STORAGE_KEY);
+    await this.host.storage.delete(START_ACK_GENERATION_STORAGE_KEY);
+    await this.host.storage.delete(PENDING_STOP_REASON_STORAGE_KEY);
+    this.billingHeartbeat?.cancelHeartbeat();
+    logger
+      .withFields({
+        sandboxClass: identity.sandboxClassName,
+        durableObjectId: this.host.durableObjectId,
+      })
+      .warn('Container billing stopped after terminal admission denial');
   }
 
   async onBudgetWarning(
@@ -769,6 +810,10 @@ export class MeteredBillingLifecycle {
     try {
       await this.ensureStartAcknowledged(context);
     } catch (error) {
+      if (isTerminalShadowDenial(error)) {
+        await this.stopTerminalDeniedGeneration(identity);
+        return;
+      }
       await this.deferBillingDelivery(identity, error, 'start acknowledgement');
       return;
     }

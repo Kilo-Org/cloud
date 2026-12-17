@@ -235,7 +235,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
-      sandboxV1Admission: async ({ build, target }) => {
+      sandboxV1Admission: async ({ build, target, recordedAdmission }) => {
         const reference = parseBuildInput(build).reference;
         const owner = reference.owner;
         const principal =
@@ -245,7 +245,9 @@ export class EnvironmentBuild extends DurableObject<Env> {
         if (!sandboxV1Enabled(env, principal)) {
           return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
         }
-        return await admitLiveEnvironmentBuildTarget(env, principal, target);
+        return await admitLiveEnvironmentBuildTarget(env, principal, target, {
+          recordedAdmission,
+        });
       },
       preparation: createBuilderPreparation({
         scm: { 'aws-ec2': aws, 'cloudflare-containers': nativeScm },

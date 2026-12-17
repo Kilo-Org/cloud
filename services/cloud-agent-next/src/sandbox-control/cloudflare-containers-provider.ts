@@ -140,6 +140,11 @@ export function createCloudflareContainersProviderAdapter(deps: {
           : billingFailureFromAdmission(input.subject, { ...admission, code: admission.code })
       );
     }
+    return {
+      ...(admission.billingGeneration === undefined
+        ? {}
+        : { billingGeneration: admission.billingGeneration }),
+    };
   };
 
   const ensureBillingAdmission: ProviderAdapter['ensureBillingAdmission'] = (ref, billing) => {

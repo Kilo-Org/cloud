@@ -12,6 +12,8 @@ import type {
 } from '@kilocode/cloud-agent-profile';
 import { normalizeRepoFullName } from '@kilocode/cloud-agent-profile';
 import type { SandboxBillingInput } from '../container-usage-context.js';
+import type { FreshBillingAdmission, LiveBuildAdmission } from '../v1/admission.js';
+import type { ProviderBillingAdmission } from '../sandbox-control/provider.js';
 import { getContainerCapacityFailureReason } from '../container-concurrency.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
 import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
@@ -68,8 +70,10 @@ import { sameEnvironmentScope, type EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildOutcome, BuildState, BuildTrigger } from './sqlite-schema.js';
 import {
   isTerminal,
+  parseBuildBillingAdmission,
   parseBuildInput,
   withStage,
+  type BuildBillingAdmission,
   type BuildInputRecord,
   type BuildRow,
   type BuildStore,
@@ -120,12 +124,14 @@ export type CoordinatorDeps = {
   preparation: BuilderPreparation;
   /**
    * Recheck the live `/v1` entitlement of a `sandbox_v1` build before it launches and at each
-   * lease renewal. Legacy builds are never passed here.
+   * lease renewal. Legacy builds are never passed here. `recordedAdmission` is true when the
+   * build already has an admitted billing generation and this is a running-builder recheck.
    */
   sandboxV1Admission?(input: {
     build: BuildRow;
     target: EnvironmentBuildTarget;
-  }): Promise<{ ok: true } | { ok: false; reason: string; retryable: boolean }>;
+    recordedAdmission: boolean;
+  }): Promise<LiveBuildAdmission>;
   /** The builder's control base URL for `buildId`, or null when the Worker URL is unknown. */
   runnerUrl(environmentId: string, buildId: string): string | null;
   /** The signed runner credential bound to this build and allocation. */
@@ -223,7 +229,7 @@ const V1_ADMISSION_RETRY_MS = 30_000;
 const BUILD_REQUEST_RECEIPT_TTL_MS = 24 * 60 * 60 * 1000;
 
 type V1Check =
-  | { kind: 'allowed' }
+  | { kind: 'allowed'; admission?: FreshBillingAdmission; freshAdmission: boolean }
   | { kind: 'denied'; reason: string }
   | { kind: 'unavailable'; reason: string };
 
@@ -368,15 +374,36 @@ export class EnvironmentBuildCoordinator {
 
   /**
    * The live `/v1` entitlement of a build that asked for it, rechecked while the build runs.
-   * A legacy build carries no admission and is never rechecked here.
+   * A legacy build carries no admission and is never rechecked here. A running build reuses
+   * its recorded admission as long as its admitted billing generation is still current; a
+   * fresh launch or an unadmitted/queued build evaluates policy again.
    */
-  private async v1Check(build: BuildRow): Promise<V1Check> {
+  private async v1Check(build: BuildRow, options?: { fresh?: boolean }): Promise<V1Check> {
     if (build.admission !== 'sandbox_v1' || this.deps.sandboxV1Admission === undefined) {
-      return { kind: 'allowed' };
+      return { kind: 'allowed', freshAdmission: false };
     }
     const target = this.targetOf(build, parseBuildInput(build));
-    const result = await this.deps.sandboxV1Admission({ build, target });
-    if (result.ok) return { kind: 'allowed' };
+    let recordedAdmission = options?.fresh !== true && build.billing_admission !== null;
+    const recorded = parseBuildBillingAdmission(build.billing_admission);
+    if (
+      recordedAdmission &&
+      recorded?.billingGeneration !== undefined &&
+      build.allocation_id !== null
+    ) {
+      const current = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
+      if (current !== undefined && current !== recorded.billingGeneration) {
+        // A replacement billing generation is a fresh interval and needs fresh admission.
+        recordedAdmission = false;
+      }
+    }
+    const result = await this.deps.sandboxV1Admission({ build, target, recordedAdmission });
+    if (result.ok) {
+      return {
+        kind: 'allowed',
+        freshAdmission: !recordedAdmission,
+        ...(result.admission ? { admission: result.admission } : {}),
+      };
+    }
     return result.retryable
       ? { kind: 'unavailable', reason: result.reason }
       : { kind: 'denied', reason: result.reason };
@@ -386,8 +413,8 @@ export class EnvironmentBuildCoordinator {
    * A confirmed denial stops the build; an unavailable lookup keeps it alive and retries before
    * the deadline. Returns the check so each caller can skip its launch or renewal.
    */
-  private async recheckV1(build: BuildRow): Promise<V1Check> {
-    const check = await this.v1Check(build);
+  private async recheckV1(build: BuildRow, options?: { fresh?: boolean }): Promise<V1Check> {
+    const check = await this.v1Check(build, options);
     if (check.kind === 'denied') {
       this.beginStopping(build.id, [build.state], 'failed', { reason: check.reason });
       await this.deps.armAlarm(this.deps.now());
@@ -400,6 +427,19 @@ export class EnvironmentBuildCoordinator {
         retryInMs: V1_ADMISSION_RETRY_MS,
       });
       await this.deps.armAlarm(this.deps.now() + V1_ADMISSION_RETRY_MS);
+    } else if (check.freshAdmission && build.launched_at !== null && build.allocation_id !== null) {
+      const target = this.targetOf(build, parseBuildInput(build));
+      if (target.provider === 'cloudflare-containers') {
+        const generation = await this.deps.provider.billingGeneration?.(this.allocationOf(build));
+        const recorded: BuildBillingAdmission = {
+          admitted: true,
+          ...(check.admission === undefined ? {} : { policy: check.admission.policy }),
+          ...(generation === undefined ? {} : { billingGeneration: generation }),
+        };
+        this.deps.store.update(build.id, {
+          billing_admission: JSON.stringify(recorded),
+        });
+      }
     }
     return check;
   }
@@ -1151,12 +1191,15 @@ export class EnvironmentBuildCoordinator {
       return;
     }
     const input = parseBuildInput(build);
+    const target = this.targetOf(build, input);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
     // BYOC enrollment) after admission; it must not start compute the API would now refuse.
     // An unavailable lookup retries on the alarm instead of starting or stopping.
-    if ((await this.recheckV1(build)).kind !== 'allowed') return;
+    const entitlement = await this.recheckV1(build, { fresh: true });
+    if (entitlement.kind !== 'allowed') return;
+    let billingAdmission: ProviderBillingAdmission | void;
     try {
-      await provider.admitBilling(
+      billingAdmission = await provider.admitBilling(
         this.deps.billingInput({
           owner: input.reference.owner,
           actorUserId: build.actor_user_id,
@@ -1210,8 +1253,21 @@ export class EnvironmentBuildCoordinator {
     }
     const now = this.deps.now();
     this.lastLeaseRenewalAt = now;
+    const recordedAdmission: BuildBillingAdmission | null =
+      target.provider === 'cloudflare-containers'
+        ? {
+            admitted: true,
+            ...(entitlement.admission === undefined
+              ? {}
+              : { policy: entitlement.admission.policy }),
+            ...(billingAdmission?.billingGeneration === undefined
+              ? {}
+              : { billingGeneration: billingAdmission.billingGeneration }),
+          }
+        : null;
     this.deps.store.transition(build.id, ['preparing'], {
       launched_at: now,
+      billing_admission: recordedAdmission === null ? null : JSON.stringify(recordedAdmission),
       stage_times: withStage(build, 'launched', now),
     });
   }

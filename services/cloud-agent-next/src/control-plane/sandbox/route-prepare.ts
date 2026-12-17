@@ -795,7 +795,7 @@ export async function runDeliver(
   const state = await owners.allocation.read();
   if (state.kind !== 'connected') return 'not_ready';
   if (requiresSandboxV1(db)) {
-    const admission = await workspaceComputeAdmission(platform, db, owners);
+    const admission = await workspaceComputeAdmission(platform, db, owners, state.allocationId);
     if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
   }
   let route = await readRoute(db, payload.sessionId);

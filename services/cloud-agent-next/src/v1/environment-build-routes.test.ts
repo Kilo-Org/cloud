@@ -106,7 +106,7 @@ beforeEach(() => {
     target: { provider: 'cloudflare-containers', instance: 'standard-3' },
   });
   assertBillableBalance.mockResolvedValue(undefined);
-  admitTarget.mockResolvedValue(undefined);
+  admitTarget.mockResolvedValue({ policy: 'charged', skipComputeBalance: false });
   acceptedBuild.mockResolvedValue({ kind: 'none' });
 });
 
@@ -149,10 +149,12 @@ describe('POST /v1/environments/:id/builds', () => {
       )
     );
     expect(error.status).toBe(403);
+    expect(admitTarget).toHaveBeenCalled();
+    expect(assertBillableBalance).not.toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
   });
 
-  it('enforces the balance minimum before the coordinator records a build', async () => {
+  it('enforces the balance minimum after target admission and before the coordinator records a build', async () => {
     claimIdempotency.mockResolvedValue({
       kind: 'fresh',
       resourceId: 'request-1',
@@ -171,8 +173,34 @@ describe('POST /v1/environments/:id/builds', () => {
       )
     );
     expect(error.status).toBe(402);
-    expect(admitTarget).not.toHaveBeenCalled();
+    expect(admitTarget).toHaveBeenCalled();
+    expect(assertBillableBalance).toHaveBeenCalled();
     expect(requestBuild).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { policy: 'exempt', admitted: true },
+    { policy: 'shadow', admitted: true },
+  ])('skips the compute balance for a %j managed target', async ({ policy, admitted }) => {
+    claimIdempotency.mockResolvedValue({
+      kind: 'fresh',
+      resourceId: 'request-1',
+      complete: vi.fn().mockResolvedValue(undefined),
+      fail: vi.fn(),
+    });
+    admitTarget.mockResolvedValue({ policy, skipComputeBalance: admitted });
+    requestBuild.mockResolvedValue({ status: 'accepted', buildId, created: true });
+    const response = await request(
+      context(
+        `https://x.test/v1/environments/${environmentId}/builds`,
+        { id: environmentId },
+        { expectedRevision: 2 },
+        { 'idempotency-key': 'k1' }
+      )
+    );
+    expect(response.status).toBe(202);
+    expect(assertBillableBalance).not.toHaveBeenCalled();
+    expect(requestBuild).toHaveBeenCalled();
   });
 
   it('admits the resolved target and records the build with the admitted provider', async () => {

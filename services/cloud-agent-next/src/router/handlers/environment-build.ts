@@ -1,9 +1,15 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
-import { readEnvironmentReference, type EnvironmentReference } from '@kilocode/cloud-agent-profile';
+import {
+  loadEnvironmentBuildInput,
+  readEnvironmentReference,
+  type EnvironmentReference,
+} from '@kilocode/cloud-agent-profile';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { getPgDb } from '../../db/pg.js';
 import { environmentActorAccess } from '../../environment-build/access.js';
+import { resolveEnvironmentBuildTarget } from '../../environment-build/target.js';
+import { environmentBuildTargetPolicy, managedComputeSkipsBalance } from '../../v1/admission.js';
 import {
   environmentBuildCancelResultSchema,
   environmentBuildLogsSchema,
@@ -87,15 +93,41 @@ export const buildEnvironment = protectedProcedure
   .output(environmentBuildRequestResultSchema)
   .mutation(async ({ input, ctx }) => {
     const reference = await authorize(ctx, input, 'manage');
-    // A manual build fails fast with a specific, recoverable billing reason.
-    const balance = await validateBalanceOnly(
-      ctx.authToken,
-      input.kilocodeOrganizationId,
+    const database = getPgDb(ctx.env);
+    const buildInput = await loadEnvironmentBuildInput(database, input.environmentId);
+    if (buildInput === null) return { status: 'rejected' as const, reason: 'not_found' as const };
+    const target = await resolveEnvironmentBuildTarget({
+      env: ctx.env,
+      ctx: ctx.executionCtx,
+      db: database,
+      reference: buildInput.reference,
+      repoFullName: buildInput.repoFullName,
+      commands: buildInput.commands,
+      sandboxAllocation: buildInput.sandboxAllocation,
+      egressMode: buildInput.egressMode,
+    });
+    if (!target.ok) {
+      return { status: 'rejected' as const, reason: 'unsupported_provider' as const };
+    }
+    const policy = await environmentBuildTargetPolicy(
       ctx.env,
-      ctx.executionCtx
+      {
+        userId: ctx.userId,
+        orgId: input.kilocodeOrganizationId ?? null,
+      },
+      target.target
     );
-    if (!balance.success && balance.status === 402) {
-      return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+    if (policy === null || !managedComputeSkipsBalance(policy)) {
+      // A manual build fails fast with a specific, recoverable billing reason.
+      const balance = await validateBalanceOnly(
+        ctx.authToken,
+        input.kilocodeOrganizationId,
+        ctx.env,
+        ctx.executionCtx
+      );
+      if (!balance.success && balance.status === 402) {
+        return { status: 'rejected' as const, reason: 'billing_blocked' as const };
+      }
     }
     return coordinator(ctx, input.environmentId)().requestBuild({
       environmentId: input.environmentId,

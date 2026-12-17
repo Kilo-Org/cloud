@@ -33,6 +33,7 @@ const {
   requireCurrentSessionAccessMock,
   reconcilePersonalSessionDeletesMock,
   resumePendingWorktreeDeletionsMock,
+  fetchAwsByocConnectionMock,
   getPgDbMock,
   loggerInfoMock,
   loggerWarnMock,
@@ -41,6 +42,7 @@ const {
   loggerWithTagsMock,
 } = vi.hoisted(() => ({
   getRunningTerminalClientMock: vi.fn(),
+  fetchAwsByocConnectionMock: vi.fn(),
   consumeCloudAgentReportBatchMock: vi.fn().mockResolvedValue(undefined),
   removeExpiredCloudAgentReportDataMock: vi.fn().mockResolvedValue(undefined),
   runCloudAgentOutcomeCollectionMock: vi.fn().mockResolvedValue(undefined),
@@ -115,6 +117,11 @@ vi.mock('./telemetry/open-stock.js', () => ({
   runCloudAgentOpenStockCollection: runCloudAgentOpenStockCollectionMock,
 }));
 
+vi.mock(import('./byoc/aws-credential-resolver.js'), async importOriginal => ({
+  ...(await importOriginal()),
+  fetchAwsByocConnection: fetchAwsByocConnectionMock,
+}));
+
 vi.mock(import('./middleware/auth.js'), async importOriginal => ({
   ...(await importOriginal()),
   authMiddleware: vi.fn(),
@@ -171,7 +178,10 @@ const {
 const secret = 'test-secret';
 
 type MockEnv = {
-  CONTAINER_USAGE_METER?: { getBillingMode: ReturnType<typeof vi.fn> };
+  CONTAINER_USAGE_METER?: {
+    getBillingPolicy: ReturnType<typeof vi.fn>;
+    getBillingMode?: ReturnType<typeof vi.fn>;
+  };
   NEXTAUTH_SECRET: string;
   SandboxContainment: unknown;
   SandboxSmallContainment: unknown;
@@ -3891,10 +3901,28 @@ describe('server code-review billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)('uses the meter decision: %s', async mode => {
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { enabled: true, policy: 'charged', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { enabled: false, policy: 'exempt', admitted: true, placement: 'dedicated' },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { enabled: false, policy: 'shadow', admitted: false, placement: 'dedicated' },
+    },
+  ])('uses the meter policy decision: %j', async admission => {
     const env = createEnv();
-    const getBillingMode = vi.fn().mockResolvedValue(mode);
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     const response = await fetchWorker(
       new Request(path, {
         headers: { 'x-internal-api-key': 'test-internal-secret' },
@@ -3903,8 +3931,8 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
-    await expect(response.json()).resolves.toEqual({ enabled: mode === 'paid' });
-    expect(getBillingMode).toHaveBeenCalledWith({
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
       service: 'cloud-agent-next-sandbox-containers-code-review',
       subject: { type: 'user', id: 'oauth/provider/user' },
     });
@@ -3919,6 +3947,76 @@ describe('server code-review billing status', () => {
     );
     expect(response.status).toBe(400);
   });
+
+  it('rejects an unknown allocation query', async () => {
+    const response = await fetchWorker(
+      new Request(`${path}?allocation=unknown-size`, {
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      createEnv()
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it('reports eligible BYOC placement without consulting the container policy', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn();
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockResolvedValue({
+      organizationId,
+      credentialId: '22222222-2222-4222-8222-222222222222',
+      setupStatus: 'ready',
+      credentialsEncrypted: {},
+    });
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: false,
+      policy: 'exempt',
+      admitted: true,
+      placement: 'byoc',
+    });
+    expect(getBillingPolicy).not.toHaveBeenCalled();
+  });
+
+  it('reports the dedicated container policy when a saved BYOC allocation falls back', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const env = createEnv();
+    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
+    Object.assign(env, {
+      BYOC_AWS_IDS: 'org:*',
+      CONTAINER_USAGE_METER: { getBillingPolicy },
+    });
+    fetchAwsByocConnectionMock.mockRejectedValue(new Error('not ready'));
+    const response = await fetchWorker(
+      new Request(
+        `http://worker.test/internal/code-review/billing/org/${organizationId}?allocation=aws-ec2-8g`,
+        { headers: { 'x-internal-api-key': 'test-internal-secret' } }
+      ),
+      env
+    );
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      enabled: true,
+      policy: 'charged',
+      admitted: true,
+      placement: 'dedicated',
+    });
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-code-review',
+      subject: { type: 'org', id: organizationId },
+    });
+  });
 });
 
 describe('server containers billing status', () => {
@@ -3930,32 +4028,47 @@ describe('server containers billing status', () => {
     expect((await fetchWorker(new Request(path), createEnv())).status).toBe(401);
   });
 
-  it.each(['paid', 'shadow'] as const)(
-    'reports the meter decision for the instance service: %s',
-    async mode => {
-      const env = createEnv();
-      const getBillingMode = vi.fn().mockResolvedValue(mode);
-      env.CONTAINER_USAGE_METER = { getBillingMode };
-      const response = await fetchWorker(new Request(path, { headers }), env);
-      expect(response.status).toBe(200);
-      expect(response.headers.get('Cache-Control')).toBe('no-store');
-      await expect(response.json()).resolves.toEqual({ billingMode: mode });
-      expect(getBillingMode).toHaveBeenCalledWith({
-        service: 'cloud-agent-next-sandbox-containers-standard4',
-        subject: { type: 'user', id: 'oauth/provider/user' },
-      });
-    }
-  );
+  it.each([
+    {
+      policy: 'charged',
+      admitted: true,
+      expected: { billingMode: 'paid', policy: 'charged', admitted: true },
+    },
+    {
+      policy: 'exempt',
+      admitted: true,
+      expected: { billingMode: 'shadow', policy: 'exempt', admitted: true },
+    },
+    {
+      policy: 'shadow',
+      admitted: false,
+      expected: { billingMode: 'shadow', policy: 'shadow', admitted: false },
+    },
+  ])('reports the meter policy decision for the instance service: %j', async admission => {
+    const env = createEnv();
+    const getBillingPolicy = vi
+      .fn()
+      .mockResolvedValue({ policy: admission.policy, admitted: admission.admitted });
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
+    const response = await fetchWorker(new Request(path, { headers }), env);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual(admission.expected);
+    expect(getBillingPolicy).toHaveBeenCalledWith({
+      service: 'cloud-agent-next-sandbox-containers-standard4',
+      subject: { type: 'user', id: 'oauth/provider/user' },
+    });
+  });
 
   it.each([
     ['owner type', path.replace('/user/', '/bot/')],
     ['instance size', path.replace('/standard-4', '/standard-9')],
   ])('rejects an invalid %s', async (_field, url) => {
     const env = createEnv();
-    const getBillingMode = vi.fn();
-    env.CONTAINER_USAGE_METER = { getBillingMode };
+    const getBillingPolicy = vi.fn();
+    env.CONTAINER_USAGE_METER = { getBillingPolicy };
     expect((await fetchWorker(new Request(url, { headers }), env)).status).toBe(400);
-    expect(getBillingMode).not.toHaveBeenCalled();
+    expect(getBillingPolicy).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { initialAllocationState, type AllocationState } from './allocation.js';
-import { workspaceTick } from './workspace-lease.js';
+import { createWorkspaceLeaseState, workspaceTick } from './workspace-lease.js';
 
 type Facts = Parameters<typeof workspaceTick>[0];
 
@@ -34,6 +34,49 @@ function facts(overrides: Partial<Facts> = {}): Facts {
     ...overrides,
   };
 }
+
+describe('workspace lease billing admission', () => {
+  function leaseState() {
+    const entries = new Map<string, unknown>();
+    const kv = {
+      get: <T>(key: string) => entries.get(key) as T | undefined,
+      put: (key: string, value: unknown) => {
+        entries.set(key, value);
+      },
+    } as unknown as DurableObjectStorage['kv'];
+    return createWorkspaceLeaseState(kv, vi.fn());
+  }
+
+  it('records admission per allocation and requires a new record for a new allocation', () => {
+    const lease = leaseState();
+    lease.recordBillingAdmission({
+      allocationId: 'alloc-1',
+      admitted: true,
+      policy: 'charged',
+      billingGeneration: 'generation-1',
+    });
+    expect(lease.readBillingAdmission('alloc-1')).toEqual({
+      allocationId: 'alloc-1',
+      admitted: true,
+      policy: 'charged',
+      billingGeneration: 'generation-1',
+    });
+    expect(lease.readBillingAdmission('alloc-2')).toBeUndefined();
+    expect(lease.readBillingAdmission(null)).toBeUndefined();
+
+    lease.recordBillingAdmission({
+      allocationId: 'alloc-2',
+      admitted: true,
+      policy: 'shadow',
+      billingGeneration: 'generation-2',
+    });
+    expect(lease.readBillingAdmission('alloc-1')).toBeUndefined();
+    expect(lease.readBillingAdmission('alloc-2')).toMatchObject({
+      allocationId: 'alloc-2',
+      billingGeneration: 'generation-2',
+    });
+  });
+});
 
 describe('workspaceTick', () => {
   it.each([

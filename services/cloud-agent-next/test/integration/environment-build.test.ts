@@ -22,7 +22,7 @@ import type {
   BuilderAllocation,
   BuilderProvider,
 } from '../../src/environment-build/builder-provider.js';
-import type { BuildStore } from '../../src/environment-build/store.js';
+import { parseBuildBillingAdmission, type BuildStore } from '../../src/environment-build/store.js';
 import type { NativeBuildScm } from '../../src/environment-build/native-build-scm.js';
 import type { SnapshotCaptureResult } from '../../src/sandbox-control/snapshots.js';
 import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
@@ -75,7 +75,10 @@ type Harness = {
   logs: Array<{ message: string; fields: Record<string, unknown> }>;
   /** The live `/v1` entitlement recheck; unset means it always allows. */
   sandboxV1Admission?: NonNullable<CoordinatorDeps['sandboxV1Admission']>;
-  billingAdmission?: (allocation: BuilderAllocation) => Promise<void>;
+  billingAdmission?: (
+    allocation: BuilderAllocation
+  ) => Promise<{ billingGeneration?: string } | void>;
+  billingGeneration?: (allocation: BuilderAllocation) => Promise<string | undefined>;
   unsupportedReason: string | null;
   /** The repository credential broker the builder DO issues aliases from. */
   broker: FakeCredentialBroker;
@@ -136,9 +139,7 @@ async function setup(): Promise<Harness> {
   };
   const provider: BuilderProvider = {
     bind: allocation => ({
-      admitBilling: async () => {
-        await harness.billingAdmission?.(allocation);
-      },
+      admitBilling: async () => await harness.billingAdmission?.(allocation),
       launch: async launch => {
         if (harness.launchError) throw harness.launchError;
         harness.launches.push({
@@ -159,6 +160,8 @@ async function setup(): Promise<Harness> {
       },
       renewLease: async () => undefined,
     }),
+    billingGeneration: allocation =>
+      harness.billingGeneration?.(allocation) ?? Promise.resolve(undefined),
     runtimeReleaseId: async () => 'release-1',
     snapshotBase: input => resolveBuilderSnapshotBase(input, async () => harness.currentImage),
   };
@@ -776,6 +779,94 @@ describe('sandbox v1 build admission', () => {
     await manualBuild(harness);
     await tick(harness);
     expect(harness.launches).toHaveLength(1);
+  });
+
+  it('records fresh admission on launch and reuses it for running rechecks', async () => {
+    const harness = await setup();
+    const calls: Array<{ recordedAdmission: boolean }> = [];
+    harness.sandboxV1Admission = async input => {
+      calls.push({ recordedAdmission: input.recordedAdmission });
+      return { ok: true, admission: { policy: 'exempt', admitted: true } };
+    };
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    const readBillingAdmission = () =>
+      runInDurableObject(
+        harness.stub,
+        async instance =>
+          (instance as unknown as { store: BuildStore }).store.build(accepted.buildId)
+            ?.billing_admission ?? null
+      );
+    expect(await readBillingAdmission()).toBeNull();
+    expect(calls).toHaveLength(0);
+
+    await tick(harness);
+    expect(calls).toEqual([{ recordedAdmission: false }]);
+    expect(parseBuildBillingAdmission(await readBillingAdmission())).toEqual({
+      admitted: true,
+      policy: 'exempt',
+      billingGeneration: 'gen-1',
+    });
+
+    const auth = runnerAuth(harness, accepted.buildId);
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(calls).toEqual([{ recordedAdmission: false }, { recordedAdmission: true }]);
+  });
+
+  it('requires fresh admission and a new record after a replacement generation', async () => {
+    const harness = await setup();
+    const calls: Array<{ recordedAdmission: boolean }> = [];
+    harness.sandboxV1Admission = async input => {
+      calls.push({ recordedAdmission: input.recordedAdmission });
+      return { ok: true, admission: { policy: 'charged', admitted: true } };
+    };
+    harness.billingAdmission = async () => ({ billingGeneration: 'gen-1' });
+    harness.billingGeneration = async () => 'gen-1';
+    const accepted = await harness.stub.requestBuild({
+      environmentId: harness.environmentId,
+      owner: OWNER,
+      expectedRevision: harness.environment.revision,
+      requestId: crypto.randomUUID(),
+      trigger: 'manual',
+      actorUserId: 'user-1',
+      admission: 'sandbox_v1',
+    });
+    if (accepted.status !== 'accepted') throw new Error('build not accepted');
+    await tick(harness);
+    const auth = runnerAuth(harness, accepted.buildId);
+    harness.billingGeneration = async () => 'gen-2';
+    await runInDurableObject(harness.stub, instance => {
+      (
+        instance as unknown as { coordinator: { lastLeaseRenewalAt: number } }
+      ).coordinator.lastLeaseRenewalAt = 0;
+    });
+    await expect(harness.stub.runnerEvents(auth, { sequence: 1, logs: ['x'] })).resolves.toEqual({
+      action: 'continue',
+    });
+    expect(calls).toEqual([{ recordedAdmission: false }, { recordedAdmission: false }]);
+    const row = await runInDurableObject(
+      harness.stub,
+      async instance =>
+        (instance as unknown as { store: BuildStore }).store.build(accepted.buildId)
+          ?.billing_admission ?? null
+    );
+    expect(parseBuildBillingAdmission(row)?.billingGeneration).toBe('gen-2');
   });
 
   it('remembers a coalesced request id after its build ends', async () => {

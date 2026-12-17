@@ -2,7 +2,7 @@ import { resourceOriginOf, UtsEnvironmentSchema } from '@kilocode/uts-contracts'
 import { registerAwsSetupRoutes } from './byoc/aws-setup-routes.js';
 import { registerAwsStackProxyRoute } from './aws-stack-proxy/route.js';
 import { Hono } from 'hono';
-import { billingSubjectSchema } from '@kilocode/container-usage';
+import { billingSubjectSchema, type BillingPolicyAdmission } from '@kilocode/container-usage';
 import { captureCloudAgentException, instrumentCloudAgentWorker } from './sentry.js';
 import type { Context, Next } from 'hono';
 import { trpcServer } from '@hono/trpc-server';
@@ -128,7 +128,16 @@ import {
 } from './widget-approval-key.js';
 import { z } from 'zod';
 import { containersBillingIdentity } from './container-usage-context.js';
-import { CLOUDFLARE_CONTAINERS_INSTANCES } from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  CLOUDFLARE_CONTAINERS_INSTANCES,
+  getSandboxAllocationProvider,
+  sandboxAllocationSchema,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import {
+  CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
+  getSandboxSelectionCapabilities,
+  isSandboxAllocationAvailable,
+} from './sandbox-selection.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
 import { registerV1Routes } from './v1/routes.js';
 const app = new Hono<HonoContext>();
@@ -347,11 +356,43 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
     id: c.req.param('id'),
   });
   if (!subject.success) return c.text('Invalid billing owner', 400);
-  const mode = await c.env.CONTAINER_USAGE_METER.getBillingMode({
-    service: 'cloud-agent-next-sandbox-containers-code-review',
+  const allocation = c.req.query('allocation');
+  if (allocation !== undefined && !sandboxAllocationSchema.safeParse(allocation).success) {
+    return c.text('Invalid compute allocation', 400);
+  }
+  if (allocation !== undefined) {
+    const parsedAllocation = sandboxAllocationSchema.parse(allocation);
+    const owner =
+      subject.data.type === 'org'
+        ? { userId: '', orgId: subject.data.id }
+        : { userId: subject.data.id };
+    if (getSandboxAllocationProvider(parsedAllocation) === 'aws-ec2') {
+      const capabilities = await getSandboxSelectionCapabilities(c.env, owner, {
+        capability: 'review',
+      });
+      if (isSandboxAllocationAvailable(capabilities, parsedAllocation)) {
+        // BYOC compute is billed by the customer's cloud provider, not by Kilo.
+        const policy: BillingPolicyAdmission['policy'] = 'exempt';
+        return c.json({ enabled: false, policy, admitted: true, placement: 'byoc' }, 200, {
+          'Cache-Control': 'no-store',
+        });
+      }
+    }
+  }
+  const admission = await c.env.CONTAINER_USAGE_METER.getBillingPolicy({
+    service: CODE_REVIEW_CONTAINERS_BILLING_SERVICE,
     subject: subject.data,
   });
-  return c.json({ enabled: mode === 'paid' }, 200, { 'Cache-Control': 'no-store' });
+  return c.json(
+    {
+      enabled: admission.policy === 'charged',
+      policy: admission.policy,
+      admitted: admission.admitted,
+      placement: 'dedicated',
+    },
+    200,
+    { 'Cache-Control': 'no-store' }
+  );
 });
 
 app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<HonoContext>) => {
@@ -364,11 +405,19 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
   if (!subject.success) return c.text('Invalid billing owner', 400);
   const instance = z.enum(CLOUDFLARE_CONTAINERS_INSTANCES).safeParse(c.req.param('instance'));
   if (!instance.success) return c.text('Invalid instance size', 400);
-  const billingMode = await c.env.CONTAINER_USAGE_METER.getBillingMode({
+  const admission = await c.env.CONTAINER_USAGE_METER.getBillingPolicy({
     service: containersBillingIdentity(instance.data).service,
     subject: subject.data,
   });
-  return c.json({ billingMode }, 200, { 'Cache-Control': 'no-store' });
+  return c.json(
+    {
+      billingMode: admission.policy === 'charged' ? 'paid' : 'shadow',
+      policy: admission.policy,
+      admitted: admission.admitted,
+    },
+    200,
+    { 'Cache-Control': 'no-store' }
+  );
 });
 
 app.get('/sandbox-control/:sandboxId', async (c: Context<HonoContext>) => {

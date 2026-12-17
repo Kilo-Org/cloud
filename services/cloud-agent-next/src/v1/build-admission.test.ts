@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as AwsResolver from '../byoc/aws-credential-resolver.js';
 import type * as ByocOwner from '../byoc/owner.js';
+import type * as SandboxSelectionModule from '../sandbox-selection.js';
 import { V1Failure } from './errors.js';
 
-const billingModeForOwner = vi.fn();
+const billingPolicyForOwner = vi.fn();
 const enrolledByocOwner = vi.fn();
 const fetchAwsByocConnection = vi.fn();
 
-vi.mock('../sandbox-selection.js', () => ({ billingModeForOwner }));
+vi.mock('../sandbox-selection.js', async importOriginal => ({
+  ...(await importOriginal<typeof SandboxSelectionModule>()),
+  billingPolicyForOwner,
+}));
 vi.mock('../byoc/owner.js', async importOriginal => ({
   ...(await importOriginal<typeof ByocOwner>()),
   enrolledByocOwner: (...args: unknown[]) => enrolledByocOwner(...args),
@@ -34,7 +38,7 @@ async function refusal(promise: Promise<unknown>): Promise<V1Failure> {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  billingModeForOwner.mockResolvedValue('free');
+  billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted: false });
   enrolledByocOwner.mockReturnValue({ userId: 'enrolled-user' });
 });
 
@@ -48,7 +52,7 @@ describe('admitEnvironmentBuildTarget', () => {
     );
     expect(error.status).toBe(403);
     expect(error.code).toBe('byoc_or_paid_compute_required');
-    expect(billingModeForOwner).toHaveBeenCalledWith(
+    expect(billingPolicyForOwner).toHaveBeenCalledWith(
       env,
       { userId: 'user-native-free' },
       expect.any(String)
@@ -56,14 +60,36 @@ describe('admitEnvironmentBuildTarget', () => {
   });
 
   it('admits a paid native builder', async () => {
-    billingModeForOwner.mockResolvedValue('paid');
+    billingPolicyForOwner.mockResolvedValue({ policy: 'charged', admitted: true });
     await expect(
       admitEnvironmentBuildTarget(env, principal('user-native-paid'), {
         provider: 'cloudflare-containers',
         instance: 'standard-4',
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ policy: 'charged', skipComputeBalance: false });
   });
+
+  it.each([
+    {
+      policy: { policy: 'exempt', admitted: true },
+      expected: { policy: 'exempt', skipComputeBalance: true },
+    },
+    {
+      policy: { policy: 'shadow', admitted: true },
+      expected: { policy: 'shadow', skipComputeBalance: true },
+    },
+  ])(
+    'reports when the managed builder skips the compute balance: %j',
+    async ({ policy, expected }) => {
+      billingPolicyForOwner.mockResolvedValue(policy);
+      await expect(
+        admitEnvironmentBuildTarget(env, principal('user-native-policy'), {
+          provider: 'cloudflare-containers',
+          instance: 'standard-3',
+        })
+      ).resolves.toEqual(expected);
+    }
+  );
 
   it('admits a native builder on the managed-compute allowlist without a billing read', async () => {
     const allowlisted = {
@@ -75,8 +101,8 @@ describe('admitEnvironmentBuildTarget', () => {
         provider: 'cloudflare-containers',
         instance: 'standard-3',
       })
-    ).resolves.toBeUndefined();
-    expect(billingModeForOwner).not.toHaveBeenCalled();
+    ).resolves.toEqual({ policy: null, skipComputeBalance: false });
+    expect(billingPolicyForOwner).not.toHaveBeenCalled();
   });
 
   it('admits an AWS builder whose ready connection names its credential', async () => {
@@ -93,7 +119,7 @@ describe('admitEnvironmentBuildTarget', () => {
         credentialId,
         baseImage: `aws-ec2-image:v1:${credentialId}/00000000-0000-4000-8000-000000000000/ami-0123456789abcdef0`,
       } as never)
-    ).resolves.toBeUndefined();
+    ).resolves.toEqual({ policy: null, skipComputeBalance: false });
   });
 
   it('refuses an AWS builder whose connection is not ready', async () => {
@@ -163,12 +189,39 @@ describe('admitLiveEnvironmentBuildTarget', () => {
   });
 
   it('treats an unavailable billing lookup as retryable, not a denial', async () => {
-    billingModeForOwner.mockRejectedValue(new Error('container usage meter unavailable'));
+    billingPolicyForOwner.mockRejectedValue(new Error('container usage meter unavailable'));
     await expect(
       admitLiveEnvironmentBuildTarget(enrolledEnv, principal('user-live-billing'), {
         provider: 'cloudflare-containers',
         instance: 'standard-3',
       })
     ).resolves.toEqual({ ok: false, reason: 'billing_policy_unavailable', retryable: true });
+  });
+
+  it('reuses a recorded admission but keeps the live BYOC check', async () => {
+    enrolledByocOwner.mockReturnValue(undefined);
+    await expect(
+      admitLiveEnvironmentBuildTarget(
+        enrolledEnv,
+        principal('user-recorded-aws'),
+        {
+          provider: 'aws-ec2',
+          instance: 'aws-ec2-8g',
+          credentialId: '00000000-0000-4000-8000-0000000000c4',
+          baseImage: `aws-ec2-image:v1:00000000-0000-4000-8000-0000000000c4/00000000-0000-4000-8000-000000000000/ami-0123456789abcdef0`,
+        } as never,
+        { recordedAdmission: true }
+      )
+    ).resolves.toEqual({ ok: false, reason: 'byoc_not_enrolled', retryable: false });
+
+    await expect(
+      admitLiveEnvironmentBuildTarget(
+        enrolledEnv,
+        principal('user-recorded-native'),
+        { provider: 'cloudflare-containers', instance: 'standard-3' },
+        { recordedAdmission: true }
+      )
+    ).resolves.toEqual({ ok: true });
+    expect(billingPolicyForOwner).not.toHaveBeenCalled();
   });
 });

@@ -1823,9 +1823,11 @@ export class SandboxContainers extends DurableObject<Env> {
     }
     const context = await getBillingContext(this.ctx.storage);
     if (!context) {
-      logger
-        .withFields({ allocationRef: record.allocationRef })
-        .warn('Native billing stop has no billing context');
+      // A terminal admission denial clears the billing generation before it
+      // releases the physical container. Stop that container directly.
+      if ((await this.stop(record.allocationRef)) === 'retryable') {
+        throw new Error('Native billing stop remained retryable');
+      }
       return;
     }
     const request = {

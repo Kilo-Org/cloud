@@ -195,6 +195,9 @@ export type ProviderBillingProjection = {
   context?: BillingContext;
 };
 
+/** The admitted billing generation a fresh meter admission opened, when the provider has one. */
+export type ProviderBillingAdmission = { billingGeneration?: string };
+
 /** The first process that a provider runs in a new or restored sandbox. */
 export type ProviderStartupCommand = {
   argv: readonly string[];
@@ -223,8 +226,11 @@ export type ProviderAdapter = {
   /** Validate launch-owned runtime configuration before welcoming the authenticated wrapper. */
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
-  admitStart?(billing?: SandboxBillingInput): Promise<void>;
-  ensureBillingAdmission(ref: string, billing?: SandboxBillingInput): Promise<void>;
+  admitStart?(billing?: SandboxBillingInput): Promise<ProviderBillingAdmission | void>;
+  ensureBillingAdmission(
+    ref: string,
+    billing?: SandboxBillingInput
+  ): Promise<ProviderBillingAdmission | void>;
   /**
    * Read the stored compute-billing block without admitting or waking anything.
    * A provider that keeps the state outside the sandbox omits this; the caller

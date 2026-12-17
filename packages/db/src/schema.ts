@@ -3990,7 +3990,8 @@ export type Organization = typeof organizations.$inferSelect;
 /**
  * The session-sync reader must never have access to the full organization settings document.
  * Migration 0474 grants `session_sync_reader` SELECT on this view. A migration that drops and
- * recreates the view must grant it again in the same migration.
+ * recreates the view must grant it again in the same migration, and must also revoke PUBLIC and
+ * the Supabase API roles (`anon`, `authenticated`, `service_role`) as migration 0498 does.
  */
 export const organization_local_session_sync_policy = pgView(
   'organization_local_session_sync_policy',

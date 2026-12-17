@@ -21,7 +21,10 @@ import {
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { capitalize } from '@/lib/utils';
-import { validateEditableDisplayName } from '@/lib/user/profile-image-url';
+import {
+  MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+  validateEditableDisplayName,
+} from '@/lib/user/profile-image-url';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -2100,13 +2103,18 @@ export const userRouter = createTRPCRouter({
       z.object({
         display_name: z
           .string()
+          .trim()
+          .min(1, 'Display name is required')
+          .max(
+            MAX_SELF_SERVE_DISPLAY_NAME_LENGTH,
+            `Display name must be ${MAX_SELF_SERVE_DISPLAY_NAME_LENGTH} characters or fewer`
+          )
           .superRefine((val, ctx) => {
             const result = validateEditableDisplayName(val);
             if (!result.ok) {
               ctx.addIssue({ code: z.ZodIssueCode.custom, message: result.error });
             }
           })
-          .transform(val => val.trim())
           .optional(),
         linkedin_url: z
           .string()

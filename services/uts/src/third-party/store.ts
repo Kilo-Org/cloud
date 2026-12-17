@@ -428,6 +428,7 @@ export function identityStoreThirdParty(
               eq(thirdPartyConsents.clientId, input.clientId),
               sql`${thirdPartyConsents.orgId} IS NOT DISTINCT FROM ${input.orgId}::uuid`,
               sql`${thirdPartyConsents.scopes} @> ${sql.param(input.scopes)}::text[]`,
+              sql`${thirdPartyConsents.serviceAccountId} IS NULL`,
               eq(thirdPartyConsents.status, 'active')
             )
           )

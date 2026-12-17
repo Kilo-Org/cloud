@@ -22,6 +22,7 @@ const dialect = new PgDialect();
 const capturedUpdates: CapturedUpdate[] = [];
 const selectQueue: unknown[][] = [];
 const txSelectQueue: unknown[][] = [];
+const updateRowCountQueue: number[] = [];
 
 const requiresHoldMock = jest.fn<Promise<boolean>, [string]>();
 let runHeldMutationMock = jest.fn<Promise<unknown>, [HeldMutationSpec]>();
@@ -31,8 +32,19 @@ let resolveSsoPolicyMock = jest.fn();
 let lockSsoDomainAuthoritiesMock = jest.fn();
 let lockAndFindConflictingPrimaryMailboxMock = jest.fn();
 
-function makeSelectChain(queue: unknown[][]) {
-  const nextResult = () => Promise.resolve(queue.shift() ?? []);
+function shiftQueue<T>(queue: T[], name: string): T {
+  if (queue.length === 0) {
+    throw new Error(`Unexpected empty mock queue: ${name}`);
+  }
+  const next = queue.shift();
+  if (next === undefined) {
+    throw new Error(`Unexpected undefined entry in mock queue: ${name}`);
+  }
+  return next;
+}
+
+function makeSelectChain(queue: unknown[][], name: string) {
+  const nextResult = () => Promise.resolve(shiftQueue(queue, name));
   const chain: {
     from: () => typeof chain;
     where: () => typeof chain;
@@ -55,12 +67,12 @@ function makeSelectChain(queue: unknown[][]) {
 
 function makeTx() {
   return {
-    select: jest.fn(() => makeSelectChain(txSelectQueue)),
+    select: jest.fn(() => makeSelectChain(txSelectQueue, 'txSelectQueue')),
     update: jest.fn((table: unknown) => ({
       set: (values: Record<string, unknown>) => ({
         where: async (where: SQL | undefined) => {
           capturedUpdates.push({ table, values, where });
-          return { rowCount: 1 };
+          return { rowCount: shiftQueue(updateRowCountQueue, 'updateRowCountQueue') };
         },
       }),
     })),
@@ -68,7 +80,7 @@ function makeTx() {
 }
 
 const dbMock = {
-  select: jest.fn(() => makeSelectChain(selectQueue)),
+  select: jest.fn(() => makeSelectChain(selectQueue, 'selectQueue')),
   transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(makeTx())),
 };
 
@@ -199,6 +211,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
     capturedUpdates.length = 0;
     selectQueue.length = 0;
     txSelectQueue.length = 0;
+    updateRowCountQueue.length = 0;
     jest.clearAllMocks();
 
     requiresHoldMock.mockResolvedValue(false);
@@ -215,6 +228,12 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
     lockAndFindConflictingPrimaryMailboxMock = jest.fn(async () => null);
   });
 
+  afterEach(() => {
+    expect(selectQueue).toEqual([]);
+    expect(txSelectQueue).toEqual([]);
+    expect(updateRowCountQueue).toEqual([]);
+  });
+
   test('guards name-only updates with display_name_edited_at IS NULL in WHERE', async () => {
     selectQueue.push([
       {
@@ -224,6 +243,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
         displayNameEditedAt: null,
       },
     ]);
+    updateRowCountQueue.push(1);
 
     await upsertDirectoryUser('dir_user_1', {
       directoryId: 'dir_1',
@@ -242,6 +262,60 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" is null)'
     );
     expect(compiledWhere.params).toEqual(['user-1']);
+    await expect(dbMock.transaction.mock.results[0].value).resolves.toBe(true);
+  });
+
+  test('handles name-only update returning rowCount 0 when concurrent edit wins', async () => {
+    selectQueue.push([
+      {
+        id: 'user-1',
+        email: 'ada@acme.test',
+        name: 'Ada Byron',
+        displayNameEditedAt: null,
+      },
+    ]);
+    updateRowCountQueue.push(0);
+
+    const result = await upsertDirectoryUser('dir_user_1', {
+      directoryId: 'dir_1',
+      email: 'ada@acme.test',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+
+    expect(result).toEqual({ id: 'user-1', created: false });
+    expect(capturedUpdates).toHaveLength(1);
+    const compiledWhere = compileSql(capturedUpdates[0].where);
+    expect(compiledWhere.sql).toBe(
+      '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" is null)'
+    );
+    expect(compiledWhere.params).toEqual(['user-1']);
+    await expect(dbMock.transaction.mock.results[0].value).resolves.toBe(false);
+    expect(enqueueUserAuthorityMock).not.toHaveBeenCalled();
+  });
+
+  test('skips name-only updates completely when display_name_edited_at is already set', async () => {
+    selectQueue.push([
+      {
+        id: 'user-1',
+        email: 'ada@acme.test',
+        name: 'Ada Custom',
+        displayNameEditedAt: '2026-12-17T19:00:00.000Z',
+      },
+    ]);
+
+    const result = await upsertDirectoryUser('dir_user_1', {
+      directoryId: 'dir_1',
+      email: 'ada@acme.test',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+
+    expect(result).toEqual({ id: 'user-1', created: false });
+    expect(capturedUpdates).toHaveLength(0);
+    expect(dbMock.transaction).not.toHaveBeenCalled();
+    expect(withWebAuthorityWriterMock).not.toHaveBeenCalled();
+    expect(runHeldMutationMock).not.toHaveBeenCalled();
   });
 
   test('guards google_user_name with CASE WHEN display_name_edited_at IS NULL on non-held mailbox moves', async () => {
@@ -256,6 +330,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       ],
       [{ id: 'org-1', externalOrgId: 'workos_org_1' }]
     );
+    updateRowCountQueue.push(1, 1);
 
     await upsertDirectoryUser('dir_user_1', {
       directoryId: 'dir_1',
@@ -288,6 +363,39 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
     expect(enqueueUserAuthorityMock).toHaveBeenCalledTimes(1);
   });
 
+  test('omits google_user_name on non-held mailbox moves when display_name_edited_at is already set', async () => {
+    selectQueue.push(
+      [
+        {
+          id: 'user-1',
+          email: 'old@acme.test',
+          name: 'Ada Custom',
+          displayNameEditedAt: '2026-12-17T19:00:00.000Z',
+        },
+      ],
+      [{ id: 'org-1', externalOrgId: 'workos_org_1' }]
+    );
+    updateRowCountQueue.push(1, 1);
+
+    await upsertDirectoryUser('dir_user_1', {
+      directoryId: 'dir_1',
+      email: 'new@acme.test',
+      firstName: 'Ada',
+      lastName: 'Lovelace',
+    });
+
+    expect(capturedUpdates).toHaveLength(2);
+    const [userUpdate, providerUpdate] = capturedUpdates;
+    expect(userUpdate.table).toBe(kilocode_users);
+    expect(userUpdate.values.google_user_email).toBe('new@acme.test');
+    expect(userUpdate.values.normalized_email).toBe('new@acme.test');
+    expect(userUpdate.values.email_domain).toBe('acme.test');
+    expect('google_user_name' in userUpdate.values).toBe(false);
+    expect(providerUpdate.table).toBe(user_auth_provider);
+    expect(providerUpdate.values).toEqual({ email: 'new@acme.test' });
+    expect(enqueueUserAuthorityMock).toHaveBeenCalledTimes(1);
+  });
+
   test('respects display_name_edited_at from locked re-read on held mailbox moves when edited concurrently', async () => {
     requiresHoldMock.mockResolvedValue(true);
     selectQueue.push(
@@ -302,6 +410,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       [{ id: 'org-1', externalOrgId: 'workos_org_1' }],
       [{ domain: 'acme.test' }]
     );
+    updateRowCountQueue.push(1, 1);
 
     const plannedMutations: unknown[][] = [];
     runHeldMutationMock = jest.fn(async (spec: HeldMutationSpec) => {
@@ -332,7 +441,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
     });
 
     expect(plannedMutations).toHaveLength(1);
-    expect(plannedMutations[0].at(-1)).toBeNull();
+    expect(plannedMutations[0].at(-1)).toBe('Ada Lovelace');
 
     expect(capturedUpdates).toHaveLength(2);
     const [userUpdate, providerUpdate] = capturedUpdates;
@@ -343,7 +452,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
     expect(providerUpdate.values).toEqual({ email: 'new@acme.test' });
   });
 
-  test('detects concurrent display_name_edited_at change between reserve and commit plans on held mailbox moves', async () => {
+  test('keeps held mutation digest stable while omitting google_user_name when display_name_edited_at changes between reserve and commit plans', async () => {
     requiresHoldMock.mockResolvedValue(true);
     selectQueue.push(
       [
@@ -357,6 +466,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       [{ id: 'org-1', externalOrgId: 'workos_org_1' }],
       [{ domain: 'acme.test' }]
     );
+    updateRowCountQueue.push(1, 1);
 
     const plannedMutations: unknown[][] = [];
     runHeldMutationMock = jest.fn(async (spec: HeldMutationSpec) => {
@@ -392,7 +502,8 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       const secondPlan = await spec.plan(tx2);
       if (secondPlan) plannedMutations.push(secondPlan.mutation);
 
-      return true;
+      const applied = await spec.apply(tx2);
+      return applied.value;
     });
 
     await upsertDirectoryUser('dir_user_1', {
@@ -404,8 +515,16 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
 
     expect(plannedMutations).toHaveLength(2);
     expect(plannedMutations[0].at(-1)).toBe('Ada Lovelace');
-    expect(plannedMutations[1].at(-1)).toBeNull();
-    expect(plannedMutations[0]).not.toEqual(plannedMutations[1]);
+    expect(plannedMutations[1].at(-1)).toBe('Ada Lovelace');
+    expect(plannedMutations[0]).toEqual(plannedMutations[1]);
+
+    expect(capturedUpdates).toHaveLength(2);
+    const [userUpdate, providerUpdate] = capturedUpdates;
+    expect(userUpdate.table).toBe(kilocode_users);
+    expect(userUpdate.values.google_user_email).toBe('new@acme.test');
+    expect('google_user_name' in userUpdate.values).toBe(false);
+    expect(providerUpdate.table).toBe(user_auth_provider);
+    expect(providerUpdate.values).toEqual({ email: 'new@acme.test' });
   });
 
   test('writes guarded google_user_name on held mailbox move when locked re-read shows unedited display name', async () => {
@@ -422,6 +541,7 @@ describe('SCIM directory-sync display_name_edited_at write-time guards', () => {
       [{ id: 'org-1', externalOrgId: 'workos_org_1' }],
       [{ domain: 'acme.test' }]
     );
+    updateRowCountQueue.push(1, 1);
 
     const plannedMutations: unknown[][] = [];
     runHeldMutationMock = jest.fn(async (spec: HeldMutationSpec) => {

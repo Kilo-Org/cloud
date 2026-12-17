@@ -141,6 +141,12 @@ describe('isSearchableDisplayName', () => {
     ['zero-width space format char', 'Ada\u200bLovelace'],
     ['bidi override format char', 'Ada\u202eLovelace'],
     ['BOM format char', 'Ada\ufeffLovelace'],
+    ['leading Hangul filler', '\u3164Admin'],
+    ['all invisible blank fillers', '\u3164\u2800'],
+    ['trailing Braille blank', 'Ada\u2800'],
+    ['embedded Hangul choseong filler', 'Ada\u115fLovelace'],
+    ['embedded Hangul jungseong filler', 'Ada\u1160Lovelace'],
+    ['trailing halfwidth Hangul filler', 'Ada\uffa0'],
     ['WorkOS placeholder "undefined"', 'undefined'],
     ['WorkOS placeholder "null"', 'null'],
     ['WorkOS placeholder "undefined undefined"', 'undefined undefined'],
@@ -167,6 +173,9 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('a'.repeat(201), 'Ada Lovelace', 'ada@example.com')).toBe(
       'Ada Lovelace'
     );
+    expect(backfillSearchableDisplayName('\u3164\u2800', 'Ada Lovelace', 'ada@example.com')).toBe(
+      'Ada Lovelace'
+    );
   });
 
   test('never overwrites an already-searchable display name', () => {
@@ -180,6 +189,7 @@ describe('backfillSearchableDisplayName', () => {
     expect(backfillSearchableDisplayName('', 'null null', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'ada@example.com', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'Ada\u200bLovelace', 'ada@example.com')).toBeNull();
+    expect(backfillSearchableDisplayName('', '\u3164Admin', 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 'a'.repeat(201), 'ada@example.com')).toBeNull();
     expect(backfillSearchableDisplayName('', 123 as unknown, 'ada@example.com')).toBeNull();
   });

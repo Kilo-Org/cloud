@@ -1746,16 +1746,24 @@ export async function linkAccountToExistingUser(
   }
   if (backfilledName !== null) {
     // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
-    const nameWhere = userEditedName
-      ? eq(kilocode_users.id, existingUser.id)
-      : and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.display_name_edited_at));
+    const nameWhere =
+      existingUser.display_name_edited_at !== null
+        ? and(
+            eq(kilocode_users.id, existingUser.id),
+            eq(kilocode_users.display_name_edited_at, existingUser.display_name_edited_at),
+            eq(kilocode_users.google_user_name, existingUser.google_user_name)
+          )
+        : and(
+            eq(kilocode_users.id, existingUser.id),
+            isNull(kilocode_users.display_name_edited_at)
+          );
     const [updatedName] = await db
       .update(kilocode_users)
       .set({ google_user_name: backfilledName })
       .where(nameWhere)
-      .returning({ id: kilocode_users.id });
+      .returning({ google_user_name: kilocode_users.google_user_name });
     if (updatedName) {
-      existingUser.google_user_name = backfilledName;
+      existingUser.google_user_name = updatedName.google_user_name;
     }
   }
 

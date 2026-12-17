@@ -19,8 +19,19 @@ let returningQueue: unknown[][] = [];
 
 let mockExistingUser: User | undefined;
 
-function makeSelectChain(queue: unknown[][]) {
-  const nextResult = () => Promise.resolve(queue.shift() ?? []);
+function shiftQueue<T>(queue: T[], name: string): T {
+  if (queue.length === 0) {
+    throw new Error(`Unexpected empty mock queue: ${name}`);
+  }
+  const next = queue.shift();
+  if (next === undefined) {
+    throw new Error(`Unexpected undefined entry in mock queue: ${name}`);
+  }
+  return next;
+}
+
+function makeSelectChain(queue: unknown[][], name: string) {
+  const nextResult = () => Promise.resolve(shiftQueue(queue, name));
   const chain: {
     from: () => typeof chain;
     where: () => typeof chain;
@@ -47,7 +58,7 @@ function makeUpdateChain(table: unknown) {
       where: (where: SQL | undefined) => {
         capturedUpdates.push({ table, values, where });
         return {
-          returning: async () => returningQueue.shift() ?? [],
+          returning: async () => shiftQueue(returningQueue, 'returningQueue'),
           then: (
             onfulfilled?: ((value: { rowCount: number }) => unknown) | null,
             onrejected?: ((reason: unknown) => unknown) | null
@@ -60,7 +71,7 @@ function makeUpdateChain(table: unknown) {
 
 function makeTx() {
   return {
-    select: jest.fn(() => makeSelectChain(txSelectQueue)),
+    select: jest.fn(() => makeSelectChain(txSelectQueue, 'txSelectQueue')),
     insert: jest.fn(() => ({
       values: () => ({
         returning: async () => [{ created_at: '2026-12-17T20:00:00.000Z' }],
@@ -76,7 +87,7 @@ const dbMock = {
       findFirst: jest.fn(async () => undefined),
     },
   },
-  select: jest.fn(() => makeSelectChain(selectQueue)),
+  select: jest.fn(() => makeSelectChain(selectQueue, 'selectQueue')),
   update: jest.fn((table: unknown) => makeUpdateChain(table)),
   transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(makeTx())),
 };
@@ -177,6 +188,12 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     jest.clearAllMocks();
   });
 
+  afterEach(() => {
+    expect(selectQueue).toEqual([]);
+    expect(txSelectQueue).toEqual([]);
+    expect(returningQueue).toEqual([]);
+  });
+
   test('guards google_user_name backfill with display_name_edited_at IS NULL while still updating hosted_domain and image URL when concurrent edit wins', async () => {
     mockExistingUser = makeUser();
     // 1. getUserAuthProviders before link
@@ -229,7 +246,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     mockExistingUser = makeUser();
     selectQueue.push([], []);
     txSelectQueue.push([mockExistingUser]);
-    returningQueue.push([{ id: 'user-1' }]);
+    returningQueue.push([{ google_user_name: 'Ada Lovelace' }]);
 
     const result = await linkAccountToExistingUser('user-1', {
       provider: 'google',
@@ -280,5 +297,69 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
       google_user_image_url: 'https://example.com/new.png',
     });
     expect(result.user.google_user_name).toBe('ada');
+  });
+
+  test('guards non-searchable display name repair with optimistic concurrency when display_name_edited_at is set', async () => {
+    mockExistingUser = makeUser({
+      google_user_name: 'ada@acme.test',
+      display_name_edited_at: '2026-12-17T19:00:00.000Z',
+    });
+    selectQueue.push([], []);
+    txSelectQueue.push([mockExistingUser]);
+    returningQueue.push([{ google_user_name: 'Ada Lovelace' }]);
+
+    const result = await linkAccountToExistingUser('user-1', {
+      provider: 'google',
+      provider_account_id: 'google-sub-1',
+      google_user_email: 'ada@acme.test',
+      google_user_name: 'Ada Lovelace',
+      google_user_image_url: 'https://example.com/old.png',
+      hosted_domain: null,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+
+    expect(capturedUpdates).toHaveLength(1);
+    const [nameUpdate] = capturedUpdates;
+    expect(nameUpdate.table).toBe(kilocode_users);
+    expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
+    expect(compileSql(nameUpdate.where)).toEqual({
+      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)',
+      params: ['user-1', '2026-12-17T19:00:00.000Z', 'ada@acme.test'],
+    });
+    expect(result.user.google_user_name).toBe('Ada Lovelace');
+  });
+
+  test('does not overwrite in-memory google_user_name when non-searchable repair loses optimistic concurrency guard', async () => {
+    mockExistingUser = makeUser({
+      google_user_name: '\u3164\u2800',
+      display_name_edited_at: '2026-12-17T19:00:00.000Z',
+    });
+    selectQueue.push([], []);
+    txSelectQueue.push([mockExistingUser]);
+    returningQueue.push([]);
+
+    const result = await linkAccountToExistingUser('user-1', {
+      provider: 'google',
+      provider_account_id: 'google-sub-1',
+      google_user_email: 'ada@acme.test',
+      google_user_name: 'Ada Lovelace',
+      google_user_image_url: 'https://example.com/old.png',
+      hosted_domain: null,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+
+    expect(capturedUpdates).toHaveLength(1);
+    const [nameUpdate] = capturedUpdates;
+    expect(nameUpdate.table).toBe(kilocode_users);
+    expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
+    expect(compileSql(nameUpdate.where)).toEqual({
+      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" = $2 and "kilocode_users"."google_user_name" = $3)',
+      params: ['user-1', '2026-12-17T19:00:00.000Z', '\u3164\u2800'],
+    });
+    expect(result.user.google_user_name).toBe('\u3164\u2800');
   });
 });

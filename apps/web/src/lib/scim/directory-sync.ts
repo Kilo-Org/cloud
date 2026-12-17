@@ -1277,7 +1277,7 @@ async function applyDirectoryUserChanges(
   }
 
   const effects = endSessions ? [endSessions, effect] : [effect];
-  let heldDisplayName: string | null = nextDisplayName;
+  let heldDisplayName: string | null = null;
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
@@ -1332,7 +1332,7 @@ async function applyDirectoryUserChanges(
           externalId,
           bound.email,
           input.email,
-          plannedDisplayName,
+          displayName,
         ],
         effects,
       };

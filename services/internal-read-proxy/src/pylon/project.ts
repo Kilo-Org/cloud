@@ -262,10 +262,9 @@ function passesLuhn(digits: string): boolean {
 
 /**
  * Replaces every Luhn-valid card number inside one digit run with `[card]`. Card numbers sit
- * next to unrelated digits (`4242… 12/26 123`, `#1 4242…`), so the run is split into groups
- * and, from the earliest group, the longest span of whole groups holding 13-19 digits that
- * passes Luhn is redacted; only that span is replaced and scanning resumes after it. A span
- * holds at most 19 groups, so the work per group is bounded and the pass stays linear.
+ * next to unrelated digits (`4242… 12/26 123`, `#1 4242…`, `1234 5676 4111…`), so every start
+ * group computes its longest Luhn-valid 13-19 digit span and overlapping spans are merged into
+ * one union before redacting. Each start examines at most 19 groups, so the pass stays linear.
  */
 function redactCardsInRun(run: string): string {
   const groups: { start: number; end: number; digits: string }[] = [];
@@ -273,10 +272,8 @@ function redactCardsInRun(run: string): string {
   for (let match = DIGIT_GROUP_RE.exec(run); match !== null; match = DIGIT_GROUP_RE.exec(run)) {
     groups.push({ start: match.index, end: DIGIT_GROUP_RE.lastIndex, digits: match[0] });
   }
-  let out = '';
-  let copiedUntil = 0;
-  let index = 0;
-  while (index < groups.length) {
+  const spans: { start: number; end: number }[] = [];
+  for (let index = 0; index < groups.length; index += 1) {
     let digits = '';
     let found = -1;
     for (let last = index; last < groups.length; last += 1) {
@@ -284,15 +281,24 @@ function redactCardsInRun(run: string): string {
       if (digits.length > CARD_MAX_DIGITS) break;
       if (digits.length >= CARD_MIN_DIGITS && passesLuhn(digits)) found = last;
     }
-    if (found === -1) {
-      index += 1;
-      continue;
+    if (found === -1) continue;
+    const start = groups[index].start;
+    const end = groups[found].end;
+    const prev = spans[spans.length - 1];
+    if (prev !== undefined && start <= prev.end) {
+      if (end > prev.end) prev.end = end;
+    } else {
+      spans.push({ start, end });
     }
-    out += `${run.slice(copiedUntil, groups[index].start)}[card]`;
-    copiedUntil = groups[found].end;
-    index = found + 1;
   }
-  return copiedUntil === 0 ? run : out + run.slice(copiedUntil);
+  if (spans.length === 0) return run;
+  let out = '';
+  let copiedUntil = 0;
+  for (const span of spans) {
+    out += `${run.slice(copiedUntil, span.start)}[card]`;
+    copiedUntil = span.end;
+  }
+  return out + run.slice(copiedUntil);
 }
 
 function redactCards(text: string): string {

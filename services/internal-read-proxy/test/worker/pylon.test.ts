@@ -347,6 +347,7 @@ describe('Pylon PII and secret scrubber', () => {
     ['#1 4242424242424242', '#1 [card]'],
     ['Card4242424242424242', 'Card[card]'],
     ['4242 4242 4242 4242 12/26', '[card] 12/26'],
+    ['1234 5676 4111 1111 1111 1111', '[card]'],
   ])('redacts only the card span inside adjacent digits: %s', (input, expected) => {
     expect(scrubPylonText(input)).toBe(expected);
   });

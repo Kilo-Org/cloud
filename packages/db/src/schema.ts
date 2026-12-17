@@ -10679,6 +10679,15 @@ export const agent_environment_profile_repo_bindings = pgTable(
     uniqueIndex('UQ_agent_env_profile_repo_bindings_org')
       .on(table.repo_full_name, table.platform, table.owned_by_organization_id)
       .where(isNotNull(table.owned_by_organization_id)),
+    index('IDX_agent_env_profile_repo_bindings_user_repo')
+      .on(table.owned_by_user_id, table.repo_full_name)
+      .where(isNotNull(table.owned_by_user_id))
+      .concurrently(),
+    index('IDX_agent_env_profile_repo_bindings_org_repo')
+      .on(table.owned_by_organization_id, table.repo_full_name)
+      .where(isNotNull(table.owned_by_organization_id))
+      .concurrently(),
+    index('IDX_agent_env_profile_repo_bindings_profile_id').on(table.profile_id).concurrently(),
     // Owner check constraint (exactly one must be set)
     check(
       'agent_env_profile_repo_bindings_owner_check',

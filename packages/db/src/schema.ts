@@ -8314,6 +8314,12 @@ export const cloud_agent_pr_watch_activity = pgTable(
     ),
     index('IDX_cloud_agent_pr_watch_activity_watch').on(table.watch_id, table.created_at),
     index('IDX_cloud_agent_pr_watch_activity_created').on(table.created_at),
+    // Webhook deduplication looks up a watch's deliveries across generations
+    // under a FOR UPDATE lock on the watch row.
+    index('IDX_cloud_agent_pr_watch_activity_watch_delivery')
+      .on(table.watch_id, table.delivery_id)
+      .where(sql`${table.delivery_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

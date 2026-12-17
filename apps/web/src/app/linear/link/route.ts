@@ -4,7 +4,10 @@ import { TRPCError } from '@trpc/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { buildInteractiveOrganizationSsoContext } from '@/lib/integrations/oauth/common';
+import {
+  buildInteractiveOrganizationSsoContext,
+  isCredentialAllowedForOrganizationScope,
+} from '@/lib/integrations/oauth/common';
 import { createLinearBotLinkState } from '@/lib/bot/linear-link-state';
 import { verifyLinearLinkToken } from '@/lib/bot/linear-link-token';
 import {
@@ -88,6 +91,14 @@ export async function GET(request: NextRequest) {
       'Link Unavailable',
       'Linear linking is not enabled for this integration.',
       404
+    );
+  }
+
+  if (!isCredentialAllowedForOrganizationScope(auth, integration.owned_by_organization_id)) {
+    return errorPage(
+      'Access Denied',
+      'This credential is not scoped to this Linear integration.',
+      403
     );
   }
 

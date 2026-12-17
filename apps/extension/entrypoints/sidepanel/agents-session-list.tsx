@@ -443,11 +443,9 @@ const HistorySessionsSection = ({
     isRefetching: isHistoryRefetching,
   } = useInfiniteQuery({
     enabled: !isSearching,
-    getNextPageParam: lastPage =>
-      // eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- tRPC infinite query page shape
-      (lastPage as { nextCursor?: string }).nextCursor ?? undefined,
+    getNextPageParam: lastPage => lastPage.nextCursor ?? undefined,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam }: { pageParam: string | undefined }) =>
       trpcClient.cliSessionsV2.list.query({
         includeChildren: false,
         limit: HISTORY_PAGE_LIMIT,
@@ -458,20 +456,13 @@ const HistorySessionsSection = ({
     queryKey: sessionHistoryQueryKey({ organizationId, token }),
   });
 
-  /* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-type-assertion -- tRPC infinite query page type is unknown */
   const allHistoryRows: HistorySessionRow[] = useMemo(
     () =>
-      historyData?.pages.flatMap(
-        page =>
-          (
-            page as {
-              cliSessions?: { session_id: string; title: string | null; updated_at: string }[];
-            }
-          ).cliSessions?.map(session => mapHistorySessionRow(session)) ?? []
+      historyData?.pages.flatMap(page =>
+        page.cliSessions.map(session => mapHistorySessionRow(session))
       ) ?? [],
     [historyData]
   );
-  /* eslint-enable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-type-assertion */
 
   const searchRows: HistorySessionRow[] = useMemo(
     () =>

@@ -1,14 +1,41 @@
 /* eslint-disable jest/no-hooks, promise/prefer-await-to-callbacks, require-await, typescript/no-unsafe-type-assertion, typescript/require-await, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-describe-function-title, vitest/require-top-level-describe -- The fixture mocks stand in for the store modules and each test drives one retirement pass. */
+import { UTS_REFRESH_TOKEN_PREFIX } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { deleteOrgRecord, listOrgSessions } from './uts-org-session-store';
-import { revokeRetiredUtsOrgSessions } from './uts-org-session';
+import type { MintedTokens, authorize, generateDeviceKey, mintTokens } from './uts-auth-wire';
+import type {
+  deleteOrgRecord,
+  listOrgSessions,
+  listRetiringOrgSessions,
+  readOrgSession,
+  writeOrgSession,
+} from './uts-org-session-store';
+import { revokeRetiredUtsOrgSessions, signInUtsOrg } from './uts-org-session';
+import type { readSession } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 
 const store = vi.hoisted(() => ({
   deleteOrgRecord: vi.fn<typeof deleteOrgRecord>(),
   listOrgSessions: vi.fn<typeof listOrgSessions>(),
+  listRetiringOrgSessions: vi.fn<typeof listRetiringOrgSessions>(),
+  readOrgSession: vi.fn<typeof readOrgSession>(),
+  writeOrgSession: vi.fn<typeof writeOrgSession>(),
 }));
 vi.mock(import('./uts-org-session-store'), async original => ({ ...(await original()), ...store }));
+
+const authWire = vi.hoisted(() => ({
+  authorize: vi.fn<typeof authorize>(),
+  generateDeviceKey: vi.fn<typeof generateDeviceKey>(),
+  mintTokens: vi.fn<typeof mintTokens>(),
+}));
+vi.mock(import('./uts-auth-wire'), async original => ({ ...(await original()), ...authWire }));
+
+const sessionStore = vi.hoisted(() => ({
+  readSession: vi.fn<typeof readSession>(),
+}));
+vi.mock(import('./uts-session-store'), async original => ({
+  ...(await original()),
+  ...sessionStore,
+}));
 
 const harness = vi.hoisted(() => ({
   deleteSawLock: [] as boolean[],
@@ -65,6 +92,16 @@ beforeEach(() => {
   });
   store.listOrgSessions.mockReset();
   store.listOrgSessions.mockResolvedValue([]);
+  store.listRetiringOrgSessions.mockReset();
+  store.listRetiringOrgSessions.mockResolvedValue([]);
+  store.readOrgSession.mockReset();
+  store.readOrgSession.mockResolvedValue(undefined);
+  store.writeOrgSession.mockReset();
+  store.writeOrgSession.mockResolvedValue(undefined);
+  authWire.authorize.mockReset();
+  authWire.generateDeviceKey.mockReset();
+  authWire.mintTokens.mockReset();
+  sessionStore.readSession.mockReset();
 });
 
 afterEach(() => {
@@ -133,5 +170,72 @@ describe('revokeRetiredUtsOrgSessions', () => {
     await revokeRetiredUtsOrgSessions(production, null);
 
     expect(store.listOrgSessions).not.toHaveBeenCalled();
+  });
+
+  it('skips an in-flight retiring record when a new authorization cleans up', async () => {
+    const organizationId = 'org-reauthorize';
+    const retiringKey = `${accountId}:${organizationId}:revoking:retired-grant`;
+    const retiredToken = `${UTS_REFRESH_TOKEN_PREFIX}${'A'.repeat(65)}`;
+    const personalGrantId = 'personal-grant';
+    const retiring = { key: retiringKey, record: revokingRecord(organizationId, retiredToken) };
+    store.listOrgSessions.mockResolvedValue([retiring]);
+    store.listRetiringOrgSessions.mockResolvedValue([retiring]);
+    sessionStore.readSession.mockResolvedValue({
+      account: { grantId: personalGrantId, subject: accountId },
+      keys: {} as CryptoKeyPair,
+      kind: 'active',
+      refreshToken: `${UTS_REFRESH_TOKEN_PREFIX}${'B'.repeat(65)}`,
+    });
+    authWire.generateDeviceKey.mockResolvedValue({} as CryptoKeyPair);
+    authWire.authorize.mockResolvedValue({
+      code: 'C'.repeat(43),
+      code_verifier: 'verifier',
+      redirect_uri: 'https://example.test/callback',
+    });
+    const tokens: MintedTokens['tokens'] = new Map();
+    authWire.mintTokens.mockResolvedValue({
+      account: { expiresAt: Date.now() + 600_000, grantId: 'new-grant', subject: accountId },
+      refreshToken: `${UTS_REFRESH_TOKEN_PREFIX}${'D'.repeat(65)}`,
+      tokens,
+    });
+
+    const fetchStarted = Promise.withResolvers<void>();
+    const releaseFetch = Promise.withResolvers<Response>();
+    const requestedTokens: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const token = new URLSearchParams(await request.text()).get('token') ?? '';
+      requestedTokens.push(token);
+      fetchStarted.resolve();
+      return releaseFetch.promise;
+    });
+
+    const revocation = revokeRetiredUtsOrgSessions(production, accountId);
+    await fetchStarted.promise;
+    const status = await signInUtsOrg(
+      production,
+      {} as Parameters<typeof signInUtsOrg>[1],
+      accountId,
+      personalGrantId,
+      organizationId,
+      new AbortController().signal,
+      () => Promise.resolve(false)
+    );
+    releaseFetch.resolve(new Response(null, { status: 200 }));
+    await revocation;
+
+    expect(status).toMatchObject({
+      grantId: 'new-grant',
+      kind: 'signedIn',
+      organizationId,
+    });
+    expect(requestedTokens).toStrictEqual([retiredToken]);
+    expect(store.deleteOrgRecord.mock.calls).toStrictEqual([[env, retiringKey]]);
+    expect(store.writeOrgSession).toHaveBeenCalledWith(
+      env,
+      { accountId, organizationId },
+      expect.objectContaining({ kind: 'active', organizationId }),
+      expect.anything()
+    );
   });
 });

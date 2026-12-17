@@ -49,6 +49,14 @@ const orgTokens = new Map<string, CachedOrgToken>();
 const cacheKey = (target: UtsTarget, accountId: string, organizationId: string, scope: string) =>
   `${target.environment}\n${accountId}\n${organizationId}\n${scope}`;
 
+/**
+ * Retiring records whose remote revocation is running outside the store lock. `signInUtsOrg`'s
+ * cleanup loop skips them so it cannot issue a duplicate revocation that fails and aborts a new
+ * authorization.
+ */
+const revocationsInFlight = new Set<string>();
+const revocationFlightKey = (environment: string, key: string): string => `${environment}\n${key}`;
+
 async function clearOrgGrant(
   target: UtsTarget,
   accountId: string,
@@ -267,13 +275,18 @@ export async function signInUtsOrg(
             target.environment,
             recordIdentity
           )) {
+            /* A background pass owns this record; its revocation will delete or preserve it. */
+            if (revocationsInFlight.has(revocationFlightKey(target.environment, key))) {
+              continue;
+            }
             try {
               // eslint-disable-next-line no-await-in-loop -- records are retired one at a time
               await revokeGrant(target, record.refreshToken);
               // eslint-disable-next-line no-await-in-loop -- the live record is deleted with its key
               await deleteOrgRecord(target.environment, key);
             } catch {
-              return retireAndEnd();
+              /* Keep the durable record for another attempt; it must not abort the new authorization. */
+              break;
             }
           }
           const existing = await readOrgSession(target.environment, accountId, organizationId);
@@ -431,9 +444,12 @@ export async function retireUtsOrgSessions(
  * Best-effort remote retirement of already-retired organization records. Only `revoking` records
  * stored at a retiring key are touched: a live-slot record belongs to a current or replacement
  * authorization and is never revoked from here. The store lock covers only the local snapshot and
- * post-revocation deletion, so a remote revocation never races or blocks a new authorization. A
- * failed revocation keeps the durable revoking record for the next sign-in or sign-out; callers
- * await it without letting a rejection block local sign-out.
+ * post-revocation deletion: the remote revocation runs unlocked and never blocks a new
+ * authorization. Records with a revocation in flight are skipped by `signInUtsOrg`'s cleanup loop,
+ * so it cannot send a duplicate request for the same credential; a failed revocation during that
+ * cleanup keeps the durable record without aborting the new authorization. A failed revocation
+ * keeps the durable retiring record for the next attempt; callers may wait for the returned
+ * promise, but a rejection never blocks local sign-out.
  */
 export async function revokeRetiredUtsOrgSessions(
   target: UtsTarget,
@@ -442,17 +458,22 @@ export async function revokeRetiredUtsOrgSessions(
   if (accountId === null) {
     return;
   }
-  const retired: { key: string; refreshToken: string }[] = [];
+  const retired: { flightKey: string; key: string; refreshToken: string }[] = [];
   await navigator.locks.request(utsOrgSessionStore(target.environment), async () => {
     for (const { key, record } of await listOrgSessions(target.environment, accountId)) {
       const liveKey = orgRecordKey(accountId, record.organizationId);
       if (record.kind === 'revoking' && key.startsWith(`${liveKey}:revoking:`)) {
-        retired.push({ key, refreshToken: record.refreshToken });
+        const flightKey = revocationFlightKey(target.environment, key);
+        if (revocationsInFlight.has(flightKey)) {
+          continue;
+        }
+        revocationsInFlight.add(flightKey);
+        retired.push({ flightKey, key, refreshToken: record.refreshToken });
       }
     }
   });
   await Promise.all(
-    retired.map(async ({ key, refreshToken }) => {
+    retired.map(async ({ flightKey, key, refreshToken }) => {
       try {
         await revokeGrant(target, refreshToken);
         await navigator.locks.request(utsOrgSessionStore(target.environment), () =>
@@ -460,6 +481,8 @@ export async function revokeRetiredUtsOrgSessions(
         );
       } catch {
         /* The durable retiring record stays for the next attempt. */
+      } finally {
+        revocationsInFlight.delete(flightKey);
       }
     })
   );

@@ -6,8 +6,6 @@ import type { BrowserCaller } from './browser-caller';
 export const DEBUGGER_PROTOCOL_VERSION = '1.3';
 export const LIST_INSPECTABLE_TABS_MESSAGE = 'kilo.tabs.listInspectable';
 export const EVAL_TAB_MESSAGE = 'kilo.tabs.eval';
-export const PAGE_SNAPSHOT_MESSAGE = 'kilo.tabs.snapshot';
-export const VIEWPORT_SCREENSHOT_MESSAGE = 'kilo.tabs.viewportScreenshot';
 export const WEB_MCP_DISCOVER_MESSAGE = 'kilo.tabs.webMcpDiscover';
 export const WEB_MCP_EXECUTE_MESSAGE = 'kilo.tabs.webMcpExecute';
 export const BROWSER_TOOL_MESSAGE = 'kilo.tabs.browserTool';
@@ -22,15 +20,6 @@ export const DEFAULT_EVAL_TIMEOUT_MS = 5000;
  * browser-internal attach error.
  */
 export const TAB_NOT_INSPECTABLE_ERROR = 'The selected tab is not inspectable.';
-/**
- * Characters of visible page text one snapshot returns. A/B-measured: a 24k
- * window reads a long article in three calls instead of nine. Fewer
- * round-trips means a weak model gets fewer chances to stop early, and the
- * shorter conversation costs FEWER total bytes than the narrow window it
- * replaced. The injected function cannot close over this constant, so it is
- * passed in as an argument.
- */
-export const MAX_SNAPSHOT_TEXT_LENGTH = 24_000;
 
 export interface ChromeDebuggerTargetInfo {
   readonly attached?: boolean;
@@ -196,53 +185,6 @@ export interface InspectableTab {
   readonly url: string;
 }
 
-export interface PageSnapshotNode {
-  /** Absolute action URL of the enclosing form, for form fields. */
-  readonly formAction?: string;
-  /** Lowercase method of the enclosing form ("get" or "post"), for form fields. */
-  readonly formMethod?: string;
-  readonly href?: string;
-  readonly id: string;
-  readonly label?: string;
-  /** The name attribute, for form fields — a GET form submits as formAction?name=value. */
-  readonly name?: string;
-  readonly role: string;
-  readonly state?: Record<string, boolean>;
-  readonly tag: string;
-  readonly text?: string;
-}
-
-export interface PageSnapshotLimits {
-  readonly maxNodeCount: number;
-  readonly maxNodeTextLength: number;
-  readonly maxTextLength: number;
-}
-
-export interface PageTextMatch {
-  readonly excerpt: string;
-  /** Character offset of the match inside the full visible page text. */
-  readonly offset: number;
-}
-
-export interface PageSnapshot {
-  readonly limits: PageSnapshotLimits;
-  readonly nodes: PageSnapshotNode[];
-  readonly nodesTruncated: boolean;
-  readonly snapshotId: string;
-  readonly text: string;
-  /** Full-text search matches, present when the snapshot ran with a query. */
-  readonly textMatches?: PageTextMatch[];
-  /** Character offset of `text` inside the full visible page text. */
-  readonly textStart: number;
-  /** Length of the full visible page text this window was cut from. */
-  readonly textTotalChars: number;
-  readonly textTruncated: boolean;
-  readonly title: string;
-  /** Total full-text match count, present when the snapshot ran with a query. */
-  readonly totalTextMatches?: number;
-  readonly url: string;
-}
-
 export interface ViewportScreenshot {
   readonly dataUrl: string;
   readonly devicePixelRatio: number;
@@ -322,17 +264,6 @@ export type TabDebuggerRequest =
       readonly type: typeof DISPOSE_BROWSER_CALLER_MESSAGE;
     }
   | {
-      readonly query?: string;
-      readonly tabId: number;
-      readonly textStart?: number;
-      readonly timeoutMs?: number;
-      readonly type: typeof PAGE_SNAPSHOT_MESSAGE;
-    }
-  | {
-      readonly tabId: number;
-      readonly type: typeof VIEWPORT_SCREENSHOT_MESSAGE;
-    }
-  | {
       readonly tabId: number;
       readonly type: typeof WEB_MCP_DISCOVER_MESSAGE;
     }
@@ -382,16 +313,6 @@ export type TabDebuggerResponse =
       readonly result: EvalTabResult;
       readonly ok: true;
       readonly type: typeof EVAL_TAB_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof PAGE_SNAPSHOT_MESSAGE;
-    }
-  | {
-      readonly result: EvalTabResult;
-      readonly ok: true;
-      readonly type: typeof VIEWPORT_SCREENSHOT_MESSAGE;
     }
   | {
       readonly result: EvalTabResult;
@@ -475,17 +396,6 @@ const tabDebuggerRequestSchema = z.union([
     type: z.literal(LIST_INSPECTABLE_TABS_MESSAGE),
   }),
   z.object({
-    query: z.string().optional(),
-    tabId: z.number(),
-    textStart: z.number().optional(),
-    timeoutMs: z.number().optional(),
-    type: z.literal(PAGE_SNAPSHOT_MESSAGE),
-  }),
-  z.object({
-    tabId: z.number(),
-    type: z.literal(VIEWPORT_SCREENSHOT_MESSAGE),
-  }),
-  z.object({
     tabId: z.number(),
     type: z.literal(WEB_MCP_DISCOVER_MESSAGE),
   }),
@@ -551,16 +461,6 @@ const tabDebuggerResponseSchema = z.union([
     ok: z.literal(true),
     result: evalTabResultSchema,
     type: z.literal(EVAL_TAB_MESSAGE),
-  }),
-  z.object({
-    ok: z.literal(true),
-    result: evalTabResultSchema,
-    type: z.literal(PAGE_SNAPSHOT_MESSAGE),
-  }),
-  z.object({
-    ok: z.literal(true),
-    result: evalTabResultSchema,
-    type: z.literal(VIEWPORT_SCREENSHOT_MESSAGE),
   }),
   z.object({
     ok: z.literal(true),
@@ -891,331 +791,6 @@ const runInjectedEval = (code: string): unknown =>
 
 /* eslint-disable unicorn/consistent-function-scoping */
 // eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
-const runInjectedPageSnapshot = (
-  timeoutMsText: string,
-  maxTextLengthText: string,
-  textStartText?: string,
-  queryText?: string
-): PageSnapshot => {
-  const maxTextLength = Number(maxTextLengthText);
-  const maxNodeCount = 80;
-  const maxNodeTextLength = 500;
-  const maxTextMatches = 20;
-  const excerptRadius = 120;
-  const textStartRaw = Number(textStartText ?? '0');
-  const textStart = Number.isFinite(textStartRaw) && textStartRaw > 0 ? textStartRaw : 0;
-  const timeoutMs = Number(timeoutMsText);
-  const deadline =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? performance.now() + timeoutMs
-      : Number.POSITIVE_INFINITY;
-  const checkDeadline = (): void => {
-    if (performance.now() > deadline) {
-      throw new Error('Page snapshot timed out.');
-    }
-  };
-  const normalize = (value: string): string => value.replaceAll(/\s+/gu, ' ').trim();
-  const truncate = (value: string, maxLength: number): string =>
-    value.length > maxLength ? `${value.slice(0, maxLength)}...` : value;
-  const sanitizeUrl = (value: string): string => {
-    try {
-      const url = new URL(value);
-
-      url.search = '';
-      url.hash = '';
-
-      return url.toString();
-    } catch {
-      return '[invalid URL]';
-    }
-  };
-  const getLabelText = (element: Element): string => {
-    const ariaLabel = element.getAttribute('aria-label');
-
-    if (ariaLabel !== null && ariaLabel.trim() !== '') {
-      return ariaLabel;
-    }
-
-    if (
-      element instanceof HTMLInputElement ||
-      element instanceof HTMLTextAreaElement ||
-      element instanceof HTMLSelectElement
-    ) {
-      const labels =
-        element.labels === null ? [] : [...element.labels].map(label => label.textContent ?? '');
-      const placeholder =
-        element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-          ? element.placeholder
-          : '';
-
-      return [...labels, placeholder].find(value => value.trim() !== '') ?? '';
-    }
-
-    return '';
-  };
-  const nonRenderedTags = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE']);
-  // One getComputedStyle per element instead of per text node per ancestor: hidden/non-content text (script JSON, inline styles, display:none modals, aria-hidden subtrees) is never surfaced as "visible page text".
-  const visibilityByElement = new Map<Element, boolean>();
-  const isVisibleElement = (element: Element): boolean => {
-    const cached = visibilityByElement.get(element);
-    if (cached !== undefined) {
-      return cached;
-    }
-    let visible = true;
-    if (nonRenderedTags.has(element.tagName) || element.getAttribute('aria-hidden') === 'true') {
-      visible = false;
-    } else {
-      const style = getComputedStyle(element);
-      if (style.display === 'none' || style.visibility === 'hidden') {
-        visible = false;
-      } else {
-        const parent = element.parentElement;
-        visible = parent === null || isVisibleElement(parent);
-      }
-    }
-    visibilityByElement.set(element, visible);
-    return visible;
-  };
-  const isRenderedTextNode = (textNode: Node): boolean =>
-    textNode.parentElement === null || isVisibleElement(textNode.parentElement);
-  const getPageText = () => {
-    // The full visible text is collected so a window can start at any offset and the search sees the whole page. A deadline mid-walk keeps what was collected instead of failing the snapshot.
-    const root = document.body ?? document.documentElement;
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const parts: string[] = [];
-    let node = walker.nextNode();
-    let cutShort = false;
-
-    while (node !== null) {
-      if (performance.now() > deadline) {
-        cutShort = true;
-        break;
-      }
-
-      const text = normalize(node.textContent ?? '');
-      if (text !== '' && isRenderedTextNode(node)) {
-        parts.push(text);
-      }
-
-      node = walker.nextNode();
-    }
-
-    const fullText = normalize(parts.join(' '));
-    const start = Math.min(textStart, fullText.length);
-
-    return {
-      cutShort,
-      fullText,
-      start,
-      text: fullText.slice(start, start + maxTextLength),
-      totalChars: fullText.length,
-    };
-  };
-  const findTextMatches = (fullText: string) => {
-    const needle = normalize(queryText ?? '');
-    const matches: { excerpt: string; offset: number }[] = [];
-    let totalMatches = 0;
-    if (needle === '') {
-      return { matches, totalMatches };
-    }
-    // Lowercasing changes the length of some characters (e.g. Turkish İ), shifting every later offset; a case-insensitive regex over the original text keeps offsets true to it.
-    const needlePattern = new RegExp(
-      needle.replaceAll(/[$()*+.?[\\\]^{|}]/gu, String.raw`\$&`),
-      'giu'
-    );
-    let match = needlePattern.exec(fullText);
-    while (match !== null) {
-      totalMatches += 1;
-      if (matches.length < maxTextMatches) {
-        const start = Math.max(0, match.index - excerptRadius);
-        const end = Math.min(fullText.length, match.index + needle.length + excerptRadius);
-        matches.push({ excerpt: fullText.slice(start, end), offset: match.index });
-      }
-      match = needlePattern.exec(fullText);
-    }
-    return { matches, totalMatches };
-  };
-  const getRole = (element: Element): string => {
-    const explicitRole = element.getAttribute('role');
-    const tag = element.tagName.toLowerCase();
-
-    if (explicitRole !== null && explicitRole.trim() !== '') {
-      return explicitRole;
-    }
-
-    if (/^h[1-6]$/u.test(tag)) {
-      return 'heading';
-    }
-
-    if (tag === 'a') {
-      return 'link';
-    }
-
-    if (tag === 'button') {
-      return 'button';
-    }
-
-    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
-      return 'field';
-    }
-
-    return tag;
-  };
-  const selector = [
-    'a',
-    'button',
-    'input',
-    'select',
-    'textarea',
-    '[aria-label]',
-    '[role]',
-    'h1',
-    'h2',
-    'h3',
-    'h4',
-    'h5',
-    'h6',
-  ].join(',');
-  const isVisible = (element: Element): boolean => {
-    const style = getComputedStyle(element);
-
-    if (style.display === 'none' || style.visibility === 'hidden') {
-      return false;
-    }
-
-    const rect = element.getBoundingClientRect();
-
-    return rect.width > 0 && rect.height > 0;
-  };
-  // Mutable draft of PageSnapshotNode: fields are filled in incrementally below, unlike the readonly exported shape.
-  interface SnapshotNodeDraft {
-    formAction?: string;
-    formMethod?: string;
-    href?: string;
-    id: string;
-    label?: string;
-    name?: string;
-    role: string;
-    state?: Record<string, boolean>;
-    tag: string;
-    text?: string;
-  }
-  const getPriority = (node: PageSnapshotNode): number => {
-    if (node.role === 'button' || node.role === 'field') {
-      return 0;
-    }
-
-    if (node.role === 'link' || node.role === 'heading') {
-      return 1;
-    }
-
-    return 2;
-  };
-  const root = document.body ?? document.documentElement;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT, {
-    acceptNode: node =>
-      node instanceof Element && node.matches(selector)
-        ? NodeFilter.FILTER_ACCEPT
-        : NodeFilter.FILTER_SKIP,
-  });
-  const candidates: PageSnapshotNode[] = [];
-  let elementNode = walker.nextNode();
-
-  while (elementNode !== null && candidates.length < maxNodeCount * 3) {
-    checkDeadline();
-
-    if (elementNode instanceof Element && isVisible(elementNode)) {
-      const element = elementNode;
-      const tag = element.tagName.toLowerCase();
-      const text = truncate(normalize(element.textContent ?? ''), maxNodeTextLength);
-      const label = truncate(normalize(getLabelText(element)), maxNodeTextLength);
-      const state: Record<string, boolean> = {};
-
-      if (
-        element instanceof HTMLButtonElement ||
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLSelectElement ||
-        element instanceof HTMLTextAreaElement
-      ) {
-        state['disabled'] = element.disabled;
-      }
-
-      if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type)) {
-        state['checked'] = element.checked;
-      }
-
-      const node: SnapshotNodeDraft = {
-        id: `node-${candidates.length + 1}`,
-        role: getRole(element),
-        tag,
-      };
-
-      if (element instanceof HTMLAnchorElement && element.href !== '') {
-        node.href = sanitizeUrl(element.href);
-      }
-
-      // Form fields carry their name and form target so a GET search form can be turned into a URL (formAction?name=value) without submitting it. An unparsable form action is omitted rather than failing the snapshot.
-      if (
-        element instanceof HTMLInputElement ||
-        element instanceof HTMLSelectElement ||
-        element instanceof HTMLTextAreaElement
-      ) {
-        if (element.name !== '') {
-          node.name = element.name;
-        }
-        const { form } = element;
-        const rawAction = form === null ? null : (form.getAttribute('action') ?? '');
-        if (form !== null && rawAction !== null && URL.canParse(rawAction, location.href)) {
-          const action = new URL(rawAction, location.href);
-          action.hash = '';
-          node.formAction = action.toString();
-          node.formMethod = form.method === 'post' ? 'post' : 'get';
-        }
-      }
-
-      if (label !== '') {
-        node.label = label;
-      }
-
-      if (Object.keys(state).length > 0) {
-        node.state = state;
-      }
-
-      if (text !== '') {
-        node.text = text;
-      }
-
-      candidates.push(node);
-    }
-
-    elementNode = walker.nextNode();
-  }
-  const nodes = candidates
-    .toSorted((left, right) => getPriority(left) - getPriority(right))
-    .slice(0, maxNodeCount);
-  const pageText = getPageText();
-  const search = normalize(queryText ?? '') === '' ? undefined : findTextMatches(pageText.fullText);
-
-  return {
-    limits: { maxNodeCount, maxNodeTextLength, maxTextLength },
-    nodes,
-    nodesTruncated: candidates.length > maxNodeCount || elementNode !== null,
-    snapshotId: `snapshot-${Date.now().toString(36)}`,
-    text: pageText.text,
-    ...(search === undefined
-      ? {}
-      : { textMatches: search.matches, totalTextMatches: search.totalMatches }),
-    textStart: pageText.start,
-    textTotalChars: pageText.totalChars,
-    textTruncated: pageText.cutShort || pageText.start + pageText.text.length < pageText.totalChars,
-    title: document.title,
-    url: sanitizeUrl(location.href),
-  };
-};
-/* eslint-enable unicorn/consistent-function-scoping */
-
-/* eslint-disable unicorn/consistent-function-scoping */
-// eslint-disable-next-line max-params -- the injected function is serialized into the page, so every input must arrive as a positional string argument.
 const runInjectedWebMcpDiscover = async (): Promise<WebMcpToolDescriptor[]> => {
   const { modelContext } = document as Document & {
     modelContext?: {
@@ -1502,53 +1077,6 @@ export const evalInTabWithScripting = async ({
   } catch (error) {
     return {
       error: error instanceof Error ? error.message : 'Page evaluation failed.',
-      ok: false,
-    };
-  }
-};
-
-export const getPageSnapshotInTabWithScripting = async ({
-  query = '',
-  scriptingApi,
-  tabId,
-  textStart = 0,
-  timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
-}: {
-  readonly query?: string;
-  readonly scriptingApi: BrowserScriptingApi;
-  readonly tabId: number;
-  readonly textStart?: number;
-  readonly timeoutMs?: number;
-}): Promise<EvalTabResult> => {
-  try {
-    const [response] = await withTimeout(
-      Promise.resolve(
-        scriptingApi.executeScript({
-          args: [String(timeoutMs), String(MAX_SNAPSHOT_TEXT_LENGTH), String(textStart), query],
-          func: runInjectedPageSnapshot,
-          target: { tabId },
-          world: 'MAIN',
-        })
-      ),
-      timeoutMs
-    );
-
-    if (response?.error !== undefined) {
-      const detail = extractInjectionErrorText(response.error);
-
-      return {
-        error:
-          detail === undefined
-            ? 'Failed to read page snapshot.'
-            : `Failed to read page snapshot: ${detail}`,
-        ok: false,
-      };
-    }
-
-    return { ok: true, value: response?.result };
-  } catch (error) {
-    return {
-      error: error instanceof Error ? error.message : 'Failed to read page snapshot.',
       ok: false,
     };
   }

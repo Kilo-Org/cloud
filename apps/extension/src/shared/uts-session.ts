@@ -11,7 +11,13 @@ import {
 import type { AccessToken, UtsAuthFailure } from './uts-auth-wire';
 import type { ExtensionUtsScope } from './uts-scopes';
 import { EXTENSION_UTS_SCOPES } from './uts-scopes';
-import { readSession, utsSessionStore, writeSession } from './uts-session-store';
+import {
+  onSessionChange,
+  readSession,
+  sessionChanges,
+  utsSessionStore,
+  writeSession,
+} from './uts-session-store';
 import type { StoredUtsSession } from './uts-session-store';
 
 /*
@@ -59,6 +65,72 @@ function clearAccessTokens(environment: UtsTarget['environment']): void {
   }
 }
 
+/*
+ * The verified active grant per environment: `readSession` opens IndexedDB and validates the record
+ * with Zod and CryptoKey checks, so a live grant is kept briefly in memory. Cross-document writes
+ * arrive through the BroadcastChannel, same-document writes through `onSessionChange`, and local
+ * transitions invalidate explicitly. Entries are bounded, expire, and are isolated per environment.
+ */
+interface CachedGrant {
+  readonly grantId: string;
+  readonly keys: CryptoKeyPair;
+  readonly refreshToken: string;
+  readonly subject: string;
+  readonly verifiedUntil: number;
+}
+const GRANT_CACHE_MAX = 4;
+const GRANT_CACHE_TTL_MS = 30_000;
+const grants = new Map<UtsTarget['environment'], CachedGrant>();
+const invalidationVersions = new Map<UtsTarget['environment'], number>();
+const subscribedEnvironments = new Set<UtsTarget['environment']>();
+
+function invalidateEnvironment(environment: UtsTarget['environment']): void {
+  invalidationVersions.set(environment, (invalidationVersions.get(environment) ?? 0) + 1);
+  grants.delete(environment);
+  clearAccessTokens(environment);
+}
+
+function subscribeToSessionChanges(environment: UtsTarget['environment']): void {
+  if (subscribedEnvironments.has(environment)) {
+    return;
+  }
+  subscribedEnvironments.add(environment);
+  sessionChanges(environment).addEventListener('message', () => {
+    invalidateEnvironment(environment);
+  });
+  onSessionChange(environment, () => {
+    invalidateEnvironment(environment);
+  });
+}
+
+function cacheGrant(environment: UtsTarget['environment'], grant: CachedGrant): void {
+  subscribeToSessionChanges(environment);
+  grants.delete(environment);
+  grants.set(environment, grant);
+  if (grants.size > GRANT_CACHE_MAX) {
+    const oldest = grants.keys().next().value;
+    if (oldest !== undefined) {
+      grants.delete(oldest);
+    }
+  }
+}
+
+function liveGrant(target: UtsTarget, expected: UtsAccount): CachedGrant | undefined {
+  const cached = grants.get(target.environment);
+  if (cached === undefined) {
+    return undefined;
+  }
+  if (
+    cached.verifiedUntil > Date.now() &&
+    cached.grantId === expected.grantId &&
+    cached.subject === expected.subject
+  ) {
+    return cached;
+  }
+  grants.delete(target.environment);
+  return undefined;
+}
+
 /** The stored session, or the credential store's own refusal. */
 type StoredSessionRead = { ok: true; record: StoredUtsSession | undefined } | { ok: false };
 
@@ -88,13 +160,16 @@ async function checkStoredSession(
   }
   const current = read.record;
   if (current === undefined) {
+    invalidateEnvironment(target.environment);
     return { kind: 'signedOut' };
   }
   if (current.kind === 'revoking') {
+    invalidateEnvironment(target.environment);
     return { grantId: current.grantId ?? null, kind: 'revocationPending' };
   }
   const { keys } = current;
   if (keys === undefined) {
+    invalidateEnvironment(target.environment);
     return { canSignOut: true, kind: 'unavailable' };
   }
   try {
@@ -128,7 +203,7 @@ async function checkStoredSession(
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      clearAccessTokens(target.environment);
+      invalidateEnvironment(target.environment);
       await writeSession(target.environment);
       return { kind: 'signedOut', reason: 'expired' };
     }
@@ -149,7 +224,7 @@ export function signInUts(
 ): Promise<UtsSessionStatus> {
   const store = utsSessionStore(target.environment);
   return navigator.locks.request(store, { signal }, async () => {
-    clearAccessTokens(target.environment);
+    invalidateEnvironment(target.environment);
     const read = await readStoredSession(target);
     if (!read.ok) {
       return {
@@ -243,33 +318,53 @@ export function utsAccessToken(
       : undefined;
   };
   return navigator.locks.request(utsSessionStore(target.environment), { signal }, async () => {
-    const current = await readSession(target.environment);
-    const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
-    if (
-      current === undefined ||
-      current.kind !== 'active' ||
-      keys === undefined ||
-      current.account.grantId !== expected.grantId ||
-      current.account.subject !== expected.subject
-    ) {
-      clearAccessTokens(target.environment);
-      throw new UtsAuthError('expired');
-    }
+    const environment = target.environment;
     /*
-     * The stored record is read before the cache answers: another document can end the grant, so
-     * a cached bearer is only returned while the grant it belongs to is still the active one.
+     * Subscribe before reading so a write on a cold cache cannot land between the read starting
+     * and cacheGrant registering the listeners.
      */
+    subscribeToSessionChanges(environment);
+    let grant = liveGrant(target, expected);
+    if (grant === undefined) {
+      const version = invalidationVersions.get(environment) ?? 0;
+      const current = await readSession(environment);
+      const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
+      if (
+        current === undefined ||
+        current.kind !== 'active' ||
+        keys === undefined ||
+        current.account.grantId !== expected.grantId ||
+        current.account.subject !== expected.subject
+      ) {
+        invalidateEnvironment(environment);
+        throw new UtsAuthError('expired');
+      }
+      grant = {
+        grantId: current.account.grantId,
+        keys,
+        refreshToken: current.refreshToken,
+        subject: current.account.subject,
+        verifiedUntil: Date.now() + GRANT_CACHE_TTL_MS,
+      };
+      /*
+       * A write that raced with the read bumps the version; caching this grant would resurrect
+       * the replaced session, so the read result serves only this call.
+       */
+      if ((invalidationVersions.get(environment) ?? 0) === version) {
+        cacheGrant(environment, grant);
+      }
+    }
     const cached = live();
     if (cached !== undefined) {
       return cached;
     }
-    const minted = await mintTokens(target, keys, {
-      fields: { grant_type: 'refresh_token', refresh_token: current.refreshToken },
+    const minted = await mintTokens(target, grant.keys, {
+      fields: { grant_type: 'refresh_token', refresh_token: grant.refreshToken },
       scopes: [scope],
     }).catch(async (error: unknown) => {
       if (error instanceof UtsAuthError && error.reason === 'expired') {
-        clearAccessTokens(target.environment);
-        await writeSession(target.environment);
+        invalidateEnvironment(environment);
+        await writeSession(environment);
       }
       throw error;
     });
@@ -277,6 +372,7 @@ export function utsAccessToken(
       minted.account.grantId !== expected.grantId ||
       minted.account.subject !== expected.subject
     ) {
+      invalidateEnvironment(environment);
       throw new UtsAuthError('issuer');
     }
     const token = minted.tokens.get(scope);
@@ -298,7 +394,7 @@ export function signOutUts(
   expectedGrantId: string | null
 ): Promise<UtsSessionStatus> {
   return navigator.locks.request(utsSessionStore(target.environment), async () => {
-    clearAccessTokens(target.environment);
+    invalidateEnvironment(target.environment);
     const current = await readSession(target.environment);
     if (current === undefined) {
       return { kind: 'signedOut' };

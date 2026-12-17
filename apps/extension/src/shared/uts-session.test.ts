@@ -1,5 +1,6 @@
 /* eslint-disable max-lines, vitest/max-expects, vitest/no-conditional-in-test -- one suite covers the extension session's commit, refresh and per-scope token supply */
 import { UTS_REFRESH_TOKEN_PREFIX, encodeBase64Url } from '@kilocode/uts-contracts';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { TestContext } from 'vitest';
@@ -13,13 +14,30 @@ import {
 import type { UtsSessionStatus } from './uts-session';
 import { generateDeviceKey } from './uts-auth-wire';
 import type { readSession, writeSession } from './uts-session-store';
+import { utsSessionStore } from './uts-session-store';
 import { UTS_TARGETS } from './uts-target';
 
 const store = vi.hoisted(() => ({
+  listeners: new Map<string, Set<() => void>>(),
   readSession: vi.fn<typeof readSession>(),
   writeSession: vi.fn<typeof writeSession>(),
 }));
-vi.mock(import('./uts-session-store'), async original => ({ ...(await original()), ...store }));
+vi.mock(import('./uts-session-store'), async original => {
+  const actual = await original();
+  return {
+    ...actual,
+    onSessionChange: (environment: string, listener: () => void) => {
+      const listeners = store.listeners.get(environment) ?? new Set<() => void>();
+      listeners.add(listener);
+      store.listeners.set(environment, listeners);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    readSession: store.readSession,
+    writeSession: store.writeSession,
+  };
+});
 
 const { dev, production } = UTS_TARGETS;
 const { issuer } = dev;
@@ -51,7 +69,7 @@ function accessToken(
     env: environment,
     exp: now + 600,
     iat: now,
-    iss: issuer,
+    iss: environment === 'production' ? production.issuer : issuer,
     jti: crypto.randomUUID(),
     scope: tokenScope,
     sid,
@@ -63,10 +81,11 @@ function accessToken(
 
 function tokenResponse(
   refreshToken: string | undefined,
-  sid: string = crypto.randomUUID()
+  sid: string = crypto.randomUUID(),
+  environment: UtsEnvironment = 'development'
 ): Response {
   const issued = UTS_CHECK_IN_SCOPES.map(tokenScope => ({
-    access_token: accessToken('development', sid, tokenScope),
+    access_token: accessToken(environment, sid, tokenScope),
     audience: tokenScope.slice(0, tokenScope.indexOf(':')),
     expires_in: 600,
     scope: tokenScope,
@@ -131,6 +150,42 @@ function refreshFetcher(urls: string[], grantId: string): typeof fetch {
   };
 }
 
+function scopedTokenResponse(
+  tokenScope: string,
+  sid: string,
+  environment: UtsEnvironment = 'development'
+): Response {
+  const token = accessToken(environment, sid, tokenScope);
+  return Response.json({
+    access_token: token,
+    expires_in: 600,
+    issued_tokens: [
+      {
+        access_token: token,
+        audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+        expires_in: 600,
+        scope: tokenScope,
+        token_type: 'Bearer',
+      },
+    ],
+    scope: tokenScope,
+    token_type: 'Bearer',
+  });
+}
+
+function notifyLocalSessionChange(environment: UtsEnvironment): void {
+  for (const listener of store.listeners.get(environment) ?? []) {
+    listener();
+  }
+}
+
+async function broadcastSessionChange(environment: UtsEnvironment): Promise<void> {
+  const channel = new BroadcastChannel(utsSessionStore(environment));
+  channel.postMessage('changed');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  channel.close();
+}
+
 function expectSignedIn(status: UtsSessionStatus, email: string): void {
   expect(status).toMatchObject({ email, kind: 'signedIn' });
   if (status.kind !== 'signedIn') {
@@ -160,6 +215,11 @@ const attributesSchema = z.object({ aud: z.string(), scope: z.string() }).loose(
 function setup(context: TestContext): void {
   vi.resetAllMocks();
   sessions.clear();
+  for (const listeners of store.listeners.values()) {
+    for (const listener of listeners) {
+      listener();
+    }
+  }
   store.readSession.mockImplementation(environment => Promise.resolve(sessions.get(environment)));
   store.writeSession.mockImplementation((environment, record) => {
     if (record === undefined) {
@@ -455,5 +515,177 @@ describe('extension account session commitment', () => {
     expect(network.urls).toStrictEqual([`${production.issuer}/revoke`]);
     expect(sessions.has('production')).toBe(false);
     expect(sessions.has('development')).toBe(true);
+  });
+});
+
+describe('verified active grant cache', () => {
+  async function signInFor(context: TestContext) {
+    setup(context);
+    const network = installNetwork();
+    const signingIn = signInUts(dev, identity, new AbortController().signal);
+    await network.arrived;
+    network.respond(tokenResponse(canonical));
+    const signed = await signingIn;
+    if (signed.kind !== 'signedIn') {
+      throw new Error('expected a signed-in status');
+    }
+    return { account: { grantId: signed.grantId, subject }, network };
+  }
+
+  it('does not cache a grant when an invalidation races the first cold read', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const grantId = crypto.randomUUID();
+    const stale = {
+      account: { grantId, subject },
+      keys,
+      kind: 'active' as const,
+      refreshToken: canonical,
+    };
+    sessions.set('production', stale);
+    const read = Promise.withResolvers<Awaited<ReturnType<typeof readSession>>>();
+    let firstRead = true;
+    store.readSession.mockImplementation(environment => {
+      if (environment === 'production' && firstRead) {
+        firstRead = false;
+        return read.promise;
+      }
+      return Promise.resolve(sessions.get(environment));
+    });
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(scopedTokenResponse(scope, grantId, 'production'))
+    );
+    const account = { grantId, subject };
+    const pending = utsAccessToken(production, scope, {
+      account,
+      signal: new AbortController().signal,
+    });
+    expect(store.readSession.mock.calls).toStrictEqual([['production']]);
+    sessions.delete('production');
+    await broadcastSessionChange('production');
+    read.resolve(stale);
+    await pending;
+    await expect(
+      utsAccessToken(production, scope, { account, signal: new AbortController().signal })
+    ).rejects.toMatchObject({ reason: 'expired' });
+    expect(store.readSession.mock.calls).toStrictEqual([['production'], ['production']]);
+  });
+
+  it('reuses the verified grant without re-reading the store on repeated token requests', async context => {
+    const { account } = await signInFor(context);
+    store.readSession.mockClear();
+    const mintedScopes: string[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      const requested = body.get('scope') ?? scope;
+      mintedScopes.push(requested);
+      return scopedTokenResponse(requested, account.grantId);
+    });
+    await utsAccessToken(dev, 'kilo-gateway:inference', {
+      account,
+      signal: new AbortController().signal,
+    });
+    await utsAccessToken(dev, 'kilo-api:exa.search', {
+      account,
+      signal: new AbortController().signal,
+    });
+    expect(mintedScopes).toStrictEqual(['kilo-gateway:inference', 'kilo-api:exa.search']);
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
+  });
+
+  it('invalidates the cached grant on a cross-document session change', async context => {
+    const { account } = await signInFor(context);
+    await utsAccessToken(dev, scope, { account, signal: new AbortController().signal });
+    sessions.delete('development');
+    await broadcastSessionChange('development');
+    await expect(
+      utsAccessToken(dev, scope, { account, signal: new AbortController().signal })
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
+  it('invalidates the cached grant on a same-document session change', async context => {
+    const { account } = await signInFor(context);
+    await utsAccessToken(dev, scope, { account, signal: new AbortController().signal });
+    sessions.delete('development');
+    notifyLocalSessionChange('development');
+    await expect(
+      utsAccessToken(dev, scope, { account, signal: new AbortController().signal })
+    ).rejects.toMatchObject({ reason: 'expired' });
+  });
+
+  it('re-reads the stored session and rejects once the verified grant TTL expires', async context => {
+    const { account } = await signInFor(context);
+    await utsAccessToken(dev, scope, { account, signal: new AbortController().signal });
+    sessions.delete('development');
+    vi.useFakeTimers({ now: Date.now() + 10 * 60_000 });
+    try {
+      await expect(
+        utsAccessToken(dev, scope, { account, signal: new AbortController().signal })
+      ).rejects.toMatchObject({ reason: 'expired' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps verified grants and invalidations isolated per environment', async context => {
+    setup(context);
+    const keys = await generateDeviceKey();
+    const devGrant = crypto.randomUUID();
+    const prodGrant = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId: devGrant, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    sessions.set('production', {
+      account: { grantId: prodGrant, subject },
+      keys,
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    vi.stubGlobal('fetch', (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      const productionCall = url.startsWith(production.issuer);
+      return Promise.resolve(
+        scopedTokenResponse(
+          scope,
+          productionCall ? prodGrant : devGrant,
+          productionCall ? 'production' : 'development'
+        )
+      );
+    });
+    const devAccount = { grantId: devGrant, subject };
+    const prodAccount = { grantId: prodGrant, subject };
+    await utsAccessToken(dev, scope, {
+      account: devAccount,
+      signal: new AbortController().signal,
+    });
+    await utsAccessToken(production, scope, {
+      account: prodAccount,
+      signal: new AbortController().signal,
+    });
+
+    store.readSession.mockClear();
+    notifyLocalSessionChange('production');
+    await utsAccessToken(production, scope, {
+      account: prodAccount,
+      signal: new AbortController().signal,
+    });
+    expect(store.readSession.mock.calls).toStrictEqual([['production']]);
+
+    store.readSession.mockClear();
+    notifyLocalSessionChange('development');
+    await utsAccessToken(production, scope, {
+      account: prodAccount,
+      signal: new AbortController().signal,
+    });
+    expect(store.readSession).not.toHaveBeenCalled();
+    await utsAccessToken(dev, scope, {
+      account: devAccount,
+      signal: new AbortController().signal,
+    });
+    expect(store.readSession.mock.calls).toStrictEqual([['development']]);
   });
 });

@@ -38,6 +38,25 @@ export type StoredUtsSession =
   | Extract<StoredRecord, { kind: 'revoking' }>;
 
 const changes = new Map<UtsEnvironment, BroadcastChannel>();
+const localListeners = new Map<UtsEnvironment, Set<() => void>>();
+
+/** Same-document listeners; a BroadcastChannel cannot notify the object that posted. */
+export function onSessionChange(environment: UtsEnvironment, listener: () => void): () => void {
+  const listeners = localListeners.get(environment) ?? new Set();
+  listeners.add(listener);
+  localListeners.set(environment, listeners);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function notifySessionChange(environment: UtsEnvironment): void {
+  for (const listener of localListeners.get(environment) ?? []) {
+    listener();
+  }
+  // eslint-disable-next-line unicorn/require-post-message-target-origin -- a BroadcastChannel has no target origin
+  sessionChanges(environment).postMessage('changed');
+}
 
 export function sessionChanges(environment: UtsEnvironment): BroadcastChannel {
   const existing = changes.get(environment);
@@ -195,6 +214,5 @@ export async function writeSession(
   } finally {
     db.close();
   }
-  // eslint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel is same-origin and accepts no target argument.
-  sessionChanges(environment).postMessage('changed');
+  notifySessionChange(environment);
 }

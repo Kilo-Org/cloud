@@ -130,7 +130,7 @@ export type ResponseUsageContext = Pick<
 
 export type ResponseUsage = {
   cost?: number;
-  opencode?: { list_cost: number };
+  opencode?: { billing_source?: string; list_cost?: number };
   is_byok?: boolean | null;
   cost_details?: { upstream_inference_cost?: number | null };
   market_cost?: number;
@@ -546,6 +546,7 @@ function rewriteUsageCost(
   }
   usage.cost = costs.cost_mUsd / 1_000_000;
   usage.is_byok = context.user_byok || isDelegatedBillingProvider(context.provider);
+  if (usage.opencode?.billing_source === 'go') delete usage.opencode.list_cost;
   delete usage.market_cost;
   delete usage.gateway_cost;
 }

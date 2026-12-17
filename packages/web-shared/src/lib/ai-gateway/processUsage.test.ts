@@ -3268,6 +3268,42 @@ describe('logMicrodollarUsage', () => {
     expect((await findUserById(user.id))?.microdollars_used).toBe(userByok ? 1000 : 1700);
   });
 
+  test('records OpenCode Go subscription tokens without attributing a metered cost', async () => {
+    const user = await insertTestUser();
+    const result = await countAndStoreUsage(
+      Response.json({
+        id: 'go-subscription',
+        model: 'deepseek-v4.1-flash',
+        choices: [{ index: 0, message: { content: 'OK' }, finish_reason: 'stop' }],
+        usage: {
+          prompt_tokens: 41,
+          completion_tokens: 10,
+          cost: 0,
+          opencode: { billing_source: 'go', list_cost: 0.00001215 },
+        },
+      }),
+      {
+        ...createBaseUsageContext(user),
+        api_kind: 'chat_completions',
+        provider: 'direct-byok',
+        user_byok: true,
+        isStreaming: false,
+        requested_model: 'opencode-go/deepseek-v4.1-flash',
+      },
+      undefined,
+      { ...OPENROUTER, type: 'direct-byok', inferenceProviderId: 'opencode-go' }
+    ).usagePromise;
+    assert(result);
+    const usage = await db.query.microdollar_usage.findFirst({
+      where: eq(microdollar_usage.id, result.usageId),
+    });
+    const metadata = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.id, result.usageId),
+    });
+    expect(usage).toMatchObject({ cost: 0, input_tokens: 41, output_tokens: 10, has_error: false });
+    expect(metadata).toMatchObject({ market_cost: 0, is_user_byok: true });
+  });
+
   describe.each([
     {
       apiKind: 'chat_completions',

@@ -192,6 +192,30 @@ describe('local agent dispatcher', () => {
     await expect(registry.listConnectedAgents()).resolves.toStrictEqual([]);
   });
 
+  it('answers user_stopped before session_lost when the user ended the session', async () => {
+    const { dispatcher, fake, registry } = await createHarness();
+    const sessionHandle = await openSession(dispatcher);
+
+    await registry.takeAllSessions();
+
+    await expect(
+      dispatcher.handle(CONTROLLER, 'tools.call', {
+        arguments: {},
+        authorized: [],
+        name: 'browser_snapshot',
+        sessionHandle,
+      })
+    ).rejects.toMatchObject({
+      code: -32_004,
+      message: 'The user stopped this agent session.',
+    });
+    await expect(
+      dispatcher.handle(CONTROLLER, 'session.close', { sessionHandle })
+    ).rejects.toMatchObject({ code: -32_004 });
+    expect(fake.callTool).not.toHaveBeenCalled();
+    expect(fake.closeSession).not.toHaveBeenCalled();
+  });
+
   it('routes adopt and share to the bridge for an owned session', async () => {
     const { dispatcher, fake } = await createHarness();
     const sessionHandle = await openSession(dispatcher);
@@ -232,5 +256,39 @@ describe('local agent dispatcher', () => {
       contractSha: 'a'.repeat(64),
     });
     expect(fake.listTools).toHaveBeenCalledWith();
+  });
+
+  it('validates a session request with one registry read', async () => {
+    const storage = createMemoryStorage();
+    let reads = 0;
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: {
+        ...storage,
+        getItem: key => {
+          if (key === 'session:kiloLocalAgentControllers') {
+            reads += 1;
+          }
+
+          return storage.getItem(key);
+        },
+      },
+    });
+    const fake = createFakeBridge();
+    const dispatcher = createLocalAgentDispatcher({ bridge: fake.bridge, registry });
+
+    await registry.registerController({ controllerId: CONTROLLER, transport: 'loopback' });
+    const result = await dispatcher.handle(CONTROLLER, 'session.open', sessionInput);
+    const sessionHandle = String(result['sessionHandle']);
+
+    reads = 0;
+    await dispatcher.handle(CONTROLLER, 'tools.call', {
+      arguments: {},
+      authorized: [],
+      name: 'browser_snapshot',
+      sessionHandle,
+    });
+    expect(reads).toBe(1);
   });
 });

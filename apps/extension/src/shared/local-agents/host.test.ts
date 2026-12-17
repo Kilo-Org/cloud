@@ -12,7 +12,7 @@ import type {
   LocalAgentStorageKey,
   LocalAgentStorageWatch,
 } from './storage';
-import { loadLocalAgentStatus } from './status';
+import { LOCAL_AGENT_STATUS_STORAGE_KEY, loadLocalAgentStatus } from './status';
 import { LocalAgentRpcError, LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import { startLocalAgentsHost } from './host';
 import { LOCAL_AGENTS_COMMAND_MESSAGE } from './commands';
@@ -363,6 +363,8 @@ const sendSnapshotCall = (socket: FakeSocket, id: number, sessionHandle: string 
   );
 };
 
+const flushTasks = () => new Promise(resolve => setTimeout(resolve, 0));
+
 describe('local agents host over a loopback endpoint', () => {
   it('pairs, handshakes, announces ext.hello, opens a session, and revokes on switch off', async () => {
     const harness = createHarness();
@@ -437,6 +439,121 @@ describe('local agents host over a loopback endpoint', () => {
     await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toStrictEqual([]);
     await expect(loadLocalAgentStatus(harness.storage)).resolves.toStrictEqual([]);
     expect(harness.alarms.clear).toHaveBeenCalledWith('kilo-local-agents-watchdog');
+    host.stop();
+  });
+
+  it('does not rewrite unchanged endpoint status for RPC requests or watchdog ticks', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let statusWrites = 0;
+    let endpointReads = 0;
+    const { setItem, getItem } = harness.storage;
+    harness.storage.setItem = (key, value) => {
+      if (key === LOCAL_AGENT_STATUS_STORAGE_KEY) {
+        statusWrites += 1;
+      }
+
+      setItem(key, value);
+    };
+    harness.storage.getItem = async key => {
+      if (key === LOCAL_AGENT_ENDPOINTS_STORAGE_KEY) {
+        endpointReads += 1;
+      }
+
+      return getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    const sessionHandle = sessionHandleOf(
+      await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 'Work' })
+    );
+
+    await vi.waitFor(async () => {
+      const status = await loadLocalAgentStatus(harness.storage);
+      expect(
+        status.some(
+          endpoint => endpoint.transport === 'loopback' && endpoint.state.kind === 'connected'
+        )
+      ).toBe(true);
+    });
+    await flushTasks();
+    const baseline = statusWrites;
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const statusSerializations = () =>
+      stringify.mock.calls.filter(([value]) => Array.isArray(value)).length;
+
+    try {
+      sendSnapshotCall(socket, 2, sessionHandle);
+      await vi.waitFor(() => {
+        expect(rpcWith(socket.sent, 'id', 2)).toBeDefined();
+      });
+      await flushTasks();
+      expect(statusWrites).toBe(baseline);
+      expect(statusSerializations()).toBe(0);
+    } finally {
+      stringify.mockRestore();
+    }
+
+    const readsBefore = endpointReads;
+    harness.clock.now = 1000;
+    harness.listeners.alarm?.({ name: 'kilo-local-agents-watchdog' });
+    await vi.waitFor(() => {
+      expect(endpointReads).toBeGreaterThan(readsBefore);
+    });
+    await flushTasks();
+    expect(statusWrites).toBe(baseline);
+    host.stop();
+  });
+
+  it('reads the controller registry once for a steady-state session RPC', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let controllerReads = 0;
+    const { getItem } = harness.storage;
+    harness.storage.getItem = async key => {
+      if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
+        controllerReads += 1;
+      }
+
+      return getItem(key);
+    };
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    const sessionHandle = sessionHandleOf(
+      await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 'Work' })
+    );
+
+    await vi.waitFor(async () => {
+      await expect(loadLocalAgentConnectedAgents(harness.storage)).resolves.toHaveLength(1);
+    });
+    await flushTasks();
+    controllerReads = 0;
+
+    socket.handlers.onText(
+      JSON.stringify({
+        controllerId: CONTROLLER_ID,
+        message: { id: 3, jsonrpc: '2.0', method: 'tools.list', params: {} },
+        type: 'rpc',
+      })
+    );
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 3)).toBeDefined();
+    });
+    await flushTasks();
+    expect(controllerReads).toBe(0);
+
+    sendSnapshotCall(socket, 4, sessionHandle);
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 4)).toBeDefined();
+    });
+    await flushTasks();
+    expect(controllerReads).toBe(1);
     host.stop();
   });
 

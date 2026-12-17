@@ -2,9 +2,11 @@
 import { describe, expect, it } from 'vitest';
 import { LOCAL_AGENT_ERROR_CODES } from './jsonrpc';
 import {
+  LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
   createLocalAgentControllerRegistry,
   loadLocalAgentConnectedAgents,
   loadLocalAgentControllers,
+  localAgentControllersSchema,
 } from './registry';
 import type { LocalAgentStorageArea } from './storage';
 
@@ -103,11 +105,17 @@ describe('controller registry', () => {
       title: 't2',
     });
 
-    await expect(registry.sessionOwner(first.sessionHandle)).resolves.toBe(CONTROLLER_ID);
-    await expect(registry.sessionOwner(second.sessionHandle)).resolves.toBe(SECOND_CONTROLLER_ID);
+    await expect(registry.lookupSession(first.sessionHandle)).resolves.toStrictEqual({
+      controllerId: CONTROLLER_ID,
+      kind: 'owned',
+    });
+    await expect(registry.lookupSession(second.sessionHandle)).resolves.toStrictEqual({
+      controllerId: SECOND_CONTROLLER_ID,
+      kind: 'owned',
+    });
     await expect(
-      registry.sessionOwner('99999999-8888-4777-8666-555555555555')
-    ).resolves.toBeUndefined();
+      registry.lookupSession('99999999-8888-4777-8666-555555555555')
+    ).resolves.toStrictEqual({ kind: 'missing' });
   });
 
   it('refuses session.open for a controller that never announced itself', async () => {
@@ -210,8 +218,12 @@ describe('controller registry', () => {
       storage,
     });
 
-    await expect(restarted.wasStopped(stopped.sessionHandle)).resolves.toBe(true);
-    await expect(restarted.wasStopped(dropped.sessionHandle)).resolves.toBe(false);
+    await expect(restarted.lookupSession(stopped.sessionHandle)).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
+    await expect(restarted.lookupSession(dropped.sessionHandle)).resolves.toStrictEqual({
+      kind: 'missing',
+    });
   });
 
   it('keeps the stopped-handle memory bounded', async () => {
@@ -233,8 +245,12 @@ describe('controller registry', () => {
       await registry.takeAllSessions();
     }
 
-    await expect(registry.wasStopped(String(handles[0]))).resolves.toBe(false);
-    await expect(registry.wasStopped(String(handles.at(-1)))).resolves.toBe(true);
+    await expect(registry.lookupSession(String(handles[0]))).resolves.toStrictEqual({
+      kind: 'missing',
+    });
+    await expect(registry.lookupSession(String(handles.at(-1)))).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
   });
 
   it('drops a disconnected controller and refuses it after a restart', async () => {
@@ -267,19 +283,62 @@ describe('controller registry', () => {
     await registry.revokeController(CONTROLLER_ID);
     await registry.removeController(CONTROLLER_ID);
 
-    await expect(createRegistry(storage).registry.wasStopped(opened.sessionHandle)).resolves.toBe(
-      true
-    );
+    await expect(
+      createRegistry(storage).registry.lookupSession(opened.sessionHandle)
+    ).resolves.toStrictEqual({ kind: 'stopped' });
   });
 
-  it('answers "not stopped" when storage cannot be read', async () => {
+  it('returns stopped before owned when a handle is in both sets', async () => {
+    const { registry, storage } = createRegistry();
+
+    await registry.registerController({ controllerId: CONTROLLER_ID, transport: 'loopback' });
+    const opened = await registry.openSession(CONTROLLER_ID, SESSION);
+    const stored = localAgentControllersSchema.parse(
+      storage.items.get(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY)
+    );
+
+    storage.items.set(LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, {
+      ...stored,
+      stopped: [opened.sessionHandle],
+    });
+
+    await expect(registry.lookupSession(opened.sessionHandle)).resolves.toStrictEqual({
+      kind: 'stopped',
+    });
+  });
+
+  it('reads storage once per session lookup', async () => {
+    const storage = createMemoryStorage();
+    let reads = 0;
+    const registry = createLocalAgentControllerRegistry({
+      createHandle: () => crypto.randomUUID(),
+      now: () => 1000,
+      storage: {
+        ...storage,
+        getItem: key => {
+          if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
+            reads += 1;
+          }
+
+          return storage.getItem(key);
+        },
+      },
+    });
+
+    await registry.lookupSession(crypto.randomUUID());
+    expect(reads).toBe(1);
+  });
+
+  it('surfaces a storage failure from a session lookup', async () => {
     const storage = createMemoryStorage();
     const { registry } = createRegistry({
       ...storage,
       getItem: () => Promise.reject(new Error('storage unavailable')),
     });
 
-    await expect(registry.wasStopped(crypto.randomUUID())).resolves.toBe(false);
+    await expect(registry.lookupSession(crypto.randomUUID())).rejects.toThrow(
+      'storage unavailable'
+    );
   });
 
   it('keeps refusing a disconnected controller through Stop all until its CLI connection ends', async () => {

@@ -13,7 +13,10 @@ import {
   UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  goneOrDeletingBlockedReasonSql,
+  isGoneOrDeletingBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
@@ -806,6 +809,59 @@ export async function storeBrowserContinuation(
     if (result.rowCount === 0)
       throw new Error('Browser continuation authority is no longer current');
     return true;
+  }
+  // A `sign_out` preparation with a subject locks the user first (the account-deletion order)
+  // and the authority second, then counts live receipts and inserts, all parameterized. The
+  // live-receipt count and insert are a second statement because under READ COMMITTED one
+  // statement's snapshot predates the authority lock wait and would miss a concurrent
+  // preparation's committed receipt; the transaction holds both row locks across both.
+  if (init.kind === 'sign_out' && init.user_id != null && init.captcha_guid == null) {
+    const userId = init.user_id;
+    const facts = init.facts == null ? null : JSON.stringify(init.facts);
+    return db.transaction(async tx => {
+      const {
+        rows: [locked],
+      } = await tx.execute<{ authorized: boolean }>(sql`
+        WITH locked_user AS MATERIALIZED (
+          SELECT id
+          FROM kilocode_users
+          WHERE id = ${userId}
+            AND NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)
+          FOR SHARE
+        ), locked_auth AS MATERIALIZED (
+          SELECT a.binding_hash, a.generation
+          FROM web_browser_authorities a
+          WHERE a.binding_hash = ${authority.binding_hash}
+            AND a.generation = ${authority.generation}::uuid
+            AND a.binding_expires_at > now()
+            AND EXISTS (SELECT 1 FROM locked_user)
+          FOR NO KEY UPDATE OF a
+        )
+        SELECT EXISTS (SELECT 1 FROM locked_user)
+          AND EXISTS (SELECT 1 FROM locked_auth) AS authorized
+      `);
+      if (locked?.authorized !== true) {
+        throw new Error('Browser continuation authority is no longer current');
+      }
+      const stored = await tx.execute<{ proof_hash: string }>(sql`
+        WITH live AS (
+          SELECT count(*)::int AS count
+          FROM web_browser_continuations c
+          WHERE c.binding_hash = ${authority.binding_hash}
+            AND c.generation = ${authority.generation}::uuid
+            AND c.kind = 'sign_out'
+            AND c.expires_at > now()
+        )
+        INSERT INTO web_browser_continuations
+          (proof_hash, binding_hash, generation, kind, user_id, captcha_guid, facts, expires_at)
+        SELECT ${hash(proof)}, ${authority.binding_hash}, ${authority.generation}::uuid, 'sign_out',
+          ${userId}, NULL, ${facts}::jsonb, ${deadline(lifetimeSeconds)}::timestamptz
+        FROM live
+        WHERE live.count < ${MAX_LIVE_SIGN_OUT_CONTINUATIONS}
+        RETURNING proof_hash
+      `);
+      return stored.rows.length > 0;
+    });
   }
   return db.transaction(async tx => {
     if (

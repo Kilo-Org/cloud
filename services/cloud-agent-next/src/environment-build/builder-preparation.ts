@@ -3,13 +3,14 @@ import type {
   EnvironmentBuildGit,
 } from '../shared/environment-build-protocol.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
-import type { BuilderGitSource, resolveBuilderGitSource } from './access.js';
+import { AwsScmContainmentError } from '../scm-broker/aws-policy.js';
+import { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
 import {
   BuildInactiveError,
+  BuildRepositoryUnsupportedError,
   BuilderStateInvalidError,
   BuilderTargetMismatchError,
 } from './builder-errors.js';
-import type { AwsEnvironmentBuildServices } from './aws-build.js';
 import { buildInputMembers, environmentBuildRunnerInput } from './build-input.js';
 import { buildNetworkSecretEnvironment } from './network-secrets.js';
 import { parseBuildInput, type BuildRow } from './store.js';
@@ -18,26 +19,58 @@ type PreparationRefusal =
   | { refused: 'gone' | 'unavailable' | 'repository_unauthorized' }
   | { refused: 'input_unavailable'; detail: string };
 
+/**
+ * One provider's repository authority for its builds: aliases for the runner, their retirement,
+ * and the check that none is live before capture. No builder receives a provider token.
+ */
+export type BuildScmServices = {
+  input(buildId: string): Promise<EnvironmentBuildGit[]>;
+  retireScm(buildId: string): void;
+  assertReady(buildId: string): void;
+};
+
 /** Runner data and artifact checks. Compute and egress transport have separate owners. */
 export interface BuilderPreparation {
   prepareInput(build: BuildRow): Promise<EnvironmentBuildInput | PreparationRefusal>;
+  /** The runner removed repository credentials from the builder. */
+  retireScm(build: BuildRow): 'ok' | { refused: 'gone' | 'unavailable' };
   confirmArtifact(build: BuildRow): 'ready' | 'cleanup_failed';
 }
 
 type PreparationDeps = {
-  gitSource(input: Parameters<typeof resolveBuilderGitSource>[1]): Promise<BuilderGitSource>;
   decryptSecrets(
     encrypted: Record<string, unknown>
   ): Promise<Record<string, string>> | Record<string, string>;
-  aws?: Pick<AwsEnvironmentBuildServices, 'input' | 'assertReady'>;
+  scm: Partial<Record<'aws-ec2' | 'cloudflare-containers', BuildScmServices>>;
 };
 
+/** A known refusal is final for the build; anything else stays retryable within its deadline. */
+function refusalOf(error: unknown): PreparationRefusal {
+  const cause = error instanceof EnvironmentMemberCredentialError ? error.cause : error;
+  if (cause instanceof BuildInactiveError) return { refused: 'gone' };
+  if (cause instanceof ScmCapabilityIssueError && cause.kind === 'denied')
+    return { refused: 'repository_unauthorized' };
+  if (
+    cause instanceof AwsScmContainmentError ||
+    cause instanceof BuildRepositoryUnsupportedError ||
+    cause instanceof BuilderStateInvalidError ||
+    cause instanceof BuilderTargetMismatchError
+  )
+    return { refused: 'input_unavailable', detail: cause.message };
+  return { refused: 'unavailable' };
+}
+
 export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparation {
+  /** A build without a target ran before targets were pinned, on Cloudflare. */
+  function scmOf(build: BuildRow): BuildScmServices | undefined {
+    const provider = parseBuildInput(build).target?.provider ?? 'cloudflare-containers';
+    return provider === 'vercel' ? undefined : deps.scm[provider];
+  }
+
   return {
     async prepareInput(build) {
       const input = parseBuildInput(build);
-      const members = buildInputMembers(input);
-      if (members.length === 0)
+      if (buildInputMembers(input).length === 0)
         return { refused: 'input_unavailable', detail: 'build has no repository' };
       if (build.allocation_id === null) return { refused: 'gone' };
       let secrets: Record<string, string>;
@@ -53,58 +86,44 @@ export function createBuilderPreparation(deps: PreparationDeps): BuilderPreparat
       } catch {
         return { refused: 'input_unavailable', detail: 'secrets could not be decrypted' };
       }
-      const common = {
-        environmentId: input.reference.environmentId,
-        buildId: build.id,
-        allocationId: build.allocation_id,
-        commands: input.commands,
-        env: { ...input.plainVars, ...secrets, ...networkEnv },
-        secretKeys: [...Object.keys(secrets), ...Object.keys(networkEnv)],
-        deadlineAt: build.deadline_at,
-      };
-      const provider = input.target?.provider;
-      if (provider === 'aws-ec2') {
-        if (!deps.aws) return { refused: 'unavailable' };
-        try {
-          const sources = await deps.aws.input(build.id);
-          return environmentBuildRunnerInput({
-            common: {
-              ...common,
-              retireScm: true,
-            },
-            reference: input.reference,
-            sources,
-          });
-        } catch (error) {
-          if (error instanceof BuildInactiveError) return { refused: 'gone' };
-          if (error instanceof ScmCapabilityIssueError && error.kind === 'denied')
-            return { refused: 'repository_unauthorized' };
-          if (
-            error instanceof BuilderStateInvalidError ||
-            error instanceof BuilderTargetMismatchError
-          )
-            return { refused: 'input_unavailable', detail: error.message };
-          return { refused: 'unavailable' };
-        }
+      const scm = scmOf(build);
+      if (!scm) return { refused: 'unavailable' };
+      let sources: EnvironmentBuildGit[];
+      try {
+        sources = await scm.input(build.id);
+      } catch (error) {
+        return refusalOf(error);
       }
-      const sources: EnvironmentBuildGit[] = [];
-      for (const member of members) {
-        const git = await deps.gitSource({
-          reference: input.reference,
-          member,
-          actorUserId: build.actor_user_id,
-        });
-        if (!git.ok) return { refused: git.reason };
-        sources.push(git.git);
+      return environmentBuildRunnerInput({
+        common: {
+          environmentId: input.reference.environmentId,
+          buildId: build.id,
+          allocationId: build.allocation_id,
+          commands: input.commands,
+          env: { ...input.plainVars, ...secrets, ...networkEnv },
+          secretKeys: [...Object.keys(secrets), ...Object.keys(networkEnv)],
+          deadlineAt: build.deadline_at,
+          retireScm: true,
+        },
+        reference: input.reference,
+        sources,
+      });
+    },
+    retireScm(build) {
+      const scm = scmOf(build);
+      if (!scm) return { refused: 'unavailable' };
+      try {
+        scm.retireScm(build.id);
+        return 'ok';
+      } catch (error) {
+        return { refused: error instanceof BuildInactiveError ? 'gone' : 'unavailable' };
       }
-      return environmentBuildRunnerInput({ common, reference: input.reference, sources });
     },
     confirmArtifact(build) {
-      const provider = parseBuildInput(build).target?.provider;
-      if (provider !== 'aws-ec2') return 'ready';
-      if (!deps.aws) return 'cleanup_failed';
+      const scm = scmOf(build);
+      if (!scm) return 'cleanup_failed';
       try {
-        deps.aws.assertReady(build.id);
+        scm.assertReady(build.id);
         return 'ready';
       } catch {
         return 'cleanup_failed';

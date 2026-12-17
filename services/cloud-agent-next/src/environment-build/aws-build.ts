@@ -1,7 +1,6 @@
 import type { AwsScmAdmission } from '../egress/aws-scm-admission.js';
 import type { EnvironmentBuildGit } from '../shared/environment-build-protocol.js';
 import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
-import { grantScmEntries } from '../sandbox-control/session-credential-members.js';
 import type { AwsEgressProof } from '../egress/aws-scoped-admission.js';
 import type { SnapshotCaptureResult } from '../sandbox-control/snapshots.js';
 import type { BuilderLifecycleState } from './builder-state.js';
@@ -19,14 +18,10 @@ import {
   createAwsBuildEgressAdmission,
   type AwsBuildEgressContext,
 } from './aws-egress-admission.js';
-import {
-  issueBuildScmGrant,
-  resolveBuildScmCredential,
-  awsBuildOutboundContainerId,
-  type BuildScmGrant,
-} from './scm-credentials.js';
+import { resolveBuildScmCredential, awsBuildOutboundContainerId } from './scm-credentials.js';
 import { buildInputMembers } from './build-input.js';
 import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+import { createAdmissionQueue, createBuildScm, type BuildScmTarget } from './build-scm.js';
 import type { BuilderProvider } from './builder-provider.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -90,39 +85,39 @@ export function createAwsEnvironmentBuildServices(
 ) {
   const contexts = createAwsBuildContexts(deps);
   const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now, ctx);
-  let tail = Promise.resolve();
-  let queued = 0;
-  async function serial<T>(operation: () => Promise<T>): Promise<T> {
-    if (queued >= 16) throw new Error('AWS build admission queue is full');
-    queued++;
-    const queuedAt = Date.now();
-    const result = tail.then(() => {
-      if (Date.now() - queuedAt > 15_000) throw new Error('AWS build admission queue expired');
-      return operation();
-    });
-    tail = result.then(
-      () => undefined,
-      () => undefined
-    );
-    try {
-      return await result;
-    } finally {
-      queued--;
-    }
-  }
-  function persistScm(initial: AwsPinnedBuild, grant: BuildScmGrant): void {
-    deps.transaction(() => {
-      contexts.assertActive(initial);
-      const state = readAwsBuildState(
-        deps.store.providerState(initial.build.id),
-        initial.allocation
-      );
-      if (state.scm === 'retired') throw new BuildInactiveError();
-      deps.store.setProviderState(
-        initial.build.id,
-        readAwsBuildState({ ...state, scm: grant }, initial.allocation)
-      );
-    });
+  const serial = createAdmissionQueue();
+  const scm = createBuildScm({
+    env: deps.env,
+    transaction: write => deps.transaction(write),
+    now: contexts.now,
+  });
+  /** The AWS builder presents its per-build sandbox id; its stack proxy proves the allocation. */
+  function scmTarget(initial: AwsPinnedBuild): BuildScmTarget {
+    const { allocation, build } = initial;
+    const state = () => readAwsBuildState(deps.store.providerState(build.id), allocation);
+    return {
+      issue: {
+        provider: allocation.provider,
+        owner: {
+          environmentId: allocation.environmentId,
+          buildId: build.id,
+          allocationId: allocation.allocationId,
+          sandboxId: allocation.sandboxId,
+          userId: allocation.actorUserId,
+          ...(allocation.owner.type === 'organization' ? { orgId: allocation.owner.id } : {}),
+        },
+        outboundContainerId: awsBuildOutboundContainerId(allocation),
+        members: buildInputMembers(initial.input),
+        deadlineAt: build.deadline_at,
+      },
+      assertActive: () => contexts.assertActive(initial),
+      read: () => state().scm,
+      write: value =>
+        deps.store.setProviderState(
+          build.id,
+          readAwsBuildState({ ...state(), scm: value }, allocation)
+        ),
+    };
   }
   async function egressContext(buildId: string): Promise<AwsBuildEgressContext> {
     let context: AwsPinnedBuild;
@@ -146,7 +141,7 @@ export function createAwsEnvironmentBuildServices(
       readContext: () => egressContext(buildId),
       now: contexts.now,
       resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: contexts.now() }),
-      persist: grant => persistScm(contexts.pinned(buildId), grant),
+      persist: grant => scm.persist(scmTarget(contexts.pinned(buildId)), grant),
     });
     if (admissions.size >= 32) {
       const oldest = admissions.keys().next().value;
@@ -197,61 +192,18 @@ export function createAwsEnvironmentBuildServices(
       contexts.assertAllocation(context, allocation);
       return ec2.capture(allocation, captureId, state);
     },
-    async input(buildId: string): Promise<EnvironmentBuildGit[]> {
-      const initial = await contexts.active(buildId);
-      if (initial.state.workspace?.phase !== 'active') throw new BuildInactiveError();
-      let grant = initial.state.scm;
-      if (grant === 'retired') throw new BuildInactiveError();
-      if (!grant) {
-        const issued = await issueBuildScmGrant({
-          env: deps.env,
-          provider: initial.allocation.provider,
-          owner: {
-            environmentId: initial.allocation.environmentId,
-            buildId,
-            allocationId: initial.allocation.allocationId,
-            sandboxId: initial.allocation.sandboxId,
-            userId: initial.allocation.actorUserId,
-            ...(initial.allocation.owner.type === 'organization'
-              ? { orgId: initial.allocation.owner.id }
-              : {}),
-          },
-          members: buildInputMembers(initial.input),
-          now: contexts.now(),
-          deadlineAt: initial.build.deadline_at,
-        });
-        await contexts.active(buildId);
-        const stored = await contexts.state(buildId).update(raw => {
-          contexts.assertActive(initial);
-          const state = readAwsBuildState(raw, initial.allocation);
-          return state.scm
-            ? state
-            : readAwsBuildState({ ...state, scm: issued }, initial.allocation);
-        });
-        grant = readAwsBuildState(stored, initial.allocation).scm;
-      }
-      if (grant === 'retired') throw new BuildInactiveError();
-      if (!grant) throw new BuilderStateInvalidError();
-      const sources = grantScmEntries(grant).map(entry => {
-        if (entry.repository.type === 'git' || !entry.scm.alias)
-          throw new BuilderStateInvalidError();
-        return { url: entry.scm.gitUrl, token: entry.scm.alias, platform: entry.repository.type };
-      });
-      contexts.assertActive(initial);
-      return sources;
-    },
-    retireScm(buildId: string): void {
-      const initial = contexts.pinned(buildId);
-      deps.transaction(() => {
-        contexts.assertActive(initial);
-        const state = readAwsBuildState(deps.store.providerState(buildId), initial.allocation);
-        deps.store.setProviderState(buildId, { ...state, scm: 'retired' });
-      });
-    },
+    /** The workspace must be active: the stack proxy admits only its proven allocation. */
+    input: (buildId: string): Promise<EnvironmentBuildGit[]> =>
+      scm.input(async () => {
+        const context = await contexts.active(buildId);
+        if (context.state.workspace?.phase !== 'active') throw new BuildInactiveError();
+        return scmTarget(context);
+      }),
+    retireScm: (buildId: string): void => scm.retire(scmTarget(contexts.pinned(buildId))),
+    /** An AWS build always holds a grant before its runner can report; it must be retired. */
     assertReady(buildId: string): void {
-      const context = contexts.pinned(buildId);
-      contexts.assertActive(context);
-      if (context.state.scm !== 'retired') throw new BuildInactiveError();
+      if (scm.state(scmTarget(contexts.pinned(buildId))) !== 'retired')
+        throw new BuildInactiveError();
     },
     audit: (buildId: string, proof: AwsEgressProof, value: unknown) =>
       admission(buildId).audit(proof, value),

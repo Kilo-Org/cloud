@@ -2,10 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import type { EnvironmentReferenceRepository } from '@kilocode/cloud-agent-profile';
 import type { Env } from '../types.js';
 import {
+  awsBuildOutboundContainerId,
   issueBuildScmGrant,
   resolveBuildScmCredential,
   buildScmGrantSchema,
 } from './scm-credentials.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
 const member = (repoFullName: string): EnvironmentReferenceRepository => ({
   identity: { platform: 'github', repoFullName },
@@ -24,19 +27,21 @@ function fixture() {
     Env,
     'GIT_TOKEN_SERVICE'
   >;
+  const owner = {
+    environmentId: '11111111-1111-4111-8111-111111111111',
+    buildId: '22222222-2222-4222-8222-222222222222',
+    allocationId: '33333333-3333-4333-8333-333333333333',
+    sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const,
+    userId: 'user-builder',
+    orgId: 'org-builder',
+  };
   return {
     issue,
     input: {
       env,
       provider: 'aws-ec2' as const,
-      owner: {
-        environmentId: '11111111-1111-4111-8111-111111111111',
-        buildId: '22222222-2222-4222-8222-222222222222',
-        allocationId: '33333333-3333-4333-8333-333333333333',
-        sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' as const,
-        userId: 'user-builder',
-        orgId: 'org-builder',
-      },
+      owner,
+      outboundContainerId: awsBuildOutboundContainerId({ ...owner, provider: 'aws-ec2' }),
       members: [member('acme/one'), member('acme/two')],
       now: 1000,
       deadlineAt: 1_801_000,
@@ -176,5 +181,101 @@ describe('EC2 environment builder SCM issuance', () => {
     expect(buildScmGrantSchema.safeParse({ ...grant, kilo: { token: 'synthetic' } }).success).toBe(
       false
     );
+  });
+});
+
+describe('Cloudflare environment builder SCM issuance', () => {
+  function cloudflare() {
+    const f = fixture();
+    const { owner } = f.input;
+    return {
+      ...f,
+      input: {
+        ...f.input,
+        provider: 'cloudflare-containers' as const,
+        owner: { ...owner, sandboxId: builderCredentialScope(owner.environmentId) },
+        outboundContainerId: 'container-1',
+      },
+    };
+  }
+
+  it('scopes the aliases to the environment and binds them to the builder container', async () => {
+    const f = cloudflare();
+    const grant = await issueBuildScmGrant(f.input);
+    expect(grant).toMatchObject({
+      provider: 'cloudflare-containers',
+      sandboxId: builderCredentialScope(f.input.owner.environmentId),
+      outboundContainerId: 'container-1',
+    });
+    expect(f.issue).toHaveBeenCalledWith(
+      expect.objectContaining({ outboundContainerId: 'container-1' })
+    );
+    expect(
+      buildScmGrantSchema.safeParse({
+        ...grant,
+        sandboxId: builderCredentialScope('44444444-4444-4444-8444-444444444444'),
+      }).success
+    ).toBe(false);
+    expect(
+      buildScmGrantSchema.safeParse({ ...grant, sandboxId: f.input.owner.environmentId }).success
+    ).toBe(false);
+  });
+
+  it('refuses an AWS grant that carries the environment scope', async () => {
+    const f = cloudflare();
+    const grant = await issueBuildScmGrant(f.input);
+    expect(buildScmGrantSchema.safeParse({ ...grant, provider: 'aws-ec2' }).success).toBe(false);
+  });
+
+  it('issues a GitLab alias for a clone URL without the .git suffix', async () => {
+    const f = cloudflare();
+    const gitlab = vi.fn(async () => ({
+      success: true as const,
+      capability: 'kgl2.synthetic-build',
+      instanceOrigin: 'https://gitlab.example.com',
+      instanceHost: 'gitlab.example.com',
+      projectPath: 'team/repo',
+      integrationId: '55555555-5555-4555-8555-555555555555',
+      authType: 'oauth',
+      identity: { accountId: 'account-1', accountLogin: null },
+      glabIsOAuth2: true,
+    }));
+    const env = { GIT_TOKEN_SERVICE: { issueGitLabSessionCapability: gitlab } } as unknown as Pick<
+      Env,
+      'GIT_TOKEN_SERVICE'
+    >;
+    const grant = await issueBuildScmGrant({
+      ...f.input,
+      env,
+      members: [
+        {
+          identity: { platform: 'gitlab', cloneUrl: 'https://gitlab.example.com/team/repo' },
+          repoFullName: 'team/repo',
+          leaf: 'repo',
+        },
+      ],
+    });
+    expect(grant.repository).toEqual({
+      type: 'gitlab',
+      url: 'https://gitlab.example.com/team/repo.git',
+    });
+    expect(grant.scm.alias).toMatch(/^kcp/);
+  });
+
+  it('refuses a GitLab clone URL that is not a repository URL as final', async () => {
+    const f = cloudflare();
+    await expect(
+      issueBuildScmGrant({
+        ...f.input,
+        members: [
+          {
+            identity: { platform: 'gitlab', cloneUrl: 'git@gitlab.example.com:team/repo.git' },
+            repoFullName: 'team/repo',
+            leaf: 'repo',
+          },
+        ],
+      })
+    ).rejects.toBeInstanceOf(BuildRepositoryUnsupportedError);
+    expect(f.issue).not.toHaveBeenCalled();
   });
 });

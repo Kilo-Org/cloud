@@ -842,6 +842,13 @@ export class EnvironmentBuildCoordinator {
     return { refused: prepared.refused };
   }
 
+  /** The runner removed repository credentials; no alias of the build resolves again. */
+  async runnerRetireScm(auth: RunnerAuth): Promise<'ok' | RunnerRefusal> {
+    const build = await this.authorizeRunner(auth, ['preparing']);
+    if ('refused' in build) return build;
+    return this.deps.preparation.retireScm(build);
+  }
+
   async runnerStartupFailure(
     auth: RunnerAuth,
     code: StartupFailureCode

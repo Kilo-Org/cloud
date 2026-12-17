@@ -3,12 +3,14 @@ import { EC2_TEST_CONFIG } from '../../test/fixtures/aws-ec2.js';
 import { ByocAwsProviderError } from '../byoc/aws-errors.js';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { awsEc2FilesystemBase } from '../byoc/aws-ec2-provider.js';
+import { EnvironmentMemberCredentialError } from '../sandbox-control/session-credential-members.js';
 import {
   BuildInactiveError,
+  BuildRepositoryUnsupportedError,
   BuilderStateInvalidError,
   BuilderTargetMismatchError,
 } from './builder-errors.js';
-import { createBuilderPreparation } from './builder-preparation.js';
+import { createBuilderPreparation, type BuildScmServices } from './builder-preparation.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
 
 const credentialId = '11111111-1111-4111-8111-111111111111';
@@ -40,15 +42,15 @@ const build = {
 
 function prepareWith(error: Error) {
   return createBuilderPreparation({
-    gitSource: async () => {
-      throw new Error('AWS builds must not resolve Git sources directly');
-    },
     decryptSecrets: () => ({}),
-    aws: {
-      input: async () => {
-        throw error;
+    scm: {
+      'aws-ec2': {
+        input: async () => {
+          throw error;
+        },
+        retireScm: () => {},
+        assertReady: () => {},
       },
-      assertReady: () => {},
     },
   }).prepareInput(build);
 }
@@ -76,5 +78,70 @@ describe('AWS builder input preparation', () => {
       prepareWith(new ScmCapabilityIssueError('github', 'repository_not_installed'))
     ).resolves.toEqual({ refused: 'repository_unauthorized' });
     await expect(prepareWith(new BuildInactiveError())).resolves.toEqual({ refused: 'gone' });
+  });
+
+  it('classifies an additional repository failure by its cause', async () => {
+    const member = (cause: unknown) =>
+      new EnvironmentMemberCredentialError('acme/other', { cause });
+    await expect(
+      prepareWith(member(new ScmCapabilityIssueError('github', 'repository_not_installed')))
+    ).resolves.toEqual({ refused: 'repository_unauthorized' });
+    await expect(prepareWith(member(new BuildRepositoryUnsupportedError()))).resolves.toEqual({
+      refused: 'input_unavailable',
+      detail: new BuildRepositoryUnsupportedError().message,
+    });
+  });
+});
+
+describe('builder repository authority on every provider', () => {
+  const { target: _target, ...legacyInput } = input;
+  const cloudflareBuild = { ...build, input: JSON.stringify(legacyInput) } as BuildRow;
+  function services(overrides: Partial<BuildScmServices> = {}): BuildScmServices {
+    return {
+      input: async () => [
+        { url: 'https://github.com/acme/widgets.git', token: 'kcp1.alias', platform: 'github' },
+      ],
+      retireScm: () => {},
+      assertReady: () => {},
+      ...overrides,
+    };
+  }
+
+  it('delivers the provider aliases with retirement for a build pinned before targets', async () => {
+    const preparation = createBuilderPreparation({
+      decryptSecrets: () => ({}),
+      scm: { 'cloudflare-containers': services() },
+    });
+    await expect(preparation.prepareInput(cloudflareBuild)).resolves.toMatchObject({
+      git: { url: 'https://github.com/acme/widgets.git', token: 'kcp1.alias', platform: 'github' },
+      retireScm: true,
+    });
+  });
+
+  it('keeps a provider without repository authority from preparing, retiring or capturing', async () => {
+    const preparation = createBuilderPreparation({ decryptSecrets: () => ({}), scm: {} });
+    await expect(preparation.prepareInput(cloudflareBuild)).resolves.toEqual({
+      refused: 'unavailable',
+    });
+    expect(preparation.retireScm(cloudflareBuild)).toEqual({ refused: 'unavailable' });
+    expect(preparation.confirmArtifact(cloudflareBuild)).toBe('cleanup_failed');
+  });
+
+  it('maps retirement and capture checks to the runner contract', () => {
+    const inactive = () => {
+      throw new BuildInactiveError();
+    };
+    const failing = createBuilderPreparation({
+      decryptSecrets: () => ({}),
+      scm: { 'cloudflare-containers': services({ retireScm: inactive, assertReady: inactive }) },
+    });
+    expect(failing.retireScm(cloudflareBuild)).toEqual({ refused: 'gone' });
+    expect(failing.confirmArtifact(cloudflareBuild)).toBe('cleanup_failed');
+    const ready = createBuilderPreparation({
+      decryptSecrets: () => ({}),
+      scm: { 'cloudflare-containers': services() },
+    });
+    expect(ready.retireScm(cloudflareBuild)).toBe('ok');
+    expect(ready.confirmArtifact(cloudflareBuild)).toBe('ready');
   });
 });

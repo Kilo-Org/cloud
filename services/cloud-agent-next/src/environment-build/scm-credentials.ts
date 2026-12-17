@@ -6,6 +6,7 @@ import {
 import { isValidSandboxId } from '../sandbox-id.js';
 import { resolveAdditionalMembers } from '../sandbox-control/session-credential-members.js';
 import {
+  canonicalRepositoryUrl,
   refreshScmCapability,
   type AdditionalScmRepository,
 } from '../sandbox-control/session-credentials.js';
@@ -17,20 +18,20 @@ import {
 } from '../sandbox-control/contained-scm-grant.js';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { hasManagedScmCapability, managedScmHosts } from '../scm-broker/targets.js';
+import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import type { Env } from '../types.js';
+import { BuildRepositoryUnsupportedError } from './builder-errors.js';
 
 const buildScmShape = z
   .object({
     environmentId: z.uuid(),
     buildId: z.uuid(),
     allocationId: z.uuid(),
-    sandboxId: z
-      .string()
-      .refine(isValidSandboxId)
-      .refine(id => !id.startsWith('dind-')),
+    /** The alias scope. Each provider has its own; see {@link hasProviderScope}. */
+    sandboxId: z.string().min(1),
     userId: z.string().min(1),
     orgId: z.string().min(1).optional(),
-    provider: z.literal('aws-ec2'),
+    provider: z.enum(['aws-ec2', 'cloudflare-containers']),
     ...containedScmGrantFields,
     additionalRepositories: z.array(containedScmAdditionalRepositorySchema).optional(),
   })
@@ -38,7 +39,7 @@ const buildScmShape = z
 
 /** The engine and immutable build allocation jointly identify broker authority. */
 export function awsBuildOutboundContainerId(input: {
-  provider: BuildScmGrant['provider'];
+  provider: 'aws-ec2';
   environmentId: string;
   buildId: string;
   allocationId: string;
@@ -46,18 +47,40 @@ export function awsBuildOutboundContainerId(input: {
   return `${input.provider}-environment-build:${input.environmentId}:${input.buildId}:${input.allocationId}`;
 }
 
+/**
+ * An AWS builder presents its per-build sandbox id, and the stack proxy derives its outbound
+ * identity from the allocation. A Cloudflare builder presents the environment scope; its container
+ * id is checked against the trusted allocation when the grant is read.
+ */
+function hasProviderScope(grant: z.infer<typeof buildScmShape>): boolean {
+  return grant.provider === 'aws-ec2'
+    ? isValidSandboxId(grant.sandboxId) &&
+        !grant.sandboxId.startsWith('dind-') &&
+        grant.outboundContainerId === awsBuildOutboundContainerId({ ...grant, provider: 'aws-ec2' })
+    : builderCredentialEnvironmentId(grant.sandboxId) === grant.environmentId;
+}
+
 /** Builder authority has no model credential or Session DO member. */
 export const buildScmGrantSchema = buildScmShape.superRefine((grant, ctx) => {
   if (
     grant.expiresAt <= grant.preparedAt ||
     !hasManagedScmCapability(grant) ||
-    grant.outboundContainerId !== awsBuildOutboundContainerId(grant)
+    !hasProviderScope(grant)
   ) {
     ctx.addIssue({ code: 'custom', message: 'Invalid build SCM authority' });
   }
   addContainedScmEntryIssues(grant, ctx, 'Invalid build repository authority');
 });
 export type BuildScmGrant = z.infer<typeof buildScmGrantSchema>;
+
+/** The broker returns the canonical clone URL; an unusable one can never be issued. */
+function managedGitLabUrl(cloneUrl: string): string {
+  try {
+    return canonicalRepositoryUrl(cloneUrl, true);
+  } catch {
+    throw new BuildRepositoryUnsupportedError();
+  }
+}
 
 /** A builder repository always has a contained SCM capability, so it is never plain git. */
 type BuildRepository = AdditionalScmRepository['repository'];
@@ -74,7 +97,7 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
         allowUserAuthorization: false,
       };
     case 'gitlab':
-      return { type: 'gitlab', url: identity.cloneUrl };
+      return { type: 'gitlab', url: managedGitLabUrl(identity.cloneUrl) };
     case 'bitbucket':
       return {
         type: 'bitbucket',
@@ -96,6 +119,8 @@ export async function issueBuildScmGrant(input: {
   env: ScmEnv;
   provider: BuildScmGrant['provider'];
   owner: BuildOwner;
+  /** The builder's outbound identity; the broker binds every capability to it. */
+  outboundContainerId: string;
   members: readonly EnvironmentReferenceRepository[];
   now: number;
   deadlineAt: number;
@@ -103,11 +128,9 @@ export async function issueBuildScmGrant(input: {
   if (!input.members.length || input.members.length > 50)
     throw new Error('Invalid build repositories');
   const repositories = input.members.map(repositoryFor);
-  assertAwsScmRepositories(repositories);
-  const outboundContainerId = awsBuildOutboundContainerId({
-    ...input.owner,
-    provider: input.provider,
-  });
+  // The AWS stack proxy certificate covers the standard SCM hosts only.
+  if (input.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
+  const { outboundContainerId } = input;
   const issue = (repository: BuildRepository) =>
     refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now);
   const [repository, ...additional] = repositories;

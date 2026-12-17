@@ -16,7 +16,11 @@ import {
   redeemUtsTicket,
   UTS_TICKET_REDEEM_TIMEOUT_MS,
 } from '@kilocode/worker-uts-auth/ticket';
-import { stsFeedAuthFromEnv, userBearerFamily } from '@kilocode/worker-uts-auth';
+import {
+  runWithFeedAuthWaitUntil,
+  stsFeedAuthFromEnv,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -296,17 +300,19 @@ export async function redeemLiveTicket(
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
   // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
-  const mint = stsFeedAuthFromEnv(
-    env,
-    env.ENVIRONMENT,
-    'session-sync',
-    STS_UTS_TICKETS_REDEEM,
-    ctx
-  );
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'session-sync', STS_UTS_TICKETS_REDEEM);
   let auth: string | undefined;
   if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
     try {
-      auth = await mint(AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS));
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
     } catch {
       return { ok: false, retryable: true };
     }

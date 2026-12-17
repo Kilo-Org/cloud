@@ -1,6 +1,6 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { STS_UTS_TICKETS_REDEEM } from '@kilocode/sts-contracts/service-names';
-import { stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
+import { runWithFeedAuthWaitUntil, stsFeedAuthFromEnv } from '@kilocode/worker-uts-auth';
 import {
   cloudAgentEntryTicketResource,
   redeemUtsTicket,
@@ -39,17 +39,19 @@ export async function redeemUtsEntryTicket(
     return new Response('Ticket redemption is unavailable', { status: 503 });
   }
   // Production carries the caller's STS token; a deployment without STS keeps the binding-only call.
-  const mint = stsFeedAuthFromEnv(
-    env,
-    env.ENVIRONMENT,
-    'cloud-agent-next',
-    STS_UTS_TICKETS_REDEEM,
-    ctx
-  );
+  const mint = stsFeedAuthFromEnv(env, env.ENVIRONMENT, 'cloud-agent-next', STS_UTS_TICKETS_REDEEM);
   let auth: string | undefined;
   if (mint !== undefined) {
+    const signal = AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS);
     try {
-      auth = await mint(AbortSignal.timeout(UTS_TICKET_REDEEM_TIMEOUT_MS));
+      auth =
+        ctx === undefined
+          ? await mint(signal)
+          : await runWithFeedAuthWaitUntil(
+              mint,
+              work => ctx.waitUntil(work),
+              () => mint(signal)
+            );
     } catch {
       return new Response('Ticket redemption is unavailable', {
         status: 503,

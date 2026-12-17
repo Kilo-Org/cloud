@@ -1,8 +1,15 @@
 import type { MintRequest } from '@kilocode/sts-contracts';
 import { cloudAgentEntryTicketResource } from '@kilocode/worker-uts-auth/ticket';
+import { runWithFeedAuthWaitUntil } from '@kilocode/worker-uts-auth';
+import type * as UtsAuth from '@kilocode/worker-uts-auth';
 import { describe, expect, it, vi } from 'vitest';
 import type { Env } from './types.js';
 import { redeemUtsEntryTicket } from './uts-entry-ticket.js';
+
+vi.mock('@kilocode/worker-uts-auth', async importOriginal => {
+  const actual = await importOriginal<typeof UtsAuth>();
+  return { ...actual, runWithFeedAuthWaitUntil: vi.fn(actual.runWithFeedAuthWaitUntil) };
+});
 
 const TICKET = 'A'.repeat(43);
 const SESSION = 'agent_00000000-0000-4000-8000-000000000001';
@@ -61,6 +68,36 @@ describe('redeemUtsEntryTicket', () => {
       { tokens: [{ audience: 'uts', scope: 'uts:tickets.redeem' }] },
       expect.any(String)
     );
+    expect(binding.redeem).toHaveBeenCalledWith(
+      TICKET,
+      'cloud-agent-stream',
+      'stream',
+      resource,
+      true,
+      'minted.redeem.token'
+    );
+  });
+
+  it("runs the mint under the request's waitUntil", async () => {
+    const binding = redeemer();
+    const waitUntil = vi.fn();
+    await redeemUtsEntryTicket(
+      envOf({
+        ENVIRONMENT: 'production',
+        STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+        STS: { mintTokens: vi.fn(async (request: MintRequest) => issue(request)) },
+        UTS_TICKET_REDEEMER: binding,
+      }),
+      TICKET,
+      target,
+      { waitUntil }
+    );
+    const run = vi.mocked(runWithFeedAuthWaitUntil);
+    expect(run).toHaveBeenCalledTimes(1);
+    const forward = run.mock.calls[0]?.[1];
+    const work = Promise.resolve();
+    forward?.(work);
+    expect(waitUntil).toHaveBeenCalledWith(work);
     expect(binding.redeem).toHaveBeenCalledWith(
       TICKET,
       'cloud-agent-stream',

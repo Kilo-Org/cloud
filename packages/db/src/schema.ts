@@ -13659,6 +13659,14 @@ export const analytics_event_outbox = pgTable(
       table.status,
       table.next_attempt_at
     ),
+    index('IDX_analytics_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_analytics_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 
@@ -13872,6 +13880,14 @@ export const bouncer_credit_event_outbox = pgTable(
       table.next_attempt_at
     ),
     index('IDX_bouncer_credit_event_outbox_user_id').on(table.user_id),
+    index('IDX_bouncer_credit_event_outbox_delivered_purge')
+      .on(table.delivered_at)
+      .where(sql`${table.status} = 'delivered'`)
+      .concurrently(),
+    index('IDX_bouncer_credit_event_outbox_failed_purge')
+      .on(table.created_at)
+      .where(sql`${table.status} = 'failed'`)
+      .concurrently(),
   ]
 );
 

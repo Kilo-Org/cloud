@@ -3529,6 +3529,13 @@
       "when": 1797540000000,
       "tag": "0503_security_agent_commands_active_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 504,
+      "version": "7",
+      "when": 1797541000000,
+      "tag": "0504_outbox_retention_purge_indexes",
+      "breakpoints": true
     }
   ]
 }

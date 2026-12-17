@@ -200,6 +200,14 @@ describe('Discord gateway delivery', () => {
     }
   });
 
+  it('skips the guild readiness wait when the guilds intent is disabled', async () => {
+    await startListener();
+    const options = jest.mocked(Client).mock.calls[0][0];
+
+    expect(options.intents).not.toContain(GatewayIntentBits.Guilds);
+    expect(options.waitGuildTimeout).toBe(0);
+  });
+
   it('uses the same selected credential for login and forwarding', async () => {
     const selectedToken = 'fixture-selected-bot';
     installServerSecretRead(

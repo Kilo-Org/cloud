@@ -206,6 +206,9 @@ async function runGatewayListener(
 
   const client = new Client({
     intents: [GatewayIntentBits.GuildMessages],
+    // Without the Guilds intent no GUILD_CREATE packets arrive; skip the
+    // guild wait so ClientReady is emitted immediately after READY.
+    waitGuildTimeout: 0,
     makeCache: Options.cacheWithLimits({
       ApplicationCommandManager: 0,
       ApplicationEmojiManager: 0,

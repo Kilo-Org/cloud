@@ -12418,6 +12418,7 @@ export const coding_plan_subscriptions = pgTable(
     index('IDX_coding_plan_sub_status').on(table.status),
     index('IDX_coding_plan_sub_renewal').on(table.credit_renewal_at),
     index('IDX_coding_plan_sub_inventory').on(table.key_inventory_id),
+    index('IDX_coding_plan_sub_user_id').on(table.user_id).concurrently(),
     enumCheck('coding_plan_subscriptions_status_check', table.status, CodingPlanSubscriptionStatus),
     check(
       'coding_plan_subscriptions_live_access_check',

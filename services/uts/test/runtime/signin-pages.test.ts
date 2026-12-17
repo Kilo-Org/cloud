@@ -1484,7 +1484,9 @@ describe('lazy import refusal', () => {
       'google'
     );
     expect(google.status).toBe(409);
-    expect(await google.text()).toContain('already exists');
+    const googleHtml = await google.text();
+    expect(googleHtml).toContain('The sign-in was refused.');
+    expect(googleHtml).not.toContain('An account with this email address already exists.');
   });
 
   describe('styled surfaces and next steps', () => {

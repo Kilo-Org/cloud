@@ -8,6 +8,7 @@ import { grantIdOfFirstPartyRefreshToken, sha256 } from '../token/credentials';
 import { requestFirstPartyClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
+import type { DpopNonceRead } from './dpop-nonce';
 import { firstPartyProof, replayedDpopProof } from './proof';
 import { publicClientAuthRefusal } from './token-endpoint';
 
@@ -24,7 +25,12 @@ import { publicClientAuthRefusal } from './token-endpoint';
  * answers `{ active: false }`: services verify access tokens locally (design 7).
  */
 
-export type IntrospectDeps = { config: UtsConfig; grants: GrantsAccess };
+export type IntrospectDeps = {
+  config: UtsConfig;
+  grants: GrantsAccess;
+  /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
+  dpopNonce?: DpopNonceRead;
+};
 
 const INACTIVE: IntrospectionResponse = { active: false };
 
@@ -56,7 +62,8 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
 
   const proof = await firstPartyProof(
     request,
-    `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
+    `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`,
+    deps.dpopNonce
   );
   if (proof instanceof Response) return proof;
   if (grantIdOfFirstPartyRefreshToken(token.value) === null) {

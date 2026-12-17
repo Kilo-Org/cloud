@@ -37,6 +37,7 @@ import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
+  handleIdJagGrant,
   handleWorkloadOidcGrant,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
@@ -123,6 +124,12 @@ import { handlePushedAuthorization } from './par';
 import type { SealKey } from './pushed-request';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
+import {
+  type DpopNonceRead,
+  type DpopNonceState,
+  readDpopNonce,
+  withDpopNonce,
+} from './dpop-nonce';
 import { type TokenRefusals, tokenRefusalWriter } from './refusals';
 
 /**
@@ -187,6 +194,11 @@ export type OAuthDeps = {
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
+  /**
+   * The DPoP server-nonce handling of `/token`, `/introspect` and `/tickets`, read on first use in
+   * the request (src/oauth/dpop-nonce.ts). Absent in a test that wires none: nonces are off.
+   */
+  dpopNonce?: DpopNonceRead;
   /**
    * The sign-in store alone, for the passkey-options route, which reads the secret-built
    * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
@@ -379,6 +391,11 @@ export function oauthService(
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
+  let dpopNonceState: Promise<DpopNonceState> | null = null;
+  const dpopNonce: DpopNonceRead = () => {
+    dpopNonceState ??= readDpopNonce(env, config);
+    return dpopNonceState;
+  };
   const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
@@ -402,6 +419,7 @@ export function oauthService(
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        dpopNonce,
       },
       web: {
         config,
@@ -458,6 +476,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      dpopNonce,
       signInStore,
     },
   };
@@ -480,9 +499,13 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
     return pageMethodNotAllowed(UTS_PASSKEYS_PAGE_PATH);
   }
   try {
-    return (await requestSession(request, deps)) === null
-      ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
-      : passkeysPage(deps.config.relyingParty.rpId, appProfileHref(deps.config.environment));
+    const session = await requestSession(request, deps);
+    if (session === null) {
+      return signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH));
+    }
+    const { rpId } = deps.config.relyingParty;
+    const signal = await deps.signIn(store => store.readPasskeySignal(session.accountId, rpId));
+    return passkeysPage(rpId, appProfileHref(deps.config.environment), signal);
   } catch (error) {
     return unavailablePage(
       classifyFailure(error, 'passkeys_page') === 'retryable',
@@ -554,6 +577,22 @@ export async function handleOAuthRequest(
   pathname: string,
   deps: OAuthDeps
 ): Promise<Response | null> {
+  const dpopEndpoint = await handleDpopEndpoint(request, pathname, deps);
+  if (dpopEndpoint !== null) {
+    // RFC 9449 section 8: every answer of a DPoP endpoint hands the client a fresh nonce.
+    if (deps.dpopNonce === undefined) return dpopEndpoint;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return await withDpopNonce(dpopEndpoint, await deps.dpopNonce(), nowSeconds);
+  }
+  return await handleOtherOAuthRequest(request, pathname, deps);
+}
+
+/** The endpoints that verify a first-party DPoP proof; null for any other path. */
+async function handleDpopEndpoint(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
   switch (pathname) {
     case UTS_TOKEN_PATH:
       return await handleToken(request, {
@@ -573,16 +612,31 @@ export async function handleOAuthRequest(
                   deps,
                   deps.workloadOidc as WorkloadOidcStoreAccess
                 ),
+              idJagGrant: (tokenRequest, params) =>
+                handleIdJagGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
             }
           : {}),
       });
-    case UTS_REVOKE_PATH:
-      return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
+    default:
+      return null;
   }
+}
+
+async function handleOtherOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
   }

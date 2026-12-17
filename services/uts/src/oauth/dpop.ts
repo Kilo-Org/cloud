@@ -2,6 +2,7 @@ import { UTS_DPOP_ALGORITHMS } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import { EmbeddedJWK, calculateJwkThumbprint, decodeProtectedHeader, jwtVerify } from 'jose';
 import { z } from 'zod';
+import { type DpopNonceConfig, dpopNonceIsValid } from './dpop-nonce';
 
 /**
  * DPoP proof verification at the authorization server (RFC 9449, section 4.3). The token
@@ -44,6 +45,8 @@ const ClaimsSchema = z.looseObject({
   htm: z.string(),
   htu: z.string(),
   iat: z.number().int(),
+  /** RFC 9449, section 8: the server nonce, which a client sends once it received one. */
+  nonce: z.string().optional(),
 });
 
 export type DpopProof = {
@@ -56,6 +59,8 @@ export type DpopProof = {
 export type DpopCheck =
   | { status: 'missing' }
   | { status: 'invalid'; reason: string }
+  /** RFC 9449, section 8: the proof lacks a nonce strict mode needs, or its nonce is stale. */
+  | { status: 'use_dpop_nonce'; reason: 'missing nonce' | 'invalid nonce' }
   | { status: 'valid'; proof: DpopProof };
 
 /**
@@ -98,12 +103,15 @@ function parseProofHtu(htu: string): string | null {
  * Verifies the request's `DPoP` header for `method` at `url` (the endpoint's URL on the issuer
  * origin, never the request's own host). One header value only, a public Ed25519 or P-256 key in
  * the header, a valid signature, the method and URL, and an `iat` within 60 seconds of now.
+ * With `nonce` set, a proof's `nonce` claim must be a live server nonce; a proof without one
+ * passes unless `nonce.strict`, so clients that never read `DPoP-Nonce` keep working.
  */
 export async function verifyDpopProof(
   request: Request,
   method: string,
   url: string,
-  nowSeconds: number
+  nowSeconds: number,
+  nonce?: DpopNonceConfig
 ): Promise<DpopCheck> {
   const value = request.headers.get('DPoP');
   if (value === null) return { status: 'missing' };
@@ -135,6 +143,13 @@ export async function verifyDpopProof(
   }
   if (Math.abs(claims.iat - nowSeconds) > DPOP_IAT_WINDOW_SECONDS) {
     return { status: 'invalid', reason: 'iat' };
+  }
+  if (nonce !== undefined) {
+    if (claims.nonce === undefined) {
+      if (nonce.strict) return { status: 'use_dpop_nonce', reason: 'missing nonce' };
+    } else if (!(await dpopNonceIsValid(nonce, claims.nonce, nowSeconds))) {
+      return { status: 'use_dpop_nonce', reason: 'invalid nonce' };
+    }
   }
   // The RFC 7638 members only, so the thumbprint ignores every optional member of the key.
   const { jwk } = header;

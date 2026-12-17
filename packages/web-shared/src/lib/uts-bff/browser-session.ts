@@ -1808,6 +1808,33 @@ export function browserProblemResponse(init: {
   });
 }
 
+/** The same-origin POST route (`apps/web`) that expires this browser's sign-in cookies. */
+const BROWSER_RESET_PATH = '/api/auth/uts/reset-browser';
+
+/**
+ * The page for a browser whose cookies hold competing sign-ins. No retry can choose between them,
+ * so its button posts to {@link BROWSER_RESET_PATH}, which expires this browser's sign-in cookies
+ * and returns to sign-in. `same-origin` keeps the form's `Origin`, which the route requires.
+ */
+export function browserResetResponse(appOrigin: string): Response {
+  return browserProblemResponse({
+    status: 503,
+    title: 'Reset this browser to sign in',
+    message:
+      'This browser holds more than one sign-in. Reset this browser session, then sign in again.',
+    tone: 'warning',
+    primaryAction: {
+      kind: 'post',
+      label: 'Reset this browser session',
+      action: `${appOrigin}${BROWSER_RESET_PATH}`,
+    },
+    secondaryAction: { label: 'Return to Kilo', href: '/' },
+    appOrigin,
+    formActionOrigins: [appOrigin],
+    referrerPolicy: 'same-origin',
+  });
+}
+
 /**
  * The sign-in that could not be confirmed: a 503 warning page whose Try again link goes to
  * the sign-in entry (or the caller's retry href), with the app origin named when the caller

@@ -76,23 +76,15 @@ export const getLatestAliasTargets = createCachedFetch<LatestAliasTargets>(
   { name: 'latestAliasTargets' }
 );
 
-/**
- * Only a usable stored pin replaces an alias. Raw upstream targets are for sync only.
- * Provider snapshots match aliases to standard endpoints by base slug. Leave suffixed aliases
- * on their catalog fallback there so they never inherit a paid sibling's endpoint or policy.
- */
+/** Only a usable stored pin replaces an alias. Raw upstream targets are for sync only. */
 export function applyLatestAliasTargets(
   models: GatewayModelMap,
-  targets: LatestAliasTargets,
-  consumer: 'provider-snapshot' | 'request' = 'provider-snapshot'
+  targets: LatestAliasTargets
 ): GatewayModelMap {
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
     if (!isLatestAliasId(alias)) continue;
-    const pin =
-      consumer === 'provider-snapshot' && alias.includes(':')
-        ? undefined
-        : usablePin(alias, targets, models)?.target;
+    const pin = usablePin(alias, targets, models)?.target;
     const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
     if (model.alias_target?.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };

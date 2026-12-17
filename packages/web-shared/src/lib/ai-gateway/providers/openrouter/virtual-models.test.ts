@@ -77,6 +77,38 @@ function storedModel(id: string, aliasTarget?: string): GatewayModelWithEndpoint
 }
 
 describe('injectVirtualModels', () => {
+  test.each(['free', 'tee'])(
+    'copies the exact :%s endpoint even alongside a standard alias',
+    variant => {
+      const alias = `${SONNET_LATEST}:${variant}`;
+      const endpoint = {
+        variant,
+        is_free: variant === 'free',
+        pricing: { prompt: '0', completion: '0' },
+      };
+      const standard = [snapshotModel(SONNET)];
+      const both = [snapshotModel(SONNET), snapshotModel(SONNET, endpoint)];
+      const variantOnly = [snapshotModel(SONNET, endpoint)];
+      injectVirtualModels({
+        providerModelData: [
+          { provider: provider('standard'), models: standard },
+          { provider: provider('both'), models: both },
+          { provider: provider('variant'), models: variantOnly },
+        ],
+        catalogModels: [catalogModel(SONNET_LATEST, 'Latest'), catalogModel(alias, 'Variant')],
+        storedModels: {
+          [SONNET_LATEST]: storedModel(SONNET_LATEST, SONNET),
+          [alias]: storedModel(alias, `${SONNET}:${variant}`),
+        },
+        unavailableModelIds: new Set(),
+      });
+      expect(standard.map(m => m.name)).toEqual([SONNET, 'Latest']);
+      expect(both.map(m => m.name)).toEqual([SONNET, SONNET, 'Latest', 'Variant']);
+      expect(variantOnly.at(-1)).toMatchObject({ slug: SONNET_LATEST, name: 'Variant', endpoint });
+      expect(both.at(-1)?.endpoint).not.toBe(both[1]?.endpoint);
+    }
+  );
+
   test('lists a latest alias under every provider that serves its standard target', () => {
     const providerModelData = [
       { provider: provider('anthropic'), models: [snapshotModel(SONNET)] },

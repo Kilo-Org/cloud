@@ -143,9 +143,9 @@ describe('updateLatestAliasTargets', () => {
     expect(pending).toEqual([
       { alias, target: old, pending: { target, effective_at: new Date(NOW + HOUR).toISOString() } },
     ]);
-    expect(
-      applyLatestAliasTargets(catalog, stored(...pending), 'request')[alias]?.alias_target?.slug
-    ).toBe(old);
+    expect(applyLatestAliasTargets(catalog, stored(...pending))[alias]?.alias_target?.slug).toBe(
+      old
+    );
     expect(
       updateLatestAliasTargets({
         previous: stored(...pending),

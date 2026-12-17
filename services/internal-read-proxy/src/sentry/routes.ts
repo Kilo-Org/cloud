@@ -348,7 +348,9 @@ export function sentryRoutes(
         return async ({ hardDeadlineMs }) => {
           const projectsOutput = await projectsExecutor({ hardDeadlineMs });
           if (projectsOutput.status !== 'ok') return projectsOutput;
-          const decodedProjects = JSON.parse(new TextDecoder().decode(projectsOutput.encodedBody));
+          const decodedProjects: unknown = JSON.parse(
+            new TextDecoder().decode(projectsOutput.encodedBody)
+          );
           const parsedProjects = z
             .object({ projects: z.array(z.object({ id: z.string(), slug: z.string() })) })
             .safeParse(decodedProjects);

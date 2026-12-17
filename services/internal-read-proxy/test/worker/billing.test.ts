@@ -21,6 +21,16 @@ import { fakeAuthDeps } from './fake-auth';
 const CONFIG = readConfig(env);
 const STS_BEARER = 'sts-kwf-scanner-jwt';
 
+function requestUrlOf(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function requestBodyTextOf(init?: RequestInit): string {
+  return typeof init?.body === 'string' ? init.body : '{}';
+}
+
 function stsVerifier(workload = 'kwf-scanner') {
   const verify = vi.fn(async (_input: string, route: { scope: string }) => {
     const now = Math.floor(Date.now() / 1000);
@@ -107,7 +117,7 @@ async function callRoute(
 describe('billing & sentry stats IRP routes for kwf-scanner', () => {
   it('aggregates Cloudflare billable usage and rejects invalid date spans', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = requestUrlOf(input);
       expect(url).toContain('/billable-usage?from=2026-12-01&to=2026-12-07');
       return new Response(
         JSON.stringify({
@@ -173,7 +183,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
 
   it('queries Cloudflare GraphQL workers analytics with server-owned template', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const payload = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+      const payload = JSON.parse(requestBodyTextOf(init)) as { query?: string };
       expect(payload.query).toContain('workersInvocationsAdaptive');
       return new Response(
         JSON.stringify({
@@ -247,7 +257,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       }),
     ].join('\n');
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      expect(String(input)).toContain('api.vercel.com/v1/billing/charges');
+      expect(requestUrlOf(input)).toContain('api.vercel.com/v1/billing/charges');
       return new Response(jsonl, { status: 200 });
     });
     const { response, json } = await callRoute(
@@ -287,7 +297,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
     expect(missing.json.status).toBe('not_configured');
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      expect(String(input)).toBe('https://ce.us-east-1.amazonaws.com/');
+      expect(requestUrlOf(input)).toBe('https://ce.us-east-1.amazonaws.com/');
       const headers = new Headers(init?.headers);
       expect(headers.get('x-amz-target')).toBe('AWSInsightsIndexService.GetCostAndUsage');
       expect(headers.get('authorization')).toContain('AWS4-HMAC-SHA256');
@@ -337,7 +347,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
 
   it('queries Axiom ingest with server-owned APL and falls back to IRP_AXIOM_QUERY_TOKEN', async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-      const payload = JSON.parse(String(init?.body ?? '{}')) as { apl?: string };
+      const payload = JSON.parse(requestBodyTextOf(init)) as { apl?: string };
       expect(payload.apl).toContain("['axiom-audit']");
       expect(payload.apl).toContain('usageCalculated');
       return new Response(
@@ -386,7 +396,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
 
   it('filters Sentry stats_v2 strictly to allowlisted Kilo projects and refuses non-kwf-scanner workloads', async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
+      const url = requestUrlOf(input);
       if (url.includes('/projects/')) {
         return new Response(
           JSON.stringify([

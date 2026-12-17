@@ -1,6 +1,5 @@
 import {
   sandboxPrepareSpecSchema,
-  type SandboxPrepareCredentials,
   type SandboxPrepareSpec,
 } from '../../shared/control-plane-protocol.js';
 
@@ -45,17 +44,6 @@ export function validateWorkspaceGitUrls(spec: Pick<SandboxPrepareSpec, 'git' | 
 
 export function safeGitRepositoryUrl(persisted: string | null | undefined): string | undefined {
   return persisted == null ? undefined : parsePersistedPrepareSpec(persisted)?.git?.url;
-}
-
-export function workspaceCloneCredentialsAvailable(
-  spec: SandboxPrepareSpec,
-  credentials: SandboxPrepareCredentials | undefined
-): boolean {
-  if (spec.git === undefined && spec.roots === undefined) return true;
-  if (credentials === undefined || (credentials.expiresAt ?? Infinity) <= Date.now()) return false;
-  const hosts = new Set(credentials.gitCredentials?.map(git => safeGitHost(git.url)));
-  if (credentials.git?.token && spec.git !== undefined) hosts.add(safeGitHost(spec.git.url));
-  return workspaceGitUrls(spec).every(url => hosts.has(safeGitHost(url)));
 }
 
 export function parsePersistedPrepareSpec(value: string): SandboxPrepareSpec | null {

@@ -94,6 +94,7 @@ const COMMIT_READ_SUBTYPE_MIGRATION_AT = 1796209881345;
 const CREATE_STORAGE_RETRY_MIGRATION_AT = 1796671364196;
 const SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT = 1796846466529;
 const STARTUP_FAILURE_RETRY_MIGRATION_AT = 1797065220349;
+const WORKSPACE_SCM_GRANT_MIGRATION_AT = 1797453917992;
 
 const OLD_FOUR_MIGRATIONS = {
   journal: {
@@ -144,6 +145,7 @@ function newSandboxStub(): DurableObjectStub<SandboxControlV2> {
 }
 
 function clearSchema(db: MigrationDb): void {
+  db.run(sql`DROP TABLE IF EXISTS workspace_scm_grant`);
   db.run(sql`DROP TABLE IF EXISTS workspace_prepare_grant`);
   db.run(sql`DROP TABLE IF EXISTS sandbox_processes`);
   db.run(sql`DROP TABLE IF EXISTS workspace_spec`);
@@ -218,6 +220,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         'workspace_disk_allocation',
         'workspace_disk_snapshots',
         'workspace_prepare_grant',
+        'workspace_scm_grant',
         'workspace_spec',
       ]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);
@@ -276,6 +279,13 @@ describe('sandbox control V2 consolidated migrations', () => {
         { name: 'network_secret_names', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
         { name: 'workspace_id', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
       ]);
+      expect(columnSignatures(db, 'workspace_scm_grant')).toEqual([
+        { name: 'allocation_id', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'expires_at', type: 'integer', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'grant_json', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+        { name: 'id', type: 'text', notnull: 1, dflt_value: null, pk: 1 },
+        { name: 'workspace_id', type: 'text', notnull: 1, dflt_value: null, pk: 0 },
+      ]);
       expect(columnSignatures(db, 'workspace_spec')).toContainEqual({
         name: 'prepare_spec_json',
         type: 'text',
@@ -309,6 +319,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
         { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
       ]);
       expect(db.all<{ name: string }>(sql`PRAGMA index_list(sandbox_processes)`)).toEqual(
         expect.arrayContaining([
@@ -362,6 +373,7 @@ describe('sandbox control V2 consolidated migrations', () => {
         { hash: '', created_at: CREATE_STORAGE_RETRY_MIGRATION_AT },
         { hash: '', created_at: SANDBOX_WORKSPACE_RUNTIME_MIGRATION_AT },
         { hash: '', created_at: STARTUP_FAILURE_RETRY_MIGRATION_AT },
+        { hash: '', created_at: WORKSPACE_SCM_GRANT_MIGRATION_AT },
       ]);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(columnSignatures(db, 'allocation')).toEqual(EXPECTED_ALLOCATION_COLUMNS);

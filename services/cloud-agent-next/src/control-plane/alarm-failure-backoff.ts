@@ -21,6 +21,7 @@ export const SANDBOX_ALARM_OBLIGATIONS = {
   workspacePrepareDeadline: 'workspace-prepare-deadline',
   workspaceProcessSignals: 'workspace-process-signals',
   workspacePrepareGrant: 'workspace-prepare-grant',
+  workspaceScmGrant: 'workspace-scm-grant',
 } as const;
 
 export type SandboxAlarmObligation =

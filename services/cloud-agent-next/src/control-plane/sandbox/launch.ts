@@ -186,7 +186,7 @@ export type LaunchOwners = SnapshotStartOwners & {
   >;
   wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
   stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
-  prepare: Pick<WorkspacePrepareState, 'authorizes' | 'authorizesClone'>;
+  prepare: Pick<WorkspacePrepareState, 'authorizes'>;
   teardown: RetainedWorkspaceReleaseState;
   routes: {
     /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
@@ -472,7 +472,7 @@ export async function runCreate(
           !restoringRetainedDisk &&
           intent.snapshot?.kind !== 'workspace' &&
           selectedLaunch?.selection?.source !== 'workspace' &&
-          !owners.prepare.authorizesClone(workspace.allocationGeneration)
+          !owners.prepare.authorizes(workspace.allocationGeneration)
         ) {
           throw new ProviderCreationError('invalid_configuration');
         }

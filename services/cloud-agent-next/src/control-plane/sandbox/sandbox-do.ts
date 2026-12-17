@@ -20,6 +20,13 @@ import { admitGitSigningAttempt } from './git-sign-quota.js';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../../utils/retryable-registry.js';
 import { admitScmRequest } from '../../scm-broker/admission.js';
+import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
+import { resolveAwsEc2ByocConfiguration } from '../../byoc/aws-credential-resolver.js';
+import type { ByocSource } from '../../byoc/owner.js';
+import {
+  admitScopedScmRequest,
+  type ScopedScmIdentityVerification,
+} from '../../scm-broker/scoped-admission.js';
 import type { ControlPlaneScmForwardAdmissionResult } from '../../shared/control-plane-protocol.js';
 import { z } from 'zod';
 import {
@@ -183,6 +190,12 @@ import { workspaceDirectory } from './workspace-placement.js';
 
 import { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
+import { createWorkspaceScm } from './workspace-scm.js';
+import {
+  resolveWorkspaceScmCredential,
+  workspaceScmClaims,
+  type WorkspaceScmGrant,
+} from './workspace-scm-grant.js';
 import {
   createLaunchState,
   ensureCompute,
@@ -553,6 +566,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     },
+    workspaceScm: createWorkspaceScm(this.db, {
+      platform: (): Platform => this.platform,
+      env: (): Env => this.env,
+      provider: (): AgentSandboxProvider => this.owners.provider.kind(),
+      outboundContainerId: (): string | null => this.owners.credentials.outboundContainerId(),
+      membership: (userId, organizationId) =>
+        this.organizationMembershipFor(userId, organizationId),
+      allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
+      issueMs: (): number => this.workspaceScmIssueMs(),
+    }),
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
@@ -1385,29 +1408,43 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     }
+    const request = {
+      target: { url: input.url, method: input.method },
+      authorization: { authorization: `Bearer ${input.credential}` },
+    };
+    // Only the platform outbound handler supplies this container identity.
+    const authenticate = async (context: {
+      outboundContainerId: string | null;
+    }): Promise<ScopedScmIdentityVerification> =>
+      context.outboundContainerId === input.outboundContainerId
+        ? { ok: true, isCurrent: () => true }
+        : { ok: false, status: 403, code: 'invalid_identity' };
     try {
-      const result = await admitScmRequest(
-        {
-          target: { url: input.url, method: input.method },
-          authorization: { authorization: `Bearer ${input.credential}` },
-        },
-        {
-          ...this.scmAdmissionDependencies(),
-          readContext: async () => {
-            const context = await this.readScmAdmissionContext();
-            return {
-              ...context,
-              available: providerUsesOutboundCredentialProxy(context.provider),
-              identityBinding: '',
-            };
-          },
-          // Only the platform outbound handler supplies this container identity.
-          authenticate: async context =>
-            context.outboundContainerId === input.outboundContainerId
-              ? { ok: true, isCurrent: () => true }
-              : { ok: false, status: 403, code: 'invalid_identity' },
-        }
-      );
+      const result = (await this.workspaceScmClaim(request))
+        ? await admitScopedScmRequest(request, {
+            ...this.workspaceScmAdmissionDependencies(),
+            readContext: async () => {
+              const context = await this.readWorkspaceScmAdmissionContext();
+              return {
+                ...context,
+                available: providerUsesOutboundCredentialProxy(context.provider),
+                identityBinding: '',
+              };
+            },
+            authenticate,
+          })
+        : await admitScmRequest(request, {
+            ...this.scmAdmissionDependencies(),
+            readContext: async () => {
+              const context = await this.readScmAdmissionContext();
+              return {
+                ...context,
+                available: providerUsesOutboundCredentialProxy(context.provider),
+                identityBinding: '',
+              };
+            },
+            authenticate,
+          });
       return result.ok && result.authority.type === 'managed'
         ? { credential: result.authority.capability }
         : null;
@@ -1420,6 +1457,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     env: this.env,
     admission: this.scmAdmissionDependencies(),
     readContext: () => this.readScmAdmissionContext(),
+    workspace: {
+      grant: allocation => this.owners.workspaceScm.authority(allocation),
+      resolve: request => this.workspaceScmAdmissionDependencies().resolve(request),
+      persist: grant => this.owners.workspaceScm.persist(grant),
+    },
     operationStorage: this.ctx.storage,
     readPolicy: () => ({
       allowlist: this.owners.provider.pin()?.egressAllowlist,
@@ -1429,7 +1471,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
     ],
+    resolveEc2Configuration: source => this.resolveAwsEc2Configuration(source),
   });
+
+  /** The BYOC stack that an EC2 sandbox's egress identity must still belong to. */
+  private resolveAwsEc2Configuration(source: ByocSource): Promise<AwsEc2ByocConfiguration> {
+    return resolveAwsEc2ByocConfiguration(this.env, source);
+  }
 
   /**
    * The stack proxy's signing endpoint for this sandbox, or null when its proxy
@@ -1464,7 +1512,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     request: AwsScmAdmission
   ): Promise<ControlPlaneScmForwardAdmissionResult> {
     await this.initialized;
-    return this.awsEgressAdmission.admitScm(proof, request);
+    // One admission answers each request, so the egress audit records it once.
+    return (await this.workspaceScmClaim(request))
+      ? this.awsEgressAdmission.admitWorkspaceScm(proof, request)
+      : this.awsEgressAdmission.admitScm(proof, request);
   }
 
   async resolveAwsNetworkSecret(
@@ -1477,6 +1528,73 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.awsEgressAdmission.resolveWorkspaceNetworkSecret(proof, request, () =>
       this.workspaceNetworkSecretAuthority()
     );
+  }
+
+  /**
+   * The workspace's repository grant that SCM admission may use now, or null. Every provider's
+   * admission reads it here; it carries no Kilo token, so it never authorizes model use.
+   */
+  private async workspaceScmAuthority(): Promise<WorkspaceScmGrant | null> {
+    return this.owners.workspaceScm.authority(await this.owners.allocation.read());
+  }
+
+  /**
+   * Whether the workspace grant, not a session grant, answers this SCM request: it holds the
+   * presented alias, or it manages the target host of a request without one. The admission it
+   * routes to re-reads the grant in the serial queue.
+   */
+  private async workspaceScmClaim(
+    request: Pick<AwsScmAdmission, 'target' | 'authorization'>
+  ): Promise<boolean> {
+    const grant = await this.workspaceScmAuthority();
+    if (grant === null) return false;
+    try {
+      return workspaceScmClaims(grant, request);
+    } catch {
+      // A malformed request is refused by the session admission's own validation.
+      return false;
+    }
+  }
+
+  private workspaceScmAdmissionDependencies() {
+    return {
+      serial: <T>(operation: () => Promise<T>) => this.enqueue(operation),
+      resolve: (request: {
+        grant: WorkspaceScmGrant;
+        credential: string;
+        url: string;
+        outboundContainerId: string;
+      }) =>
+        resolveWorkspaceScmCredential({
+          env: this.env,
+          grant: request.grant,
+          credential: request.credential,
+          url: request.url,
+          outboundContainerId: request.outboundContainerId,
+          deadlineAt: Date.now() + this.workspaceScmIssueMs(),
+        }),
+      persist: (grant: WorkspaceScmGrant) => this.owners.workspaceScm.persist(grant),
+      memberIds: (grant: WorkspaceScmGrant) => [grant.workspaceId],
+    };
+  }
+
+  /** The bound on one workspace broker exchange: the session grant issuance bound. */
+  private workspaceScmIssueMs(): number {
+    return this.timerOverrides?.grantIssueMs ?? this.sandboxTimers().providerStopAttemptMs;
+  }
+
+  private async readWorkspaceScmAdmissionContext() {
+    const context = await this.readScmAdmissionContext();
+    const grant = this.owners.workspaceScm.authority(context.allocation);
+    return {
+      ...context,
+      allocation: {
+        ...context.allocation,
+        active: context.allocation.kind !== 'stopped' && context.allocation.kind !== 'stopping',
+      },
+      grants: grant === null ? [] : [grant],
+      liveMemberIds: grant === null ? [] : [grant.workspaceId],
+    };
   }
 
   private scmAdmissionDependencies() {

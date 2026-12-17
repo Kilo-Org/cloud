@@ -31,6 +31,7 @@ import {
   type WorkspaceArtifactIndex,
 } from './workspace-artifacts.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
+import { dropWorkspaceScmGrant } from './workspace-scm.js';
 import { deleteWorkspaceSnapshot, readWorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 import {
   isSandboxV1Workspace,
@@ -261,6 +262,7 @@ export async function deleteWorkspace(
       markWorkspaceDeleted(db);
       abandonSandboxProcesses(db);
       dropWorkspacePrepareGrants(db, workspace.workspaceId);
+      dropWorkspaceScmGrant(platform, db, 'workspace_deleted');
     });
     // The deletion owns the disk now, so a scheduled release stops tracking it.
     await cancelRetainedWorkspaceRelease(platform, owners, 'workspace_deleted');

@@ -57,7 +57,12 @@ export async function POST(request: Request): Promise<Response> {
 
   try {
     const [caller] = await db
-      .select({ id: users.id, is_bot: users.is_bot, blocked_at: users.blocked_at })
+      .select({
+        id: users.id,
+        is_bot: users.is_bot,
+        blocked_at: users.blocked_at,
+        blocked_reason: users.blocked_reason,
+      })
       .from(users)
       .where(eq(users.id, appUserId))
       .limit(1);

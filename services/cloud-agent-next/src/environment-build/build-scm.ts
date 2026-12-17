@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { EnvironmentBuildGit } from '../shared/environment-build-protocol.js';
 import { grantScmEntries } from '../sandbox-control/session-credential-members.js';
 import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
@@ -69,28 +70,56 @@ function aliasSources(grant: BuildScmGrant): EnvironmentBuildGit[] {
   });
 }
 
-/** Serializes credential admissions of one Durable Object, within a bound on waiting work. */
+const ADMISSION_QUEUE_DEPTH = 16;
+const ADMISSION_WAIT_MS = 15_000;
+const ADMISSION_RUN_MS = 15_000;
+
+/**
+ * Serializes credential admissions of one Durable Object. A request that waits or runs too long
+ * fails on its own and frees the queue; its late result must pass {@link assertTurn} to be stored.
+ */
 export function createAdmissionQueue() {
-  let tail = Promise.resolve();
+  const turns = new AsyncLocalStorage<{ expired: boolean }>();
+  let tail: Promise<void> = Promise.resolve();
   let queued = 0;
-  return async function serial<T>(operation: () => Promise<T>): Promise<T> {
-    if (queued >= 16) throw new Error('Build admission queue is full');
+  function serial<T>(operation: () => Promise<T>): Promise<T> {
+    if (queued >= ADMISSION_QUEUE_DEPTH)
+      return Promise.reject(new Error('Build admission queue is full'));
     queued++;
-    const queuedAt = Date.now();
-    const result = tail.then(() => {
-      if (Date.now() - queuedAt > 15_000) throw new Error('Build admission queue expired');
-      return operation();
+    const turn = { expired: false };
+    const result = new Promise<T>((resolve, reject) => {
+      const waiting = setTimeout(() => {
+        turn.expired = true;
+        reject(new Error('Build admission queue expired'));
+      }, ADMISSION_WAIT_MS);
+      tail = tail.then(async () => {
+        clearTimeout(waiting);
+        if (turn.expired) return;
+        let running: ReturnType<typeof setTimeout> | undefined;
+        const timedOut = new Promise<never>((_, fail) => {
+          running = setTimeout(() => {
+            turn.expired = true;
+            fail(new Error('Build admission timed out'));
+          }, ADMISSION_RUN_MS);
+        });
+        try {
+          resolve(await Promise.race([turns.run(turn, operation), timedOut]));
+        } catch (error) {
+          reject(error);
+        } finally {
+          clearTimeout(running);
+        }
+      });
     });
-    tail = result.then(
-      () => undefined,
-      () => undefined
-    );
-    try {
-      return await result;
-    } finally {
+    return result.finally(() => {
       queued--;
-    }
-  };
+    });
+  }
+  /** Throws unless the caller runs in a queued admission whose turn has not expired. */
+  function assertTurn(): void {
+    if (turns.getStore()?.expired !== false) throw new Error('Build admission expired');
+  }
+  return { serial, assertTurn };
 }
 
 /** Issuance, delivery and retirement of build repository aliases, the same on every provider. */
@@ -99,7 +128,10 @@ export function createBuildScm(deps: {
   transaction<T>(write: () => T): T;
   now(): number;
 }) {
+  const queue = createAdmissionQueue();
   return {
+    /** Serializes the admissions of this Durable Object's builds. */
+    serial: queue.serial,
     /**
      * Repository sources with aliases, never provider tokens. The grant is issued once and persisted
      * before any alias leaves the Durable Object; a repeated call returns the same aliases.
@@ -127,8 +159,12 @@ export function createBuildScm(deps: {
       target.assertActive();
       return sources;
     },
-    /** Stores a renewed grant unless the build retired it or left `preparing` meanwhile. */
+    /**
+     * Stores a renewed grant from a current admission, unless the build retired it or left
+     * `preparing` meanwhile.
+     */
     persist(target: BuildScmTarget, grant: BuildScmGrant): void {
+      queue.assertTurn();
       deps.transaction(() => {
         target.assertActive();
         if (target.read() === 'retired') throw new BuildInactiveError();

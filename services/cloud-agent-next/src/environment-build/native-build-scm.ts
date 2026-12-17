@@ -11,7 +11,6 @@ import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.j
 import { buildInputMembers } from './build-input.js';
 import {
   assertBuildActive,
-  createAdmissionQueue,
   createBuildScm,
   grantMatchesIssue,
   type BuildScmCell,
@@ -61,7 +60,6 @@ export function createNativeBuildScm(deps: {
     deps.physicalSandboxId
   ).toString();
   const scm = createBuildScm({ env: deps.env, transaction: write => deps.transaction(write), now });
-  const serial = createAdmissionQueue();
 
   /** The build as this environment's Cloudflare builder; throws when it is not one. */
   function pinned(buildId: string): BuildScmTarget {
@@ -183,7 +181,7 @@ export function createNativeBuildScm(deps: {
           authorization: { authorization: `Bearer ${request.credential}` },
         },
         {
-          serial,
+          serial: scm.serial,
           readContext: async () => admissionContext(),
           // Only the platform outbound handler supplies this container identity.
           authenticate: async context =>

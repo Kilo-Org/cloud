@@ -21,7 +21,7 @@ import {
 import { resolveBuildScmCredential, awsBuildOutboundContainerId } from './scm-credentials.js';
 import { buildInputMembers } from './build-input.js';
 import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
-import { createAdmissionQueue, createBuildScm, type BuildScmTarget } from './build-scm.js';
+import { createBuildScm, type BuildScmTarget } from './build-scm.js';
 import type { BuilderProvider } from './builder-provider.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
@@ -85,7 +85,6 @@ export function createAwsEnvironmentBuildServices(
 ) {
   const contexts = createAwsBuildContexts(deps);
   const ec2 = createAwsEc2BuilderLifecycle(deps.env, deps.now, ctx);
-  const serial = createAdmissionQueue();
   const scm = createBuildScm({
     env: deps.env,
     transaction: write => deps.transaction(write),
@@ -137,7 +136,7 @@ export function createAwsEnvironmentBuildServices(
     if (cached) return cached;
     const created = createAwsBuildEgressAdmission({
       env: deps.env,
-      serial,
+      serial: scm.serial,
       readContext: () => egressContext(buildId),
       now: contexts.now,
       resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: contexts.now() }),

@@ -1351,6 +1351,54 @@ describe('native sign-in token', () => {
     expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
   });
 
+  it('asks for the browser sign-in instead of account_blocked when an unverified email account needs OAuth step-up', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const resolve = vi.fn(async () => ({
+      outcome: 'mailbox_step_up' as const,
+      accountId: 'acct-step-up',
+      providers: ['gitlab'],
+    }));
+    const result = await call(
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(resolve).toHaveBeenCalledWith(
+      { provider: 'email', subject: EMAIL },
+      expect.objectContaining({ capabilities: ['oauth_step_up_v1'] })
+    );
+    expect(result).toMatchObject({ status: 400, body: { error: 'link_required' } });
+  });
+
+  it('still returns account_blocked when email lazy import refuses the account', async () => {
+    const provider = fakeProviderStore({
+      localSignInOwner: async () => undefined,
+      verifyEmailCode: async () => ({
+        outcome: 'redeemed_email',
+        turnstilePassed: false,
+        bound: true,
+        email: EMAIL,
+        returnTo: '/signin/done',
+      }),
+    });
+    const resolve = vi.fn(async () => ({ outcome: 'refused' as const }));
+    const result = await call(
+      nativeDeps({ providerStore: provider.store, email: EMAIL_METHOD, methods: { resolve } }),
+      UTS_NATIVE_SIGNIN_TOKEN_PATH,
+      tokenBody({ method: 'email_otp', email: EMAIL, code: '123456' })
+    );
+    expect(result).toMatchObject({ status: 403, body: { error: 'account_blocked' } });
+  });
+
   it('refuses a scope the mobile client may not hold', async () => {
     const grants = fakeGrants();
     const provider = fakeProviderStore();

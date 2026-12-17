@@ -173,13 +173,16 @@ environment or profile pass through as given.
    transient reason MUST keep the grant and retry with backoff.
 5. The Sandbox DO MUST revoke the grant when the workspace is deleted, when its
    compute stops, when a preparation fails, and when the allocation is
-   replaced. A wake MUST issue a new grant with new aliases.
+   replaced. A wake MUST issue a new grant with new aliases. An allocation
+   that connects to a ready workspace without a preparation, such as a
+   replacement that restores the retained disk, MUST get a new grant before
+   chats bind to it again.
 6. A chat MUST use the workspace grant for repository access and MUST NOT mint
    its own repository authority. A chat on a workspace that clones
    repositories MUST fail at once with `repository_access_failed` when the
    workspace has no grant it can use, both when the chat starts and when the
-   chat's own grant is renewed, because only a new workspace preparation
-   issues another grant.
+   chat's own grant is renewed. Only a workspace preparation, or an
+   allocation that connects to a ready workspace, issues another grant.
 7. A repository the platform cannot reach through a contained capability, such
    as self-hosted GitLab on `aws-ec2`, or one the broker denies, MUST fail the
    preparation with `repository_access_denied` before compute starts where the
@@ -377,6 +380,8 @@ allocation:
 - *Repository credentials* rule 6 now applies: a chat on a version 1 workspace
   gets the workspace aliases and mints no repository authority. A chat fails
   at once when the workspace has no grant it can use.
+- *Repository credentials* rule 5: an allocation that connects to a ready
+  workspace without a preparation gets a new grant before chats bind to it.
 
 ### 2026-12-17 -- Repository authorization at create
 

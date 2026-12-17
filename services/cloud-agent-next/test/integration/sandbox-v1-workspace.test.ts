@@ -3929,7 +3929,8 @@ describe('sandbox v1 workspace SCM admission', () => {
       admit: (credential: string) => Promise<unknown>;
       alias: string;
       admitted: unknown;
-    }) => Promise<void>
+    }) => Promise<void>,
+    beforePrepare?: (provider: ReturnType<typeof fakeProvider>) => void
   ) {
     const { stub, provider } = await adoptedStub(
       {
@@ -3939,6 +3940,7 @@ describe('sandbox v1 workspace SCM admission', () => {
       },
       testEnv
     );
+    beforePrepare?.(provider);
     if (kind === 'aws-ec2')
       await runInDurableObject(stub, async (instance, state) => {
         Reflect.set(instance, 'resolveAwsEc2Configuration', async () => EC2_TEST_CONFIG);
@@ -4244,8 +4246,14 @@ describe('sandbox v1 workspace SCM admission', () => {
     });
 
     /** Registers one chat on the ready repository sandbox, as the v1 chat route builds it. */
-    async function prepareChat(stub: Sandbox['stub']) {
-      const kiloSessionId = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+    async function prepareChat(
+      stub: Sandbox['stub'],
+      chat = {
+        kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+        cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+      }
+    ) {
+      const { kiloSessionId } = chat;
       await runInDurableObject(stub, async instance => {
         const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
           userId: USER_ID,
@@ -4282,7 +4290,7 @@ describe('sandbox v1 workspace SCM admission', () => {
           repositories: [{ fullName: 'o/r' }],
           ...(kind === 'aws-ec2' ? ec2Placement : {}),
         }),
-        cloudAgentSessionId: 'workspace_66666666-6666-4666-8666-666666666666',
+        cloudAgentSessionId: chat.cloudAgentSessionId,
         kiloSessionId,
         runtimeAuth: { kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } as never,
         model: 'kilo/test',
@@ -4425,6 +4433,77 @@ describe('sandbox v1 workspace SCM admission', () => {
       expect(frame.spec.git?.token).toBe(current?.scm.alias);
       expect(frame.credentials?.git?.token).toBe(current?.scm.alias);
       expect((await sandbox.stub.status({ sessionId })).view.state).toBe('preparing');
+    });
+
+    it('gives chats the workspace alias when a replacement restores the retained disk', async () => {
+      const sandbox = await readySandbox(kind, {}, undefined, retainDisk);
+      const { stub, provider } = sandbox;
+      const disk = () =>
+        runInDurableObject(stub, async (_instance, state) =>
+          readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }))
+        );
+      await expect(prepareChat(stub)).resolves.toMatchObject({ state: 'preparing' });
+      const first = await sandbox.wrapper.nextSkipping(
+        ['heartbeat_ack', 'sandbox.process.credit'],
+        5000
+      );
+      if (first?.type !== 'session.prepare') throw new Error('Expected a chat preparation');
+      // An idle report confirms the disk, so a replacement restores it with no preparation.
+      sandbox.wrapper.heartbeat(false, false, []);
+      await waitFor(async () => expect((await disk())?.idleConnectionId).toBeTruthy());
+      sandbox.wrapper.close();
+      await waitFor(async () =>
+        expect((await stub.getAllocationState()).kind).toBe('disconnected')
+      );
+      await runInDurableObject(stub, instance =>
+        instance['platform'].enqueue(() =>
+          instance['platform'].dispatch({ type: 'provider-gone', at: Date.now() })
+        )
+      );
+      const { wrapper, allocationId } = await connect(provider, 1);
+      expect((await disk())?.restore).toMatchObject({ confirmed: true, retained: true });
+      await wrapper.hello({
+        wrapperId: 'wr_scm_restored',
+        allocationId,
+        sandboxV1: true,
+        workspaceSnapshots: true,
+      });
+      const resumed = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      if (resumed?.type !== 'session.prepare')
+        throw new Error(`Expected the chat preparation, got ${resumed?.type}`);
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready');
+      const grant = await readGrant(stub);
+      expect(grant?.allocationId).toBe(allocationId);
+      expect(grant?.scm.alias).not.toBe(sandbox.alias);
+      expect(resumed.spec.git?.token).toBe(grant?.scm.alias);
+      expect(resumed.credentials?.git?.token).toBe(grant?.scm.alias);
+      const credential = grant!.scm.alias;
+      await expect(
+        kind === 'aws-ec2'
+          ? stub.admitAwsScm(
+              { instanceId: INSTANCE_ID, allocationId },
+              {
+                target: { url: TARGET, method: 'GET' },
+                authorization: { authorization: `Bearer ${credential}` },
+              }
+            )
+          : stub.resolveCredential({
+              credential,
+              outboundContainerId: fakeOutboundContainerId(SANDBOX_ID),
+              url: TARGET,
+              method: 'GET',
+            })
+      ).resolves.toEqual(sandbox.admitted);
+
+      await expect(
+        prepareChat(stub, {
+          kiloSessionId: 'ses_cccccccccccccccccccccccccc',
+          cloudAgentSessionId: 'workspace_77777777-7777-4777-8777-777777777777',
+        })
+      ).resolves.toMatchObject({ state: 'preparing' });
+      const next = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'], 5000);
+      if (next?.type !== 'session.prepare') throw new Error('Expected a chat preparation');
+      expect(next.spec.git?.token).toBe(grant?.scm.alias);
     });
 
     it('fails a chat at its renewal when the workspace grant is gone', async () => {

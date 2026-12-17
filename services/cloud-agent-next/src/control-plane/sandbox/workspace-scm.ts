@@ -269,6 +269,59 @@ export function createWorkspaceScm(
   }
 
   /**
+   * Issues the grant for an allocation that connected to a ready workspace with no grant. A
+   * replacement that restores the retained disk does this: no preparation runs on it, so nothing
+   * else issues one, and every chat would fail. A preparation issues its own grant. Call it on
+   * the serial queue; a failure leaves no grant, so each chat fails with the reason.
+   */
+  async function issueForConnected(state: Pick<AllocationState, 'kind' | 'allocationId'>) {
+    const { allocationId } = state;
+    const workspace = readWorkspaceSpec(db);
+    if (
+      state.kind !== 'connected' ||
+      allocationId === null ||
+      workspace === null ||
+      !isSandboxV1Workspace(workspace) ||
+      workspace.desiredState !== 'ready' ||
+      workspace.prepareSpecJson === null ||
+      authority(state) !== null
+    )
+      return;
+    const prepared = parsePersistedPrepareSpec(workspace.prepareSpecJson);
+    if (prepared === null) return;
+    const issued = await issueForPrepare({
+      spec: prepared,
+      workspaceId: workspace.workspaceId,
+      allocationId,
+      deadlineAt: Date.now() + deps.issueMs(),
+    });
+    if ('failure' in issued) {
+      logControlDiagnostic(
+        'workspace_scm_grant_refused',
+        {
+          sandboxId: deps.platform().sandboxId,
+          workspaceId: workspace.workspaceId,
+          code: issued.failure.code,
+          retryable: issued.failure.retryable,
+          reason: issued.failure.reason,
+        },
+        'warn'
+      );
+      return;
+    }
+    if (issued.grant === null) return;
+    // The broker call yields: store the grant only while its allocation still runs this workspace.
+    const current = await deps.allocation();
+    if (
+      current.kind === 'connected' &&
+      current.allocationId === allocationId &&
+      readWorkspaceSpec(db)?.desiredState === 'ready' &&
+      authority(current) === null
+    )
+      writeWorkspaceScmGrant(db, issued.grant);
+  }
+
+  /**
    * Renews a grant that is due, asking the broker again and keeping every alias. A refusal
    * revokes the grant; a transient failure throws, so the alarm retries with backoff.
    */
@@ -318,6 +371,7 @@ export function createWorkspaceScm(
 
   return {
     issueForPrepare,
+    issueForConnected,
     authority,
     chatRepositories,
     /** Stores a capability that admission renewed for the grant it read. */

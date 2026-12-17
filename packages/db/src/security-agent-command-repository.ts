@@ -249,7 +249,9 @@ export async function listActiveSecurityAgentCommandsForOwner(
   return db
     .select()
     .from(security_agent_commands)
-    .where(and(ownerWhere(owner), inArray(security_agent_commands.status, ['accepted', 'running'])))
+    .where(
+      and(ownerWhere(owner), sql`${security_agent_commands.status} IN ('accepted', 'running')`)
+    )
     .orderBy(desc(security_agent_commands.created_at))
     .limit(limit);
 }
@@ -297,17 +299,26 @@ export async function reconcileStaleSecurityAgentCommands(
 
 export async function deleteRetainedSecurityAgentCommands(
   db: SecurityAgentCommandDb,
-  terminalBefore: Date
+  terminalBefore: Date,
+  limit = 1_000
 ): Promise<number> {
-  const deleted = await db
-    .delete(security_agent_commands)
-    .where(
-      and(
-        inArray(security_agent_commands.status, ['succeeded', 'failed', 'no_op']),
-        lt(security_agent_commands.updated_at, terminalBefore.toISOString())
-      )
-    )
-    .returning({ id: security_agent_commands.id });
+  if (limit <= 0) return 0;
 
-  return deleted.length;
+  const terminalBeforeIso = terminalBefore.toISOString();
+  const retained = and(
+    inArray(security_agent_commands.status, ['succeeded', 'failed', 'no_op']),
+    lt(security_agent_commands.updated_at, terminalBeforeIso)
+  );
+  const deletable = db
+    .select({ id: security_agent_commands.id })
+    .from(security_agent_commands)
+    .where(retained)
+    .limit(limit)
+    .for('update', { skipLocked: true });
+
+  const result = await db
+    .delete(security_agent_commands)
+    .where(inArray(security_agent_commands.id, deletable));
+
+  return result.rowCount ?? 0;
 }

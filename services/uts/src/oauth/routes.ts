@@ -316,7 +316,7 @@ export function oauthService(
     const createServiceAccount =
       env.STS !== undefined
         ? stsServiceAccountCreator(env.STS, config, ctx, () =>
-            brokerProofOf(env, config, ctx, () => signInStore)
+            brokerProofFromEnv(env, 'uts', config.environment)
           )
         : undefined;
     const signInPages = signInHandoff(

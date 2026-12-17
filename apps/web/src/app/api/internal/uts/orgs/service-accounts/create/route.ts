@@ -19,6 +19,7 @@ import {
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const INVISIBLE_CHAR_RE = /[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g;
 
 /**
  * Internal UTS-only endpoint allowing an organization owner/admin to create a new Service Account
@@ -39,7 +40,11 @@ export async function POST(request: Request): Promise<Response> {
   }
 
   const { appUserId, organizationId, name } = parsed.data;
-  if (name.length === 0 || CONTROL_CHAR_RE.test(name)) {
+  if (
+    name.length === 0 ||
+    CONTROL_CHAR_RE.test(name) ||
+    name.replace(INVISIBLE_CHAR_RE, '').length === 0
+  ) {
     return Response.json(
       { outcome: 'invalid_name' } satisfies UtsOrgServiceAccountCreateResponse,
       { status: 400, headers }

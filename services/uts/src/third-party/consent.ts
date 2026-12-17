@@ -467,11 +467,15 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           return { status: 'denied' };
         }
         if (isCreateRequest) {
-          if (!deps.createServiceAccount) return { status: 'denied' };
+          if (!deps.createServiceAccount || sessionCookieValue(request) === null) {
+            return { status: 'denied' };
+          }
           if (
             rawNewSaName.length === 0 ||
             rawNewSaName.length > 100 ||
-            /[\u0000-\u001f\u007f]/.test(rawNewSaName)
+            /[\u0000-\u001f\u007f]/.test(rawNewSaName) ||
+            rawNewSaName.replace(/[\s\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff]/g, '').length ===
+              0
           ) {
             return await view(
               'ask',

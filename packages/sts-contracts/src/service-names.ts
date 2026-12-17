@@ -123,6 +123,10 @@ export const STS_INTERNAL_READ_PROXY_DB_EXPLAIN = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'db.explain'
 );
+export const STS_INTERNAL_READ_PROXY_BILLING_READ = stsScope(
+  INTERNAL_READ_PROXY_AUDIENCE,
+  'billing.read'
+);
 export const STS_INTERNAL_READ_PROXY_POSTHOG_READ = stsScope(
   INTERNAL_READ_PROXY_AUDIENCE,
   'posthog.read'

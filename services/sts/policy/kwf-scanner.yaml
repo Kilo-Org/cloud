@@ -14,6 +14,7 @@ secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
   - internal-read-proxy:axiom.read
+  - internal-read-proxy:billing.read
   - internal-read-proxy:db.explain
   - internal-read-proxy:sentry.read
   - internal-read-proxy:posthog.read

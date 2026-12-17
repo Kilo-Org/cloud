@@ -42,6 +42,7 @@ export const SUPPORTED_SERVICES = [
   'sentry',
   'r2',
   'analytics-engine',
+  'billing',
   'posthog',
   'pylon',
 ];

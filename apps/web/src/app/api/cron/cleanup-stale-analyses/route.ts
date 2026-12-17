@@ -1,4 +1,4 @@
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { cronAuthorizationRefusal } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -12,7 +12,6 @@ import {
   cleanupStaleStartReservations,
 } from '@/lib/security-agent/db/security-analysis';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { drainPendingWorkGrantRevocations } from '@/lib/agent-config/db/unattended-work-grants';
 
 const log = sentryLogger('security-agent:cron-cleanup', 'info');
@@ -34,17 +33,16 @@ const STALE_ANOMALY_THRESHOLD = 10;
  * Recommended schedule: Every 15 minutes
  */
 export async function GET(request: Request) {
-  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-  // Verify authorization
   const authHeader = request.headers.get('authorization');
-
-  // Check if authorization header matches the secret
-  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    cronWarn(
-      'SECURITY: Invalid CRON job authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const refusal = await cronAuthorizationRefusal(request);
+  if (refusal) {
+    if (refusal.status === 401) {
+      cronWarn(
+        'SECURITY: Invalid CRON job authorization attempt: ' +
+          (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
+      );
+    }
+    return refusal;
   }
 
   const run = createScheduledJobRun({

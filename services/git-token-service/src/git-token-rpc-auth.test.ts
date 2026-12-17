@@ -269,4 +269,95 @@ describe('GitTokenRPCEntrypoint STS admission', () => {
       expect.anything()
     );
   });
+
+  it('refuses tokenless calls on all 17 RPC methods in enforce mode', async () => {
+    const rpc = service('enforce');
+    await expect(rpc.getTokenForRepo(repoParams)).resolves.toEqual({
+      success: false,
+      reason: 'no_installation_found',
+    });
+    await expect(
+      rpc.getTokenForRepositoryId({
+        repositoryId: 42,
+        userId: 'user-1',
+        expectedIntegrationId: integrationId,
+      })
+    ).resolves.toEqual({ success: false, reason: 'no_installation_found' });
+    await expect(rpc.authorizeCloudAgentGitHubRepo(repoParams)).resolves.toEqual({
+      success: false,
+      reason: 'no_installation_found',
+    });
+    await expect(rpc.listHostedWorkspaceGitHubRepositories(hostedParams)).resolves.toEqual({
+      success: false,
+      reason: 'access_denied',
+    });
+    await expect(
+      rpc.resolveHostedWorkspaceGitHubRepositories({ userId: 'user-1', repositoryIds: [42] })
+    ).resolves.toEqual({ success: false, reason: 'access_denied' });
+    await expect(rpc.getCloudAgentAuthForRepo(repoParams)).resolves.toEqual({
+      success: false,
+      reason: 'no_installation_found',
+    });
+    await expect(
+      rpc.issueGitHubSessionCapability({ ...repoParams, outboundContainerId: 'ctr-1' })
+    ).resolves.toEqual({ success: false, reason: 'no_installation_found' });
+    await expect(
+      rpc.redeemGitHubSessionCapability({
+        capability: 'cap',
+        outboundContainerId: 'ctr-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.github.com/repos/owner/repo',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_capability' });
+    await expect(rpc.getToken('123')).rejects.toBeInstanceOf(GitHubInstallationAccessDeniedError);
+    await expect(rpc.getRepositoryToken('123', 'lite', integrationId, 42)).rejects.toBeInstanceOf(
+      GitHubInstallationAccessDeniedError
+    );
+    await expect(rpc.getTokenForIntegration(integrationParams)).resolves.toEqual({
+      success: false,
+      reason: 'unavailable',
+    });
+    await expect(rpc.getGitLabToken({ userId: 'user-1' })).resolves.toEqual({
+      success: false,
+      reason: 'no_token',
+    });
+    await expect(rpc.getBitbucketToken({ userId: 'user-1', orgId: 'org-1' })).resolves.toEqual({
+      success: false,
+      reason: 'insufficient_permissions',
+    });
+    await expect(
+      rpc.issueBitbucketSessionCapability({
+        userId: 'user-1',
+        orgId: 'org-1',
+        outboundContainerId: 'ctr-1',
+        workspaceUuid: '{ws}',
+        repositoryUuid: '{repo}',
+        repositoryUrl: 'https://bitbucket.org/ws/repo.git',
+      })
+    ).resolves.toEqual({ success: false, reason: 'insufficient_permissions' });
+    await expect(
+      rpc.redeemBitbucketSessionCapability({
+        capability: 'cap',
+        outboundContainerId: 'ctr-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.bitbucket.org/2.0/repositories/ws/repo',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_capability' });
+    await expect(
+      rpc.issueGitLabSessionCapability({
+        userId: 'user-1',
+        gitUrl: 'https://gitlab.com/group/project.git',
+        outboundContainerId: 'ctr-1',
+      })
+    ).resolves.toEqual({ success: false, reason: 'no_token' });
+    await expect(
+      rpc.redeemGitLabSessionCapability({
+        capability: 'cap',
+        outboundContainerId: 'ctr-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://gitlab.com/api/v4/projects/1',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_capability' });
+    expect(fetchJwks).not.toHaveBeenCalled();
+  });
 });

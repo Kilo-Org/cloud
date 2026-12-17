@@ -450,6 +450,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       { IRP_VERCEL_BILLING_TOKEN: 'vercel-synthetic-token' },
       'kwf-fixer'
     );
-    expect(refused.response.status).toBe(403);
+    expect(refused.response.status).toBe(401);
+    expect(refused.json.status).toBe('unauthorized');
   });
 });

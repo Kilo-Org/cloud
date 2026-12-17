@@ -7,6 +7,28 @@ import { z } from 'zod';
 import { authorizeInternalStsOnlyRequest, OPERATOR_SCOPES } from '@/lib/internal-api-auth';
 
 const NO_STORE_HEADERS = { 'Cache-Control': 'no-store' };
+const OPERATOR_ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/;
+
+export type OperatorBatchErrorStatus = 400 | 404 | 409 | 422 | 500 | 502 | 503;
+
+/**
+ * Typed domain failure thrown by an operator route batch handler. `code` is restricted to a
+ * lowercase snake_case identifier so returning and logging it can never leak PII or raw records.
+ */
+export class OperatorBatchError extends Error {
+  readonly code: string;
+  readonly status: OperatorBatchErrorStatus;
+
+  constructor(code: string, status: OperatorBatchErrorStatus = 500) {
+    if (!OPERATOR_ERROR_CODE_RE.test(code)) {
+      throw new Error('Invalid operator error code');
+    }
+    super(code);
+    this.name = 'OperatorBatchError';
+    this.code = code;
+    this.status = status;
+  }
+}
 
 const OperatorModeSchema = z.enum(['dry-run', 'apply']);
 export type OperatorMode = z.infer<typeof OperatorModeSchema>;
@@ -111,6 +133,19 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
         cursor,
       });
     } catch (error) {
+      if (error instanceof OperatorBatchError) {
+        console.error('operator_batch_failed', {
+          op: options.op,
+          mode,
+          errorName: error.name,
+          errorCode: error.code,
+          status: error.status,
+        });
+        return NextResponse.json(
+          { error: error.code },
+          { status: error.status, headers: NO_STORE_HEADERS }
+        );
+      }
       console.error('operator_batch_failed', {
         op: options.op,
         mode,

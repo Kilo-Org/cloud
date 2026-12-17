@@ -17,6 +17,7 @@ vi.mock('react-native', async () => {
 });
 vi.mock('@rn-primitives/slot', () => ({ Text: 'Slot.Text' }));
 vi.mock('react-i18next', () => ({
+  initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
@@ -42,8 +43,8 @@ describe('Consent Section RTL direction', () => {
     );
 
     const texts = root.findAllByType('Text' as never);
-    const sentryNode = texts.find((n) => n.props.children === 'Sentry.');
-    const arabicNode = texts.find((n) => n.props.children === 'تحديد الأعطال وإصلاحها.');
+    const sentryNode = texts.find(n => n.props.children === 'Sentry.');
+    const arabicNode = texts.find(n => n.props.children === 'تحديد الأعطال وإصلاحها.');
 
     expect(sentryNode).toBeDefined();
     expect(sentryNode?.props.style).toEqual(

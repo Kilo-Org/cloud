@@ -739,15 +739,23 @@ export async function handleLlmProxyRequest(
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
-  if (attempt.type === 'unknown-gateway-model') {
-    return unknownModelResponse(effectiveModelIdLowerCased);
-  }
   const stickiness =
     modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
-  if (attempt.type === 'error') {
-    if (stickiness && attempt.response.status >= 500) forgetAutoFreeStickyModel(stickiness);
-    return attempt.response;
+  const finishAttempt = (response: NextResponseType<unknown>) => {
+    // Leave the pin and its expiry alone so the client can retry a 429 on the same model.
+    if (!stickiness || response.status === 429) return response;
+    const upstream = attempt.type === 'success' ? attempt.response : undefined;
+    if (response.status >= 400 || (upstream && upstream.status >= 400 && upstream.status !== 429)) {
+      forgetAutoFreeStickyModel(stickiness);
+    } else if (upstream?.ok && response.ok) {
+      rememberAutoFreeStickyModel(stickiness);
+    }
+    return response;
+  };
+  if (attempt.type === 'unknown-gateway-model') {
+    return finishAttempt(unknownModelResponse(effectiveModelIdLowerCased));
   }
+  if (attempt.type === 'error') return finishAttempt(attempt.response);
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
@@ -776,13 +784,5 @@ export async function handleLlmProxyRequest(
     if (stickiness) forgetAutoFreeStickyModel(stickiness);
     throw error;
   });
-  // Rewriting can turn a provider rejection or a failed body read into a gateway 5xx.
-  if (stickiness) {
-    if (attempt.response.status >= 500 || response.status >= 500) {
-      forgetAutoFreeStickyModel(stickiness);
-    } else if (attempt.response.ok && response.ok) {
-      rememberAutoFreeStickyModel(stickiness);
-    }
-  }
-  return response;
+  return finishAttempt(response);
 }

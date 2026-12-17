@@ -5812,10 +5812,10 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 
-    it('drops the pin on an upstream 500', async () => {
+    it.each([400, 500])('drops the pin on an upstream %i', async status => {
       mockedUpstreamRequest.mockResolvedValue({
         type: 'success',
-        response: upstreamJsonResponse({ error: { message: 'overloaded' } }, 500),
+        response: upstreamJsonResponse({ error: { message: 'request failed' } }, status),
       });
 
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
@@ -5823,6 +5823,17 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(response.ok).toBe(false);
       expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
       expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+    });
+
+    it('drops the pin when the gateway no longer lists the selected model', async () => {
+      mockedIsValidOpenRouterModelId.mockResolvedValue(false);
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(404);
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 
     it.each([
@@ -5878,30 +5889,42 @@ describe('kilo-auto/efficient classifier billing', () => {
       expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 
-    it('drops the pin when the gateway returns a 503 without an upstream response', async () => {
-      mockedUpstreamRequest.mockResolvedValue({
-        type: 'error',
-        response: NextResponse.json({ error: 'upstream unreachable' }, { status: 503 }),
-      });
+    it.each([422, 503])(
+      'drops the pin on a gateway %i without an upstream response',
+      async status => {
+        mockedUpstreamRequest.mockResolvedValue({
+          type: 'error',
+          response: NextResponse.json({ error: 'request failed' }, { status }),
+        });
 
-      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(response.status).toBe(503);
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
-    });
+        expect(response.status).toBe(status);
+        expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+        expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      }
+    );
 
-    it('leaves the pin and its expiry alone on a 429', async () => {
-      mockedUpstreamRequest.mockResolvedValue({
-        type: 'success',
-        response: upstreamJsonResponse({ error: { message: 'rate limited' } }, 429),
-      });
+    it.each(['upstream', 'gateway'])(
+      'leaves the pin and its expiry alone on a %s 429',
+      async source => {
+        const rateLimit = NextResponse.json(
+          { error: { message: 'rate limited' } },
+          { status: 429 }
+        );
+        mockedUpstreamRequest.mockResolvedValue(
+          source === 'upstream'
+            ? { type: 'success', response: rateLimit }
+            : { type: 'error', response: rateLimit }
+        );
 
-      await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+        const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
-      expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
-    });
+        expect(response.status).toBe(429);
+        expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
+        expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      }
+    );
 
     it('reads the sticky model with the session and caller from the request', async () => {
       const actualResolution = jest.requireActual<typeof AutoModelResolution>(

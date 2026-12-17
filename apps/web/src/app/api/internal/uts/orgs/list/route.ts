@@ -169,7 +169,7 @@ async function listOrganizations(
         tx
       );
       const serviceAccountsByOrg = new Map<string, UtsOrgServiceAccount[]>();
-      if (includeServiceAccounts && !user.is_bot) {
+      if (includeServiceAccounts && !user.is_bot && normalizedOrgId === undefined) {
         const adminOrgIds = list
           .filter(membership => membership.role === 'owner' || membership.role === 'admin')
           .map(({ id }) => id);
@@ -211,13 +211,13 @@ async function listOrganizations(
           const accounts = includeServiceAccounts
             ? serviceAccountsByOrg.get(membership.id)
             : undefined;
+          const serviceAccounts =
+            accounts !== undefined && accounts.length > 0 ? { serviceAccounts: accounts } : {};
           return {
             ...membership,
             ssoEnforcement:
               policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
-            ...(accounts !== undefined && accounts.length > 0
-              ? { serviceAccounts: accounts }
-              : {}),
+            ...serviceAccounts,
           };
         }),
         ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),

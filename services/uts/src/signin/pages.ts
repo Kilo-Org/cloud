@@ -1595,7 +1595,8 @@ export function consentPage(view: ConsentView): Response {
   const initialSelectedOrg =
     picker !== undefined && picker.requireExplicitChoice !== true ? picker.selected : null;
   const hideServiceAccountFieldInitially =
-    orgsWithServiceAccounts.length === 0 || initialSelectedOrg === null;
+    initialSelectedOrg === null ||
+    !orgsWithServiceAccounts.some(organization => organization.id === initialSelectedOrg);
   const serviceAccountField =
     view.allowServiceAccount && orgsWithServiceAccounts.length > 0
       ? `<fieldset id="consent-service-account-fieldset" class="picker"${hideServiceAccountFieldInitially ? ' hidden' : ''}>

@@ -163,7 +163,10 @@ export type ThirdPartyStore = {
    * consent for this client. The list is the live Web answer; `retry` throws a retryable store
    * error so the page shows its try-again state.
    */
-  consentOrganizations(accountId: string, clientId: string): Promise<
+  consentOrganizations(
+    accountId: string,
+    clientId: string
+  ): Promise<
     {
       id: string;
       name: string;

@@ -69,41 +69,40 @@ export const getVercelModelsMetadataFromDatabase = createGatewayModelsFetcher(
   'Vercel'
 );
 
-const getRawOpenRouterModels = createGatewayModelsFetcher(
-  OPENROUTER,
-  openRouterGatewayModelsSource,
-  'OpenRouter'
-);
+// Pins can recover before the catalog refreshes. Derive the map from both snapshots without
+// adding a TTL of its own, just like the model-id projections below.
+function withAliasTargets(
+  fetchModels: CachedFetchGetter<GatewayModelMap>,
+  fetchTargets: CachedFetchGetter<LatestAliasTargets>
+): CachedFetchGetter<GatewayModelMap> {
+  const byCatalog = new WeakMap<
+    GatewayModelMap,
+    { targets: LatestAliasTargets; value: GatewayModelMap }
+  >();
 
-// A cold pin read retries sooner than the catalog. Reuse the effective map only while both
-// snapshots are unchanged, so a failed pin read neither hides the catalog nor freezes it unpinned.
-let effective:
-  | {
-      models: GatewayModelMap;
-      targets: LatestAliasTargets;
-      value: GatewayModelMap;
-    }
-  | undefined;
+  async function getWithSource(): Promise<CachedFetchResult<GatewayModelMap>> {
+    const [models, targets] = await Promise.all([
+      readCachedWithSource(fetchModels),
+      readCachedWithSource(fetchTargets),
+    ]);
+    const cached = byCatalog.get(models.value);
+    const coldDefault = models.coldDefault || targets.coldDefault;
+    if (cached?.targets === targets.value) return { value: cached.value, coldDefault };
 
-async function readOpenRouterModels(): Promise<CachedFetchResult<GatewayModelMap>> {
-  const [models, targets] = await Promise.all([
-    readCachedWithSource(getRawOpenRouterModels),
-    readCachedWithSource(getLatestAliasTargets),
-  ]);
-  if (!effective || effective.models !== models.value || effective.targets !== targets.value) {
-    effective = {
-      models: models.value,
-      targets: targets.value,
-      value: applyLatestAliasTargets(models.value, targets.value),
-    };
+    const value = applyLatestAliasTargets(models.value, targets.value);
+    byCatalog.set(models.value, { targets: targets.value, value });
+    return { value, coldDefault };
   }
-  return { value: effective.value, coldDefault: models.coldDefault || targets.coldDefault };
+
+  const get: CachedFetchGetter<GatewayModelMap> = async () => (await getWithSource()).value;
+  get.getWithSource = getWithSource;
+  return get;
 }
 
-export const getOpenRouterModelsMetadataFromDatabase: CachedFetchGetter<
-  GatewayModelMap
-> = async () => (await readOpenRouterModels()).value;
-getOpenRouterModelsMetadataFromDatabase.getWithSource = readOpenRouterModels;
+export const getOpenRouterModelsMetadataFromDatabase = withAliasTargets(
+  createGatewayModelsFetcher(OPENROUTER, openRouterGatewayModelsSource, 'OpenRouter'),
+  getLatestAliasTargets
+);
 
 export async function resolveOpenRouterModelAlias(modelId: string): Promise<string> {
   if (!isLatestAliasId(modelId)) {

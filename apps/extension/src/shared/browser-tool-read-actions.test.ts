@@ -19,6 +19,18 @@ interface RecordedCommand {
   readonly params: Record<string, unknown> | undefined;
 }
 
+interface FakePageBody {
+  readonly innerText?: string | null;
+  readonly textContent?: string | null;
+}
+
+const evaluatePageExpression = (expression: string, body: FakePageBody | null): unknown => {
+  // eslint-disable-next-line eslint/no-new-func, typescript-eslint/no-implied-eval -- evaluates the generated in-page predicate against a mock document
+  const run = new Function('document', `return (${expression});`) as (document: unknown) => unknown;
+
+  return run({ body });
+};
+
 const axNode = (node: {
   backendDOMNodeId?: number;
   childIds?: string[];
@@ -51,8 +63,9 @@ const createSession = ({
   layoutMetrics,
   layoutMetricsError = false,
   requestsSinceLoad = [],
-  pageText = () => '',
+  pageBody = (): FakePageBody | null => ({ innerText: '' }),
   responseBody,
+  runtimeResult,
   screenshot = 'QUJD',
   timeOrigin,
   webMcpTools,
@@ -69,8 +82,9 @@ const createSession = ({
   layoutMetrics?: Record<string, unknown>;
   layoutMetricsError?: boolean;
   requestsSinceLoad?: BrowserNetworkRequest[];
-  pageText?: () => string;
+  pageBody?: () => FakePageBody | null;
   responseBody?: { base64Encoded?: boolean; body?: string };
+  runtimeResult?: (expression: string) => Record<string, unknown>;
   screenshot?: string;
   timeOrigin?: number;
   webMcpTools?: { description?: string; name?: string; title?: string }[];
@@ -161,7 +175,11 @@ const createSession = ({
           return { result: { value: JSON.stringify({ tools: webMcpTools ?? [] }) } };
         }
 
-        return { result: { value: pageText() } };
+        if (runtimeResult !== undefined) {
+          return runtimeResult(expression);
+        }
+
+        return { result: { value: evaluatePageExpression(expression, pageBody()) } };
       }
 
       return {};
@@ -1054,7 +1072,7 @@ describe('browser_wait_for', () => {
   it('returns when the text appears', async () => {
     let nowMs = 0;
     let text = '';
-    const { session } = createSession({ pageText: () => text });
+    const { session, commands } = createSession({ pageBody: () => ({ innerText: text }) });
     const result = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
@@ -1066,12 +1084,21 @@ describe('browser_wait_for', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(String(result.ok ? result.value : '')).toContain('Text "Ready" appeared');
+    expect(result.ok ? result.value : '').toBe('Text "Ready" appeared after 0.1 seconds.');
+
+    const evaluations = commands.filter(command => command.method === 'Runtime.evaluate');
+
+    expect(evaluations.length).toBeGreaterThan(0);
+    for (const evaluation of evaluations) {
+      expect(evaluation.params?.['returnByValue']).toBe(true);
+      expect(String(evaluation.params?.['expression'])).toContain('normalized.includes(');
+      expect(String(evaluation.params?.['expression'])).not.toContain(text);
+    }
   });
 
   it('matches text case-insensitively and across whitespace, like the scripting backend', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'READY   to\nstart' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'READY   to\nstart' }) });
     const result = await runReadBrowserTool(
       'browser_wait_for',
       { text: 'ready to start' },
@@ -1092,7 +1119,7 @@ describe('browser_wait_for', () => {
 
   it('matches textGone case-insensitively too', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'Loading' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'Loading' }) });
     const result = await runReadBrowserTool('browser_wait_for', { textGone: 'LOADING' }, session, {
       now: () => nowMs,
       pollIntervalMs: 100,
@@ -1128,7 +1155,7 @@ describe('browser_wait_for', () => {
 
   it('reports a timed-out disappearance too', async () => {
     let nowMs = 0;
-    const { session } = createSession({ pageText: () => 'Still here' });
+    const { session } = createSession({ pageBody: () => ({ innerText: 'Still here' }) });
     const result = await runReadBrowserTool(
       'browser_wait_for',
       { textGone: 'Still here' },
@@ -1147,6 +1174,108 @@ describe('browser_wait_for', () => {
     expect(result).toMatchObject({
       error: 'Timed out waiting for text "Still here" to disappear after 1.0 seconds.',
     });
+  });
+
+  it('matches special characters literally via the escaped in-page needle', async () => {
+    let nowMs = 0;
+    const needle = String.raw`She said "a\b".* [x]+ (y)`;
+    const { session } = createSession({ pageBody: () => ({ innerText: needle }) });
+    const result = await runReadBrowserTool('browser_wait_for', { text: needle }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 5000,
+    });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('matches an empty or whitespace-only text immediately and never waits for its disappearance', async () => {
+    let nowMs = 0;
+    const { session } = createSession({ pageBody: () => ({ innerText: 'content' }) });
+    const appeared = await runReadBrowserTool('browser_wait_for', { text: '   ' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(appeared.ok).toBe(true);
+
+    const stillThere = await runReadBrowserTool('browser_wait_for', { textGone: '' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(stillThere.ok).toBe(false);
+  });
+
+  it('falls back to textContent when innerText is empty and tolerates a missing body', async () => {
+    let nowMs = 0;
+    const { session } = createSession({
+      pageBody: () => ({ innerText: '', textContent: 'Ready' }),
+    });
+    const fallback = await runReadBrowserTool('browser_wait_for', { text: 'ready' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(fallback.ok).toBe(true);
+
+    const { session: noBodySession } = createSession({ pageBody: () => null });
+    const emptyWithNoBody = await runReadBrowserTool(
+      'browser_wait_for',
+      { text: '' },
+      noBodySession,
+      {
+        now: () => nowMs,
+        pollIntervalMs: 100,
+        sleep: async milliseconds => {
+          nowMs += milliseconds;
+        },
+        waitTimeoutMs: 1000,
+      }
+    );
+
+    expect(emptyWithNoBody.ok).toBe(true);
+  });
+
+  it('treats a non-boolean CDP evaluation result as the old empty-string fallback', async () => {
+    let nowMs = 0;
+    const { session } = createSession({ runtimeResult: () => ({ result: { value: 'Ready' } }) });
+    const notMatched = await runReadBrowserTool('browser_wait_for', { text: 'Ready' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(notMatched.ok).toBe(false);
+
+    const emptyMatched = await runReadBrowserTool('browser_wait_for', { text: '' }, session, {
+      now: () => nowMs,
+      pollIntervalMs: 100,
+      sleep: async milliseconds => {
+        nowMs += milliseconds;
+      },
+      waitTimeoutMs: 1000,
+    });
+
+    expect(emptyMatched.ok).toBe(true);
   });
 });
 

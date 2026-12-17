@@ -6,6 +6,7 @@ import {
   buildBrowserAriaSnapshot,
   captureBrowserAriaSnapshot,
   describeUnsupportedFilename,
+  readPageBoolean,
   renderBrowserAriaSnapshot,
 } from './browser-tool-snapshot';
 import type { BrowserAriaNode, BrowserToolPageSession } from './browser-tool-snapshot';
@@ -381,5 +382,16 @@ describe('filename support', () => {
   it('explains that a filename cannot be written', () => {
     expect(describeUnsupportedFilename('snapshot.yaml')).toContain('could not be written');
     expect(describeUnsupportedFilename('snapshot.yaml')).toContain('snapshot.yaml');
+  });
+});
+
+describe('readPageBoolean', () => {
+  it('returns only boolean evaluation results', async () => {
+    const { session } = createFakeSession();
+
+    await expect(readPageBoolean(session, 'true')).resolves.toBe(true);
+    await expect(readPageBoolean(session, 'false')).resolves.toBe(false);
+    await expect(readPageBoolean(session, '"page text"')).resolves.toBeUndefined();
+    await expect(readPageBoolean(session, 'null')).resolves.toBeUndefined();
   });
 });

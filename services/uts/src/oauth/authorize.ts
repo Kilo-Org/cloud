@@ -132,16 +132,6 @@ const OidcReauthStampSchema = z.strictObject({
   freshAfterMs: z.number().int().positive(),
 });
 
-/** Fallback AES-GCM seal key when email hash key is absent (local dev / minimal unit tests). */
-let fallbackReauthKey: Uint8Array | null = null;
-function reauthSealKey(configured?: Uint8Array): Uint8Array {
-  if (configured !== undefined) return configured;
-  if (fallbackReauthKey === null) {
-    fallbackReauthKey = crypto.getRandomValues(new Uint8Array(32));
-  }
-  return fallbackReauthKey;
-}
-
 async function readOidcReauthStamp(
   request: Request,
   key: Uint8Array,
@@ -681,10 +671,22 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   const fail = (error: OAuthErrorCode, description: string): Response =>
     back({ error, error_description: description });
   /** An error before the hand-off. */
-  const refuse = (error: OAuthErrorCode, description: string): Response =>
-    client.kind === 'third_party'
-      ? directError(effectiveRequest, appOriginOf(deps.config.environment), error, description)
-      : fail(error, description);
+  const refuse = (error: OAuthErrorCode, description: string): Response => {
+    if (client.kind !== 'third_party') return fail(error, description);
+    const status = error === 'temporarily_unavailable' ? 503 : error === 'server_error' ? 500 : 400;
+    const headers: Record<string, string> =
+      error === 'temporarily_unavailable'
+        ? { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) }
+        : {};
+    return directError(
+      effectiveRequest,
+      appOriginOf(deps.config.environment),
+      error,
+      description,
+      status,
+      headers
+    );
+  };
 
   if (stateParam.status === 'repeated' || (state !== null && state.length > MAX_STATE_LENGTH)) {
     return refuse('invalid_request', 'state must appear once and hold at most 1024 characters');
@@ -908,7 +910,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
-        const sealKey = reauthSealKey(deps.oidcReauthKey);
+        if (deps.oidcReauthKey === undefined) {
+          return refuse(
+            'temporarily_unavailable',
+            'the authorization service is temporarily unavailable'
+          );
+        }
+        const sealKey = deps.oidcReauthKey;
         const stamped = await readOidcReauthStamp(
           effectiveRequest,
           sealKey,
@@ -1045,20 +1053,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (decision.status === 'denied') return fail('access_denied', 'the user denied the request');
   if (decision.status === 'refused') {
     if (isPromptNoneError(decision.error)) return promptNoneFail(decision.error);
-    if (decision.error === 'temporarily_unavailable' || decision.error === 'server_error') {
-      if (oidc?.promptNone) return promptNoneFail(decision.error);
-      return directError(
-        effectiveRequest,
-        appOriginOf(deps.config.environment),
-        decision.error,
-        decision.error === 'temporarily_unavailable'
-          ? 'the authorization service is temporarily unavailable'
-          : 'the authorization could not be completed',
-        decision.error === 'temporarily_unavailable' ? 503 : 500,
-        decision.error === 'temporarily_unavailable'
-          ? ({ 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) } as Record<string, string>)
-          : ({} as Record<string, string>)
-      );
+    if (
+      oidc?.promptNone &&
+      (decision.error === 'temporarily_unavailable' || decision.error === 'server_error')
+    ) {
+      return promptNoneFail(decision.error);
     }
     return cliOrgPermissionPolicy && decision.error === 'access_denied'
       ? cannotAuthorize()

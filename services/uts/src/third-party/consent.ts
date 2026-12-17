@@ -359,7 +359,10 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
 
     if (request.method !== 'POST') {
-      if (new URL(request.url).searchParams.get('prompt') === 'consent') {
+      if (
+        new URL(request.url).searchParams.get('prompt')?.split(' ').includes('consent') ??
+        false
+      ) {
         const retryOrgRaw = new URL(request.url).searchParams.get(RETRY_ORG_PARAM);
         const retrySubmitted =
           retryOrgRaw === null

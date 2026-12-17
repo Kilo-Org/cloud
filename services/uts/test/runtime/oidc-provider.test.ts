@@ -394,18 +394,51 @@ describe('OIDC authorization code flow', () => {
   });
 
   it('stamps a sealed HttpOnly re-auth cookie for prompt=login and max_age=0 and ignores client-supplied fresh_after', async () => {
+    const reauthKey = new Uint8Array(32).fill(7);
     const url = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+
+    // Without a configured server-side seal key, prompt=login fails closed with 503 instead of
+    // using an isolate-local random key that would loop across Workers isolates.
+    const unconfigured = await call(
+      new Request(url),
+      oauthDeps(fakeGrants().access, {
+        clients: cimdClients,
+        handoff: async () => ({
+          status: 'interaction',
+          response: new Response('sign-in', { status: 200 }),
+        }),
+      })
+    );
+    expect(unconfigured.status).toBe(503);
+    expect(unconfigured.headers.get('Retry-After')).toBe('2');
+
+    const withReauthKey = (deps: OAuthDeps): OAuthDeps => ({
+      ...deps,
+      secretDeps: async () => {
+        const secret = await deps.secretDeps();
+        return {
+          ...secret,
+          signIn: {
+            ...secret.signIn,
+            methods: { ...secret.signIn.methods, emailHashKey: reauthKey },
+          },
+        };
+      },
+    });
+
     const seenFirst: PendingAuthorization[] = [];
     const before = Date.now();
     const first = await call(
       new Request(url),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async (_request, pending) => {
-          seenFirst.push(pending);
-          return { status: 'interaction', response: new Response('sign-in', { status: 200 }) };
-        },
-      })
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async (_request, pending) => {
+            seenFirst.push(pending);
+            return { status: 'interaction', response: new Response('sign-in', { status: 200 }) };
+          },
+        })
+      )
     );
     expect(first.status).toBe(200);
     const setCookie = first.headers.get('Set-Cookie') ?? '';
@@ -424,10 +457,12 @@ describe('OIDC authorization code flow', () => {
     forgedLoginUrl.searchParams.set('fresh_after', String(Date.now() - 300_000));
     const forgedLogin = await call(
       new Request(forgedLoginUrl),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: approving(new Date(Date.now() - 120_000)),
-      })
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() - 120_000)),
+        })
+      )
     );
     expect(locationOf(forgedLogin).searchParams.get('error')).toBe('access_denied');
 
@@ -449,10 +484,12 @@ describe('OIDC authorization code flow', () => {
     const staleGrants = fakeGrants();
     const stale = await call(
       new Request(url, { headers: { Cookie: cookiePair } }),
-      oauthDeps(staleGrants.access, {
-        clients: cimdClients,
-        handoff: approving(new Date(stamp - 1_000), seenStale),
-      })
+      withReauthKey(
+        oauthDeps(staleGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp - 1_000), seenStale),
+        })
+      )
     );
     expect(locationOf(stale).searchParams.get('error')).toBe('access_denied');
     expect(seenStale.map(pending => pending.oidc)).toEqual([
@@ -466,10 +503,12 @@ describe('OIDC authorization code flow', () => {
     });
     const fresh = await call(
       new Request(url, { headers: { Cookie: cookiePair } }),
-      oauthDeps(freshGrants.access, {
-        clients: cimdClients,
-        handoff: approving(new Date(stamp + 1)),
-      })
+      withReauthKey(
+        oauthDeps(freshGrants.access, {
+          clients: cimdClients,
+          handoff: approving(new Date(stamp + 1)),
+        })
+      )
     );
     expect(locationOf(fresh).searchParams.get('code')).not.toBeNull();
     expect(fresh.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
@@ -481,13 +520,15 @@ describe('OIDC authorization code flow', () => {
     // `max_age=0` stamps the same sealed re-auth cookie on interaction.
     const zero = await call(
       new Request(await authorizeUrl({ scope: 'openid', max_age: '0' })),
-      oauthDeps(fakeGrants().access, {
-        clients: cimdClients,
-        handoff: async () => ({
-          status: 'interaction',
-          response: new Response('sign-in', { status: 200 }),
-        }),
-      })
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: async () => ({
+            status: 'interaction',
+            response: new Response('sign-in', { status: 200 }),
+          }),
+        })
+      )
     );
     expect(zero.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=');
   });

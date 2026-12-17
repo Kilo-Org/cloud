@@ -456,7 +456,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // connection's own authorization URL without the hint, and the picker must show even for a
     // browser that holds a live issuer session: the employee is switching away from that account.
     const explicitChoice = url.searchParams.has(UTS_SIGNIN_CHOICE_PARAM);
-    const forceConfirm = url.searchParams.get('prompt') === 'consent';
+    const forceConfirm = url.searchParams.get('prompt')?.split(' ').includes('consent') ?? false;
     const namedConnection = explicitChoice ? undefined : pending.ssoConnectionId;
     // A browser that already holds the named connection's live SSO session verifies its GET return
     // without an anonymous lookup window, so a shared egress address never blocks a completed

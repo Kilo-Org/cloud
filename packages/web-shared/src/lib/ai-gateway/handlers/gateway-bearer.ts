@@ -3,7 +3,7 @@ import { after, NextResponse } from 'next/server';
 import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  kilocode_users,
+  type kilocode_users,
   organization_memberships,
   organization_service_accounts,
   organizations,

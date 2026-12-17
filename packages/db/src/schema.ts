@@ -10158,6 +10158,10 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_user_occurred')
       .on(table.owned_by_user_id, table.occurred_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL AND ${table.occurred_at} IS NOT NULL`),
+    index('IDX_security_audit_log_finding_effective_at')
+      .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
+      .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

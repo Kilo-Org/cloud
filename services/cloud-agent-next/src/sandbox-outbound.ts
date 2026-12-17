@@ -15,13 +15,18 @@ import {
   type ScmForwardingOptions,
 } from './scm-broker/managed-forwarding.js';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { gitTokenRpcAuth } from './services/git-token-rpc-auth.js';
 
 export { MANAGED_SCM_OUTBOUND_HANDLER } from './sandbox-id.js';
 
 const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1) }).strict();
 
-type ManagedScmOutboundContext = { containerId: string };
+type ManagedScmOutboundContext = {
+  containerId: string;
+  /** Keeps an STS token renewal for the redemption RPC alive after the request ends. */
+  executionCtx?: ServiceTokensExecutionContext;
+};
 
 /** This handler is the only managed SCM hop behind the container outbound body cap. */
 const CONTAINER_OUTBOUND_FORWARDING: ScmForwardingOptions = {
@@ -29,8 +34,11 @@ const CONTAINER_OUTBOUND_FORWARDING: ScmForwardingOptions = {
 };
 
 /** Adds the redemption RPC's STS token when this deployment can mint one. */
-async function containerOutboundForwarding(env: Cloudflare.Env): Promise<ScmForwardingOptions> {
-  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent');
+async function containerOutboundForwarding(
+  env: Cloudflare.Env,
+  ctx: ServiceTokensExecutionContext | undefined
+): Promise<ScmForwardingOptions> {
+  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
   return rpcAuth === undefined
     ? CONTAINER_OUTBOUND_FORWARDING
     : { ...CONTAINER_OUTBOUND_FORWARDING, rpcAuth };
@@ -75,7 +83,7 @@ async function handleControlPlaneOutbound(
       env.GIT_TOKEN_SERVICE,
       { provider: capability.provider, capability: credential },
       ctx.containerId,
-      await containerOutboundForwarding(env)
+      await containerOutboundForwarding(env, ctx.executionCtx)
     );
   } catch {
     return new Response('SCM authorization unavailable', { status: 502 });
@@ -111,7 +119,7 @@ export function handleManagedScmOutbound(
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);
   }
-  return containerOutboundForwarding(env).then(options =>
+  return containerOutboundForwarding(env, ctx.executionCtx).then(options =>
     forwardResolvedScmCapability(
       request,
       env.GIT_TOKEN_SERVICE,

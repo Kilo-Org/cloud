@@ -65,6 +65,7 @@ async function writeBackDependabotDismissal(params: {
   env: CloudflareEnv;
   finding: SecurityFindingRecord;
   comment: string;
+  ctx: ExecutionContext | undefined;
 }): Promise<void> {
   if (params.finding.source !== 'dependabot' || !params.finding.platform_integration_id) {
     return;
@@ -110,7 +111,7 @@ async function writeBackDependabotDismissal(params: {
     const repositoryId = params.finding.provider_repository_id;
     const integrationId = params.finding.platform_integration_id;
     const tokens = params.env.GIT_TOKEN_SERVICE;
-    const auth = await gitTokenReadAuth(params.env);
+    const auth = await gitTokenReadAuth(params.env, params.ctx);
     // `auth` is the trailing argument, after `getToken`'s optional recovery flag.
     const token = repositoryId
       ? await (auth === undefined
@@ -245,6 +246,8 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   findingId: string;
   finding: SecurityFindingRecord;
   analysis: SecurityFindingAnalysis;
+  /** Keeps an STS token renewal for the writeback alive after the invocation ends. */
+  ctx?: ExecutionContext;
 }): Promise<void> {
   const owner = findingOwner(params.finding);
   if (!owner) return;
@@ -269,6 +272,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
       env: params.env,
       finding: dismissedFinding,
       comment: sandbox.exploitabilityReasoning,
+      ctx: params.ctx,
     });
     return;
   }
@@ -298,6 +302,7 @@ export async function maybeAutoDismissCompletedAnalysis(params: {
   await writeBackDependabotDismissal({
     db: params.db,
     env: params.env,
+    ctx: params.ctx,
     finding: dismissedFinding,
     comment: triage.needsSandboxReasoning,
   });

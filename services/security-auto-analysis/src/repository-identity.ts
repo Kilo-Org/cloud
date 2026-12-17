@@ -50,6 +50,8 @@ export async function resolveFindingRepository(params: {
   userId: string;
   orgId?: string;
   expectedIntegrationId: string | null;
+  /** Keeps an STS token renewal alive after the invocation ends. */
+  ctx?: ExecutionContext;
 }): Promise<FindingRepositoryResolution> {
   const repositoryId = Number(params.providerRepositoryId);
   if (!Number.isSafeInteger(repositoryId) || repositoryId <= 0) return { status: 'missing' };
@@ -60,7 +62,7 @@ export async function resolveFindingRepository(params: {
     orgId: params.orgId,
     expectedIntegrationId: params.expectedIntegrationId,
   };
-  const auth = await gitTokenReadAuth(params.env);
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
   const lookup = await (auth === undefined
     ? params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request)
     : params.env.GIT_TOKEN_SERVICE.getTokenForRepositoryId(request, auth));

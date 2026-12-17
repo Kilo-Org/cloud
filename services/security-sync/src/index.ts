@@ -543,7 +543,8 @@ async function settleSecurityLedgerForTerminalCommand(
 
 async function processSecurityDismissMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: Env
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<boolean> {
   const parsed = SecurityDismissMessageSchema.safeParse(message.body);
   if (!parsed.success) return false;
@@ -572,7 +573,7 @@ async function processSecurityDismissMessage(
   }
   const result = await processSecurityFindingDismissal({
     db,
-    gitTokenService: gitTokenServiceWithAuth(env),
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     message: parsed.data,
     githubEgress: () =>
       gitHubEgressFetchForOrganization(env, db, parsed.data.owner.organizationId ?? null),
@@ -603,7 +604,8 @@ async function processSecurityDismissMessage(
 
 async function processSecuritySyncMessage(
   message: Message<SecuritySyncQueueMessage>,
-  env: Env
+  env: Env,
+  ctx: ExecutionContext | undefined
 ): Promise<void> {
   const parsed = SecuritySyncMessageSchema.safeParse(message.body);
   if (!parsed.success) {
@@ -669,7 +671,7 @@ async function processSecuritySyncMessage(
 
   const result = await syncOwner({
     db,
-    gitTokenService: gitTokenServiceWithAuth(env),
+    gitTokenService: gitTokenServiceWithAuth(env, ctx),
     owner,
     runId: body.runId,
     trigger: body.trigger,
@@ -1015,11 +1017,15 @@ export default {
     }
   },
 
-  async queue(batch: MessageBatch<SecuritySyncQueueMessage>, env: Env): Promise<void> {
+  async queue(
+    batch: MessageBatch<SecuritySyncQueueMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const dismissOnly = (batch.queue ?? '').startsWith('security-dismiss-jobs');
     for (const message of batch.messages) {
       try {
-        if (await processSecurityDismissMessage(message, env)) {
+        if (await processSecurityDismissMessage(message, env, ctx)) {
           continue;
         }
         if (dismissOnly) {
@@ -1027,7 +1033,7 @@ export default {
           message.ack();
           continue;
         }
-        await processSecuritySyncMessage(message, env);
+        await processSecuritySyncMessage(message, env, ctx);
       } catch (error) {
         const correlation = commandCorrelation(message.body);
         const syncBody = SecuritySyncMessageSchema.safeParse(message.body);

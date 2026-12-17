@@ -1389,6 +1389,7 @@ async function launchAttempt(params: {
       userId: params.actor.id,
       orgId: params.owner.type === 'org' ? params.owner.id : undefined,
       expectedIntegrationId: githubIntegrationId,
+      ctx: params.ctx,
     });
     if (resolved.status !== 'ok') {
       throw new Error('Security remediation repository is unavailable for its repository ID');
@@ -1810,6 +1811,7 @@ async function getGitHubRepositoryForAttempt(params: {
   db: WorkerDb;
   attempt: SecurityRemediationAttempt;
   owner: QueueOwner;
+  ctx?: ExecutionContext;
 }): Promise<AttemptRepository | null> {
   const actor = await actorForAttempt(params);
   if (!actor) return null;
@@ -1831,6 +1833,7 @@ async function getGitHubRepositoryForAttempt(params: {
       userId: actor.id,
       orgId,
       expectedIntegrationId: finding.platformIntegrationId,
+      ctx: params.ctx,
     });
     return resolved.status === 'ok'
       ? {
@@ -1849,7 +1852,7 @@ async function getGitHubRepositoryForAttempt(params: {
     orgId,
     expectedIntegrationId: finding.platformIntegrationId,
   };
-  const auth = await gitTokenReadAuth(params.env);
+  const auth = await gitTokenReadAuth(params.env, params.ctx);
   const result = await (auth === undefined
     ? params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
     : params.env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));

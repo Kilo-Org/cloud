@@ -139,7 +139,8 @@ async function resolveManualAnalysisRepository(
   db: WorkerDb,
   finding: SecurityFindingRecord,
   actorUserId: string,
-  owner: QueueOwner
+  owner: QueueOwner,
+  ctx: ExecutionContext | undefined
 ): Promise<ManualAnalysisRepository | null> {
   const orgId = owner.type === 'org' ? owner.id : undefined;
   if (finding.provider_repository_id) {
@@ -152,6 +153,7 @@ async function resolveManualAnalysisRepository(
         userId: actorUserId,
         orgId,
         expectedIntegrationId: finding.platform_integration_id,
+        ctx,
       });
     } catch (error) {
       if (
@@ -174,7 +176,7 @@ async function resolveManualAnalysisRepository(
       ? { expectedIntegrationId: finding.platform_integration_id }
       : {}),
   };
-  const auth = await gitTokenReadAuth(env);
+  const auth = await gitTokenReadAuth(env, ctx);
   const lookup = await (auth === undefined
     ? env.GIT_TOKEN_SERVICE.getTokenForRepo(request)
     : env.GIT_TOKEN_SERVICE.getTokenForRepo(request, auth));
@@ -332,7 +334,8 @@ export async function processManualAnalysisStart(params: {
         params.db,
         finding,
         actor.id,
-        owner
+        owner,
+        params.ctx
       );
     } catch (error) {
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {
@@ -408,7 +411,8 @@ export async function processManualAnalysisStart(params: {
         params.db,
         finding,
         actor.id,
-        owner
+        owner,
+        params.ctx
       );
     } catch (error) {
       if (!(error instanceof RetryableManualAnalysisStartError) || !params.isFinalAttempt) {

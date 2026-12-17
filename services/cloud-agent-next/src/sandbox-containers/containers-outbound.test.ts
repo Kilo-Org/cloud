@@ -209,6 +209,7 @@ describe('ContainersOutbound egress enforcement', () => {
     expect(JSON.stringify(recordEgressRequest.mock.calls)).not.toMatch(/secret|private|token/);
     expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
       containerId: 'container-1',
+      executionCtx: expect.objectContaining({ props: expect.anything() }),
     });
     const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];
     expect(forwarded?.url).toBe(url);
@@ -374,7 +375,10 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(handleManagedScmOutbound).toHaveBeenCalledWith(
         request,
         {},
-        { containerId: 'container-1' }
+        {
+          containerId: 'container-1',
+          executionCtx: expect.objectContaining({ props: expect.anything() }),
+        }
       );
     }
   );

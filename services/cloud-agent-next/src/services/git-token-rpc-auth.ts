@@ -44,8 +44,13 @@ export async function gitTokenRpcAuth(
   ctx?: ServiceTokensExecutionContext
 ): Promise<string | undefined> {
   if (!canMint(env.STS) || !env.STS_BROKER_CALLER_HMAC_KEY) return undefined;
-  const read = await readStsToken(env.STS, SCOPES[route], ctx, {
-    brokerProof: stsBrokerProof(env),
-  });
-  return read.kind === 'token' ? read.token : undefined;
+  try {
+    const read = await readStsToken(env.STS, SCOPES[route], ctx, {
+      brokerProof: stsBrokerProof(env),
+    });
+    return read.kind === 'token' ? read.token : undefined;
+  } catch {
+    // A malformed broker key throws from the proof settings; the call goes out without a token.
+    return undefined;
+  }
 }

@@ -436,6 +436,11 @@ vars:
         as: GITHUB_APP_SLUG
       - target: worker:git-token-service
         as: GITHUB_APP_SLUG
+  GITHUB_COMMIT_SIGNING_KMS_ACCOUNT_ID:
+    description: The Git signer accepts only key ARNs from this AWS account.
+    production: '023203259720'
+    targets:
+      - worker:git-token-service
   GITHUB_EGRESS_ORG_IDS:
     description: Cloudflare Worker Wrangler non-secret variable `GITHUB_EGRESS_ORG_IDS`.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56

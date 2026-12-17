@@ -1,14 +1,13 @@
 import 'server-only';
 
 import { sshEd25519PublicKeyFromSpkiDer } from '@kilocode/encryption/ssh-signing';
-import { readServerSecrets } from '@kilocode/web-shared/lib/server-secret';
+import { withTimeout } from '@kilocode/worker-utils/timeout';
+import { getVercelOidcToken } from '@vercel/oidc';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   AwsRequestError,
-  assumeAwsRole,
-  awsCredentialsSchema,
+  readStsCredentials,
   awsRegion,
-  type AwsCredentials,
   type AwsFetch,
 } from '@kilocode/worker-utils/aws-client';
 import {
@@ -62,91 +61,72 @@ function kmsErrorFromAws(error: unknown): GitHubSigningKeyKmsError {
   return new GitHubSigningKeyKmsError('KmsRequestFailed');
 }
 
-/**
- * Web's KMS key management client. It holds only CreateKey/GetPublicKey/TagResource/
- * ScheduleKeyDeletion permissions in the role; it never has kms:Sign. Credentials come
- * from STS workload secrets and never reach the browser.
- */
+/** Vercel supplies the invocation identity for both user requests and scheduled cleanup. */
 export function createGitHubSigningKeyManager(
   options: { fetch?: AwsFetch } = {}
 ): GitHubSigningKeyManager {
-  const regionValue = getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_REGION')?.trim() ?? '';
   let region: string;
   try {
-    region = awsRegion(regionValue);
+    region = awsRegion(getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_REGION').trim());
   } catch {
     throw new GitHubSigningKeyKmsError('KmsRegionNotConfigured');
   }
+  const roleArn = getEnvVariable('GITHUB_COMMIT_SIGNING_KMS_WEB_ROLE_ARN')?.trim() ?? '';
+  const roleAccountId = ROLE_ARN_PATTERN.exec(roleArn)?.[1];
+  if (!roleAccountId) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole');
 
-  let clientPromise:
-    | Promise<{
-        client: AwsKmsClient;
-        roleAccountId: string;
-      }>
-    | undefined;
-
+  // One manager serves at most one request or cleanup batch.
+  let session: { client: AwsKmsClient; refreshAt: number } | undefined;
   async function resolveClient() {
-    if (clientPromise) return clientPromise;
-    clientPromise = (async () => {
-      let credentialsRaw: string;
-      let roleArn: string;
-      try {
-        [credentialsRaw, roleArn] = await readServerSecrets([
-          'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_CREDENTIALS',
-          'GITHUB_COMMIT_SIGNING_KMS_KEY_ADMIN_ROLE_ARN',
-        ]);
-      } catch {
-        throw new GitHubSigningKeyKmsError('KmsConfigurationUnavailable');
-      }
-      const roleMatch = ROLE_ARN_PATTERN.exec(roleArn);
-      if (!roleMatch) throw new GitHubSigningKeyKmsError('InvalidKeyAdminRole');
-      let bootstrap: AwsCredentials;
-      try {
-        const parsed = awsCredentialsSchema.safeParse(JSON.parse(credentialsRaw));
-        if (!parsed.success) throw new Error('invalid');
-        bootstrap = parsed.data;
-      } catch {
-        throw new GitHubSigningKeyKmsError('InvalidKeyAdminCredentials');
-      }
-      let assumed: AwsCredentials;
-      try {
-        assumed = await assumeAwsRole({
-          credentials: bootstrap,
-          region,
-          roleArn,
-          fetch: options.fetch,
-        });
-      } catch (error) {
-        throw kmsErrorFromAws(error);
-      }
-      return {
-        client: createAwsKmsClient({ credentials: assumed, fetch: options.fetch }),
-        roleAccountId: roleMatch[1],
-      };
-    })();
+    if (session && Date.now() < session.refreshAt) return session.client;
+    const token = await withTimeout(getVercelOidcToken(), 5_000, 'OIDC timeout').catch(() => '');
+    if (!token) throw new GitHubSigningKeyKmsError('OidcTokenUnavailable');
     try {
-      return await clientPromise;
+      const request = new Request(`https://sts.${region}.amazonaws.com/`, {
+        method: 'POST',
+        body: new URLSearchParams({
+          Action: 'AssumeRoleWithWebIdentity',
+          Version: '2011-06-15',
+          RoleArn: roleArn,
+          RoleSessionName: 'git-signing-key-manager',
+          DurationSeconds: '900',
+          WebIdentityToken: token,
+        }),
+        redirect: 'error',
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10_000),
+      });
+      const response = await (options.fetch ?? fetch)(request);
+      if (!response.ok) {
+        await response.body?.cancel();
+        throw new GitHubSigningKeyKmsError('WebIdentityRejected');
+      }
+      const credentials = await readStsCredentials(response);
+      const refreshAt = (credentials.expiresAt ?? 0) - 60_000;
+      if (refreshAt <= Date.now()) throw new GitHubSigningKeyKmsError('InvalidCredentialsResponse');
+      session = { client: createAwsKmsClient({ credentials, fetch: options.fetch }), refreshAt };
+      return session.client;
     } catch (error) {
-      clientPromise = undefined;
-      throw error;
+      if (error instanceof GitHubSigningKeyKmsError) throw error;
+      throw new GitHubSigningKeyKmsError('WebIdentityExchangeFailed');
     }
   }
 
-  function assertKeyAccount(keyArn: string, roleAccountId: string, requireRegion: boolean): void {
+  function assertKeyScope(keyArn: string): void {
     let fields: ReturnType<typeof parseKmsKeyArn>;
     try {
       fields = parseKmsKeyArn(keyArn);
     } catch {
       throw new GitHubSigningKeyKmsError('InvalidKmsKeyArn');
     }
-    if (fields.accountId !== roleAccountId || (requireRegion && fields.region !== region)) {
+    if (fields.accountId !== roleAccountId || fields.region !== region) {
       throw new GitHubSigningKeyKmsError('KmsKeyNotAllowed');
     }
   }
 
   async function schedule(keyArn: string): Promise<'scheduled' | 'already_unavailable'> {
-    const { client, roleAccountId } = await resolveClient();
-    assertKeyAccount(keyArn, roleAccountId, false);
+    assertKeyScope(keyArn);
+    const client = await resolveClient();
     try {
       await client.scheduleKeyDeletion(keyArn, 7);
       return 'scheduled';
@@ -159,7 +139,7 @@ export function createGitHubSigningKeyManager(
 
   return {
     async createKey() {
-      const { client, roleAccountId } = await resolveClient();
+      const client = await resolveClient();
       let keyArn: string;
       try {
         const created = await client.createEd25519SigningKey({
@@ -168,13 +148,13 @@ export function createGitHubSigningKeyManager(
           tags: [...SIGNING_KEY_TAGS],
         });
         keyArn = created.keyArn;
-        assertKeyAccount(keyArn, roleAccountId, true);
+        assertKeyScope(keyArn);
       } catch (error) {
         throw kmsErrorFromAws(error);
       }
       try {
         const publicKey = await client.getEd25519PublicKey(keyArn);
-        assertKeyAccount(publicKey.keyArn, roleAccountId, true);
+        assertKeyScope(publicKey.keyArn);
         return {
           keyArn,
           publicKey: await sshEd25519PublicKeyFromSpkiDer(publicKey.publicKeyDer),

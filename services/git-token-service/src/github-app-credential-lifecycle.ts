@@ -10,6 +10,7 @@ import { github_signing_key_cleanups, user_github_app_tokens } from '@kilocode/d
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { KmsSigningEnv } from './github-commit-signing-kms.js';
 import { readGitTokenServiceSecret } from './secrets';
 import { isPersonalCommitSigningEnabledForUser } from './github-personal-commit-signing.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -32,23 +33,24 @@ const RefreshErrorResponseSchema = z.object({ error: z.literal('bad_refresh_toke
 export type AuthorizationRow = typeof user_github_app_tokens.$inferSelect;
 type WorkerDb = ReturnType<typeof getWorkerDb>;
 type WorkerTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
-export type GitHubUserAuthorizationEnv = CloudflareEnv & {
-  USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
-  USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
-  USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY?: string;
-  /** Optional decrypt-only ring from an earlier wrapping key: `[{ keyId, privateKey }]`. */
-  USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS?: string;
-  GITHUB_APP_CLIENT_ID?: string;
-  GITHUB_APP_CLIENT_SECRET?: string;
-  GITHUB_OAUTH_BASE_URL?: string;
-  // Dev-only override that points the REST API at a local stub; absent in
-  // production, where the probe uses real api.github.com.
-  GITHUB_API_BASE_URL?: string;
-  /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
-  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
-  /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
-  GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
-};
+export type GitHubUserAuthorizationEnv = CloudflareEnv &
+  KmsSigningEnv & {
+    USER_GITHUB_APP_TOKEN_ACTIVE_KEY_ID?: string;
+    USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY?: string;
+    USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY?: string;
+    /** Optional decrypt-only ring from an earlier wrapping key: `[{ keyId, privateKey }]`. */
+    USER_GITHUB_APP_TOKEN_DECRYPT_PRIVATE_KEYS?: string;
+    GITHUB_APP_CLIENT_ID?: string;
+    GITHUB_APP_CLIENT_SECRET?: string;
+    GITHUB_OAUTH_BASE_URL?: string;
+    // Dev-only override that points the REST API at a local stub; absent in
+    // production, where the probe uses real api.github.com.
+    GITHUB_API_BASE_URL?: string;
+    /** Comma-separated Kilo user ids allowed to use personal commit signing; `*` is every user. */
+    GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS?: string;
+    /** Comma-separated Kilo organization ids whose members may use personal commit signing. */
+    GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS?: string;
+  };
 type CredentialKind = 'access' | 'refresh' | 'signing_key';
 type RevokeResult = 'revoked' | 'token_invalid';
 type DisconnectRefreshResult = AuthorizationRow | 'terminal_refresh_token' | null;

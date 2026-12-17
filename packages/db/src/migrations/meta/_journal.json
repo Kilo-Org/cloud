@@ -3438,6 +3438,13 @@
       "when": 1797490960792,
       "tag": "0490_coding_plan_subscriptions_user_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 491,
+      "version": "7",
+      "when": 1797493596811,
+      "tag": "0491_cli_sessions_v2_live_roster_index",
+      "breakpoints": true
     }
   ]
 }

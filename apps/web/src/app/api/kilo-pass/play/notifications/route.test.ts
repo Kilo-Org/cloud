@@ -65,6 +65,19 @@ describe('POST /api/kilo-pass/play/notifications', () => {
     expect(mockProcess).not.toHaveBeenCalled();
   });
 
+  it('reuses a single OAuth2Client across requests while verifying each token', async () => {
+    const constructorMock = OAuth2Client as unknown as jest.Mock;
+
+    const first = await POST(request({ message: { data: 'payload' } }, 'first-token'));
+    const constructorCallsAfterFirst = constructorMock.mock.calls.length;
+    const second = await POST(request({ message: { data: 'payload' } }, 'second-token'));
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    expect(constructorMock.mock.calls.length).toBe(constructorCallsAfterFirst);
+    expect(mockVerifyIdToken).toHaveBeenCalledTimes(2);
+  });
+
   it('returns 401 when the OIDC token is invalid', async () => {
     mockVerifyIdToken.mockRejectedValueOnce(new Error('invalid token'));
 

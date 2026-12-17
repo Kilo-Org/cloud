@@ -924,7 +924,7 @@ describe('isValidOpenRouterModelId', () => {
   });
 
   it.each(['free', 'tee', 'future'])(
-    'keeps a :%s alias routable under its own id despite a stale pin',
+    'leaves a :%s alias unchanged until sync stores a pin, even if the variant exists',
     async suffix => {
       const alias = `~vendor/model-latest:${suffix}`;
       const target = 'vendor/model';
@@ -933,10 +933,6 @@ describe('isValidOpenRouterModelId', () => {
         textModel(target),
         textModel(`${target}:${suffix}`),
       ]);
-      await db
-        .insert(ai_gateway_config)
-        .values({ latest_alias_targets: { aliases: [{ alias, target }] } });
-
       await expect(isValidOpenRouterModelId(alias)).resolves.toBe(true);
       await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
     }

@@ -234,13 +234,9 @@ export function createModelsByProviderIndexLoader(options: ProviderIndexLoaderOp
         providersByModel.set(modelId, new Set());
         continue;
       }
-      // Alias rows may have no endpoint tags. Narrow the family using the exact pinned variant.
-      const targetId = modelId.startsWith('~')
-        ? storedModels[modelId]?.alias_target?.slug
-        : undefined;
       const openRouterProviderSlugs = narrowProviderSlugsToVariant(
         snapshotProviderSlugs,
-        storedModels[targetId ?? modelId]
+        storedModels[modelId]
       );
       const vercelModel = vercelModels[vercelModelId];
       const vercelProviders = new Set(

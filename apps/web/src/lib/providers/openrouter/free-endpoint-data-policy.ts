@@ -57,8 +57,8 @@ export async function applyFreeEndpointDataPolicy({
     for (const model of models) {
       if (!model.endpoint) continue;
 
-      const variantId = getSnapshotModelVariantId(model);
-      const servedId = getOpenRouterAliasTarget(storedModels, variantId) ?? variantId;
+      const servedId =
+        getOpenRouterAliasTarget(storedModels, model.slug) ?? getSnapshotModelVariantId(model);
       const modelId = normalizeModelId(servedId);
       const hasFreeOpenRouterEndpoint = openRouterFreeEndpoints.some(
         endpoint => endpoint.modelId === modelId && endpoint.providerId === providerId

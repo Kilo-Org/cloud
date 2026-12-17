@@ -31,7 +31,7 @@ function targetForAlias(alias: string, slug: string): string | undefined {
   return normalizeModelId(slug) + alias.slice(suffix);
 }
 
-function usablePin(
+function previousPinForSync(
   alias: string,
   targets: LatestAliasTargets,
   models: GatewayModelMap
@@ -84,7 +84,7 @@ export function applyLatestAliasTargets(
   const result: GatewayModelMap = { ...models };
   for (const [alias, model] of Object.entries(models)) {
     if (!isLatestAliasId(alias)) continue;
-    const pin = usablePin(alias, targets, models)?.target;
+    const pin = targets.get(alias)?.target;
     const target = pin && Object.hasOwn(models, pin) ? pin : undefined;
     if (model.alias_target?.slug === target) continue;
     result[alias] = { ...model, alias_target: target ? { slug: target } : undefined };
@@ -115,7 +115,7 @@ export function updateLatestAliasTargets(params: {
   const aliases = new Set([...Object.keys(models), ...previous.keys()]);
   for (const alias of aliases) {
     if (!isLatestAliasId(alias)) continue;
-    const stored = usablePin(alias, previous, models);
+    const stored = previousPinForSync(alias, previous, models);
     const model = Object.hasOwn(models, alias) ? models[alias] : undefined;
     const liveTarget = model?.alias_target && targetForAlias(alias, model.alias_target.slug);
     if (liveTarget === undefined || !Object.hasOwn(models, liveTarget)) {

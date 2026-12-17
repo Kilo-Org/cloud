@@ -1,7 +1,4 @@
-import {
-  getSnapshotModelVariantId,
-  normalizeModelId,
-} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type {
   OpenRouterModel as SnapshotModel,
   OpenRouterProvider,
@@ -35,11 +32,9 @@ type ProviderModels = Array<{
   models: SnapshotModel[];
 }>;
 
-// Concrete provider cards are grouped by family. Aliases can pin distinct models per variant.
-export function snapshotModelKey(model: SnapshotModel): string {
-  return model.slug.startsWith('~')
-    ? getSnapshotModelVariantId(model)
-    : normalizeModelId(model.slug);
+function isStandardVariant(model: SnapshotModel): boolean {
+  const variant = model.endpoint?.variant;
+  return !variant || variant === 'standard';
 }
 
 function toVirtualSnapshotModel(model: OpenRouterCatalogModel): SnapshotModel {
@@ -81,39 +76,37 @@ export function injectVirtualModels(params: {
 }): void {
   const { providerModelData, catalogModels, storedModels, unavailableModelIds } = params;
   const snapshotModelIds = new Set(
-    providerModelData.flatMap(({ models }) => models.map(snapshotModelKey))
+    providerModelData.flatMap(({ models }) => models.map(model => normalizeModelId(model.slug)))
   );
   const virtualModels: SnapshotModel[] = [];
 
   for (const catalogModel of catalogModels) {
     const modelId = normalizeModelId(catalogModel.id);
-    const isAlias = catalogModel.id.startsWith('~');
-    const snapshotId = isAlias ? catalogModel.id : modelId;
     if (
-      snapshotModelIds.has(snapshotId) ||
+      snapshotModelIds.has(modelId) ||
       catalogModel.id.endsWith(':batch') ||
       unavailableModelIds.has(catalogModel.id)
     ) {
       continue;
     }
-    snapshotModelIds.add(snapshotId);
+    snapshotModelIds.add(modelId);
 
-    const aliasTargetSlug = isAlias ? storedModels[catalogModel.id]?.alias_target?.slug : undefined;
+    const aliasTargetSlug = catalogModel.id.startsWith('~')
+      ? storedModels[catalogModel.id]?.alias_target?.slug
+      : undefined;
     let isListedUnderAliasTarget = false;
     if (aliasTargetSlug) {
-      const variant = catalogModel.id.slice(modelId.length + 1);
+      const aliasTargetId = normalizeModelId(aliasTargetSlug);
       for (const { models } of providerModelData) {
-        const target = models.find(model => getSnapshotModelVariantId(model) === aliasTargetSlug);
+        const target = models.find(
+          model => normalizeModelId(model.slug) === aliasTargetId && isStandardVariant(model)
+        );
         if (!target) continue;
         models.push({
           ...target,
           slug: modelId,
           name: catalogModel.name,
           description: catalogModel.description,
-          // Policy enrichment mutates endpoints. Keep each alias independent of its target.
-          endpoint: target.endpoint
-            ? { ...target.endpoint, variant: variant || null }
-            : target.endpoint,
         });
         isListedUnderAliasTarget = true;
       }

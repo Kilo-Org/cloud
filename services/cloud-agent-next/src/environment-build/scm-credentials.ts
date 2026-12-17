@@ -109,6 +109,31 @@ function repositoryFor(member: EnvironmentReferenceRepository): BuildRepository 
 }
 
 type ScmEnv = Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
+
+/** The most repositories an environment holds; the environment API enforces the same limit. */
+const MAX_BUILD_REPOSITORIES = 100;
+/** Broker issuance calls one build makes at the same time. */
+const BROKER_ISSUE_CONCURRENCY = 8;
+
+/** Runs at most `limit` calls at a time; a finished call hands its slot to the next waiting one. */
+function limitConcurrency<A extends unknown[], R>(
+  limit: number,
+  run: (...args: A) => Promise<R>
+): (...args: A) => Promise<R> {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async (...args) => {
+    if (active < limit) active++;
+    else await new Promise<void>(resolve => waiting.push(resolve));
+    try {
+      return await run(...args);
+    } finally {
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
 type BuildOwner = Pick<
   BuildScmGrant,
   'environmentId' | 'buildId' | 'allocationId' | 'sandboxId' | 'userId' | 'orgId'
@@ -125,14 +150,18 @@ export async function issueBuildScmGrant(input: {
   now: number;
   deadlineAt: number;
 }): Promise<BuildScmGrant> {
-  if (!input.members.length || input.members.length > 50)
-    throw new Error('Invalid build repositories');
+  if (!input.members.length) throw new Error('Invalid build repositories');
+  if (input.members.length > MAX_BUILD_REPOSITORIES)
+    throw new BuildRepositoryUnsupportedError(
+      `The environment has more than ${MAX_BUILD_REPOSITORIES} repositories`
+    );
   const repositories = input.members.map(repositoryFor);
   // The AWS stack proxy certificate covers the standard SCM hosts only.
   if (input.provider === 'aws-ec2') assertAwsScmRepositories(repositories);
   const { outboundContainerId } = input;
-  const issue = (repository: BuildRepository) =>
-    refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now);
+  const issue = limitConcurrency(BROKER_ISSUE_CONCURRENCY, (repository: BuildRepository) =>
+    refreshScmCapability(input.env, input.owner, repository, outboundContainerId, input.now)
+  );
   const [repository, ...additional] = repositories;
   if (!repository) throw new Error('Missing build repository');
   const scm = await issue(repository);

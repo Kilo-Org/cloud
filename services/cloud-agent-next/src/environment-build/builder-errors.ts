@@ -32,8 +32,8 @@ export class BuildInactiveError extends Error {
 
 /** A repository URL the builder cannot reach through an alias. Retrying cannot help. */
 export class BuildRepositoryUnsupportedError extends Error {
-  constructor() {
-    super('The environment repository URL is not supported');
+  constructor(message = 'The environment repository URL is not supported') {
+    super(message);
     this.name = 'BuildRepositoryUnsupportedError';
   }
 }

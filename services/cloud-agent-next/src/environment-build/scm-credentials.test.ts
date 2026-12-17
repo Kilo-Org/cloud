@@ -95,6 +95,34 @@ describe('EC2 environment builder SCM issuance', () => {
     ]);
   });
 
+  it('issues the 100 repositories an environment may hold, a bounded number at a time', async () => {
+    const f = fixture();
+    f.input.members = Array.from({ length: 100 }, (_, index) => member(`acme/repo-${index}`));
+    const issued = f.issue.getMockImplementation()!;
+    let inFlight = 0;
+    let peak = 0;
+    f.issue.mockImplementation(async () => {
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 1));
+      inFlight--;
+      return issued();
+    });
+    const grant = await issueBuildScmGrant(f.input);
+    expect(f.issue).toHaveBeenCalledTimes(100);
+    expect(grant.additionalRepositories).toHaveLength(99);
+    expect(peak).toBeLessThanOrEqual(8);
+  });
+
+  it('refuses more repositories than an environment may hold as final', async () => {
+    const f = fixture();
+    f.input.members = Array.from({ length: 101 }, (_, index) => member(`acme/repo-${index}`));
+    await expect(issueBuildScmGrant(f.input)).rejects.toBeInstanceOf(
+      BuildRepositoryUnsupportedError
+    );
+    expect(f.issue).not.toHaveBeenCalled();
+  });
+
   it('fails the whole grant when one repository cannot be issued', async () => {
     const f = fixture();
     f.issue.mockImplementationOnce(f.issue.getMockImplementation()!);

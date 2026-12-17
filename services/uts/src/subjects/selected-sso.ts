@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { authorityHolds, browserSessions, subjectOperations } from '../db/schema';
+import { browserSessions, subjectOperations } from '../db/schema';
 import {
   browserSessionProofMatches,
   proofMatches,
@@ -50,13 +50,43 @@ export function orgAuthorityUnavailable(): never {
  * is the zero-mirror fence a selected-organization answer reads.
  */
 export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<boolean> {
+  return authorityFenced(tx, subject, undefined);
+}
+
+/**
+ * The subject's shared advisory lock, followed by its prepared hold and, when an
+ * `authorityVersion` is present, the newer-operation check. The lock is a separate statement so
+ * the table read takes a fresh `READ COMMITTED` snapshot strictly after acquiring it; both table
+ * probes then run in one round trip. A contended lock refuses without reading either table.
+ */
+async function authorityFenced(
+  tx: UtsDb,
+  subject: string,
+  authorityVersion: number | undefined
+): Promise<boolean> {
   if (!(await tryLockSubjectShared(tx, subject))) return true;
-  const [hold] = await tx
-    .select({ subject: authorityHolds.subject })
-    .from(authorityHolds)
-    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
-    .limit(1);
-  return hold !== undefined;
+  if (authorityVersion === undefined) {
+    const { rows } = await tx.execute<{ fenced: boolean }>(sql`
+      SELECT EXISTS (
+        SELECT 1 FROM uts.authority_holds
+        WHERE subject = ${subject} AND state = 'prepared'
+      ) AS fenced
+    `);
+    return rows[0]?.fenced === true;
+  }
+  const { rows } = await tx.execute<{ fenced: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM uts.authority_holds
+        WHERE subject = ${subject} AND state = 'prepared'
+      )
+      OR EXISTS (
+        SELECT 1 FROM uts.subject_operations
+        WHERE target = ${subject} AND source_version > ${String(authorityVersion)}::bigint
+      )
+    ) AS fenced
+  `);
+  return rows[0]?.fenced === true;
 }
 
 /**
@@ -87,12 +117,15 @@ export async function assertAuthorityFence(
   subject: string,
   answer: OrgAuthorityAnswer | null
 ) {
-  if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
-  await assertAuthorityVersionFence(
-    tx,
-    subject,
-    answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
-  );
+  if (
+    await authorityFenced(
+      tx,
+      subject,
+      answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion
+    )
+  ) {
+    orgAuthorityUnavailable();
+  }
 }
 
 /** The version half of the fence alone, for callers holding a membership read's version. */
@@ -114,8 +147,7 @@ export async function assertMembershipAuthorityFence(
   subject: string,
   authorityVersion: number | undefined
 ) {
-  if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
-  await assertAuthorityVersionFence(tx, subject, authorityVersion);
+  if (await authorityFenced(tx, subject, authorityVersion)) orgAuthorityUnavailable();
 }
 
 /**
@@ -127,8 +159,7 @@ export async function membershipAuthorityFenced(
   subject: string,
   authorityVersion: number | undefined
 ): Promise<boolean> {
-  if (await subjectAuthorityHeld(tx, subject)) return true;
-  return authorityVersionFenced(tx, subject, authorityVersion);
+  return authorityFenced(tx, subject, authorityVersion);
 }
 
 async function authorityVersionFenced(

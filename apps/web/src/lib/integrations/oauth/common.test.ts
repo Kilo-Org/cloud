@@ -44,7 +44,8 @@ const { createAppShellFlowToken } = jest.requireActual<typeof AppShellFlow>(
 const { bindAppShellSession } =
   jest.requireActual<typeof AppShellSession>('@/lib/app-shell/session');
 const { createSignedToken } = jest.requireActual<typeof SignedToken>('@/lib/signed-token');
-const { resolveOAuthCallbackActor } = jest.requireActual<typeof CommonModule>('./common');
+const { buildInteractiveOrganizationSsoContext, resolveOAuthCallbackActor } =
+  jest.requireActual<typeof CommonModule>('./common');
 
 const mockGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockFindUserById = jest.mocked(findUserById);
@@ -84,6 +85,28 @@ beforeEach(() => {
 });
 
 describe('resolveOAuthCallbackActor', () => {
+  test('preserves the full authenticated response on a web-session actor', async () => {
+    const user = shellUser(USER_ID);
+    const auth = {
+      user,
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
+      signedOrganizationId: 'org_1',
+      ssoSourceOrganizationId: 'org_1',
+      browserSessionSsoOrganization: 'org_workos_1',
+    };
+    mockGetUserFromAuth.mockResolvedValue(auth as never);
+
+    const actor = await resolveOAuthCallbackActor({
+      request: callbackRequest(),
+      rawState: null,
+      verified: null,
+    });
+
+    expect(actor).toEqual({ status: 'web_session', user, auth });
+  });
+
   test('accepts an active account named by shell state plus the matching flow cookie', async () => {
     mockFindUserById.mockResolvedValue(shellUser(USER_ID));
 
@@ -197,5 +220,42 @@ describe('resolveOAuthCallbackActor', () => {
       ).resolves.toEqual({ status: 'unauthenticated' });
     }
     expect(mockFindUserById).not.toHaveBeenCalled();
+  });
+});
+
+describe('buildInteractiveOrganizationSsoContext', () => {
+  test('builds browserSso from direct and inherited organization SSO provenance', () => {
+    expect(
+      buildInteractiveOrganizationSsoContext({
+        ssoSourceOrganizationId: 'org_1',
+        browserSessionSsoOrganization: 'org_workos_1',
+      } as never)
+    ).toEqual({
+      browserSso: {
+        ssoOrganizationId: 'org_1',
+        workosOrganizationId: 'org_workos_1',
+      },
+    });
+  });
+
+  test('still populates browserSso when a browser session carries no SSO provenance', () => {
+    expect(buildInteractiveOrganizationSsoContext({} as never)).toEqual({
+      browserSso: {},
+    });
+  });
+
+  test('preserves interactive UTS bearer provenance without setting browserSso', () => {
+    expect(
+      buildInteractiveOrganizationSsoContext({
+        userBearerFamily: 'uts',
+        utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
+        signedOrganizationId: 'org_1',
+        ssoSourceOrganizationId: 'ignored-browser-org',
+      } as never)
+    ).toEqual({
+      userBearerFamily: 'uts',
+      utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_workos_1' },
+      signedOrganizationId: 'org_1',
+    });
   });
 });

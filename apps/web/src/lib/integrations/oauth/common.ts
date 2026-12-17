@@ -4,7 +4,8 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
+import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { User } from '@kilocode/db/schema';
@@ -367,8 +368,42 @@ function appShellConnectFailureRedirect(
   );
 }
 
+type AuthenticatedOAuthResponse = Extract<GetAuthResponse, { authFailedResponse: null }>;
+
+/**
+ * Builds the organization SSO context from an authenticated request's
+ * verified credential. Browser and legacy-bearer credentials always carry
+ * `browserSso` (possibly empty) so `assertOrganizationSso` enforces live
+ * organization policy instead of silently skipping it.
+ */
+export function buildInteractiveOrganizationSsoContext(
+  auth: AuthenticatedOAuthResponse
+): InteractiveOrganizationSsoContext {
+  return {
+    ...(auth.userBearerFamily !== undefined && {
+      userBearerFamily: auth.userBearerFamily,
+    }),
+    ...(auth.utsInteractiveSso !== undefined && {
+      utsInteractiveSso: auth.utsInteractiveSso,
+    }),
+    ...(auth.signedOrganizationId !== undefined && {
+      signedOrganizationId: auth.signedOrganizationId,
+    }),
+    ...(auth.userBearerFamily !== 'uts' && {
+      browserSso: {
+        ...(auth.ssoSourceOrganizationId !== undefined && {
+          ssoOrganizationId: auth.ssoSourceOrganizationId,
+        }),
+        ...(auth.browserSessionSsoOrganization !== undefined && {
+          workosOrganizationId: auth.browserSessionSsoOrganization,
+        }),
+      },
+    }),
+  };
+}
+
 export type OAuthCallbackActor =
-  | { status: 'web_session'; user: AuthenticatedOAuthUser }
+  | { status: 'web_session'; user: AuthenticatedOAuthUser; auth: AuthenticatedOAuthResponse }
   | { status: 'app_shell'; user: AuthenticatedOAuthUser }
   | { status: 'unauthenticated' };
 
@@ -384,8 +419,9 @@ export async function resolveOAuthCallbackActor(input: {
   verified: { userId: string; appShell?: boolean } | null;
 }): Promise<OAuthCallbackActor> {
   if (!input.verified?.appShell) {
-    const { user } = await getUserFromAuth({ adminOnly: false });
-    return user ? { status: 'web_session', user } : { status: 'unauthenticated' };
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) return { status: 'unauthenticated' };
+    return { status: 'web_session', user: auth.user, auth };
   }
   if (!input.rawState) return { status: 'unauthenticated' };
 

@@ -175,7 +175,7 @@ describe('the response pause', () => {
         ],
       });
 
-      expect(isDownloadResponse(pause), disposition).toBe(true);
+      expect(isDownloadResponse(pause)).toBe(true);
     }
 
     const blank = pausedOf({
@@ -215,6 +215,31 @@ describe('the response pause', () => {
 
     expect(isDownloadResponse(named)).toBe(true);
     expect(downloadResponseName(named)).toBe('q4.pdf');
+
+    // Repeated inline or blank headers stay inline: they are not joined into a bogus non-inline type.
+    const repeatedInline = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r15',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Disposition', value: 'inline' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedInline)).toBe(false);
+
+    const repeatedBlank = pausedOf({
+      documentURL: 'https://app.example/page',
+      requestId: 'r16',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: '' },
+        { name: 'Content-Disposition', value: '   ' },
+        { name: 'Content-Type', value: 'text/html' },
+      ],
+    });
+
+    expect(isDownloadResponse(repeatedBlank)).toBe(false);
   });
 
   it('allows only MIME types Chromium renders inline as documents', () => {
@@ -234,7 +259,7 @@ describe('the response pause', () => {
         responseHeaders: [{ name: 'Content-Type', value: mediaType }],
       });
 
-      expect(isDownloadResponse(pause), mediaType).toBe(true);
+      expect(isDownloadResponse(pause)).toBe(true);
     }
 
     for (const mediaType of [
@@ -251,7 +276,7 @@ describe('the response pause', () => {
         responseHeaders: [{ name: 'Content-Type', value: mediaType }],
       });
 
-      expect(isDownloadResponse(pause), mediaType).toBe(false);
+      expect(isDownloadResponse(pause)).toBe(false);
     }
   });
 });

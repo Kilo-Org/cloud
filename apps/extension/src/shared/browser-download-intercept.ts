@@ -173,33 +173,28 @@ const headersOf = (
 const contentTypeOf = (
   headers: readonly { readonly name: string; readonly value: string }[] | undefined
 ): string | undefined => {
-  let invalid: string | undefined;
-  let valid: string | undefined;
+  let invalid: string | undefined = undefined;
+  let valid: string | undefined = undefined;
 
   for (const value of headersOf(headers, 'content-type')) {
     const raw = value.trim();
 
-    if (raw === '') {
-      continue;
-    }
+    if (raw !== '') {
+      const [type] = raw.split(';');
+      const candidate = type?.trim().toLowerCase() ?? '';
 
-    const [type] = raw.split(';');
-    const candidate = type?.trim().toLowerCase() ?? '';
-
-    if (MIME_TYPE.test(candidate)) {
-      valid = candidate;
-    } else if (invalid === undefined) {
-      invalid = raw.toLowerCase();
+      if (MIME_TYPE.test(candidate)) {
+        valid = candidate;
+      } else {
+        invalid ??= raw.toLowerCase();
+      }
     }
   }
 
   return valid ?? invalid;
 };
 
-/**
- * The pause, read from the protocol's params: `undefined` when the event carries
- * no request to answer, so the caller never pauses a page on nothing.
- */
+/** The pause, read from the protocol's params: `undefined` when the event carries no request to answer. */
 export const downloadResponsePause = (
   params: Record<string, unknown> | undefined
 ): DownloadResponsePause | undefined => {
@@ -242,17 +237,13 @@ export const isDownloadResponse = (pause: DownloadResponsePause): boolean => {
   const { mediaType } = pause;
   const dispositions = dispositionsOf(pause);
 
-  // Chromium normalizes repeated headers by joining them with commas, and evaluates each header's own type too.
-  // `inline; filename="attachment-1234.pdf"` is still a rendered page, while any other non-blank type is a file.
-  if (
-    dispositions.some(isNonInlineDisposition) ||
-    isNonInlineDisposition(dispositions.join(', '))
-  ) {
+  // Each header's own type decides: `inline; filename="attachment-1234.pdf"` is still a rendered page.
+  // Non-blank types other than `inline` are files; joining repeated headers would invent a bogus type.
+  if (dispositions.some(disposition => isNonInlineDisposition(disposition))) {
     return true;
   }
 
-  // No media type at all: Chrome sniffs the body, and an HTML one is a page, never a file. A missing header is not
-  // A download signal, so the response is continued and the browser renders what it finds.
+  // No media type: Chrome sniffs the body, and an HTML one is a page, never a file, so continue and let it render.
   if (mediaType === undefined) {
     return false;
   }
@@ -283,15 +274,17 @@ const dispositionName = (disposition: string): string | undefined => {
 export const downloadResponseName = (pause: DownloadResponsePause): string => {
   const dispositions = dispositionsOf(pause);
   const attachmentNamed = dispositions
-    .filter(isNonInlineDisposition)
-    .map(dispositionName)
+    .filter(disposition => isNonInlineDisposition(disposition))
+    .map(disposition => dispositionName(disposition))
     .find(name => name !== undefined);
 
   if (attachmentNamed !== undefined) {
     return attachmentNamed;
   }
 
-  const named = dispositions.map(dispositionName).find(name => name !== undefined);
+  const named = dispositions
+    .map(disposition => dispositionName(disposition))
+    .find(name => name !== undefined);
 
   if (named !== undefined) {
     return named;

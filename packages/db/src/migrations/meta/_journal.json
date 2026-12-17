@@ -3466,6 +3466,13 @@
       "when": 1797498310350,
       "tag": "0494_device_session_realtime_closes_lookup_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 495,
+      "version": "7",
+      "when": 1797498311350,
+      "tag": "0495_kilocode_users_missing_safety_identifiers_index",
+      "breakpoints": true
     }
   ]
 }

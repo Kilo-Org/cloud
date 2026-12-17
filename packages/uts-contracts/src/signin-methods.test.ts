@@ -162,6 +162,15 @@ describe('the sign-in resolve contract', () => {
     }
   );
 
+  it('reads a refusal reason it does not know as a plain refusal', () => {
+    const parsed = UtsSignInResolveResponseSchema.parse({
+      outcome: 'refused',
+      reason: 'something_new',
+    });
+    expect(parsed).toEqual({ outcome: 'refused' });
+    expect(parsed.outcome === 'refused' && parsed.reason).toBeUndefined();
+  });
+
   it.each([
     ['an empty provider list', { outcome: 'email_in_use', providers: [] }],
     [

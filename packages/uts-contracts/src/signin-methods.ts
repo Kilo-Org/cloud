@@ -170,11 +170,12 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   /**
    * `reason` names only a refusal the user can act on: a blocked account, or one whose sign-in
    * methods only support can restore. It stays optional on a non-strict object so a Worker or Web
-   * deployed before it parses the other side's answer as the plain refusal it already knows.
+   * deployed before it parses the other side's answer as the plain refusal it already knows. A
+   * reason this side does not know reads as none, so a newer Web never turns a refusal into a retry.
    */
   z.object({
     outcome: z.literal('refused'),
-    reason: z.enum(['account_blocked', 'recovery_required']).optional(),
+    reason: z.enum(['account_blocked', 'recovery_required']).optional().catch(undefined),
   }),
   z.object({
     outcome: z.literal('mailbox_step_up'),

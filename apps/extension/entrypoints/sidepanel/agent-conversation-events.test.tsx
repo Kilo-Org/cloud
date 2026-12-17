@@ -554,6 +554,7 @@ describe('error retry scope', () => {
 
     expect(retryStartEvents(events, error.id)).toStrictEqual(events.slice(0, 2));
   });
+
   it('retries the user message the error answered, not the newest one', () => {
     const earlierUser = createUserMessage('first question');
     const earlierAnswer = createAssistantMessage('first answer');

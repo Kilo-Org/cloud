@@ -385,6 +385,98 @@ describe('GET /linear/link', () => {
     expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
   });
 
+  test('rejects an organization-scoped bearer token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_other',
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
+  });
+
+  test('rejects an organization-scoped bearer token targeting a personal integration', async () => {
+    mockedGetPlatformIntegrationById.mockResolvedValue({
+      id: PLATFORM_INTEGRATION_ID,
+      platform: PLATFORM.LINEAR,
+      platform_installation_id: ORGANIZATION_ID,
+      owned_by_organization_id: null,
+      owned_by_user_id: USER_ID,
+      metadata: { bot_enabled: true },
+    } as never);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org_1',
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
+  });
+
+  test('rejects a personal-scope-only bearer token targeting an organization integration', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(403);
+    expect(mockedCanKiloUserAccessPlatformIntegration).not.toHaveBeenCalled();
+    expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
+    expect(mockedCreateLinearBotLinkState).not.toHaveBeenCalled();
+  });
+
+  test('allows a personal-scope-only bearer token targeting a personal integration', async () => {
+    mockSsoPolicy = 'error';
+    mockedGetPlatformIntegrationById.mockResolvedValue({
+      id: PLATFORM_INTEGRATION_ID,
+      platform: PLATFORM.LINEAR,
+      platform_installation_id: ORGANIZATION_ID,
+      owned_by_organization_id: null,
+      owned_by_user_id: USER_ID,
+      metadata: { bot_enabled: true },
+    } as never);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(307);
+    expect(mockedCreateLinearBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
+  test('allows a signed organization token matching the integration owner case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'ORG_1',
+    } as never);
+
+    const { GET } = await import('./route');
+    const response = await GET(makeRequest('/linear/link?token=signed-token'));
+
+    expect(response.status).toBe(307);
+    expect(mockedCreateLinearBotLinkState).toHaveBeenCalledTimes(1);
+  });
+
   test('fails closed with 503 when the organization SSO policy is unavailable', async () => {
     mockSsoPolicy = 'error';
 

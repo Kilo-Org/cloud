@@ -639,6 +639,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   if (scopes === null) {
     return refuse('invalid_scope', `scope must name at most ${maxScopes} UTS scopes once each`);
   }
+  scopes.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const oidcRequested = scopes.some(isOidcScope);
   if (clientScopeRefusal(scopes, client, deps.scopes) !== null) {
     return refuse('invalid_scope', 'a requested scope is not registered for this client');

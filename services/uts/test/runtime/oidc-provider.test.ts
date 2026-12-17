@@ -232,7 +232,9 @@ describe('OIDC Discovery: /.well-known/openid-configuration', () => {
     new Request(`${ISSUER}/.well-known/openid-configuration`, init);
 
   it('serves the RFC 8414 document plus the OpenID Provider members, with the wire scopes only', async () => {
-    const response = await fetchMint(discoveryRequest({ headers: { Origin: 'https://a.example' } }));
+    const response = await fetchMint(
+      discoveryRequest({ headers: { Origin: 'https://a.example' } })
+    );
     expect(response.status).toBe(200);
     expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*');
     const document = OpenIdProviderMetadataSchema.parse(await response.json());
@@ -426,7 +428,9 @@ describe('OIDC authorization code flow', () => {
     ]);
     expect(staleGrants.calls).toEqual([]);
 
-    const freshGrants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const freshGrants = fakeGrants({
+      issueCode: async () => ({ outcome: 'issued', orgRole: null }),
+    });
     const fresh = await call(
       new Request(again),
       oauthDeps(freshGrants.access, {

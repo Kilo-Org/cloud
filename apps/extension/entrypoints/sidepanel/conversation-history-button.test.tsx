@@ -99,7 +99,7 @@ describe('conversation history button', () => {
   });
 
   it('does no virtualizer or timestamp work while closed across streaming prop updates', () => {
-    const toLocaleStringSpy = vi.spyOn(Date.prototype, 'toLocaleString');
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
     const conversations = [
       makeConversation('conversation-1', '2025-01-02T15:04:00.000Z'),
       makeConversation('conversation-2', 'not-a-date'),
@@ -112,9 +112,9 @@ describe('conversation history button', () => {
 
     expect({
       dialog: screen.queryByRole('dialog') !== null,
-      localeCalls: toLocaleStringSpy.mock.calls.length,
+      formatCalls: formatSpy.mock.calls.length,
       virtualizerCalls: useVirtualizerMock.mock.calls.length,
-    }).toStrictEqual({ dialog: false, localeCalls: 0, virtualizerCalls: 0 });
+    }).toStrictEqual({ dialog: false, formatCalls: 0, virtualizerCalls: 0 });
 
     const streamingConversations = [
       makeConversation('conversation-1', '2025-01-02T15:05:00.000Z'),
@@ -144,25 +144,29 @@ describe('conversation history button', () => {
 
     expect({
       dialog: container.querySelector('[role="dialog"]') !== null,
-      localeCalls: toLocaleStringSpy.mock.calls.length,
+      formatCalls: formatSpy.mock.calls.length,
       virtualizerCalls: useVirtualizerMock.mock.calls.length,
-    }).toStrictEqual({ dialog: false, localeCalls: 0, virtualizerCalls: 0 });
+    }).toStrictEqual({ dialog: false, formatCalls: 0, virtualizerCalls: 0 });
   });
 
   it('renders open badges, formatted timestamps, and invalid-date output when open', () => {
-    const toLocaleStringSpy = vi.spyOn(Date.prototype, 'toLocaleString');
     const validUpdatedAt = '2025-01-02T15:04:00.000Z';
+    const formattedUpdatedAt = historyFormatter.format(new Date(validUpdatedAt));
+    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
     const conversations = [
       makeConversation('conversation-1', validUpdatedAt, 'First'),
       makeConversation('conversation-2', 'not-a-date', 'Second'),
       makeConversation('conversation-3', validUpdatedAt, 'Third'),
     ];
-    const store = makeStore(conversations, ['conversation-1', 'stale-conversation']);
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [conversations[0]],
+      openConversationIds: ['conversation-1', 'stale-conversation', 'conversation-3'],
+    };
     const { container } = renderHistoryButton({ conversations, conversationStore: store });
 
     fireEvent.click(screen.getByRole('button', { name: 'History' }));
 
-    const formattedUpdatedAt = historyFormatter.format(new Date(validUpdatedAt));
     const firstRow = getRow(container, 0);
     const secondRow = getRow(container, 1);
     const thirdRow = getRow(container, 2);
@@ -171,7 +175,7 @@ describe('conversation history button', () => {
       dialog: screen.getByRole('dialog') !== null,
       firstHasBadge: rowShowsOpenBadge(firstRow),
       firstTimestamp: firstRow.textContent?.includes(formattedUpdatedAt) ?? false,
-      localeCalls: toLocaleStringSpy.mock.calls.length,
+      formatCalls: formatSpy.mock.calls.length,
       secondHasBadge: rowShowsOpenBadge(secondRow),
       secondTimestamp: secondRow.querySelector('p.font-mono')?.textContent ?? null,
       thirdHasBadge: rowShowsOpenBadge(thirdRow),
@@ -181,7 +185,7 @@ describe('conversation history button', () => {
       dialog: true,
       firstHasBadge: true,
       firstTimestamp: true,
-      localeCalls: 0,
+      formatCalls: 2,
       secondHasBadge: false,
       secondTimestamp: '',
       thirdHasBadge: false,

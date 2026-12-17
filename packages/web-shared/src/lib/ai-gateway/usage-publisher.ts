@@ -505,11 +505,11 @@ async function publishToUsageIngest(
         return { kind: 'accepted' };
       }
       reason = `http_${response.status}`;
-      // 408 and 429 refuse the request before it is enqueued. A 5xx can follow a
-      // `Queue.send` that stored the message before failing, or an edge failure after
-      // the Worker ran, so like a lost response it may hide an accepted event.
-      duplicatePossible ||= response.status >= 500;
-      retryable = response.status === 408 || response.status === 429 || response.status >= 500;
+      // Unlike 408 and 429, a 409 or 5xx doesn't tell us whether the event was
+      // enqueued. Retry with the same usage ID so the writer can deduplicate it.
+      const ambiguous = response.status === 409 || response.status >= 500;
+      duplicatePossible ||= ambiguous;
+      retryable = response.status === 408 || response.status === 429 || ambiguous;
     } catch {
       reason = signal.aborted ? 'timeout' : 'request_failed';
       duplicatePossible = true;

@@ -12,6 +12,7 @@ import {
   TokenResponseSchema,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
+  UTS_APPS_PAGE_PATH,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
@@ -72,9 +73,12 @@ import {
 import { deviceDeps, fakeSignIn, unexpectedDeviceClient } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
-/** The grant cap's description in the test environment: it names the Web Devices page. */
+/** The grant cap's description for a Kilo app in the test environment: the Web devices page. */
 const GRANT_LIMIT_DESCRIPTION =
-  'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and retry';
+  'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes';
+
+/** The grant cap's description for a third-party app: this issuer's apps page. */
+const THIRD_PARTY_GRANT_LIMIT_DESCRIPTION = `too many active app grants; disconnect an app at ${config.endpoints.issuer}${UTS_APPS_PAGE_PATH} and try again in about 20 minutes`;
 
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
 const [PREREGISTERED] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
@@ -2482,7 +2486,7 @@ describe('token endpoint: refused grants', () => {
     expect(refused.status).toBe(400);
     expect(await refused.json()).toEqual({
       error: 'access_denied',
-      error_description: GRANT_LIMIT_DESCRIPTION,
+      error_description: THIRD_PARTY_GRANT_LIMIT_DESCRIPTION,
     });
     await recorder.settled();
     expect(recorder.rows).toEqual([

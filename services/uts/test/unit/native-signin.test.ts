@@ -1646,7 +1646,7 @@ describe('native passkey sign-in', () => {
       body: {
         error: 'invalid_grant',
         error_description:
-          'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and retry',
+          'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes',
       },
     });
   });

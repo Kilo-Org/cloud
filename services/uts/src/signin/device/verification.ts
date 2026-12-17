@@ -19,12 +19,12 @@ import { beginConnectionFlow, signInChoices } from '../flows';
 import { ssoDomain } from '../identity-settlement';
 import { requestNetwork } from '../network';
 import {
-  appDevicesHref,
   deviceApprovalPage,
   deviceCodeEntryPage,
   deviceMessagePage,
   deviceNoPasskeyBlocked,
   escapeHtml,
+  grantLimitManageHref,
   signInPage,
   unavailablePage,
   page,
@@ -895,8 +895,14 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
       })
     );
     const status = DECISION_STATUS[outcome];
-    // The grant cap names the Web page where the user signs out a device to free a sign-in.
-    const manageUrl = outcome === 'grant_limit' ? appDevicesHref(deps.config.environment) : null;
+    // The grant cap names the page where the user removes a device, or an app, to free a slot.
+    const manageUrl =
+      outcome === 'grant_limit'
+        ? grantLimitManageHref(
+            deps.config.environment,
+            thirdParty === undefined ? 'first_party' : 'third_party'
+          )
+        : null;
     return jsonResponse(
       status === 200
         ? { outcome }

@@ -1169,7 +1169,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return fail('invalid_scope', 'a requested scope needs another role in the organization');
   }
   if (outcome.outcome === 'grant_limit') {
-    return fail('access_denied', grantLimitDescription(deps.config.environment));
+    return fail(
+      'access_denied',
+      grantLimitDescription(
+        deps.config.environment,
+        client.kind === 'third_party' ? 'third_party' : 'first_party'
+      )
+    );
   }
   if (outcome.outcome !== 'issued') {
     return outcome.outcome === 'consent_required'

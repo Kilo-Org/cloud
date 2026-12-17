@@ -227,12 +227,16 @@ export function grantError(outcome: PlainGrantErrorOutcome): Response {
 
 /**
  * The refusal of a stored grant's outcome. The per-account grant cap keeps the RFC 6749
- * `access_denied` code and names the Web page where the user signs out a device to free one.
+ * `access_denied` code and names the page where the client's user frees a slot.
  */
-function storedGrantError(outcome: GrantErrorOutcome, config: UtsConfig): Response {
-  return outcome === 'grant_limit'
-    ? oauthError('access_denied', 400, grantLimitDescription(config.environment))
-    : grantError(outcome);
+function storedGrantError(
+  outcome: GrantErrorOutcome,
+  config: UtsConfig,
+  client: MintClient
+): Response {
+  if (outcome !== 'grant_limit') return grantError(outcome);
+  const kind = client.kind === 'third_party' ? 'third_party' : 'first_party';
+  return oauthError('access_denied', 400, grantLimitDescription(config.environment, kind));
 }
 
 /**
@@ -286,7 +290,7 @@ export function refuseStoredGrant(
 ): Response {
   logGrantRefusal(grantType, client, outcome);
   if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
-    return storedGrantError(outcome, deps.config);
+    return storedGrantError(outcome, deps.config, client);
   }
   auditTokenRefusal(deps.refusals, deps.config.environment, {
     grantType,
@@ -294,7 +298,7 @@ export function refuseStoredGrant(
     reason: outcome,
     clientId: client.clientId,
   });
-  return storedGrantError(outcome, deps.config);
+  return storedGrantError(outcome, deps.config, client);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };

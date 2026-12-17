@@ -461,7 +461,10 @@ async function settledCode(
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
     if (outcome.outcome === 'grant_limit') {
-      return refusal('invalid_grant', grantLimitDescription(deps.config.environment));
+      return refusal(
+        'invalid_grant',
+        grantLimitDescription(deps.config.environment, 'first_party')
+      );
     }
     if (outcome.outcome !== 'issued') {
       return refusal(

@@ -383,7 +383,7 @@ const SCRIPT = `'use strict';
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
     rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
     grant_limit:
-      'This account has too many active sign-ins. Sign out of a device you no longer use, then approve again.',
+      'This account has too many active sign-ins and apps. Remove one you no longer use, then try again in about 20 minutes.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',
@@ -725,6 +725,7 @@ const SCRIPT = `'use strict';
   const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
   const deviceConsent = document.getElementById('device-consent');
+  const deviceManage = document.getElementById('device-manage-devices');
   const signOutForm = document.getElementById('device-sign-out-form');
   // The approval controls of a third-party page: nothing there can be ticked or chosen once the
   // session cannot approve, while Deny stays usable.
@@ -811,6 +812,11 @@ const SCRIPT = `'use strict';
   const deviceDecision = async (approve, source) => {
     if (deviceInFlight || deviceDecided) return;
     deviceInFlight = true;
+    // Only the refusal that names a management page shows it: every attempt starts without one.
+    if (deviceManage) {
+      deviceManage.hidden = true;
+      deviceManage.removeAttribute('href');
+    }
     deviceSet(true);
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'true');
     try {
@@ -855,10 +861,9 @@ const SCRIPT = `'use strict';
         showUnavailable();
       } else {
         status('That did not work: ' + passkeyMessage(error));
-        const manage = document.getElementById('device-manage-devices');
-        if (manage && error instanceof Error && typeof error.manageUrl === 'string') {
-          manage.setAttribute('href', error.manageUrl);
-          manage.hidden = false;
+        if (deviceManage && error instanceof Error && typeof error.manageUrl === 'string') {
+          deviceManage.setAttribute('href', error.manageUrl);
+          deviceManage.hidden = false;
         }
       }
       if (settled) deviceSettle();

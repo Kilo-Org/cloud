@@ -6,7 +6,7 @@ import {
   networkSecretGrantsSchema,
   networkSecretInfrastructureUrls,
 } from '../network-secrets/grants.js';
-import { builderNetworkSecretScope } from '../network-secrets/builder-scope.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import {
   admitNetworkSecretCredential,
   type NetworkSecretAuthority,
@@ -45,7 +45,7 @@ export function buildNetworkSecretGrants(
   if (input.reference.repository?.platform === 'gitlab')
     gitlabUrls.push(input.reference.repository.cloneUrl);
   const grants = mintNetworkSecretGrants(
-    builderNetworkSecretScope(environmentId),
+    builderCredentialScope(environmentId),
     input.networkSecrets,
     [...excludedUrls(), ...gitlabUrls]
   );
@@ -71,7 +71,7 @@ function readAdmissionContext(input: {
   containerId: string;
   now: number;
 }): CredentialAdmissionContext<NetworkSecretAuthority> {
-  const scope = builderNetworkSecretScope(input.environmentId);
+  const scope = builderCredentialScope(input.environmentId);
   const context: CredentialAdmissionContext<NetworkSecretAuthority> = {
     sandboxId: scope,
     ownerId: null,

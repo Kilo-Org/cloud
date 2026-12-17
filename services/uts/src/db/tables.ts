@@ -1409,11 +1409,16 @@ export const authorizationCodes = uts.table(
     selectedSsoOrganization: text('selected_sso_organization'),
     selectedSsoActivation: uuid('selected_sso_activation'),
     serviceAccountId: text('service_account_id'),
+    nonce: text('nonce'),
   },
   table => [
     check(
       'authorization_codes_service_account_id_check',
       sql`((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))`
+    ),
+    check(
+      'authorization_codes_nonce_check',
+      sql`((nonce IS NULL) OR ((length(nonce) >= 1) AND (length(nonce) <= 512) AND (nonce !~ '[[:cntrl:]]'::text)))`
     ),
     index('authorization_codes_browser_session_idx')
       .using('btree', table.browserSessionId)

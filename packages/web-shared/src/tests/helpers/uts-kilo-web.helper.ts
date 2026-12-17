@@ -125,14 +125,20 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers },
     });
 
-  /** The contract's client authentication: EdDSA under the key, `aud` the exact URL, `jti` once. */
-  async function authenticated(form: URLSearchParams, url: string): Promise<boolean> {
+  /** The contract's client authentication: EdDSA under the key, `typ: client-authentication+jwt`, `aud` the issuer, `jti` once. */
+  async function authenticated(form: URLSearchParams, _url: string): Promise<boolean> {
     if (form.get('client_assertion_type') !== UTS_CLIENT_ASSERTION_TYPE) return false;
     try {
       const { payload, protectedHeader } = await jwtVerify(
         form.get('client_assertion') ?? '',
         key.publicKey,
-        { issuer: 'kilo-web', subject: 'kilo-web', audience: url, algorithms: ['EdDSA'] }
+        {
+          issuer: 'kilo-web',
+          subject: 'kilo-web',
+          audience: issuer,
+          typ: 'client-authentication+jwt',
+          algorithms: ['EdDSA'],
+        }
       );
       if (protectedHeader.kid !== key.kid || typeof payload.jti !== 'string') return false;
       if (usedJti.has(payload.jti)) return false;

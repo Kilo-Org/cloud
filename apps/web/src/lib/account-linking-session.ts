@@ -13,7 +13,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
-const LINKING_COOKIE_NAME = 'account-linking-session';
+export const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
 const LINKING_TOKEN_PURPOSE = 'account-linking';
 const jwtSigningAlgorithm = 'HS256';

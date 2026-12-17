@@ -187,9 +187,11 @@ export async function executeAwsCostExplorer(args: {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
 
+    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
+    const { fetchImpl } = args;
     let response: Response;
     try {
-      response = await args.fetchImpl(signed.url, {
+      response = await fetchImpl(signed.url, {
         method: signed.method,
         headers: signed.headers,
         body: payload,

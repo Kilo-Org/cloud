@@ -101,14 +101,13 @@ export type ContainersLaunchInput = {
 
 /**
  * An environment builder start. The container DO named for one environment runs
- * only builders, from the image. Fresh builders use outbound interception;
- * repository credentials keep the builder's existing delivery mode.
+ * only builders, from the image. Every builder uses outbound interception: its
+ * repository aliases and network secrets resolve only there.
  */
 const BUILDER_RUNNER_ENV = ENVIRONMENT_BUILD_RUNNER_ENV;
 /** Atomic, owner-only write of the runner file; the value comes from exec env. */
 
 export type ContainersBuilderLaunchInput = {
-  networkSecretHosts?: string[];
   allocationRef: string;
   /** Written to the running builder by exec; the builder starts without it. */
   runner: EnvironmentBuildRunner;
@@ -508,9 +507,8 @@ export class SandboxContainers extends DurableObject<Env> {
         stored = await this.releaseSupersededAllocation(stored);
       }
       const container = this.requiredContainer();
-      const networkSecrets = (input.networkSecretHosts?.length ?? 0) > 0;
       if (stored.allocationRef === ref && stored.state === 'running') {
-        if (networkSecrets) await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, { allocationRef: ref });
         await this.deliverBuilderRunner(this.requiredContainer(), input.runner, input.deadlineAt);
         return { started: false, startSource: 'image' };
       }
@@ -528,7 +526,7 @@ export class SandboxContainers extends DurableObject<Env> {
         ) {
           throw new Error('Builder container main process is not the environment builder');
         }
-        if (networkSecrets) await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, { allocationRef: ref });
         await this.deliverBuilderRunner(container, input.runner, input.deadlineAt);
         return { started: true, startSource: 'image' };
       }

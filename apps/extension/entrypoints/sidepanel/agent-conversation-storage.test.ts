@@ -1,14 +1,17 @@
 /* eslint-disable max-lines -- cohesive unit suite for conversation storage round-trip with schema validation */
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createCompactionSummary,
   createConversationErrorEvent,
   createRemoteMcpToolCall,
   createSafeToolCall,
   createToolCall,
   createToolResult,
+  createUserMessage,
   createWebMcpToolCall,
   createWorkflowToolCall,
 } from '@/src/shared/agent-conversation';
+import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import { conversationEventsSchema } from './agent-conversation-schemas';
@@ -414,6 +417,102 @@ describe('retired browser tool migration on load', () => {
         value: 'page text',
       },
     ]);
+  });
+});
+
+describe('compaction-summary persistence', () => {
+  it('round-trips a compaction-summary event through storage schema validation', () => {
+    const summary = createCompactionSummary(`${SUMMARY_PREFIX}Earlier context`);
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [summary, createUserMessage('next question')],
+          id: 'conversation-1',
+          title: 'Compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(toPersistedConversationStore(store));
+
+    expect(reloaded?.conversations[0]?.events).toStrictEqual([
+      { id: summary.id, text: `${SUMMARY_PREFIX}Earlier context`, type: 'compaction-summary' },
+      {
+        id: reloaded?.conversations[0]?.events[1]?.id,
+        role: 'user',
+        text: 'next question',
+        type: 'message',
+      },
+    ]);
+  });
+
+  it('migrates a legacy leading assistant summary message to compaction-summary on load', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            {
+              id: 'ev-summary',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}Earlier context`,
+              type: 'message',
+            },
+            {
+              id: 'ev-user',
+              role: 'user',
+              text: 'next question',
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy compacted chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[0]).toStrictEqual({
+      id: 'ev-summary',
+      text: `${SUMMARY_PREFIX}Earlier context`,
+      type: 'compaction-summary',
+    });
+  });
+
+  it('does not migrate a non-leading assistant message that starts with the summary prefix', () => {
+    const store = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [
+            { id: 'ev-user-1', role: 'user', text: 'hello', type: 'message' },
+            {
+              id: 'ev-assistant',
+              role: 'assistant',
+              text: `${SUMMARY_PREFIX}quoted`,
+              type: 'message',
+            },
+          ],
+          id: 'conversation-1',
+          title: 'Legacy chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const reloaded = normalizeStoredConversationStore(store);
+
+    expect(reloaded?.conversations[0]?.events[1]).toMatchObject({
+      role: 'assistant',
+      type: 'message',
+    });
   });
 });
 

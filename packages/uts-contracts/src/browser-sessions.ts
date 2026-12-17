@@ -13,8 +13,9 @@ import { TicketResponseSchema } from './signin';
  * A stolen handle is useless without the client key, and the key is useless without a handle.
  *
  * Every request is a form POST (`application/x-www-form-urlencoded`) with `client_assertion_type`
- * and `client_assertion`; the assertion's `aud` is the exact URL of the endpoint called, its
- * `iss` and `sub` are `kilo-web`, it lives at most 300 seconds and its `jti` is accepted once.
+ * and `client_assertion`; the assertion carries `typ: 'client-authentication+jwt'`, its `aud` is
+ * the UTS issuer identifier (RFC 7523 / RFC 10070 section 4), its `iss` and `sub` are `kilo-web`,
+ * it lives at most 300 seconds and its `jti` is accepted once.
  * Every response is `Cache-Control: no-store`. Errors use the RFC 6749 JSON shape, and only 429
  * and 503 carry `Retry-After`; a client retries only those.
  */

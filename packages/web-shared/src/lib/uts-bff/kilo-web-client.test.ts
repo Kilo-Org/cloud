@@ -48,7 +48,7 @@ function answer(scope: string) {
   );
 }
 
-it('signs the exact local grant endpoint and preserves both fixed work scopes', async () => {
+it('signs the local issuer identifier and preserves both fixed work scopes', async () => {
   const issuer = 'http://127.0.0.1:9417';
   const target = 'security-config:7bf2d16d-3d8e-4e31-b0a2-7483db33d1e1';
   const org = '2b08af10-b705-4a89-8b05-2f423b497ab5';
@@ -74,7 +74,7 @@ it('signs the exact local grant endpoint and preserves both fixed work scopes', 
       expect(body.get('target')).toBe(target);
       expect(body.get('purpose')).toBe('security-auto-analysis');
       expect(body.get('client_assertion')).toBe('test-assertion');
-      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, endpoint, undefined);
+      expect(mockSignClientAssertion).toHaveBeenLastCalledWith(key.key, issuer, undefined);
       return Response.json({ grant_id: grant }, { headers: { 'Cache-Control': 'no-store' } });
     },
   });

@@ -3470,17 +3470,13 @@ describe('SandboxContainers environment builder', () => {
   it('does not change interception before confirming ownership', async () => {
     const { instance } = setup({ running: true });
     const outbound = attachOutbound(instance);
-    await expect(
-      launchBuilder(instance, REF_A, { networkSecretHosts: ['api.example.com'] })
-    ).rejects.toThrow('unowned running container');
+    await expect(launchBuilder(instance, REF_A)).rejects.toThrow('unowned running container');
     expect(outbound).not.toHaveBeenCalled();
   });
-  it('trusts interception after a refused secret build is replaced by a build without secrets', async () => {
+  it('trusts interception after a refused build is replaced by the next build', async () => {
     const { instance, container } = setup();
     container.startBehavior = 'reject';
-    await expect(
-      launchBuilder(instance, REF_A, { networkSecretHosts: ['api.example.com'] })
-    ).rejects.toThrow('container start failed');
+    await expect(launchBuilder(instance, REF_A)).rejects.toThrow('container start failed');
     container.startBehavior = 'ok';
     await launchBuilder(instance, REF_B);
     expect(container.startCalls.at(-1)?.env).toMatchObject({
@@ -3488,17 +3484,16 @@ describe('SandboxContainers environment builder', () => {
       NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
     });
   });
-  it('installs the shared outbound proxy and CA environment before a network-secret build starts', async () => {
+  it('installs the shared outbound proxy and CA environment before a builder starts', async () => {
     const { instance, container } = setup();
     const outbound = attachOutbound(instance);
-    await launchBuilder(instance, REF_A, { networkSecretHosts: ['api.example.com'] });
+    await launchBuilder(instance, REF_A);
     expect(container.calls.slice(0, 3)).toEqual(['https-intercept', 'http-intercept', 'start']);
     expect(outbound).toHaveBeenCalledWith({ props: { containerId: 'do-id' } });
     expect(container.startCalls[0].env).toMatchObject({
       SANDBOX_INTERCEPT_HTTPS: '1',
       NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
     });
-    expect(JSON.stringify(container.startCalls[0])).not.toContain('api.example.com');
   });
   it('starts the builder from runtime-free with internet egress', async () => {
     const { instance, container, readRecord } = setup();
@@ -3635,6 +3630,13 @@ describe('SandboxContainers environment builder', () => {
       startSource: 'image',
     });
     expect(container.startCalls).toEqual([]);
+    // Its repository aliases resolve only through interception, so it is installed again.
+    expect(container.calls).toEqual([
+      'exec:cat',
+      'https-intercept',
+      'http-intercept',
+      'exec:/bin/sh',
+    ]);
     expect(readRecord().state).toBe('running');
   });
 

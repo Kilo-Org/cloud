@@ -1,4 +1,4 @@
-import { scmFailureKind } from '../scm-broker/failure.js';
+import { isAmbiguousInstallation, scmFailureKind } from '../scm-broker/failure.js';
 import type { BuildTrigger } from './sqlite-schema.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { organization_memberships } from '@kilocode/db/schema';
@@ -99,10 +99,13 @@ export async function resolveBuilderGitSource(
         allowUserAuthorization: false,
       });
       if (!resolved.success) {
+        const { reason, rejectionProvenance } = resolved.error;
+        // More than one eligible installation is no access denial; workspace grants retry it too.
         return {
           ok: false,
           reason:
-            scmFailureKind('github', resolved.error.reason) === 'transient'
+            scmFailureKind('github', reason) === 'transient' ||
+            isAmbiguousInstallation(reason, rejectionProvenance)
               ? 'unavailable'
               : 'repository_unauthorized',
         };

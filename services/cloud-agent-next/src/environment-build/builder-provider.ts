@@ -178,9 +178,6 @@ export function createBuilderProvider(deps: {
               instance: allocation.instance,
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
-              ...(launch.networkSecretHosts?.length
-                ? { networkSecretHosts: launch.networkSecretHosts }
-                : {}),
             });
             await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs());
           },

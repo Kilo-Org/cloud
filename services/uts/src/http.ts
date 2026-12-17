@@ -40,6 +40,7 @@ import {
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
+  UTS_OPENID_CONFIGURATION_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
@@ -52,6 +53,7 @@ import {
   UTS_SIGNUP_JA4_PATH,
   UTS_TICKETS_PATH,
   UTS_TOKEN_PATH,
+  UTS_USERINFO_PATH,
   resourceOriginOf,
   signerOfTokenKid,
   utsScopeEntry,
@@ -91,7 +93,10 @@ import { stsOrgsDirectory, stsSsoAuthority } from './sso-authority/sts';
 import { withIdentityStore } from './db/client';
 import { patLookupsInFlight, readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding, operatorStoreBinding } from './grants/binding';
-import { authorizationServerMetadata } from './metadata/authorization-server';
+import {
+  authorizationServerMetadata,
+  openIdProviderMetadata,
+} from './metadata/authorization-server';
 import { protectedResourceMetadata } from './metadata/protected-resource';
 import {
   type HandoffChoice,
@@ -101,6 +106,7 @@ import {
   oauthService,
 } from './oauth/routes';
 import type { RecordMintCompletion } from './oauth/token-endpoint';
+import { handleUserinfo, identityStoreUserinfo } from './oauth/userinfo';
 import { handleBotKeyLookup, handlePatLookup } from './pat/http';
 import { botKeyLastUsedTouch, patLastUsedTouch } from './pat/last-used';
 import {
@@ -648,6 +654,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
     pathname === UTS_TICKETS_PATH ||
@@ -677,6 +684,12 @@ const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
   headers: 'Content-Type, Accept, Authorization, DPoP',
 };
 
+/** OIDC Core 1.0 section 5.3.1: a browser client may read `/userinfo` by GET or POST. */
+const OIDC_USERINFO_CORS: OAuthCorsPolicy = {
+  methods: 'GET, POST, OPTIONS',
+  headers: 'Authorization, Accept, Content-Type',
+};
+
 /**
  * Stateless OAuth discovery and machine token endpoints allowed for cross-origin browser clients.
  * Cookie-authenticated, sign-in, consent, account, and internal paths stay outside this allowlist.
@@ -684,6 +697,7 @@ const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
 function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
   switch (pathname) {
     case UTS_AUTHORIZATION_SERVER_METADATA_PATH:
+    case UTS_OPENID_CONFIGURATION_PATH:
     case UTS_PROTECTED_RESOURCE_METADATA_PATH:
       return OAUTH_DISCOVERY_CORS;
     case UTS_TOKEN_PATH:
@@ -691,6 +705,8 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_INTROSPECT_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;
+    case UTS_USERINFO_PATH:
+      return OIDC_USERINFO_CORS;
     default:
       return null;
   }
@@ -745,6 +761,7 @@ export async function handleRequest(
   if (cors !== null && request.method === 'OPTIONS') {
     if (
       pathname !== UTS_AUTHORIZATION_SERVER_METADATA_PATH &&
+      pathname !== UTS_OPENID_CONFIGURATION_PATH &&
       identityStoreBinding(env).kind === 'unprovisioned'
     ) {
       return withOAuthCorsHeaders(jsonResponse({ error: 'not_found' }, 404), cors);
@@ -975,7 +992,10 @@ async function handleMintRequest(
       windows: delegationWindows.workspace,
     });
   }
-  if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {
+  if (
+    pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH ||
+    pathname === UTS_OPENID_CONFIGURATION_PATH
+  ) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
@@ -988,13 +1008,28 @@ async function handleMintRequest(
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
     const device = (await service.deps.secretDeps()).device.status;
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
-    // is not cached, so the next read lists it again once the bundle is back.
-    const response = jsonResponse(
-      authorizationServerMetadata(config, service, webClientReady, device === 'served'),
-      200,
-      { 'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300' }
-    );
+    // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery
+    // document is the same RFC 8414 document plus the OpenID Provider members.
+    const metadata =
+      pathname === UTS_OPENID_CONFIGURATION_PATH
+        ? openIdProviderMetadata(config, service, webClientReady, device === 'served')
+        : authorizationServerMetadata(config, service, webClientReady, device === 'served');
+    const response = jsonResponse(metadata, 200, {
+      'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300',
+    });
     return answerHead(request, response);
+  }
+  if (pathname === UTS_USERINFO_PATH) {
+    // Served once the identity store is bound, as every OAuth endpoint; the route reads only the
+    // signer keys and one statement, so it never builds the OAuth service.
+    const connectionString = readyStore(env);
+    if (connectionString === null) return temporarilyUnavailable();
+    return await handleUserinfo(request, {
+      config,
+      keys: shardAccessTokenKeys(env, config),
+      readUserinfo: identityStoreUserinfo(connectionString, ctx),
+      nowSeconds: () => Math.floor(Date.now() / 1000),
+    });
   }
   if (pathname === UTS_PROTECTED_RESOURCE_METADATA_PATH && readyStore(env) !== null) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {

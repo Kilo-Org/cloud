@@ -10,7 +10,11 @@ import {
   createAwsBuildEgressAdmission,
   type AwsBuildEgressContext,
 } from './aws-egress-admission.js';
-import { issueBuildScmGrant, type BuildScmGrant } from './scm-credentials.js';
+import {
+  awsBuildOutboundContainerId,
+  issueBuildScmGrant,
+  type BuildScmGrant,
+} from './scm-credentials.js';
 
 const time = 1_800_000_000_000;
 const release = 'https://gitlab.com/gitlab-org/cli/-/releases/v1.124.0/downloads/glab.deb';
@@ -70,17 +74,19 @@ async function fixture(options: { allowlist?: readonly string[]; url?: string } 
       })),
     },
   } as unknown as Env;
+  const owner = {
+    environmentId: '22222222-2222-4222-8222-222222222222',
+    buildId: '33333333-3333-4333-8333-333333333333',
+    allocationId: '55555555-5555-4555-8555-555555555555',
+    sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    userId: 'user-1',
+    orgId: '66666666-6666-4666-8666-666666666666',
+  };
   const grant = await issueBuildScmGrant({
     env,
     provider: 'aws-ec2',
-    owner: {
-      environmentId: '22222222-2222-4222-8222-222222222222',
-      buildId: '33333333-3333-4333-8333-333333333333',
-      allocationId: '55555555-5555-4555-8555-555555555555',
-      sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-      userId: 'user-1',
-      orgId: '66666666-6666-4666-8666-666666666666',
-    },
+    owner,
+    outboundContainerId: awsBuildOutboundContainerId({ ...owner, provider: 'aws-ec2' }),
     members: [
       {
         identity: { platform: 'github', repoFullName: 'acme/repo' },

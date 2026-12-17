@@ -1,5 +1,5 @@
 {
-  "id": "191fc245-48be-4d98-b657-15575070472e",
+  "id": "9664580f-26cb-4d5a-b4d2-f536a6a395e3",
   "prevId": "794ac77c-a557-44db-b593-ee15c9d65a82",
   "version": "7",
   "dialect": "postgresql",
@@ -804,6 +804,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "nonce": {
+          "name": "nonce",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -943,6 +949,10 @@
         "authorization_codes_service_account_id_check": {
           "name": "authorization_codes_service_account_id_check",
           "value": "((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))"
+        },
+        "authorization_codes_nonce_check": {
+          "name": "authorization_codes_nonce_check",
+          "value": "((nonce IS NULL) OR ((length(nonce) >= 1) AND (length(nonce) <= 512) AND (nonce !~ '[[:cntrl:]]'::text)))"
         },
         "authorization_codes_redirect_uri_check": {
           "name": "authorization_codes_redirect_uri_check",
@@ -9305,12 +9315,6 @@
         "sso_organization_id": {
           "name": "sso_organization_id",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "factory_binding": {
-          "name": "factory_binding",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }

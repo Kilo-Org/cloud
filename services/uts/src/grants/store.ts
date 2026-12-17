@@ -69,6 +69,11 @@ export type IssueCodeInput = {
   authTime: Date;
   amr: readonly string[];
   serviceAccountId?: string | null;
+  /**
+   * The OIDC `nonce` (OIDC Core 3.1.2.1), stored only beside an OIDC scope; null or absent
+   * otherwise (the native sign-in never requests an OIDC scope).
+   */
+  nonce?: string | null;
 };
 
 /**
@@ -157,6 +162,11 @@ export type Minted = {
   grantExpiresAt?: Date;
   /** The signed approval-decision binding, from the consumed confirmation record only. */
   decisionBinding?: UtsDecisionBinding;
+  /**
+   * The ID Token inputs of an authorization code exchange that chose an OIDC scope (OIDC Core
+   * 3.1.3.3): the code's `nonce`, and the primary email when the scope grants `email`.
+   */
+  oidc?: { nonce: string | null; email: { address: string; verified: boolean } | null };
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';

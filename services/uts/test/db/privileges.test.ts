@@ -114,6 +114,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_organization',
       'selected_sso_activation',
       'service_account_id',
+      'nonce',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },

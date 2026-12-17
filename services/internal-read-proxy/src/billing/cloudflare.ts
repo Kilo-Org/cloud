@@ -412,9 +412,11 @@ export async function executeCloudflareBilling(args: {
             body: JSON.stringify(buildGraphqlRequest(kind, args.body.startDate, args.body.endDate)),
             signal,
           };
+    // Call unbound: workerd's global fetch throws "Illegal invocation" when `this` is `args`.
+    const { fetchImpl } = args;
     let response: Response;
     try {
-      response = await args.fetchImpl(url, init);
+      response = await fetchImpl(url, init);
     } catch {
       return encodeRouteOutput(
         signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,

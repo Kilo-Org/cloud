@@ -1,5 +1,7 @@
 import {
   type AuthorizationServerMetadata,
+  OIDC_WIRE_SCOPES,
+  type OpenIdProviderMetadata,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_GRANT_TYPES,
@@ -7,6 +9,9 @@ import {
   UTS_SCOPE_REGISTRY,
   UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   UTS_TOKEN_PATH,
+  UTS_USERINFO_PATH,
+  isOidcScope,
+  oidcClaimsOf,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import type { OAuthService } from '../oauth/routes';
@@ -20,20 +25,33 @@ import type { OAuthService } from '../oauth/routes';
  * (development without its STS key set). Without `grant_types_supported`, a reader would assume
  * `authorization_code` and `implicit`. The document exists only while the identity store is
  * bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
- * `response_types_supported`, so the route answers 503 instead (src/http.ts).
+ * `response_types_supported`, so the route answers 503 instead (src/http.ts). The OIDC scopes
+ * appear as their wire words; `openIdProviderMetadata` adds the OpenID Provider members.
  */
 export function authorizationServerMetadata(
   config: UtsConfig,
   oauth: Extract<OAuthService, { kind: 'ready' }>,
   webClientReady: boolean,
   deviceServed: boolean
-): AuthorizationServerMetadata {
+): AuthorizationServerMetadata & {
+  authorization_endpoint: string;
+  token_endpoint: string;
+} {
   const { issuer, jwksUri } = config.endpoints;
   // The scopes `/authorize` and the device grant can issue under the rollout gates the endpoints
-  // enforce; a scope only the broker exchange, a bot or a runtime lease mints is left out.
-  const scopes = Object.keys(UTS_SCOPE_REGISTRY).filter(
-    scope => oauth.deps.scopes(scope)?.issuance === 'grant'
-  );
+  // enforce; a scope only the broker exchange, a bot or a runtime lease mints is left out. An OIDC
+  // scope is listed as the wire words a client asks for (`openid`, `email`), never as the internal
+  // `uts:openid*` scope they map to.
+  const scopes = [
+    ...new Set(
+      Object.keys(UTS_SCOPE_REGISTRY)
+        .filter(scope => oauth.deps.scopes(scope)?.issuance === 'grant')
+        .flatMap((scope): readonly string[] => {
+          if (!isOidcScope(scope)) return [scope];
+          return oidcClaimsOf(scope).email ? OIDC_WIRE_SCOPES : ['openid'];
+        })
+    ),
+  ];
   return {
     issuer,
     jwks_uri: jwksUri,
@@ -65,5 +83,43 @@ export function authorizationServerMetadata(
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
     service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+  };
+}
+
+/**
+ * OIDC Discovery 1.0 metadata at `/.well-known/openid-configuration`: the RFC 8414 document plus
+ * the OpenID Provider members. ID tokens are signed with the same Ed25519 signer keys as access
+ * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
+ * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
+ * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
+ * false.
+ */
+export function openIdProviderMetadata(
+  config: UtsConfig,
+  oauth: Extract<OAuthService, { kind: 'ready' }>,
+  webClientReady: boolean,
+  deviceServed: boolean
+): OpenIdProviderMetadata {
+  return {
+    ...authorizationServerMetadata(config, oauth, webClientReady, deviceServed),
+    userinfo_endpoint: `${config.endpoints.issuer}${UTS_USERINFO_PATH}`,
+    subject_types_supported: ['public'],
+    id_token_signing_alg_values_supported: ['EdDSA'],
+    claims_supported: [
+      'sub',
+      'iss',
+      'aud',
+      'exp',
+      'iat',
+      'auth_time',
+      'amr',
+      'nonce',
+      'at_hash',
+      'email',
+      'email_verified',
+    ],
+    request_parameter_supported: false,
+    request_uri_parameter_supported: false,
+    claims_parameter_supported: false,
   };
 }

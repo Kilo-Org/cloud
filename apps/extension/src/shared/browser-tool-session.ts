@@ -2958,16 +2958,11 @@ export const createBrowserToolSession = ({
         const part = parsed?.success === true ? parsed.data : undefined;
 
         if (part === undefined) {
-          return undefined;
+          return;
         }
 
         // Normalize the executed document's origin as readIsolatedFrames does, so a child frame that navigated after the frame tree was probed cannot advance refs for content the caller cannot read.
-        const declared =
-          part.origin === undefined
-            ? undefined
-            : part.origin === '' || part.origin === 'null'
-              ? 'opaque:null'
-              : part.origin;
+        const declared = part.origin === '' || part.origin === 'null' ? 'opaque:null' : part.origin;
         const executedOrigin = toBrowserOrigin(part.url) ?? declared;
 
         if (
@@ -2975,7 +2970,7 @@ export const createBrowserToolSession = ({
           executedOrigin === '' ||
           !scope.readableOrigins.some(pattern => originPatternMatches(pattern, executedOrigin))
         ) {
-          return undefined;
+          return;
         }
 
         scriptingRefCount = part.nextRef;

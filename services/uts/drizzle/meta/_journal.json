@@ -694,6 +694,13 @@
       "when": 1797518600001,
       "tag": "0098_sign_ins_browser_session_idx",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1797518600002,
+      "tag": "0099_workspace_grant_indexes",
+      "breakpoints": true
     }
   ]
 }

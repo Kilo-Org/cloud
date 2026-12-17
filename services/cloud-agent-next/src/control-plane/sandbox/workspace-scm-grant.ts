@@ -344,14 +344,15 @@ export async function issueWorkspaceScmGrant(input: {
       issue(target.repository, existing?.additionalRepositories?.[index]?.scm)
     ),
   ]);
-  const failures = settled.flatMap((result, index) => {
+  const failures = settled.flatMap((result, index): unknown[] => {
     if (result.status === 'fulfilled') return [];
+    const reason: unknown = result.reason;
     const target = input.targets[index];
     return index === 0 || target === undefined
-      ? [result.reason]
+      ? [reason]
       : [
           new EnvironmentMemberCredentialError(new URL(target.url).pathname.slice(1), {
-            cause: result.reason,
+            cause: reason,
           }),
         ];
   });

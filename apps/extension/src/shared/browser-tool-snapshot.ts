@@ -445,17 +445,19 @@ const readBoxes = async (
 };
 
 /**
- * The page-injected DOM snapshot used when the CDP Accessibility domain is
- * unavailable. It follows the injected page-helper contract used by
- * `agent-workflow-runner.ts`: a self-contained function string evaluated in the
- * page, returning JSON. Refs are selector-backed here because no backend node
- * ids exist without CDP.
+ * The page-injected DOM-to-ARIA walker shared by the CDP-unavailable snapshot
+ * fallback and the Firefox scripting snapshot. It is a self-contained function
+ * evaluated in the page, so it references no module scope. `mode: 'structured'`
+ * returns structured lines for the debugger fallback; `mode: 'scripting'`
+ * renders the pre-formatted scripting lines with iframe placeholders and frame
+ * owner indices, numbering refs from `refStart`.
  */
-const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
-  var maxLines = options.maxLines;
-  var maxDepth = typeof options.depth === 'number' ? options.depth : null;
-  var withBoxes = options.boxes === true;
-  var rootSelector = typeof options.rootSelector === 'string' ? options.rootSelector : null;
+export const DOM_ARIA_SNAPSHOT_WALKER = `function (root, options) {
+  var structured = options.mode === 'structured';
+  var maxLines = structured ? options.maxLines : Infinity;
+  var maxDepth = typeof options.maxDepth === 'number' ? options.maxDepth : null;
+  var withBoxes = options.withBoxes === true;
+  var maxNameLength = options.maxNameLength;
   var INTERACTIVE_ROLES = ['button','checkbox','combobox','link','listbox','menuitem','option','radio','searchbox','slider','spinbutton','switch','tab','textbox','treeitem'];
   var ROLE_BY_TAG = {
     a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading',
@@ -466,7 +468,9 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
   var INPUT_ROLES = { button: 'button', checkbox: 'checkbox', radio: 'radio', range: 'slider', reset: 'button', search: 'searchbox', submit: 'button' };
   var lines = [];
   var refs = [];
-  var counter = 0;
+  var frames = [];
+  var owners = structured ? [] : Array.prototype.slice.call(document.querySelectorAll('iframe, frame'));
+  var nextRef = typeof options.refStart === 'number' ? options.refStart : 0;
   var truncated = false;
   var collapse = function (value) { return String(value == null ? '' : value).replace(/\\s+/gu, ' ').trim(); };
   var roleOf = function (element) {
@@ -478,32 +482,81 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     }
     return ROLE_BY_TAG[tag] || '';
   };
-  var nameOf = function (element) {
-    var candidates = [
-      element.getAttribute('aria-label'), element.getAttribute('alt'), element.getAttribute('placeholder'),
-      element.value, element.textContent
-    ];
-    for (var index = 0; index < candidates.length; index++) {
-      var candidate = collapse(candidates[index]);
-      if (candidate !== '') { return candidate.slice(0, options.maxNameLength); }
-    }
-    return '';
+  var visible = function (element) {
+    if (!structured && element.getAttribute('aria-hidden') === 'true') { return false; }
+    var style = window.getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden';
   };
   var selectorOf = function (element) {
     var parts = [];
     var node = element;
-    while (node && node.nodeType === 1 && parts.length < 10) {
-      var part = node.tagName.toLowerCase();
-      if (node.id) { parts.unshift(part + '#' + node.id); break; }
-      var parent = node.parentElement;
-      if (parent) {
-        var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
-        if (siblings.length > 1) { part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')'; }
+    while (node !== null && node.nodeType === 1) {
+      if (structured) {
+        if (parts.length >= 10) { break; }
+        var part = node.tagName.toLowerCase();
+        if (node.id) { parts.unshift(part + '#' + node.id); break; }
+        var parent = node.parentElement;
+        if (parent) {
+          var siblings = Array.prototype.filter.call(parent.children, function (child) { return child.tagName === node.tagName; });
+          if (siblings.length > 1) { part += ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')'; }
+        }
+        parts.unshift(part);
+        node = parent;
+      } else {
+        if (node.parentElement === null) { break; }
+        var tag = node.tagName.toLowerCase();
+        var parentNode = node.parentElement;
+        var sameTag = Array.prototype.filter.call(parentNode.children, function (child) { return child.tagName === node.tagName; });
+        var position = sameTag.indexOf(node) + 1;
+        parts.unshift(sameTag.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
+        node = parentNode;
       }
-      parts.unshift(part);
-      node = parent;
     }
     return parts.join(' > ');
+  };
+  var textOf = function (element) { return collapse(element.textContent); };
+  var labelOf = function (element) {
+    var labelledBy = element.getAttribute('aria-labelledby');
+    if (labelledBy !== null && labelledBy.trim() !== '') {
+      var named = labelledBy.trim().split(/\\s+/u).map(function (id) { return document.getElementById(id); }).filter(function (node) { return node !== null; }).map(textOf).join(' ').trim();
+      if (named !== '') { return named; }
+    }
+    var labels = element.labels ? Array.prototype.slice.call(element.labels) : [];
+    return labels.map(function (label) {
+      var copy = label.cloneNode(true);
+      Array.prototype.slice.call(copy.querySelectorAll('input, select, textarea, button')).forEach(function (control) { control.remove(); });
+      return textOf(copy);
+    }).filter(function (text) { return text !== ''; }).join(' ');
+  };
+  var nameOf = function (element) {
+    if (structured) {
+      var candidates = [
+        element.getAttribute('aria-label'), element.getAttribute('alt'), element.getAttribute('placeholder'),
+        element.value, element.textContent
+      ];
+      for (var index = 0; index < candidates.length; index++) {
+        var candidate = collapse(candidates[index]);
+        if (candidate !== '') { return candidate.slice(0, maxNameLength); }
+      }
+      return '';
+    }
+    var labelled = element.getAttribute('aria-label');
+    if (labelled !== null && labelled.trim() !== '') { return labelled.trim(); }
+    var fromLabel = labelOf(element);
+    if (fromLabel !== '') { return fromLabel; }
+    var alt = element.getAttribute('alt');
+    if (alt !== null && alt.trim() !== '') { return alt.trim(); }
+    var tag = element.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      var type = (element.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return String(element.value || '').trim(); }
+      var placeholder = element.getAttribute('placeholder');
+      if (placeholder !== null && placeholder.trim() !== '') { return placeholder.trim(); }
+      var title = element.getAttribute('title');
+      return title === null ? '' : title.trim();
+    }
+    var text = textOf(element);
+    return text.length > 200 ? text.slice(0, 200) : text;
   };
   var attributesOf = function (element) {
     var parts = [];
@@ -517,44 +570,65 @@ const DOM_ARIA_SNAPSHOT_FUNCTION = `function (options) {
     if (element.getAttribute('aria-pressed') === 'true') { parts.push('[pressed]'); }
     if (element.getAttribute('aria-selected') === 'true') { parts.push('[selected]'); }
     if (document.activeElement === element) { parts.push('[active]'); }
-    return parts.join('');
+    return parts;
   };
-  var visible = function (element) {
-    var style = window.getComputedStyle(element);
-    return style.display !== 'none' && style.visibility !== 'hidden';
+  var refFor = function (element) {
+    nextRef += 1;
+    var ref = 'e' + nextRef;
+    refs.push({ ref: ref, selector: selectorOf(element) });
+    return structured ? ref : ' [ref=' + ref + ']';
   };
   var walk = function (element, depth) {
-    if (lines.length >= maxLines) { truncated = true; return; }
+    if (structured && lines.length >= maxLines) { truncated = true; return; }
     if (maxDepth !== null && depth > maxDepth) { return; }
     if (!visible(element)) { return; }
+    if (!structured && (element.localName === 'iframe' || element.localName === 'frame')) {
+      var frameRef = refFor(element);
+      frames.push({ depth: depth, line: lines.length, owner: owners.indexOf(element), ref: 'e' + nextRef });
+      lines.push('  '.repeat(depth) + '- iframe' + frameRef);
+      return;
+    }
     var role = roleOf(element);
     var name = nameOf(element);
     var interactive = INTERACTIVE_ROLES.indexOf(role) !== -1;
     var ref;
-    if (interactive) {
-      counter += 1;
-      ref = 'e' + counter;
-      refs.push({ ref: ref, selector: selectorOf(element) });
-    }
-    var children = Array.prototype.filter.call(element.children, visible);
+    if (interactive) { ref = refFor(element); }
+    var children = Array.prototype.slice.call(element.children);
+    var leafChildren = structured
+      ? Array.prototype.filter.call(children, function (child) { return visible(child); })
+      : children;
     var linesBefore = lines.length;
-    if (role === '' && name !== '' && children.length === 0) {
-      lines.push({ depth: depth, name: name, role: '', textLeaf: true });
-    } else if (role !== '' && (name !== '' || interactive)) {
-      var line = { attributes: attributesOf(element), depth: depth, name: name, role: role };
-      if (ref !== undefined) { line.ref = ref; }
-      if (withBoxes) {
-        var rect = element.getBoundingClientRect();
-        line.box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+    var attributes = attributesOf(element);
+    if (role === '' && name !== '' && leafChildren.length === 0) {
+      if (structured) {
+        lines.push({ depth: depth, name: name, role: '', textLeaf: true });
+      } else {
+        lines.push('  '.repeat(depth) + '- text: ' + name);
       }
-      lines.push(line);
+    } else if (role !== '' && (name !== '' || interactive)) {
+      if (structured) {
+        var line = { attributes: attributes.join(''), depth: depth, name: name, role: role };
+        if (ref !== undefined) { line.ref = ref; }
+        if (withBoxes) {
+          var rect = element.getBoundingClientRect();
+          line.box = 'box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height);
+        }
+        lines.push(line);
+      } else {
+        var quoted = name === '' ? '' : ' "' + name.split('"').join('') + '"';
+        var box = '';
+        if (withBoxes) {
+          var rect2 = element.getBoundingClientRect();
+          box = ' [box=' + Math.round(rect2.left) + ',' + Math.round(rect2.top) + ',' + Math.round(rect2.width) + ',' + Math.round(rect2.height) + ']';
+        }
+        lines.push('  '.repeat(depth) + '- ' + role + quoted + (ref === undefined ? '' : ref) + attributes.join('') + box);
+      }
     }
     var childDepth = lines.length > linesBefore ? depth + 1 : depth;
-    for (var index = 0; index < element.children.length; index++) { walk(element.children[index], childDepth); }
+    for (var index = 0; index < children.length; index++) { walk(children[index], childDepth); }
   };
-  var root = rootSelector === null ? (document.body || document.documentElement) : document.querySelector(rootSelector);
   if (root) { walk(root, 0); }
-  return JSON.stringify({ lines: lines, refs: refs, truncated: truncated });
+  return { frames: frames, lines: lines, nextRef: nextRef, refs: refs, truncated: truncated };
 }`;
 
 const buildDomSnapshotExpression = (options: {
@@ -563,7 +637,22 @@ const buildDomSnapshotExpression = (options: {
   readonly maxLines: number;
   readonly maxNameLength: number;
   readonly rootSelector?: string;
-}): string => `(${DOM_ARIA_SNAPSHOT_FUNCTION})(${JSON.stringify(options)})`;
+}): string => {
+  const root =
+    options.rootSelector === undefined
+      ? '(document.body || document.documentElement)'
+      : `document.querySelector(${JSON.stringify(options.rootSelector)})`;
+
+  const walkerOptions = JSON.stringify({
+    maxDepth: options.depth,
+    maxLines: options.maxLines,
+    maxNameLength: options.maxNameLength,
+    mode: 'structured',
+    withBoxes: options.boxes === true,
+  });
+
+  return `JSON.stringify((${DOM_ARIA_SNAPSHOT_WALKER})(${root}, ${walkerOptions}))`;
+};
 
 const readRuntimeEvaluateValue = async (
   session: BrowserToolPageSession,
@@ -625,11 +714,16 @@ const captureDomAriaSnapshot = async (
   return { lines, refs, truncated: parsed.data.truncated === true };
 };
 
-/** Resolves a snapshot target to its CDP backend node id (a ref already carries it). */
-export const resolveTargetBackendNodeId = async (
+interface ResolvedSnapshotTarget {
+  readonly backendNodeId: number;
+  readonly selector?: string;
+}
+
+/** Resolves a target once, keeping its selector for the DOM fallback walker. */
+const resolveSnapshotTarget = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<number> => {
+): Promise<ResolvedSnapshotTarget> => {
   const resolved = await session.resolveTarget(target);
 
   if (resolved?.kind === 'ambiguous') {
@@ -643,7 +737,7 @@ export const resolveTargetBackendNodeId = async (
   }
 
   if (resolved.kind === 'ref') {
-    return resolved.backendNodeId;
+    return { backendNodeId: resolved.backendNodeId };
   }
 
   const parsed = domDescribeNodeResultSchema.safeParse(
@@ -657,24 +751,14 @@ export const resolveTargetBackendNodeId = async (
     );
   }
 
-  return backendNodeId;
+  return { backendNodeId, selector: resolved.selector };
 };
 
-/** The fallback walker keys off a selector, so a target must resolve to one. */
-const resolveTargetSelector = async (
+/** Resolves a snapshot target to its CDP backend node id (a ref already carries it). */
+export const resolveTargetBackendNodeId = async (
   session: BrowserToolPageSession,
   target: string
-): Promise<string> => {
-  const resolved = await session.resolveTarget(target);
-
-  if (resolved !== undefined && resolved.kind === 'selector') {
-    return resolved.selector;
-  }
-
-  throw new Error(
-    `Target "${target}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
-  );
-};
+): Promise<number> => (await resolveSnapshotTarget(session, target)).backendNodeId;
 
 /**
  * The `Accessibility.getFullAXTree` path. Returns undefined when the protocol
@@ -702,24 +786,50 @@ const captureAxTreeSnapshot = async (
       ...(rootBackendNodeId === undefined ? {} : { rootBackendNodeId }),
       ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
     };
-    const initial = buildBrowserAriaSnapshot(nodes, treeOptions);
+    const snapshot = buildBrowserAriaSnapshot(nodes, treeOptions);
 
-    if (rootBackendNodeId !== undefined && initial.lines.length === 0) {
+    if (rootBackendNodeId !== undefined && snapshot.lines.length === 0) {
       throw new Error(
         `The accessibility tree has no node for target "${String(options.target)}". Take a fresh snapshot.`
       );
     }
 
     if (options.boxes !== true) {
-      return initial;
+      return snapshot;
     }
 
-    const boxes = await readBoxes(session, initial.refs);
+    const boxes = await readBoxes(session, snapshot.refs);
 
-    return buildBrowserAriaSnapshot(nodes, {
-      ...treeOptions,
-      boxForBackendNodeId: backendNodeId => boxes.get(backendNodeId),
-    });
+    if (boxes.size === 0) {
+      return snapshot;
+    }
+
+    const boxByRef = new Map<string, string>();
+
+    for (const ref of snapshot.refs) {
+      if (ref.backendNodeId === undefined) {
+        continue;
+      }
+
+      const box = boxes.get(ref.backendNodeId);
+
+      if (box !== undefined) {
+        boxByRef.set(ref.ref, box);
+      }
+    }
+
+    if (boxByRef.size === 0) {
+      return snapshot;
+    }
+
+    return {
+      ...snapshot,
+      lines: snapshot.lines.map(line => {
+        const box = line.ref === undefined ? undefined : boxByRef.get(line.ref);
+
+        return box === undefined ? line : { ...line, box };
+      }),
+    };
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('The accessibility tree has no node')) {
       throw error;
@@ -740,22 +850,34 @@ export const captureBrowserAriaSnapshot = async (
   options: BrowserSnapshotCaptureOptions,
   registration: { readonly mergeRefs?: boolean } = {}
 ): Promise<BrowserAriaSnapshotCapture> => {
-  const rootBackendNodeId =
+  const target =
     options.target === undefined || options.target === ''
       ? undefined
-      : await resolveTargetBackendNodeId(session, options.target);
-  const snapshot = await captureAxTreeSnapshot(session, options, rootBackendNodeId);
+      : await resolveSnapshotTarget(session, options.target);
+  const snapshot = await captureAxTreeSnapshot(session, options, target?.backendNodeId);
 
-  const resolvedSnapshot =
-    snapshot ??
-    (await captureDomAriaSnapshot(session, {
+  let resolvedSnapshot = snapshot;
+
+  if (resolvedSnapshot === undefined) {
+    let rootSelector: string | undefined;
+
+    if (target !== undefined) {
+      if (target.selector === undefined) {
+        throw new Error(
+          `Target "${String(options.target)}" cannot be resolved without accessibility support. Take a fresh snapshot or pass a CSS selector.`
+        );
+      }
+
+      rootSelector = target.selector;
+    }
+
+    resolvedSnapshot = await captureDomAriaSnapshot(session, {
       ...(options.boxes === undefined ? {} : { boxes: options.boxes }),
       ...(options.depth === undefined ? {} : { depth: options.depth }),
       ...(options.maxLines === undefined ? {} : { maxLines: options.maxLines }),
-      ...(options.target === undefined || options.target === ''
-        ? {}
-        : { rootSelector: await resolveTargetSelector(session, options.target) }),
-    }));
+      ...(rootSelector === undefined ? {} : { rootSelector }),
+    });
+  }
 
   const targeted = options.target !== undefined && options.target !== '';
   session.registerRefs(resolvedSnapshot.refs, {

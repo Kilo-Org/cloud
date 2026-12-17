@@ -359,6 +359,46 @@ describe('captureBrowserAriaSnapshot', () => {
     expect(capture.text).toBe('(no accessibility nodes)');
   });
 
+  it('resolves a targeted DOM fallback once and reuses the resolved selector', async () => {
+    document.body.innerHTML = '<main id="go"><button aria-label="Go">Go</button></main>';
+    let resolveCalls = 0;
+    const session: BrowserToolPageSession = {
+      attach: async () => undefined,
+      captureViewportImage: async () => undefined,
+      consoleMessages: () => [],
+      networkRequestsSinceLoad: () => [],
+      registerRefs: () => undefined,
+      resolveTarget: async () => {
+        resolveCalls += 1;
+
+        return { kind: 'selector', nodeId: 42, selector: '#go' };
+      },
+      send: async (method, params) => {
+        if (method === 'Accessibility.getFullAXTree') {
+          throw new Error('Accessibility domain is not supported.');
+        }
+
+        if (method === 'DOM.describeNode') {
+          return { node: { backendDOMNodeId: 11 } };
+        }
+
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.['expression'] ?? '');
+
+          return { result: { value: await evaluateExpression(expression) } };
+        }
+
+        return {};
+      },
+    };
+
+    const capture = await captureBrowserAriaSnapshot(session, { target: '#go' });
+
+    expect(resolveCalls).toBe(1);
+    expect(capture.text).toBe('- button "Go" [ref=e1]');
+    expect(capture.refs).toStrictEqual([{ ref: 'e1', selector: 'main#go > button' }]);
+  });
+
   it('surfaces an uninspectable tab instead of an empty result', async () => {
     const session: BrowserToolPageSession = {
       attach: async () => undefined,

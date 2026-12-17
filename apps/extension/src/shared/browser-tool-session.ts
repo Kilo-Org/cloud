@@ -15,6 +15,7 @@ import { MAIN_FRAME_ID, readIsolatedFrames } from './browser-agent-isolated-prob
 import type { IsolatedAgentProbe, IsolatedFrameTree } from './browser-agent-isolated-probe';
 import type { AgentFrameInventory } from './browser-agent-frames';
 import { spliceScriptingFrames } from './browser-tool-scripting-frames';
+import { DOM_ARIA_SNAPSHOT_WALKER } from './browser-tool-snapshot';
 import { KILO_BROWSER_TOOL_PREFIX, toKiloBrowserToolName } from './browser-tool-contract';
 import { BROWSER_TOOL_DIALOG_OPEN_ERROR, BrowserToolDialogOpenError } from './browser-tool-dialog';
 import {
@@ -798,145 +799,10 @@ const scriptJson = (value: unknown): string => JSON.stringify(value) ?? 'null';
  * string is compiled in the page).
  */
 const SCRIPTING_PAGE_PREAMBLE = `
-const __visible = (el) => {
-  if (el.getAttribute('aria-hidden') === 'true') { return false; }
-  const style = window.getComputedStyle(el);
-  return style.display !== 'none' && style.visibility !== 'hidden';
-};
-const __selectorFor = (el) => {
-  const parts = [];
-  let node = el;
-  while (node !== null && node.nodeType === 1 && node.parentElement !== null) {
-    const tag = node.tagName.toLowerCase();
-    const parent = node.parentElement;
-    const siblings = Array.from(parent.children).filter((child) => child.tagName === node.tagName);
-    const position = siblings.indexOf(node) + 1;
-    parts.unshift(siblings.length > 1 ? tag + ':nth-of-type(' + position + ')' : tag);
-    node = parent;
-  }
-  return parts.join(' > ');
-};
 const __element = (selector) => {
   const el = document.querySelector(selector);
   if (el === null) { throw new Error('No element matches selector: ' + selector); }
   return el;
-};
-const __role = (el) => {
-  const explicit = el.getAttribute('role');
-  if (explicit !== null && explicit !== '') { return explicit; }
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'input') {
-    const type = (el.getAttribute('type') || 'text').toLowerCase();
-    if (type === 'checkbox') { return 'checkbox'; }
-    if (type === 'radio') { return 'radio'; }
-    if (type === 'button' || type === 'submit' || type === 'reset') { return 'button'; }
-    if (type === 'search') { return 'searchbox'; }
-    if (type === 'range') { return 'slider'; }
-    return 'textbox';
-  }
-  const roles = {
-    a: 'link', button: 'button', h1: 'heading', h2: 'heading', h3: 'heading',
-    h4: 'heading', h5: 'heading', h6: 'heading', img: 'img', li: 'listitem',
-    ol: 'list', option: 'option', p: 'paragraph', select: 'combobox',
-    table: 'table', td: 'cell', textarea: 'textbox', th: 'columnheader',
-    tr: 'row', ul: 'list',
-  };
-  return roles[tag] || '';
-};
-const __textOf = (el) => (el.textContent || '').replace(/\\s+/gu, ' ').trim();
-const __labelOf = (el) => {
-  const labelledBy = el.getAttribute('aria-labelledby');
-  if (labelledBy !== null && labelledBy.trim() !== '') {
-    const named = labelledBy.trim().split(/\\s+/u).map((id) => document.getElementById(id)).filter((node) => node !== null).map(__textOf).join(' ').trim();
-    if (named !== '') { return named; }
-  }
-  const labels = el.labels ? Array.from(el.labels) : [];
-  return labels.map((label) => {
-    const copy = label.cloneNode(true);
-    Array.from(copy.querySelectorAll('input, select, textarea, button')).forEach((control) => { control.remove(); });
-    return __textOf(copy);
-  }).filter((text) => text !== '').join(' ');
-};
-const __accessibleName = (el) => {
-  const labelled = el.getAttribute('aria-label');
-  if (labelled !== null && labelled.trim() !== '') { return labelled.trim(); }
-  const fromLabel = __labelOf(el);
-  if (fromLabel !== '') { return fromLabel; }
-  const alt = el.getAttribute('alt');
-  if (alt !== null && alt.trim() !== '') { return alt.trim(); }
-  const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'select' || tag === 'textarea') {
-    const type = (el.getAttribute('type') || '').toLowerCase();
-    if (tag === 'input' && (type === 'button' || type === 'submit' || type === 'reset')) { return String(el.value || '').trim(); }
-    const placeholder = el.getAttribute('placeholder');
-    if (placeholder !== null && placeholder.trim() !== '') { return placeholder.trim(); }
-    const title = el.getAttribute('title');
-    return title === null ? '' : title.trim();
-  }
-  const text = __textOf(el);
-  return text.length > 200 ? text.slice(0, 200) : text;
-};
-const __ariaAttributes = (el) => {
-  const parts = [];
-  const tag = el.tagName.toLowerCase();
-  const level = el.getAttribute('aria-level');
-  if (level !== null && level !== '') { parts.push('[level=' + level + ']'); }
-  else if (/^h[1-6]$/u.test(tag)) { parts.push('[level=' + tag.charAt(1) + ']'); }
-  if (el.getAttribute('aria-disabled') === 'true' || el.disabled === true) { parts.push('[disabled]'); }
-  if (el.checked === true) { parts.push('[checked]'); }
-  if (el.getAttribute('aria-expanded') === 'true') { parts.push('[expanded]'); }
-  if (el.getAttribute('aria-pressed') === 'true') { parts.push('[pressed]'); }
-  if (el.getAttribute('aria-selected') === 'true') { parts.push('[selected]'); }
-  if (document.activeElement === el) { parts.push('[active]'); }
-  return parts;
-};
-const __buildAria = (root, maxDepth, withBoxes, refStart) => {
-  const interactiveRoles = [
-    'button', 'checkbox', 'combobox', 'link', 'listbox', 'menuitem', 'option',
-    'radio', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'textbox',
-    'treeitem',
-  ];
-  const lines = [];
-  const refs = [];
-  const frames = [];
-  const owners = Array.from(document.querySelectorAll('iframe, frame'));
-  let nextRef = refStart;
-  const refFor = (el) => {
-    nextRef += 1;
-    refs.push({ ref: 'e' + nextRef, selector: __selectorFor(el) });
-    return ' [ref=e' + nextRef + ']';
-  };
-  const walk = (el, depth) => {
-    if (maxDepth !== null && depth > maxDepth) { return; }
-    if (!__visible(el)) { return; }
-    if (el.localName === 'iframe' || el.localName === 'frame') {
-      const frameRef = refFor(el);
-      frames.push({ depth: depth, line: lines.length, owner: owners.indexOf(el), ref: 'e' + nextRef });
-      lines.push('  '.repeat(depth) + '- iframe' + frameRef);
-      return;
-    }
-    const role = __role(el);
-    const name = __accessibleName(el);
-    const children = Array.from(el.children);
-    const refPart = interactiveRoles.indexOf(role) !== -1 ? refFor(el) : '';
-    const attributes = __ariaAttributes(el).join('');
-    let box = '';
-    if (withBoxes) {
-      const rect = el.getBoundingClientRect();
-      box = ' [box=' + Math.round(rect.left) + ',' + Math.round(rect.top) + ',' + Math.round(rect.width) + ',' + Math.round(rect.height) + ']';
-    }
-    const quoted = name === '' ? '' : ' "' + name.split('"').join('') + '"';
-    let printed = false;
-    if (role !== '' && (name !== '' || interactiveRoles.indexOf(role) !== -1)) {
-      lines.push('  '.repeat(depth) + '- ' + role + quoted + refPart + attributes + box);
-      printed = true;
-    } else if (role === '' && name !== '' && children.length === 0) {
-      lines.push('  '.repeat(depth) + '- text: ' + name);
-    }
-    for (const child of children) { walk(child, printed ? depth + 1 : depth); }
-  };
-  walk(root, 0);
-  return { frames: frames, lines: lines, nextRef: nextRef, refs: refs };
 };
 const __modifiers = (modifiers) => {
   const isMac = /Mac|iPhone|iPad/u.test(navigator.platform || navigator.userAgent || '');
@@ -1021,12 +887,18 @@ const buildSnapshotPageScript = ({
   readonly targetSelector: string | undefined;
 }): string =>
   `${SCRIPTING_PAGE_PREAMBLE}
+const __buildAria = ${DOM_ARIA_SNAPSHOT_WALKER};
 const rootSelector = ${scriptJson(targetSelector ?? null)};
 const maxDepth = ${scriptJson(depth ?? null)};
 const withBoxes = ${scriptJson(boxes)};
 const refStart = ${scriptJson(refStart)};
 const root = rootSelector === null ? (document.body || document.documentElement) : __element(rootSelector);
-const aria = __buildAria(root, maxDepth, withBoxes, refStart);
+const aria = __buildAria(root, {
+  maxDepth: maxDepth,
+  mode: 'scripting',
+  refStart: refStart,
+  withBoxes: withBoxes,
+});
 return __finish({
   frames: aria.frames,
   lines: aria.lines,

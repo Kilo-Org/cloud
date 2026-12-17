@@ -442,6 +442,26 @@ export function publicClientAuthRefusal(request: Request, params: Params): Respo
   return null;
 }
 
+function carriesClientAttestation(request: Request): boolean {
+  return (
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) ||
+    request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
+  );
+}
+
+/**
+ * Refuses the attestation headers beside another client authentication method (`Authorization`,
+ * `client_secret`, or a client assertion) on any grant (RFC 7521 section 4.2.1); null otherwise.
+ */
+export function mixedClientAttestation(request: Request, params: Params): Response | null {
+  if (!carriesClientAttestation(request)) return null;
+  const authorization = request.headers.get('Authorization');
+  const otherMethod =
+    authorization !== null ||
+    BODY_CLIENT_AUTH_PARAMS.some(name => name !== 'client_id' && params.all(name).length > 0);
+  return otherMethod ? multipleClientAuthentication(authorization) : null;
+}
+
 /**
  * Attestation-based client authentication (draft-ietf-oauth-attestation-based-client-auth): a
  * public client's request that carries either header is refused with `invalid_client` unless the
@@ -454,12 +474,7 @@ export async function clientAttestationRefusal(
   issuer: string,
   readAttesters: (() => ClientAttesters) | undefined
 ): Promise<Response | null> {
-  if (
-    !request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.attestation) &&
-    !request.headers.has(UTS_CLIENT_ATTESTATION_HEADERS.pop)
-  ) {
-    return null;
-  }
+  if (!carriesClientAttestation(request)) return null;
   const attesters = readAttesters?.();
   if (attesters?.status !== 'ready') {
     return attestationRefused('client attestation is not accepted');
@@ -989,9 +1004,10 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   }
   let response: Response;
   try {
+    const mixed = mixedClientAttestation(request, form.params);
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
-    const web = await deps.webClient(request, grantType.value, form.params);
+    const web = mixed ?? (await deps.webClient(request, grantType.value, form.params));
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||

@@ -6,7 +6,7 @@ import {
   verifyClientAttestation,
 } from '../../src/attest/client-attestation';
 import { paramsOf } from '../../src/oauth/params';
-import { clientAttestationRefusal } from '../../src/oauth/token-endpoint';
+import { clientAttestationRefusal, mixedClientAttestation } from '../../src/oauth/token-endpoint';
 
 const ISSUER = 'https://uts.example.test';
 const ATTESTER = 'https://attester.example.test';
@@ -279,6 +279,24 @@ describe('clientAttestationRefusal', () => {
       throw new Error('the attester config was read');
     };
     expect(await clientAttestationRefusal(await request(false), params, ISSUER, unread)).toBe(null);
+  });
+
+  it('refuses the headers beside another client authentication method', async () => {
+    const withSecret = paramsOf(
+      new URLSearchParams({ client_id: CLIENT_ID, client_secret: 'secret' })
+    );
+    const mixedBody = mixedClientAttestation(await request(true), withSecret);
+    expect(mixedBody?.status).toBe(400);
+    expect(await mixedBody?.json()).toMatchObject({ error: 'invalid_client' });
+
+    const basic = await request(true);
+    basic.headers.set('Authorization', 'Basic a2lsbzpzZWNyZXQ=');
+    const mixedBasic = mixedClientAttestation(basic, params);
+    expect(mixedBasic?.status).toBe(401);
+    expect(mixedBasic?.headers.get('WWW-Authenticate')).toBe('Basic realm="uts"');
+
+    expect(mixedClientAttestation(await request(true), params)).toBe(null);
+    expect(mixedClientAttestation(await request(false), withSecret)).toBe(null);
   });
 
   it('accepts a valid pair under a ready config', async () => {

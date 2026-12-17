@@ -2,9 +2,27 @@ import type {
   PosthogDependentFlagProjection,
   PosthogFlagProjection,
   PosthogFlagStatusProjection,
+  PosthogFlagStatusValue,
   PosthogScheduledChangeProjection,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { redactSensitive } from '../upstream';
+
+const MAX_FLAG_NAME_CHARS = 120;
+
+function normalizePosthogStatus(raw: string): PosthogFlagStatusValue {
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'ACTIVE' || upper === 'STALE' || upper === 'DELETED') {
+    return upper;
+  }
+  return 'UNKNOWN';
+}
+
+function sanitizeFlagName(raw: string | null): string | null {
+  if (raw === null) return null;
+  const cleaned = redactSensitive(raw).trim();
+  return cleaned.length > MAX_FLAG_NAME_CHARS ? cleaned.slice(0, MAX_FLAG_NAME_CHARS) : cleaned;
+}
 
 /**
  * Upstream PostHog response schemas that project straight to the privacy-preserving contract
@@ -98,11 +116,11 @@ export const PosthogUpstreamFlagSchema = z
   .transform((flag): PosthogFlagProjection => ({
     id: flag.id,
     key: flag.key,
-    name: flag.name,
+    name: sanitizeFlagName(flag.name),
     active: flag.active,
     archived: flag.archived,
     deleted: flag.deleted,
-    status: flag.status,
+    status: flag.status === null ? null : normalizePosthogStatus(flag.status),
     version: flag.version,
     createdAt: flag.created_at,
     updatedAt: flag.updated_at,
@@ -142,7 +160,7 @@ export const PosthogUpstreamFlagStatusSchema = z
       .nullish(),
   })
   .transform((value): PosthogFlagStatusProjection => ({
-    status: value.status,
+    status: normalizePosthogStatus(value.status),
     rollout:
       value.rollout === null || value.rollout === undefined
         ? null

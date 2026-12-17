@@ -420,4 +420,33 @@ describe('PostHog internal read proxy', () => {
     expect(result.body).toMatchObject({ status: 'invalid_request' });
     expect(fetchUpstream).not.toHaveBeenCalled();
   });
+
+  it('normalizes status values, sanitizes and caps flag names, and clamps nextOffset past 10_000', async () => {
+    const longName = `Contact alice@example.com about ${'x'.repeat(200)}`;
+    const fetchUpstream = stubFetch(
+      Response.json({
+        count: 10_050,
+        results: [{ id: 1, key: 'k', name: longName, active: true, status: 'custom-status' }],
+      }),
+      Response.json({ status: 'active', rollout: null }),
+      Response.json({ status: 'unexpected', rollout: null })
+    );
+    const proxy = await setup(fetchUpstream);
+    const list = await proxy.post(PATHS.posthogFlagsList, { limit: 1, offset: 10_000 });
+    expect(list.status).toBe(200);
+    expect(list.body).toMatchObject({
+      nextOffset: null,
+      flags: [{ id: 1, key: 'k', status: 'UNKNOWN' }],
+    });
+    expect(list.text).not.toContain('alice@example.com');
+    expect(list.body).toMatchObject({
+      flags: [{ name: expect.stringMatching(/^.{1,120}$/s) }],
+    });
+
+    const activeStatus = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });
+    expect(activeStatus.body).toMatchObject({ flagStatus: { status: 'ACTIVE', rollout: null } });
+
+    const unknownStatus = await proxy.post(PATHS.posthogFlagsStatus, { flagId: 1 });
+    expect(unknownStatus.body).toMatchObject({ flagStatus: { status: 'UNKNOWN', rollout: null } });
+  });
 });

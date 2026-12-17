@@ -87,7 +87,7 @@ export function posthogRoutes(
                 status: 'ok',
                 durationMs,
                 count,
-                nextOffset: end < count ? end : null,
+                nextOffset: end < count && end <= 10_000 ? end : null,
                 flags: results,
               },
               rowCount: results.length,

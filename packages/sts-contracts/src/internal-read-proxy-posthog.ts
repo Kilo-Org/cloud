@@ -40,14 +40,17 @@ export type PosthogMultivariateVariantProjection = z.infer<
   typeof PosthogMultivariateVariantProjectionSchema
 >;
 
+export const PosthogFlagStatusValueSchema = z.enum(['ACTIVE', 'STALE', 'DELETED', 'UNKNOWN']);
+export type PosthogFlagStatusValue = z.infer<typeof PosthogFlagStatusValueSchema>;
+
 export const PosthogFlagProjectionSchema = z.strictObject({
   id: z.number().int(),
   key: z.string(),
-  name: z.string().nullable(),
+  name: z.string().max(120).nullable(),
   active: z.boolean(),
   archived: z.boolean(),
   deleted: z.boolean(),
-  status: z.string().nullable(),
+  status: PosthogFlagStatusValueSchema.nullable(),
   version: z.number().int().nullable(),
   createdAt: z.string().nullable(),
   updatedAt: z.string().nullable(),
@@ -70,7 +73,7 @@ export const PosthogFlagProjectionSchema = z.strictObject({
 export type PosthogFlagProjection = z.infer<typeof PosthogFlagProjectionSchema>;
 
 export const PosthogFlagStatusProjectionSchema = z.strictObject({
-  status: z.string(),
+  status: PosthogFlagStatusValueSchema,
   rollout: z
     .strictObject({
       effectivelyFullRollout: z.boolean(),

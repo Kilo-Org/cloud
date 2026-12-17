@@ -569,11 +569,31 @@ export async function manageOrgOidcPolicies(
       return browserSessionResponse({ status: 204 });
     }
     if (!response.ok) {
-      if (response.status === 401) return staleSession();
-      if (response.status === 403) return credentialError(403, 'credential_access_denied');
+      const retry = response.headers.get('retry-after');
+      const retryAfter = retry !== null && RETRY_SECONDS.test(retry) ? Number(retry) : null;
+      if (response.status === 401) {
+        const error = ErrorSchema.safeParse(await boundedJson(response.body, CREATE_BODY_BYTES))
+          .data?.error;
+        return error === 'insufficient_user_authentication'
+          ? credentialError(401, error)
+          : staleSession();
+      }
+      if (response.status === 403) {
+        const parsedError = ErrorSchema.safeParse(
+          await boundedJson(response.body, CREATE_BODY_BYTES)
+        ).data;
+        if (
+          parsedError?.error === 'org_sso_required' ||
+          parsedError?.error_description?.toLowerCase().includes('requires sso') === true
+        ) {
+          return credentialError(403, 'org_sso_required');
+        }
+        return credentialError(403, 'credential_access_denied');
+      }
       if (response.status === 404) return credentialError(404, 'credential_not_found');
       if (response.status === 400) return credentialError(400, 'invalid_credential');
-      return unavailable();
+      if (response.status === 429) return credentialError(429, 'credential_rate_limited', retryAfter);
+      return unavailable(retryAfter);
     }
     const json = await boundedJson(response.body, ACCOUNT_RESPONSE_BYTES);
     if (operation.action === 'list' && response.status === 200) {

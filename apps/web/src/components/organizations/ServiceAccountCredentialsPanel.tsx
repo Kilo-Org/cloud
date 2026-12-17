@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, KeyRound, Plus, ShieldCheck, Trash2 } from 'lucide-react';
+import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -30,12 +31,18 @@ interface OidcPolicyRow {
 interface ServiceAccountCredentialsPanelProps {
   organizationId: string;
   botUserId: string;
+  sessionRef: string | null;
 }
 
 export function ServiceAccountCredentialsPanel({
   organizationId,
   botUserId,
+  sessionRef,
 }: ServiceAccountCredentialsPanelProps) {
+  const sessionHeaders: Record<string, string> = sessionRef
+    ? { [CREDENTIAL_SESSION_HEADER]: sessionRef }
+    : {};
+  const [needsReauth, setNeedsReauth] = useState(false);
   const [openTab, setOpenTab] = useState<'closed' | 'keys' | 'oidc'>('closed');
 
   const [keys, setKeys] = useState<BotKeyRow[]>([]);
@@ -62,11 +69,25 @@ export function ServiceAccountCredentialsPanel({
     setKeysLoading(true);
     setKeysError(null);
     try {
+      if (!sessionRef) {
+        setNeedsReauth(true);
+        setKeysError('Sign in again to view or mint organization bot keys.');
+        return;
+      }
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
         cache: 'no-store',
+        headers: sessionHeaders,
       });
       if (!res.ok) {
-        setKeysError(`Failed to load API keys (${res.status}).`);
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        if (
+          err.error === 'uts_session_stale' ||
+          err.error === 'insufficient_user_authentication' ||
+          err.error === 'org_sso_required'
+        ) {
+          setNeedsReauth(true);
+        }
+        setKeysError(`Failed to load API keys (${err.error ?? res.status}).`);
         return;
       }
       const data = (await res.json()) as { keys?: BotKeyRow[] };
@@ -82,11 +103,25 @@ export function ServiceAccountCredentialsPanel({
     setPoliciesLoading(true);
     setPoliciesError(null);
     try {
+      if (!sessionRef) {
+        setNeedsReauth(true);
+        setPoliciesError('Sign in again to view or manage OIDC trust policies.');
+        return;
+      }
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
         cache: 'no-store',
+        headers: sessionHeaders,
       });
       if (!res.ok) {
-        setPoliciesError(`Failed to load OIDC trust policies (${res.status}).`);
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        if (
+          err.error === 'uts_session_stale' ||
+          err.error === 'insufficient_user_authentication' ||
+          err.error === 'org_sso_required'
+        ) {
+          setNeedsReauth(true);
+        }
+        setPoliciesError(`Failed to load OIDC trust policies (${err.error ?? res.status}).`);
         return;
       }
       const data = (await res.json()) as { policies?: OidcPolicyRow[] };
@@ -123,7 +158,7 @@ export function ServiceAccountCredentialsPanel({
     try {
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...sessionHeaders },
         body: JSON.stringify({
           name: keyName.trim(),
           expires_in_days: days,
@@ -158,6 +193,7 @@ export function ServiceAccountCredentialsPanel({
     try {
       const res = await fetch(`/api/organizations/${organizationId}/bot-keys/${keyId}`, {
         method: 'DELETE',
+        headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
         setKeysError(`Failed to revoke key (${res.status}).`);
@@ -194,7 +230,7 @@ export function ServiceAccountCredentialsPanel({
     try {
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...sessionHeaders },
         body: JSON.stringify({
           name: policyName.trim(),
           bot_user_id: botUserId,
@@ -227,6 +263,7 @@ export function ServiceAccountCredentialsPanel({
     try {
       const res = await fetch(`/api/organizations/${organizationId}/oidc-policies/${policyId}`, {
         method: 'DELETE',
+        headers: sessionHeaders,
       });
       if (!res.ok && res.status !== 204) {
         setPoliciesError(`Failed to revoke OIDC policy (${res.status}).`);
@@ -270,7 +307,19 @@ export function ServiceAccountCredentialsPanel({
 
       {openTab === 'keys' && (
         <div className="mt-3 space-y-3 rounded-md border p-3">
-          {keysError && <p className="text-xs text-destructive">{keysError}</p>}
+          {keysError && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-destructive">
+              <span>{keysError}</span>
+              {needsReauth && (
+                <a
+                  href={`/users/sign_in?next=${encodeURIComponent(`/organizations/${organizationId}/service-accounts`)}`}
+                  className="underline font-medium"
+                >
+                  Sign in again
+                </a>
+              )}
+            </div>
+          )}
           {mintedToken && (
             <div className="rounded-md border border-green-500/40 bg-green-500/10 p-2.5 text-xs">
               <p className="font-medium">Copy this bot key now — it will not be shown again:</p>
@@ -278,7 +327,12 @@ export function ServiceAccountCredentialsPanel({
                 <code className="flex-1 break-all rounded bg-background px-2 py-1 font-mono">
                   {mintedToken}
                 </code>
-                <Button type="button" size="sm" variant="outline" onClick={() => void copyMintedToken()}>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void copyMintedToken()}
+                >
                   {copiedToken ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 </Button>
               </div>

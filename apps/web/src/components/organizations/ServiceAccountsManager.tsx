@@ -28,7 +28,13 @@ function formatUsd(amount: number): string {
   return `$${amount.toFixed(2)}`;
 }
 
-export function ServiceAccountsManager({ organizationId }: { organizationId: string }) {
+export function ServiceAccountsManager({
+  organizationId,
+  sessionRef,
+}: {
+  organizationId: string;
+  sessionRef: string | null;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const listQueryOptions = trpc.organizations.serviceAccounts.list.queryOptions({
@@ -457,6 +463,7 @@ export function ServiceAccountsManager({ organizationId }: { organizationId: str
                   <ServiceAccountCredentialsPanel
                     organizationId={organizationId}
                     botUserId={account.kiloUserId}
+                    sessionRef={sessionRef}
                   />
                 </CardContent>
               </Card>

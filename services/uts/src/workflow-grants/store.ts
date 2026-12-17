@@ -47,6 +47,7 @@ import {
 import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
 import {
   assertAuthorityFence,
+  assertLockedAuthorityFence,
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -688,34 +689,26 @@ export function identityStoreWorkflowGrants(
       store.transaction(tx => revokeMigratedGitForgeGrant(tx, input)),
     async mint(input) {
       const binding = await store.drizzle(db => workflowGrantBinding(db, input.grantId));
-      const authority =
-        binding === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
-      const [proof] =
-        binding === null
-          ? []
-          : await store.drizzle(db =>
-              db
-                .select({
-                  connection: workflowGrants.ssoConnectionId,
-                  organization: workflowGrants.ssoOrganizationId,
-                })
-                .from(workflowGrants)
-                .where(eq(workflowGrants.id, input.grantId.toLowerCase()))
-            );
-      const sessionSso: OrgAuthority | null | undefined =
-        proof === undefined
-          ? undefined
-          : proof.connection === null
-            ? null
-            : await ssoAuthorityForConnection(ports.sso, proof.connection);
+      let authority: OrgAuthorityAnswer | null;
+      let sessionSso: OrgAuthority | null | undefined;
+      if (binding === null) {
+        authority = null;
+        sessionSso = undefined;
+      } else {
+        const ssoConnectionId = binding.ssoConnectionId ?? null;
+        [authority, sessionSso] = await Promise.all([
+          resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId),
+          ssoConnectionId === null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, ssoConnectionId),
+        ]);
+      }
       return store.transaction<MintWorkflowTokenResult>(async tx => {
         const { workload, scope, purposes, lifetimeSeconds } = input;
         const grantId = input.grantId.toLowerCase();
         if (binding !== null) await lockSubjectShared(tx, binding.accountId);
         if (binding !== null && binding.orgId !== null)
-          await assertAuthorityFence(tx, binding.accountId, authority);
+          await assertLockedAuthorityFence(tx, binding.accountId, authority);
         const [grant] =
           binding === null
             ? []

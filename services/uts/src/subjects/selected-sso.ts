@@ -95,7 +95,41 @@ export async function assertAuthorityFence(
   );
 }
 
-/** The version half of the fence alone, for callers holding a membership read's version. */
+/**
+ * The fence for a caller that already holds the subject's shared advisory lock in this
+ * transaction: it checks a prepared hold and, when the answer carries an `authorityVersion`, a
+ * newer subject operation in one statement, without re-acquiring the shared subject lock.
+ * Throws retryable, exactly as `assertAuthorityFence` does.
+ */
+export async function assertLockedAuthorityFence(
+  tx: UtsDb,
+  subject: string,
+  answer: OrgAuthorityAnswer | null
+) {
+  const authorityVersion =
+    answer === null || answer.kind === 'unavailable' ? undefined : answer.authorityVersion;
+  const holds = sql`
+    exists (
+      select 1 from ${authorityHolds}
+      where ${authorityHolds.subject} = ${subject}
+        and ${authorityHolds.state} = 'prepared'
+    )
+  `;
+  const fenced =
+    authorityVersion === undefined
+      ? holds
+      : sql`${holds} or exists (
+          select 1 from ${subjectOperations}
+          where ${subjectOperations.target} = ${subject}
+            and ${subjectOperations.sourceVersion} > ${String(authorityVersion)}::bigint
+        )`;
+  const { rows } = await tx.execute<{ fenced: boolean }>(sql`select (${fenced}) as fenced`);
+  if (rows[0]?.fenced === true) orgAuthorityUnavailable();
+}
+
+/**
+ * The version half of the fence alone, for callers holding a membership read's version.
+ */
 export async function assertAuthorityVersionFence(
   tx: UtsDb,
   subject: string,

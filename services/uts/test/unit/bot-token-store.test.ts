@@ -52,8 +52,7 @@ vi.mock('../../src/db/client', async importOriginal => {
       state.checkouts += 1;
       state.events.push('checkout');
       return await work({
-        transaction: async <Result>(run: (tx: unknown) => PromiseLike<Result>) =>
-          await run(tx),
+        transaction: async <Result>(run: (tx: unknown) => PromiseLike<Result>) => await run(tx),
       });
     },
   };

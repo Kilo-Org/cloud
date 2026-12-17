@@ -45,9 +45,7 @@ export type BotTokenAccess = <Result>(
   work: (store: BotTokenStore) => Promise<Result>
 ) => Promise<Result>;
 
-type RunBotTokenTransaction = <Result>(
-  work: (tx: UtsDb) => PromiseLike<Result>
-) => Promise<Result>;
+type RunBotTokenTransaction = <Result>(work: (tx: UtsDb) => PromiseLike<Result>) => Promise<Result>;
 
 function botTokenStore(orgs: OrgsDirectory, runTransaction: RunBotTokenTransaction): BotTokenStore {
   return {

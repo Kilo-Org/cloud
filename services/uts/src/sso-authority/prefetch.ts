@@ -145,24 +145,35 @@ export async function accountSessionTarget(
   db: UtsDb,
   input: { accountId: string; grantId: string }
 ) {
-  const [browser] = await db
-    .select({
-      connection: browserSessions.ssoConnectionId,
-      organization: browserSessions.ssoOrganizationId,
-    })
-    .from(browserSessions)
-    .where(
-      and(eq(browserSessions.id, input.grantId), eq(browserSessions.accountId, input.accountId))
-    );
-  if (browser !== undefined) return browser;
-  const [grant] = await db
-    .select({
-      connection: refreshGrants.selectedSsoConnection,
-      organization: refreshGrants.selectedSsoOrganization,
-    })
-    .from(refreshGrants)
-    .where(and(eq(refreshGrants.id, input.grantId), eq(refreshGrants.accountId, input.accountId)));
-  return grant ?? null;
+  const { rows } = await db.execute<{
+    connection: string | null;
+    organization: string | null;
+  }>(sql`
+    select connection, organization from (
+      select ${browserSessions.ssoConnectionId} as connection,
+        ${browserSessions.ssoOrganizationId} as organization,
+        0 as priority
+      from ${browserSessions}
+      where ${browserSessions.id} = ${input.grantId}
+        and ${browserSessions.accountId} = ${input.accountId}
+      union all
+      select ${refreshGrants.selectedSsoConnection} as connection,
+        ${refreshGrants.selectedSsoOrganization} as organization,
+        1 as priority
+      from ${refreshGrants}
+      where ${refreshGrants.id} = ${input.grantId}
+        and ${refreshGrants.accountId} = ${input.accountId}
+    ) as targets
+    order by priority asc
+    limit 1
+  `);
+  const [row] = rows;
+  return row === undefined
+    ? null
+    : {
+        connection: row.connection,
+        organization: row.organization,
+      };
 }
 
 /**

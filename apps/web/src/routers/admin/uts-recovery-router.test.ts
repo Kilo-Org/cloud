@@ -204,7 +204,7 @@ describe('admin.utsRecovery.clear', () => {
     );
   });
 
-  it.each(['credential-removal', 'email'] as const)(
+  it.each(['credential-removal', 'credential-reset', 'email'] as const)(
     'refuses while a live %s event is queued, so cleanup cannot race it',
     async kind => {
       await withEnforcedAdminNetwork(() =>
@@ -226,6 +226,8 @@ describe('admin.utsRecovery.clear', () => {
             })
           ).rejects.toMatchObject({
             code: 'PRECONDITION_FAILED',
+            message:
+              'A credential removal is still queued for this account. Let it settle before clearing, or it would recreate the quarantine.',
           });
           expect(clearCredentialRecovery).not.toHaveBeenCalled();
         })

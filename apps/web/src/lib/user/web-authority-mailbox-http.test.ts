@@ -419,12 +419,43 @@ proof('signed Web authority mailbox retries', () => {
       }
       const [, securityEffect, ...rest] = await queued();
       if (!securityEffect) throw new Error('missing security effect');
-      if (effect === 'account_recovery') expect(rest).toEqual([]);
+      if (effect === 'account_recovery') {
+        expect(securityEffect).toMatchObject({
+          kind: 'credential-reset',
+          body: { actor: 'system:account-recovery', primary_email: conflicting },
+        });
+        expect(rest).toEqual([]);
+      }
       await due(first.operation_id);
       const result = await drain(row => {
         expect(row.operation_id).toBe(securityEffect.operation_id);
         return send(row);
       });
+      if (effect === 'account_recovery') {
+        // The stuck move left UTS on the old primary while another account holds the new one,
+        // so UTS cannot leave a usable mailbox method: the reset quarantines the account.
+        expect(result).toMatchObject({ enabled: true, claimed: 1, done: 0, dead: 1, expired: 0 });
+        expect(receiver(mailbox)).toBe(user.google_user_email);
+        expect(
+          JSON.parse(
+            receiver(`SELECT json_build_object('status', status,
+              'recovery', credential_recovery_required,
+              'methods', (SELECT count(*) FROM uts.sign_in_methods WHERE account_id = :'subject'),
+              'passkeys', (SELECT count(*) FROM uts.passkey_credentials WHERE account_id = :'subject'),
+              'live', (SELECT count(*) FROM uts.browser_sessions
+                WHERE account_id = :'subject' AND status = 'active'))
+              FROM uts.accounts WHERE id = :'subject';`)
+          )
+        ).toEqual({ status: 'blocked', recovery: true, methods: 0, passkeys: 0, live: 0 });
+        expect(await queued()).toEqual([
+          expect.objectContaining({ operation_id: first.operation_id, attempts: 1 }),
+          expect.objectContaining({
+            operation_id: securityEffect.operation_id,
+            dead_reason: 'credential_recovery_required',
+          }),
+        ]);
+        return;
+      }
       expect(result).toMatchObject({ enabled: true, claimed: 1, dead: 0, expired: 0 });
       expect(receiver(mailbox)).toBe(user.google_user_email);
       const remaining = await queued();

@@ -708,7 +708,9 @@ describe('admin.users.resetToMagicLinkLogin', () => {
         "Account recovery did not run: another account already signs in with this user's email address. Resolve the duplicate before resetting.",
     });
     const after = await accountState(user.id);
-    expect(after.providers).toEqual([{ provider: 'github', provider_account_id: `github-${user.id}` }]);
+    expect(after.providers).toEqual([
+      { provider: 'github', provider_account_id: `github-${user.id}` },
+    ]);
     expect(after.user.api_token_pepper).toBe('prior-holder-api-pepper');
     expect(mockDispatchPush).not.toHaveBeenCalled();
     expect(mockSendResetEmail).not.toHaveBeenCalled();

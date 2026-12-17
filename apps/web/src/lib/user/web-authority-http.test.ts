@@ -273,7 +273,7 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('fences the stale passkey snapshot and requires recovery for an unattested downgrade', async () => {
+  it('fences the stale passkey snapshot and imports the downgrade while another method remains', async () => {
     const user = await setupUser();
     const credentialId = randomBytes(32).toString('base64url');
     await db.insert(passkey_credentials).values({
@@ -293,9 +293,15 @@ proof('Web primary to local UTS receiver', () => {
     await expect(drain()).resolves.toMatchObject({ done: 1 });
     await expect(rawImport(old)).resolves.toMatchObject({ status: 409, body: { error: 'stale' } });
     await expect(rawImport(fresh)).resolves.toMatchObject({
-      status: 409,
-      body: { outcome: 'refused', error: 'credential_recovery_required' },
+      status: 200,
+      body: { outcome: 'imported', account_id: user.id },
     });
+    expect(
+      receiverPg(
+        user.id,
+        `SELECT status, credential_recovery_required FROM uts.accounts WHERE id = :'subject';`
+      )
+    ).toBe('active|f');
   });
 
   it('refuses an older snapshot after the primary mailbox authority moves', async () => {
@@ -350,7 +356,7 @@ proof('Web primary to local UTS receiver', () => {
     });
   });
 
-  it('retries an actual unconfirmed SCIM move with removal off, then revokes only mailbox-origin sessions with protection on', async () => {
+  it('retries an actual unconfirmed SCIM move with removal off, then revokes only mailbox-origin device sessions with protection on', async () => {
     const user = await setupUser();
     await db.insert(user_auth_provider).values({
       kilo_user_id: user.id,
@@ -417,10 +423,19 @@ proof('Web primary to local UTS receiver', () => {
         where: eq(user_auth_provider.provider_account_id, externalId),
       })
     ).resolves.toMatchObject({ email: updated });
-    const [row] = await db
-      .select()
-      .from(uts_web_authority_outbox)
-      .where(eq(uts_web_authority_outbox.subject, user.id));
+    const queued = () =>
+      db
+        .select()
+        .from(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, user.id))
+        .orderBy(uts_web_authority_outbox.source_version);
+    const [predecessor] = await queued();
+    expect(predecessor).toMatchObject({
+      kind: 'end-browser-sessions',
+      body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
+    });
+    await expect(drain()).resolves.toMatchObject({ claimed: 1, done: 1 });
+    const [row] = await queued();
     if (!row) throw new Error('missing mailbox event');
     expect(row).toMatchObject({
       kind: 'email',
@@ -465,9 +480,10 @@ proof('Web primary to local UTS receiver', () => {
         `SELECT primary_email FROM uts.accounts WHERE id = :'subject'; SELECT count(*) FROM uts.pending_mailbox_moves WHERE subject = :'subject';`
       )
     ).toBe(`${user.google_user_email}\n0`);
+    // The move's session-end predecessor already ended every browser session.
     expect(sessions().split('\n')).toEqual([
-      'browser|email_code|active',
-      'browser|sso|active',
+      'browser|email_code|revoked',
+      'browser|sso|revoked',
       'device|email_code|active',
       'device|sso|active',
     ]);
@@ -481,7 +497,7 @@ proof('Web primary to local UTS receiver', () => {
     await expect(drain()).resolves.toMatchObject({ claimed: 0 });
     expect(sessions().split('\n')).toEqual([
       'browser|email_code|revoked',
-      'browser|sso|active',
+      'browser|sso|revoked',
       'device|email_code|revoked',
       'device|sso|active',
     ]);

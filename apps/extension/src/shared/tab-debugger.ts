@@ -539,6 +539,14 @@ const chromeEvalResponseSchema = z.object({
   exceptionDetails: z.unknown().optional(),
   result: chromeEvalResultSchema.optional(),
 });
+const chromeFrameTreeSchema = z.object({
+  frameTree: z.object({
+    frame: z.object({ id: z.string().min(1) }),
+  }),
+});
+const chromeIsolatedWorldSchema = z.object({
+  executionContextId: z.number().int().positive(),
+});
 const maxEvalStringLength = 8000;
 
 /** The page URLs the debugger can attach to: ordinary http(s)/file documents, never browser-internal pages. */
@@ -1034,6 +1042,18 @@ export interface TabEvalSend {
   ) => Promise<Record<string, unknown> | undefined>;
 }
 
+export type TabEvalWorld = 'ISOLATED' | 'MAIN';
+
+/**
+ * The top-level isolated world one tab uses for workflow evaluations. CDP
+ * isolated worlds live until their document navigates, so callers keep this
+ * per document and clear `executionContextId` on navigation or detach instead
+ * of creating a new world (and renderer context) on every evaluation.
+ */
+export interface TabIsolatedWorldCache {
+  executionContextId: number | undefined;
+}
+
 /**
  * Runs model-authored code in the tab through the tab's one attachment. The
  * browser-tool session owns attach/detach, so this never attaches or detaches:
@@ -1041,15 +1061,55 @@ export interface TabEvalSend {
  */
 export const evaluateTabCode = async ({
   code,
+  isolatedWorld,
   send,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
+  world = 'ISOLATED',
 }: TabEvalSend & {
   readonly code: string;
+  readonly isolatedWorld?: TabIsolatedWorldCache;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
   try {
+    let contextId: number | undefined = undefined;
+
+    if (world === 'ISOLATED') {
+      if (isolatedWorld?.executionContextId === undefined) {
+        const frameTree = chromeFrameTreeSchema.safeParse(await send('Page.getFrameTree'));
+
+        if (!frameTree.success) {
+          return {
+            error: 'Debugger returned an invalid frame tree for page evaluation.',
+            ok: false,
+          };
+        }
+
+        const createdWorld = chromeIsolatedWorldSchema.safeParse(
+          await send('Page.createIsolatedWorld', {
+            frameId: frameTree.data.frameTree.frame.id,
+            grantUniveralAccess: false,
+            worldName: 'kilo-page-eval',
+          })
+        );
+
+        if (!createdWorld.success) {
+          return { error: 'Failed to create an isolated world for page evaluation.', ok: false };
+        }
+
+        contextId = createdWorld.data.executionContextId;
+
+        if (isolatedWorld !== undefined) {
+          isolatedWorld.executionContextId = contextId;
+        }
+      } else {
+        contextId = isolatedWorld.executionContextId;
+      }
+    }
+
     const response = await send('Runtime.evaluate', {
       awaitPromise: true,
+      ...(contextId === undefined ? {} : { contextId }),
       expression: getEvalExpression(code),
       returnByValue: true,
       timeout: timeoutMs,
@@ -1093,6 +1153,7 @@ export const evalInTabWithScripting = async ({
   skipSerializabilityCheck = false,
   tabId,
   timeoutMs = DEFAULT_EVAL_TIMEOUT_MS,
+  world = 'ISOLATED',
 }: {
   readonly code: string;
   /** One frame of the tab; absent runs in the top-level document. */
@@ -1105,11 +1166,12 @@ export const evalInTabWithScripting = async ({
   readonly skipSerializabilityCheck?: boolean;
   readonly tabId: number;
   readonly timeoutMs?: number;
+  readonly world?: TabEvalWorld;
 }): Promise<EvalTabResult> => {
   try {
     /*
      * Soft timeout only. withTimeout rejects this promise, but a runaway model-authored snippet
-     * keeps running in the page's MAIN world after we report a timeout — scripting has no
+     * keeps running in the page's world after we report a timeout — scripting has no
      * cancellation primitive. The Chrome/CDP path passes a real timeout to Runtime.evaluate; this
      * one can't. Revisit if scripting ever gains enforced cancellation.
      */
@@ -1119,7 +1181,7 @@ export const evalInTabWithScripting = async ({
           args: [code],
           func: runInjectedEval,
           target: frameId === undefined ? { tabId } : { frameIds: [frameId], tabId },
-          world: 'MAIN',
+          world,
         })
       ),
       timeoutMs

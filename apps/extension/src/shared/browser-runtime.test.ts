@@ -36,6 +36,7 @@ interface FakeDebugger {
   readonly attachCalls: () => number;
   readonly commands: () => readonly string[];
   readonly detachCalls: () => number;
+  readonly emitEvent: (method: string, params?: Record<string, unknown>) => void;
   /** Holds the next command of the named method until the test releases it. */
   readonly holdNextCommand: (method: string) => void;
   readonly releaseHeldCommand: () => void;
@@ -92,6 +93,10 @@ const createFakeDebugger = (): FakeDebugger => {
         return { frameTree: { frame: { id: 'main', url: 'https://example.com/' } } };
       }
 
+      if (method === 'Page.createIsolatedWorld') {
+        return { executionContextId: 9 };
+      }
+
       if (heldMethod === method) {
         heldMethod = undefined;
 
@@ -114,6 +119,11 @@ const createFakeDebugger = (): FakeDebugger => {
     attachCalls: () => attachCalls,
     commands: () => commands,
     detachCalls: () => detachCalls,
+    emitEvent: (method, params) => {
+      for (const listener of eventListeners) {
+        listener({ tabId: TAB_ID }, method, params);
+      }
+    },
     holdNextCommand: (method: string) => {
       heldMethod = method;
     },
@@ -214,6 +224,29 @@ describe('browser runtime', () => {
     expect(debugger_.attachCalls()).toBe(1);
     expect(debugger_.detachCalls()).toBe(0);
     expect(debugger_.commands().filter(method => method === 'Runtime.evaluate')).toHaveLength(2);
+  });
+
+  it('reuses the workflow isolated world until the top-level document navigates', async () => {
+    const { debugger_, runtime } = await createHarness({ inSession: false });
+    const caller = workflow('run-1');
+
+    await runtime.evalInTab({ caller, code: 'return 1;', tabId: TAB_ID });
+    await runtime.evalInTab({ caller, code: 'return 2;', tabId: TAB_ID });
+    expect(
+      debugger_.commands().filter(method => method === 'Page.createIsolatedWorld')
+    ).toHaveLength(1);
+
+    debugger_.emitEvent('Page.frameNavigated', {
+      frame: {
+        id: 'main',
+        securityOrigin: 'https://example.com',
+        url: 'https://example.com/next',
+      },
+    });
+    await runtime.evalInTab({ caller, code: 'return 3;', tabId: TAB_ID });
+    expect(
+      debugger_.commands().filter(method => method === 'Page.createIsolatedWorld')
+    ).toHaveLength(2);
   });
 
   it('ends an agent wait for a held tab with tab_busy after the agent window', async () => {

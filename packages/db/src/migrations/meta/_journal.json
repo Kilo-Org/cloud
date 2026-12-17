@@ -3396,6 +3396,13 @@
       "when": 1797479626255,
       "tag": "0484_github_branch_prs_webhook_and_pending_review_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 485,
+      "version": "7",
+      "when": 1797483290040,
+      "tag": "0485_cli_sessions_v2_live_roster_claims_index",
+      "breakpoints": true
     }
   ]
 }

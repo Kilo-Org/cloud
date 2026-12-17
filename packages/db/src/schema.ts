@@ -8061,6 +8061,14 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
+    // Supports `readLiveRoster` and `clearLiveRosterOrganizationClaims`, which
+    // both filter a user's sessions to rows with a live roster claim. Without
+    // this partial index they fall back to per-user session history indexes and
+    // heap-fetch every historical session for the user.
+    index('IDX_cli_sessions_v2_live_roster_claims')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(isNotNull(table.live_roster_claim_incarnation))
+      .concurrently(),
   ]
 );
 

@@ -779,6 +779,9 @@ export const refreshGrants = uts.table(
     index('refresh_grants_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('refresh_grants_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt)
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('refresh_grants_device_session_idx').using('btree', table.deviceSessionId),
     uniqueIndex('refresh_grants_live_widget_key')
       .using('btree', table.parentGrantId)
@@ -872,6 +875,9 @@ export const thirdPartyGrantFamilies = uts.table(
     index('third_party_grant_families_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.grant_status)`),
+    index('third_party_grant_families_account_revoked_idx')
+      .using('btree', table.accountId, table.revokedAt)
+      .where(sql`(revoked_at IS NOT NULL)`),
     index('third_party_grant_families_client_idx')
       .using('btree', table.clientId)
       .where(sql`(status = 'active'::uts.grant_status)`),
@@ -1409,6 +1415,11 @@ export const authorizationCodes = uts.table(
     index('authorization_codes_issued_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'issued'::uts.code_status)`),
+    index('authorization_codes_account_expires_idx').using(
+      'btree',
+      table.accountId,
+      table.expiresAt
+    ),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -1619,6 +1630,9 @@ export const deviceCodes = uts.table(
     index('device_codes_approved_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'approved'::uts.device_code_status)`),
+    index('device_codes_account_approved_idx')
+      .using('btree', table.accountId, table.approvedAt)
+      .where(sql`(approved_at IS NOT NULL)`),
     index('device_codes_expires_idx').using('btree', table.expiresAt),
     index('device_codes_pending_writer_idx')
       .using('btree', table.anonymousWriter)

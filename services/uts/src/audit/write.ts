@@ -16,14 +16,15 @@ type AuditWrite = {
   attributes: Record<string, unknown>;
 };
 
+// 5 bind parameters per row: 1,000 rows stays well below PostgreSQL's 65,535 bind-parameter limit.
+const AUDIT_BATCH_SIZE = 1000;
+
 export async function auditClientId(clientId: string): Promise<string> {
   if (Buffer.byteLength(clientId) <= 512) return clientId;
   return `sha256:${base64url(await sha256(clientId))}`;
 }
 
-/** Inserts into the caller's transaction; the database supplies time, xid, identity and shard. */
-export async function writeAuditEvent(tx: UtsDb, input: AuditWrite): Promise<string> {
-  const eventId = crypto.randomUUID();
+function auditInsertRow(eventId: string, input: AuditWrite) {
   const envelope = {
     specversion: '1.0',
     id: eventId,
@@ -38,14 +39,41 @@ export async function writeAuditEvent(tx: UtsDb, input: AuditWrite): Promise<str
       ...(input.outcomeDetail != null ? { outcomeDetail: input.outcomeDetail } : {}),
     },
   };
-  await tx.execute(sql`
-    INSERT INTO ${auditEvents} (event_id, event_type, account_id, event)
-    VALUES (${eventId}, ${input.type}, ${input.accountId},
+  return sql`(${eventId}, ${input.type}, ${input.accountId},
       jsonb_set(${JSON.stringify(envelope)}::jsonb, '{data,attributes}',
         jsonb_strip_nulls(${JSON.stringify(input.attributes)}::jsonb)) || jsonb_build_object(
           'time', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-        )
-    )
-  `);
+        ))`;
+}
+
+/** Inserts into the caller's transaction; the database supplies time, xid, identity and shard. */
+export async function writeAuditEvent(tx: UtsDb, input: AuditWrite): Promise<string> {
+  const eventId = crypto.randomUUID();
+  await tx.execute(
+    sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES ${auditInsertRow(eventId, input)}`
+  );
   return eventId;
+}
+
+/**
+ * Inserts multiple events into the caller's transaction with one multi-row INSERT per bounded
+ * batch, returning the generated event ids in input order.
+ */
+export async function writeAuditEvents(
+  tx: UtsDb,
+  inputs: readonly AuditWrite[]
+): Promise<string[]> {
+  const eventIds: string[] = [];
+  for (let start = 0; start < inputs.length; start += AUDIT_BATCH_SIZE) {
+    const batch = inputs.slice(start, start + AUDIT_BATCH_SIZE);
+    const rows = batch.map(input => {
+      const eventId = crypto.randomUUID();
+      eventIds.push(eventId);
+      return auditInsertRow(eventId, input);
+    });
+    await tx.execute(
+      sql`INSERT INTO ${auditEvents} (event_id, event_type, account_id, event) VALUES ${sql.join(rows, sql`, `)}`
+    );
+  }
+  return eventIds;
 }

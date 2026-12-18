@@ -68,8 +68,7 @@ export function readWorktreeFileRecord(
     parsed.data.path !== listed.path ||
     parsed.data.scope !== listed.scope ||
     (parsed.data.content.status === 'available' &&
-      parsed.data.content.source !==
-        (listed.status === 'deleted' ? 'deleted-original' : 'current'))
+      parsed.data.content.source !== (listed.status === 'deleted' ? 'deleted-original' : 'current'))
   ) {
     return null;
   }

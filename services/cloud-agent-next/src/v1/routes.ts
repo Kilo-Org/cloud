@@ -382,11 +382,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       await assertWorkspaceEntitled(c.env, auth.principal, workspace);
       return json(
         changesCaptureSchema.parse(
-          await readChangesCapture(
-            handle.control,
-            handle.row.worktreeId,
-            workspace
-          )
+          await readChangesCapture(handle.control, handle.row.worktreeId, workspace)
         )
       );
     },

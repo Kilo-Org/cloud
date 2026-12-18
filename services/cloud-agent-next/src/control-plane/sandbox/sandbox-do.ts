@@ -1311,10 +1311,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * Worker -> Sandbox DO: passive /v1 single changed-file read directly from the owning
    * SandboxControlV2. Only the snapshot and the requested file's KV record are read.
    */
-  async getV1WorktreeFile(
-    worktreeId: string,
-    query: unknown
-  ): Promise<GetWorktreeFileOutput> {
+  async getV1WorktreeFile(worktreeId: string, query: unknown): Promise<GetWorktreeFileOutput> {
     await this.initialized;
     const workspace = readWorkspaceSpec(this.db);
     if (workspace !== null && workspace.workspaceId !== worktreeId) {

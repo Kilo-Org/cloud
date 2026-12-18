@@ -102,9 +102,7 @@ describe('the passive change capture', () => {
 
   it('refuses a blank sandbox without asking the sandbox control', async () => {
     const stub = control();
-    const error = await failure(
-      readChangesCapture(stub as never, worktreeId, blankWorkspace)
-    );
+    const error = await failure(readChangesCapture(stub as never, worktreeId, blankWorkspace));
     expect(error).toMatchObject({ status: 400, code: 'sandbox_has_no_repository' });
     expect(await error.response().json()).toMatchObject({
       error: { code: 'sandbox_has_no_repository', retryable: false },
@@ -153,9 +151,7 @@ describe('the captured change file read', () => {
   });
 
   it('answers a stale tuple with 409 revision_mismatch and the current revision', async () => {
-    const stub = control({
-      file: { status: 'stale', currentRevision: 12 },
-    });
+    const stub = control({ file: { status: 'stale', currentRevision: 12 } });
 
     const error = await failure(
       readChangeFile(stub as never, worktreeId, repositoryWorkspace, {
@@ -172,9 +168,7 @@ describe('the captured change file read', () => {
   });
 
   it('answers a path outside the capture as not found and a missing capture as retryable', async () => {
-    const stub = control({
-      file: { status: 'no_longer_listed', currentRevision: 101 },
-    });
+    const stub = control({ file: { status: 'no_longer_listed', currentRevision: 101 } });
     await expect(
       readChangeFile(stub as never, worktreeId, repositoryWorkspace, {
         path: 'src/gone.ts',
@@ -196,13 +190,7 @@ describe('the captured change file read', () => {
 
   it('reports unavailable content without falling back to not captured', async () => {
     const stub = control({
-      file: {
-        ...result,
-        file: {
-          ...file,
-          content: { status: 'unavailable', reason: 'binary' },
-        },
-      },
+      file: { ...result, file: { ...file, content: { status: 'unavailable', reason: 'binary' } } },
     });
     await expect(
       readChangeFile(stub as never, worktreeId, repositoryWorkspace, {
@@ -232,9 +220,7 @@ describe('the captured change file read', () => {
   });
 
   it('passes a scope that differs from the stored file through to the capture', async () => {
-    const stub = control({
-      file: { status: 'no_longer_listed', currentRevision: 101 },
-    });
+    const stub = control({ file: { status: 'no_longer_listed', currentRevision: 101 } });
     await expect(
       readChangeFile(stub as never, worktreeId, repositoryWorkspace, {
         path: 'src/a.ts',

@@ -388,7 +388,9 @@ describe('passive worktree readers', () => {
         put: write,
         delete: write,
       },
-      transactionSync: <T,>(callback: () => T) => callback(),
+      transactionSync<T>(callback: () => T): T {
+        return callback();
+      },
     };
 
     expect(readWorktreeSnapshot(storage)?.revision).toBe(1);
@@ -396,11 +398,7 @@ describe('passive worktree readers', () => {
 
     reads.length = 0;
     expect(
-      readWorktreeFile(storage, {
-        path: 'same.txt',
-        scope: 'uncommitted',
-        expectedRevision: 1,
-      })
+      readWorktreeFile(storage, { path: 'same.txt', scope: 'uncommitted', expectedRevision: 1 })
     ).toMatchObject({ status: 'available', file: { scope: 'uncommitted' } });
     expect(reads).toEqual([
       WORKTREE_CHANGES_KEY,

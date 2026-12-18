@@ -80,14 +80,16 @@ export function absentAccountSsoReplacementNeeded(
 
 /**
  * The revocation cutoff an account imported after its tombstones must keep: the time of the latest
- * revoke or credential reset that found no account, whatever version each one carried.
+ * revoke, credential reset or WorkOS relink that found no account, whatever version each carried.
  */
 export function tombstoneRevocationCutoff(
   tombstones: readonly { operation: string; createdAt: string }[]
 ): string | null {
   return tombstones.reduce<string | null>(
     (latest, row) =>
-      (row.operation === 'revoke' || row.operation === 'credential_reset_sync') &&
+      (row.operation === 'revoke' ||
+        row.operation === 'credential_reset_sync' ||
+        row.operation === 'workos_relink_sync') &&
       (latest === null || row.createdAt > latest)
         ? row.createdAt
         : latest,

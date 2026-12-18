@@ -403,75 +403,383 @@ export function parsePressureTotal(
   return undefined;
 }
 
-export function readWorkloadStats(reference: string): WorkloadStats {
-  const stats: WorkloadStats = { oomKills: 0, oomGroupKills: 0, pressureAvailable: false };
-  const current = readControl(path.join(reference, 'memory.current'));
-  const peak = readControl(path.join(reference, 'memory.peak'));
-  const pressure = readControl(path.join(reference, 'memory.pressure'));
-  const events = readControl(path.join(reference, 'memory.events'));
-  const memoryStat = readControl(path.join(reference, 'memory.stat'));
-  const cpu = readControl(path.join(reference, 'cpu.stat'));
-  const io = readControl(path.join(reference, 'io.stat'));
-  if (current.ok) {
-    const parsed = Number.parseInt(current.text.trim(), 10);
-    if (Number.isSafeInteger(parsed) && parsed >= 0) stats.currentBytes = parsed;
+export type WorkloadStatsFile =
+  | 'memory.current'
+  | 'memory.peak'
+  | 'memory.pressure'
+  | 'memory.events'
+  | 'memory.stat'
+  | 'cpu.stat'
+  | 'io.stat';
+
+export type WorkloadStatsReadOptions = {
+  files?: readonly WorkloadStatsFile[];
+  base?: WorkloadStats;
+};
+
+export type WorkloadStatsAsyncReadOptions = WorkloadStatsReadOptions & {
+  signal?: AbortSignal;
+};
+
+export type ManagedWorkloadStats = {
+  parent: WorkloadStats;
+  tools: WorkloadStats;
+  server: WorkloadStats;
+};
+
+const ALL_WORKLOAD_STATS_FILES: readonly WorkloadStatsFile[] = [
+  'memory.current',
+  'memory.peak',
+  'memory.pressure',
+  'memory.events',
+  'memory.stat',
+  'cpu.stat',
+  'io.stat',
+];
+
+const MANAGED_SWEEP_PARENT_FILES: readonly WorkloadStatsFile[] = [
+  'memory.current',
+  'memory.peak',
+  'memory.pressure',
+  'memory.events',
+  'memory.stat',
+  'cpu.stat',
+];
+
+const MANAGED_SWEEP_CHILD_FILES: readonly WorkloadStatsFile[] = [
+  'memory.current',
+  'memory.peak',
+  'memory.events',
+];
+
+function emptyWorkloadStats(base?: WorkloadStats): WorkloadStats {
+  return base ? { ...base } : { oomKills: 0, oomGroupKills: 0, pressureAvailable: false };
+}
+
+function keyIs(text: string, start: number, end: number, key: string): boolean {
+  if (end - start !== key.length) return false;
+  for (let index = 0; index < key.length; index++) {
+    if (text.charCodeAt(start + index) !== key.charCodeAt(index)) return false;
   }
-  if (peak.ok) {
-    const parsed = Number.parseInt(peak.text.trim(), 10);
-    if (Number.isSafeInteger(parsed) && parsed >= 0) stats.peakBytes = parsed;
+  return true;
+}
+
+function parseNonNegativeInt(text: string, start: number, end: number): number | undefined {
+  if (start >= end) return undefined;
+  let value = 0;
+  for (let index = start; index < end; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 48 || code > 57) return undefined;
+    value = value * 10 + (code - 48);
+    if (!Number.isSafeInteger(value)) return undefined;
   }
-  stats.pressureAvailable = pressure.ok;
-  const some = parsePressureTotal(pressure.ok ? pressure.text : undefined, 'some');
-  const full = parsePressureTotal(pressure.ok ? pressure.text : undefined, 'full');
-  if (some !== undefined) stats.pressureSomeTotal = some;
-  if (full !== undefined) stats.pressureFullTotal = full;
-  if (memoryStat.ok) {
-    for (const line of memoryStat.text.split('\n')) {
-      const [key, value] = line.trim().split(/\s+/);
-      const parsed = Number.parseInt(value ?? '', 10);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) continue;
-      if (key === 'anon') stats.anonBytes = parsed;
-      if (key === 'file') stats.fileBytes = parsed;
-      if (key === 'shmem') stats.shmemBytes = parsed;
-    }
+  return value;
+}
+
+function parseTrimmedNonNegativeInt(text: string): number | undefined {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text.charCodeAt(start) <= 32) start++;
+  while (end > start && text.charCodeAt(end - 1) <= 32) end--;
+  return parseNonNegativeInt(text, start, end);
+}
+
+function forEachKeyValue(
+  text: string,
+  visit: (keyStart: number, keyEnd: number, valueStart: number, valueEnd: number) => void
+): void {
+  const length = text.length;
+  let pos = 0;
+  while (pos < length) {
+    while (pos < length && text.charCodeAt(pos) <= 32) pos++;
+    if (pos >= length) break;
+    const keyStart = pos;
+    while (pos < length && text.charCodeAt(pos) > 32) pos++;
+    const keyEnd = pos;
+    while (pos < length && (text.charCodeAt(pos) === 32 || text.charCodeAt(pos) === 9)) pos++;
+    const valueStart = pos;
+    while (pos < length && text.charCodeAt(pos) > 32) pos++;
+    const valueEnd = pos;
+    if (valueEnd > valueStart) visit(keyStart, keyEnd, valueStart, valueEnd);
   }
-  if (events.ok) {
-    for (const line of events.text.split('\n')) {
-      const [key, value] = line.trim().split(/\s+/);
-      const parsed = Number.parseInt(value ?? '', 10);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) continue;
-      if (key === 'oom_kill') stats.oomKills = parsed;
-      if (key === 'oom_group_kill') stats.oomGroupKills = parsed;
-      if (key === 'max') stats.memoryMaxEvents = parsed;
-      if (key === 'oom') stats.memoryOomEvents = parsed;
-    }
-  }
-  if (cpu.ok) {
-    for (const line of cpu.text.split('\n')) {
-      const [key, value] = line.trim().split(/\s+/);
-      const parsed = Number(value);
-      if (!Number.isSafeInteger(parsed) || parsed < 0) continue;
-      if (key === 'usage_usec') stats.cpuUsageUsec = parsed;
-      if (key === 'throttled_usec') stats.cpuThrottledUsec = parsed;
-      if (key === 'nr_throttled') stats.cpuThrottleCount = parsed;
-    }
-  }
-  if (io.ok) {
-    let readBytes = 0;
-    let writeBytes = 0;
-    for (const line of io.text.split('\n')) {
-      for (const token of line.trim().split(/\s+/).slice(1)) {
-        const [key, value] = token.split('=');
-        const parsed = Number(value);
-        if (!Number.isSafeInteger(parsed) || parsed < 0) continue;
-        if (key === 'rbytes') readBytes += parsed;
-        if (key === 'wbytes') writeBytes += parsed;
+}
+
+function applyMemoryStat(stats: WorkloadStats, text: string): void {
+  forEachKeyValue(text, (keyStart, keyEnd, valueStart, valueEnd) => {
+    const key = keyIs(text, keyStart, keyEnd, 'anon')
+      ? 'anon'
+      : keyIs(text, keyStart, keyEnd, 'file')
+        ? 'file'
+        : keyIs(text, keyStart, keyEnd, 'shmem')
+          ? 'shmem'
+          : undefined;
+    if (key === undefined) return;
+    const parsed = parseNonNegativeInt(text, valueStart, valueEnd);
+    if (parsed === undefined) return;
+    if (key === 'anon') stats.anonBytes = parsed;
+    else if (key === 'file') stats.fileBytes = parsed;
+    else stats.shmemBytes = parsed;
+  });
+}
+
+function applyMemoryEvents(stats: WorkloadStats, text: string): void {
+  let oomKills = 0;
+  let oomGroupKills = 0;
+  forEachKeyValue(text, (keyStart, keyEnd, valueStart, valueEnd) => {
+    const key = keyIs(text, keyStart, keyEnd, 'oom_kill')
+      ? 'oom_kill'
+      : keyIs(text, keyStart, keyEnd, 'oom_group_kill')
+        ? 'oom_group_kill'
+        : keyIs(text, keyStart, keyEnd, 'max')
+          ? 'max'
+          : keyIs(text, keyStart, keyEnd, 'oom')
+            ? 'oom'
+            : undefined;
+    if (key === undefined) return;
+    const parsed = parseNonNegativeInt(text, valueStart, valueEnd);
+    if (parsed === undefined) return;
+    if (key === 'oom_kill') oomKills = parsed;
+    else if (key === 'oom_group_kill') oomGroupKills = parsed;
+    else if (key === 'max') stats.memoryMaxEvents = parsed;
+    else stats.memoryOomEvents = parsed;
+  });
+  stats.oomKills = oomKills;
+  stats.oomGroupKills = oomGroupKills;
+}
+
+function applyCpuStat(stats: WorkloadStats, text: string): void {
+  forEachKeyValue(text, (keyStart, keyEnd, valueStart, valueEnd) => {
+    const key = keyIs(text, keyStart, keyEnd, 'usage_usec')
+      ? 'usage_usec'
+      : keyIs(text, keyStart, keyEnd, 'throttled_usec')
+        ? 'throttled_usec'
+        : keyIs(text, keyStart, keyEnd, 'nr_throttled')
+          ? 'nr_throttled'
+          : undefined;
+    if (key === undefined) return;
+    const parsed = parseNonNegativeInt(text, valueStart, valueEnd);
+    if (parsed === undefined) return;
+    if (key === 'usage_usec') stats.cpuUsageUsec = parsed;
+    else if (key === 'throttled_usec') stats.cpuThrottledUsec = parsed;
+    else stats.cpuThrottleCount = parsed;
+  });
+}
+
+function applyIoStat(stats: WorkloadStats, text: string): void {
+  let readBytes = 0;
+  let writeBytes = 0;
+  const length = text.length;
+  let pos = 0;
+  while (pos < length) {
+    while (pos < length && text.charCodeAt(pos) <= 32) pos++;
+    if (pos >= length) break;
+    const tokenStart = pos;
+    while (pos < length && text.charCodeAt(pos) > 32) pos++;
+    const tokenEnd = pos;
+    let equals = -1;
+    for (let index = tokenStart; index < tokenEnd; index++) {
+      if (text.charCodeAt(index) === 61) {
+        equals = index;
+        break;
       }
     }
-    if (Number.isSafeInteger(readBytes)) stats.ioReadBytes = readBytes;
-    if (Number.isSafeInteger(writeBytes)) stats.ioWriteBytes = writeBytes;
+    if (equals === -1) continue;
+    const parsed = parseNonNegativeInt(text, equals + 1, tokenEnd);
+    if (parsed === undefined) continue;
+    if (keyIs(text, tokenStart, equals, 'rbytes')) readBytes += parsed;
+    else if (keyIs(text, tokenStart, equals, 'wbytes')) writeBytes += parsed;
+  }
+  if (Number.isSafeInteger(readBytes)) stats.ioReadBytes = readBytes;
+  if (Number.isSafeInteger(writeBytes)) stats.ioWriteBytes = writeBytes;
+}
+
+function clearWorkloadStatsFile(stats: WorkloadStats, file: WorkloadStatsFile): void {
+  switch (file) {
+    case 'memory.current':
+      delete stats.currentBytes;
+      break;
+    case 'memory.peak':
+      delete stats.peakBytes;
+      break;
+    case 'memory.pressure':
+      stats.pressureAvailable = false;
+      delete stats.pressureSomeTotal;
+      delete stats.pressureFullTotal;
+      break;
+    case 'memory.events':
+      stats.oomKills = 0;
+      stats.oomGroupKills = 0;
+      delete stats.memoryMaxEvents;
+      delete stats.memoryOomEvents;
+      break;
+    case 'memory.stat':
+      delete stats.anonBytes;
+      delete stats.fileBytes;
+      delete stats.shmemBytes;
+      break;
+    case 'cpu.stat':
+      delete stats.cpuUsageUsec;
+      delete stats.cpuThrottleCount;
+      delete stats.cpuThrottledUsec;
+      break;
+    case 'io.stat':
+      delete stats.ioReadBytes;
+      delete stats.ioWriteBytes;
+      break;
+  }
+}
+
+function applyWorkloadStatsText(stats: WorkloadStats, file: WorkloadStatsFile, text: string): void {
+  clearWorkloadStatsFile(stats, file);
+  switch (file) {
+    case 'memory.current': {
+      const parsed = parseTrimmedNonNegativeInt(text);
+      if (parsed !== undefined) stats.currentBytes = parsed;
+      break;
+    }
+    case 'memory.peak': {
+      const parsed = parseTrimmedNonNegativeInt(text);
+      if (parsed !== undefined) stats.peakBytes = parsed;
+      break;
+    }
+    case 'memory.pressure': {
+      stats.pressureAvailable = true;
+      const some = parsePressureTotal(text, 'some');
+      const full = parsePressureTotal(text, 'full');
+      if (some !== undefined) stats.pressureSomeTotal = some;
+      if (full !== undefined) stats.pressureFullTotal = full;
+      break;
+    }
+    case 'memory.events':
+      applyMemoryEvents(stats, text);
+      break;
+    case 'memory.stat':
+      applyMemoryStat(stats, text);
+      break;
+    case 'cpu.stat':
+      applyCpuStat(stats, text);
+      break;
+    case 'io.stat':
+      applyIoStat(stats, text);
+      break;
+  }
+}
+
+function isAbortError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as { name?: unknown; code?: unknown };
+  return candidate.name === 'AbortError' || candidate.code === 'ABORT_ERR' || candidate.code === 20;
+}
+
+export function readWorkloadStats(
+  reference: string,
+  options?: WorkloadStatsReadOptions
+): WorkloadStats {
+  const stats = emptyWorkloadStats(options?.base);
+  const files = options?.files ?? ALL_WORKLOAD_STATS_FILES;
+  for (const file of files) {
+    const read = readControl(path.join(reference, file));
+    if (read.ok) applyWorkloadStatsText(stats, file, read.text);
+    else clearWorkloadStatsFile(stats, file);
   }
   return stats;
+}
+
+export async function readWorkloadStatsAsync(
+  reference: string,
+  options?: WorkloadStatsAsyncReadOptions
+): Promise<WorkloadStats> {
+  const signal = options?.signal;
+  if (signal?.aborted) throw signal.reason ?? new Error('Aborted');
+  const stats = emptyWorkloadStats(options?.base);
+  const files = options?.files ?? ALL_WORKLOAD_STATS_FILES;
+  const reads = await Promise.all(
+    files.map(async file => {
+      try {
+        const text = await readFile(path.join(reference, file), { encoding: 'utf8', signal });
+        return { file, ok: true as const, text };
+      } catch (error) {
+        if (signal?.aborted) throw signal.reason ?? error;
+        if (isAbortError(error)) throw error;
+        return { file, ok: false as const };
+      }
+    })
+  );
+  for (const read of reads) {
+    if (read.ok) applyWorkloadStatsText(stats, read.file, read.text);
+    else clearWorkloadStatsFile(stats, read.file);
+  }
+  return stats;
+}
+
+export async function readManagedSweepStats(input: {
+  parentReference: string;
+  toolsReference: string;
+  serverReference: string;
+  signal?: AbortSignal;
+}): Promise<ManagedWorkloadStats> {
+  const [parent, tools, server] = await Promise.all([
+    readWorkloadStatsAsync(input.parentReference, {
+      files: MANAGED_SWEEP_PARENT_FILES,
+      signal: input.signal,
+    }),
+    readWorkloadStatsAsync(input.toolsReference, {
+      files: MANAGED_SWEEP_CHILD_FILES,
+      signal: input.signal,
+    }),
+    readWorkloadStatsAsync(input.serverReference, {
+      files: MANAGED_SWEEP_CHILD_FILES,
+      signal: input.signal,
+    }),
+  ]);
+  return { parent, tools, server };
+}
+
+export async function completeManagedEmissionStats(input: {
+  parentReference: string;
+  toolsReference: string;
+  serverReference: string;
+  stats: ManagedWorkloadStats;
+  signal?: AbortSignal;
+}): Promise<ManagedWorkloadStats> {
+  const [parent, tools, server] = await Promise.all([
+    readWorkloadStatsAsync(input.parentReference, {
+      files: ['io.stat'],
+      base: input.stats.parent,
+      signal: input.signal,
+    }),
+    readWorkloadStatsAsync(input.toolsReference, {
+      files: ['memory.stat', 'cpu.stat', 'io.stat'],
+      base: input.stats.tools,
+      signal: input.signal,
+    }),
+    readWorkloadStatsAsync(input.serverReference, {
+      files: ['memory.stat', 'cpu.stat'],
+      base: input.stats.server,
+      signal: input.signal,
+    }),
+  ]);
+  return { parent, tools, server };
+}
+
+/**
+ * Commits a skipped decision immediately, but advances the emission state for
+ * an emitting decision only after its async completion succeeds, so a failed
+ * completion retries the same trigger on the next sweep instead of dropping it.
+ */
+export async function runWorkloadStatsEmission<T>(input: {
+  decision: WorkloadStatsEmissionDecision;
+  commit: (state: WorkloadStatsEmissionState) => void;
+  complete: () => Promise<T>;
+  deliver: (completed: T) => void;
+}): Promise<void> {
+  if (!input.decision.emit) {
+    input.commit(input.decision.state);
+    return;
+  }
+  const completed = await input.complete();
+  input.commit(input.decision.state);
+  input.deliver(completed);
 }
 
 export function readWorkloadMembership(selfCgroupFile: string): string | undefined {

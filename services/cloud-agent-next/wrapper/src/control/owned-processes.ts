@@ -42,11 +42,13 @@ import {
   applyManagedWorkloadLimits,
   CGROUP_FS_MAGIC,
   classifyWorkloadMembers,
+  completeManagedEmissionStats,
   createWorkloadReporter,
   decideWorkloadStatsEmission,
   ensureOomScoreAdj,
   KILO_OOM_SCORE_ADJ,
-  readWorkloadStats,
+  readManagedSweepStats,
+  runWorkloadStatsEmission,
   TOOL_OOM_SCORE_ADJ,
   WORKLOAD_SERVER_NAME,
   WORKLOAD_SWEEP_INTERVAL_MS,
@@ -991,9 +993,17 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
           migratedCount: migrated,
         });
       }
-      const stats = readWorkloadStats(group.reference);
-      const toolStats = readWorkloadStats(managed.toolsReference);
-      const serverStats = readWorkloadStats(managed.serverReference);
+      const sweepStats = await deadline.wait(signal =>
+        readManagedSweepStats({
+          parentReference: groupReference,
+          toolsReference: managed.toolsReference,
+          serverReference: managed.serverReference,
+          signal,
+        })
+      );
+      const stats = sweepStats.parent;
+      const toolStats = sweepStats.tools;
+      const serverStats = sweepStats.server;
       if (placement !== undefined) {
         workloadSnapshot = {
           scopeId,
@@ -1046,16 +1056,32 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         limitBytes: activePlacement?.aggregateMaxBytes,
         state: statsEmission,
       });
-      statsEmission = decision.state;
-      if (!decision.emit) return;
-      workloadReporter?.emit(scopeId, {
-        phase: 'completed',
-        workloadPhase: 'stats',
-        toolCount: toolPids.length,
-        serverCount: serverPids.length,
-        migratedCount: migrated,
-        cpuController: managed.cpuController,
-        ...workloadStatsFields({ parent: stats, tools: toolStats, server: serverStats }),
+      await runWorkloadStatsEmission({
+        decision,
+        commit: state => {
+          statsEmission = state;
+        },
+        complete: () =>
+          deadline.wait(signal =>
+            completeManagedEmissionStats({
+              parentReference: groupReference,
+              toolsReference: managed.toolsReference,
+              serverReference: managed.serverReference,
+              stats: sweepStats,
+              signal,
+            })
+          ),
+        deliver: emissionStats => {
+          workloadReporter?.emit(scopeId, {
+            phase: 'completed',
+            workloadPhase: 'stats',
+            toolCount: toolPids.length,
+            serverCount: serverPids.length,
+            migratedCount: migrated,
+            cpuController: managed.cpuController,
+            ...workloadStatsFields(emissionStats),
+          });
+        },
       });
     } catch {
       workloadReporter?.emit(path.basename(group.directory), {

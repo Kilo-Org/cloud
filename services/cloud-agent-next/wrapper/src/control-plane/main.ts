@@ -18,7 +18,7 @@ import { createControlDiagnostics, type ControlDiagnostics } from '../control/di
 import {
   closeControlWorkload,
   initializeControlWorkload,
-  readWorkloadStats,
+  readWorkloadStatsAsync,
 } from '../control/workload-cgroup.js';
 import { createSetupSpawn } from '../control/setup-cgroup.js';
 import {
@@ -869,14 +869,16 @@ async function main(
     enabled: projector.enabled,
     project: projector,
     intervalMs: nativeStatusIntervalMs(env),
-    snapshot: () => {
+    snapshot: async () => {
       const connectionState = connection.snapshot();
       const runtimeSummary = runtimes.summary();
       const placement = workload.placement;
-      let stats: ReturnType<typeof readWorkloadStats> | undefined;
+      let stats: Awaited<ReturnType<typeof readWorkloadStatsAsync>> | undefined;
       if (placement) {
         try {
-          stats = readWorkloadStats(placement.parentReference);
+          stats = await readWorkloadStatsAsync(placement.parentReference, {
+            files: ['memory.current', 'memory.peak'],
+          });
         } catch {
           stats = undefined;
         }

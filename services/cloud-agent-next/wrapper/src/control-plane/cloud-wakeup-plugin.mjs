@@ -65,7 +65,7 @@ export default {
               await ctx.session.instructions.entry.put({
                 sessionID,
                 key: 'cloud-wakeup',
-                value: `${wakeup.id}: due ${due}. Mode: ${mode}. ${notes}\nWhen it fires this session resumes with: ${wakeup.prompt}`,
+                value: `${wakeup.id}: due ${due}. Mode: ${mode}. ${notes}`,
               });
               output = `Scheduled wakeup ${wakeup.id}, due ${due} (in ${remainingSeconds}s).\nWhen it fires this session resumes with: ${wakeup.prompt}`;
               if (wakeup.mode === 'sleep') output += `\n\n${notes}`;

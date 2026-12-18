@@ -343,9 +343,14 @@ interface PendingConversationWrite {
 }
 
 interface ConversationWriteState {
+  forceImmediate: boolean;
   inFlight: boolean;
+  lastWriteEndedAt: number;
   pending: PendingConversationWrite | undefined;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
+
+const CONVERSATION_WRITE_COOLDOWN_MS = 200;
 
 const persistConversationWrite = async (
   write: PendingConversationWrite,
@@ -374,6 +379,23 @@ const persistConversationWrite = async (
   }
 };
 
+const scheduleConversationWriteFlush = (
+  state: ConversationWriteState,
+  onElapsed: () => void
+): void => {
+  if (state.timer !== undefined) {
+    return;
+  }
+  const remaining = Math.max(
+    0,
+    state.lastWriteEndedAt + CONVERSATION_WRITE_COOLDOWN_MS - Date.now()
+  );
+  state.timer = setTimeout(() => {
+    state.timer = undefined;
+    onElapsed();
+  }, remaining);
+};
+
 const flushConversationWrites = async (
   state: ConversationWriteState,
   hasLegacyStore: { current: boolean }
@@ -384,11 +406,42 @@ const flushConversationWrites = async (
       state.pending = undefined;
       // eslint-disable-next-line no-await-in-loop -- one write at a time; the loop only re-runs when a newer snapshot arrived mid-write.
       await persistConversationWrite(next, hasLegacyStore);
+      state.lastWriteEndedAt = Date.now();
+      if (state.pending !== undefined && !state.forceImmediate) {
+        scheduleConversationWriteFlush(state, () => {
+          if (state.pending === undefined) {
+            return;
+          }
+          state.inFlight = true;
+          void flushConversationWrites(state, hasLegacyStore);
+        });
+        break;
+      }
     }
   } finally {
     // Reset synchronously with the loop exit so an update queued right after it starts a fresh flush.
     state.inFlight = false;
+    state.forceImmediate = false;
   }
+};
+
+const flushPendingConversationWrite = (
+  state: ConversationWriteState,
+  hasLegacyStore: { current: boolean }
+): void => {
+  if (state.timer !== undefined) {
+    clearTimeout(state.timer);
+    state.timer = undefined;
+  }
+  if (state.pending === undefined) {
+    return;
+  }
+  state.forceImmediate = true;
+  if (state.inFlight) {
+    return;
+  }
+  state.inFlight = true;
+  void flushConversationWrites(state, hasLegacyStore);
 };
 
 export const useStoredAgentConversations = (
@@ -413,7 +466,13 @@ export const useStoredAgentConversations = (
     queryKey: conversationStoreQueryKey,
   });
   const hasLegacyStoreRef = useRef(false);
-  const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
+  const writeStateRef = useRef<ConversationWriteState>({
+    forceImmediate: false,
+    inFlight: false,
+    lastWriteEndedAt: 0,
+    pending: undefined,
+    timer: undefined,
+  });
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
       hasLegacyStoreRef.current = loadedStore.hasLegacyStore;
@@ -433,11 +492,38 @@ export const useStoredAgentConversations = (
     };
     const state = writeStateRef.current;
     state.pending = request;
-    if (state.inFlight) {
+    if (state.inFlight || state.timer !== undefined) {
       return;
     }
-    state.inFlight = true;
-    void flushConversationWrites(state, hasLegacyStoreRef);
+    if (Date.now() - state.lastWriteEndedAt >= CONVERSATION_WRITE_COOLDOWN_MS) {
+      state.inFlight = true;
+      void flushConversationWrites(state, hasLegacyStoreRef);
+      return;
+    }
+    scheduleConversationWriteFlush(state, () => {
+      if (state.pending === undefined) {
+        return;
+      }
+      state.inFlight = true;
+      void flushConversationWrites(state, hasLegacyStoreRef);
+    });
   }, [isLoaded, store]);
+  useEffect(() => {
+    const flush = (): void => {
+      flushPendingConversationWrite(writeStateRef.current, hasLegacyStoreRef);
+    };
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
+    globalThis.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      globalThis.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flush();
+    };
+  }, []);
   return [store, setStore, isLoaded, isSuccess || isError];
 };

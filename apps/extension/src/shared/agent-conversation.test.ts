@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- Regression coverage for O(E) grouping grows this suite past the default file length. */
 import { describe, expect, it, vi } from 'vitest';
 import {
   createAssistantMessage,
@@ -293,5 +294,33 @@ describe('agent conversation events', () => {
     expect(groupConversationEvents([toolCall, toolResult])).toStrictEqual([
       { result: toolResult, toolCall, type: 'tool-exchange' },
     ]);
+  });
+
+  it('groups many tool exchanges without scanning the event list per call', () => {
+    const toolCalls = Array.from({ length: 100 }, (_unused, index) =>
+      createToolCall({
+        arguments: { function: `return ${String(index)};` },
+        name: 'kilo_browser_evaluate',
+        tabId: 7,
+      })
+    );
+    const results = toolCalls.map((toolCall, index) =>
+      createToolResult({ ok: true, toolCallId: toolCall.id, value: index })
+    );
+    const events = [...toolCalls, ...results];
+    const findSpy = vi.spyOn(Array.prototype, 'find');
+    let grouped: GroupedConversationItem[] = [];
+    try {
+      grouped = groupConversationEvents(events);
+    } finally {
+      findSpy.mockRestore();
+    }
+
+    expect(grouped).toHaveLength(100);
+    expect(grouped.every(item => item.type === 'tool-exchange')).toBe(true);
+    for (const item of grouped) {
+      expect(item).toHaveProperty('result');
+    }
+    expect(findSpy).toHaveBeenCalledTimes(0);
   });
 });

@@ -1,5 +1,6 @@
 import { atom, getDefaultStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
+import type { ReactNode } from 'react';
 import type { ContextUsage } from '@/src/shared/context-usage';
 import type { RemoteMcpStore } from '@/src/shared/remote-mcp';
 
@@ -42,16 +43,33 @@ export const streamingMessageIdAtomFamily = atomFamily((_conversationId: string)
   atom<string | undefined>()
 );
 
+// Live streamed assistant and thinking text. Only the single active streaming row
+// Subscribes to these, so per-token deltas never touch conversationStore or the panel.
+export const streamingAssistantTextAtomFamily = atomFamily((_conversationId: string) => atom(''));
+export const streamingThinkingTextAtomFamily = atomFamily((_conversationId: string) => atom(''));
+// Event id of the thinking block currently streaming for a conversation.
+export const streamingThinkingMessageIdAtomFamily = atomFamily((_conversationId: string) =>
+  atom<string | undefined>()
+);
+
+// The header history slot is published through atoms so the chat panel can update it
+// Without lifting state into SignedInView and re-rendering the whole panel tree.
+export const conversationHistoryVisibleAtom = atom(false);
+export const conversationHistorySlotAtom = atom<ReactNode>(null);
+
 // Ids of conversations with an in-flight run / compaction.
 export const runningConversationIdsAtom = atom<readonly string[]>([]);
 export const compactingConversationIdsAtom = atom<readonly string[]>([]);
 
-// Evict a single conversation's in-memory atoms (draft + context usage + session cost + streaming id + queued message).
+// Evict a single conversation's in-memory atoms (draft + context usage + session cost + streaming state + queued message).
 export const evictConversationAtoms = (conversationId: string): void => {
   draftAtomFamily.remove(conversationId);
   contextUsageAtomFamily.remove(conversationId);
   sessionCostAtomFamily.remove(conversationId);
   streamingMessageIdAtomFamily.remove(conversationId);
+  streamingAssistantTextAtomFamily.remove(conversationId);
+  streamingThinkingTextAtomFamily.remove(conversationId);
+  streamingThinkingMessageIdAtomFamily.remove(conversationId);
   queuedMessageAtomFamily.remove(conversationId);
 };
 
@@ -67,6 +85,9 @@ export const clearPerConversationAtoms = (): void => {
     ...contextUsageAtomFamily.getParams(),
     ...sessionCostAtomFamily.getParams(),
     ...streamingMessageIdAtomFamily.getParams(),
+    ...streamingAssistantTextAtomFamily.getParams(),
+    ...streamingThinkingTextAtomFamily.getParams(),
+    ...streamingThinkingMessageIdAtomFamily.getParams(),
     ...queuedMessageAtomFamily.getParams(),
   ]);
   for (const id of ids) {

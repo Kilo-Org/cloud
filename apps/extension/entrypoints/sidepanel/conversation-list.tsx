@@ -97,22 +97,26 @@ const getConversationEnds = (items: GroupedConversationItem[]): ConversationEnds
 
 // eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
 type ConversationVirtualRowProps = {
+  conversationId?: string | undefined;
   index: number;
   item: GroupedConversationItem;
   measureElement: (element: HTMLElement | null) => void;
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   start: number;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   tabLabel?: string | undefined;
 };
 
 const ConversationVirtualRowImpl = ({
+  conversationId,
   index,
   item,
   measureElement,
   onRetryError,
   start,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabel,
 }: ConversationVirtualRowProps): JSX.Element => (
   <div
@@ -123,9 +127,11 @@ const ConversationVirtualRowImpl = ({
     style={getVirtualRowStyle(start)}
   >
     <AgentConversationItemView
+      conversationId={conversationId}
       item={item}
       onRetryError={onRetryError}
       streamingMessageId={streamingMessageId}
+      streamingThinkingMessageId={streamingThinkingMessageId}
       tabLabel={tabLabel}
     />
   </div>
@@ -134,25 +140,31 @@ const ConversationVirtualRowImpl = ({
 const ConversationVirtualRow = memo(
   ConversationVirtualRowImpl,
   (previous, next) =>
+    previous.conversationId === next.conversationId &&
     previous.index === next.index &&
     previous.start === next.start &&
     previous.measureElement === next.measureElement &&
     previous.onRetryError === next.onRetryError &&
     previous.streamingMessageId === next.streamingMessageId &&
+    previous.streamingThinkingMessageId === next.streamingThinkingMessageId &&
     previous.tabLabel === next.tabLabel &&
     isSameConversationItem(previous.item, next.item)
 );
 export const ConversationList = ({
+  conversationId,
   emptyHint,
   items,
   onRetryError,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabels,
 }: {
+  conversationId?: string | undefined;
   emptyHint?: string | undefined;
   items: GroupedConversationItem[];
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   const listRef = useRef<HTMLElement | null>(null);
@@ -417,8 +429,16 @@ export const ConversationList = ({
                 ? retryErrorHandler
                 : undefined;
 
+            const rowStreamingThinkingMessageId =
+              item.type === 'event' &&
+              item.event.type === 'thinking' &&
+              item.event.id === streamingThinkingMessageId
+                ? streamingThinkingMessageId
+                : undefined;
+
             return (
               <ConversationVirtualRow
+                conversationId={conversationId}
                 index={virtualItem.index}
                 item={item}
                 key={getConversationItemKey(item)}
@@ -426,6 +446,7 @@ export const ConversationList = ({
                 onRetryError={rowRetryError}
                 start={virtualItem.start}
                 streamingMessageId={rowStreamingMessageId}
+                streamingThinkingMessageId={rowStreamingThinkingMessageId}
                 tabLabel={getConversationItemTabLabel(item, tabLabels)}
               />
             );

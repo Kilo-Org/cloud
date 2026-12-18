@@ -1,4 +1,5 @@
-/* eslint-disable max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
+/* eslint-disable import/max-dependencies, max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
+import { useAtomValue } from 'jotai';
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
 import { isValidElement, memo } from 'react';
@@ -13,6 +14,10 @@ import type {
 import { BROWSER_TOOL_CONTRACT, toKiloBrowserToolName } from '@/src/shared/browser-tool-contract';
 import { SUMMARY_PREFIX } from '@/src/shared/agent-context-compaction';
 import { getViewportScreenshotDataUrl } from '@/src/shared/agent-tool-output';
+import {
+  streamingAssistantTextAtomFamily,
+  streamingThinkingTextAtomFamily,
+} from './agent-chat-atoms';
 import { CollapsibleCodeBlock } from './collapsible-code-block';
 import { ErrorNotice } from './error-notice';
 
@@ -151,18 +156,18 @@ const formatToolValue = (value: unknown): string => {
 const formatToolArguments = (toolArguments: Record<string, unknown>): string | undefined =>
   Object.keys(toolArguments).length === 0 ? undefined : formatToolValue(toolArguments);
 
-const MessageEvent = ({
-  event,
-  streamingMessageId,
+const MessageEventContent = ({
+  isUser,
+  streaming,
+  text,
 }: {
-  event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
-  streamingMessageId?: string | undefined;
+  isUser: boolean;
+  streaming: boolean;
+  text: string;
 }): JSX.Element => {
-  const isUser = event.role === 'user';
-  const assistantMarkdownComponents =
-    event.id === streamingMessageId
-      ? assistantMarkdownComponentsStreaming
-      : assistantMarkdownComponentsFinalized;
+  const assistantMarkdownComponents = streaming
+    ? assistantMarkdownComponentsStreaming
+    : assistantMarkdownComponentsFinalized;
   const messageMarkdownComponents = isUser ? linkMarkdownComponents : assistantMarkdownComponents;
 
   return (
@@ -176,11 +181,50 @@ const MessageEvent = ({
       >
         <div className="agent-message-markdown">
           <ReactMarkdown components={messageMarkdownComponents} remarkPlugins={remarkPlugins}>
-            {event.text}
+            {text}
           </ReactMarkdown>
         </div>
       </div>
     </div>
+  );
+};
+
+const StreamingMessageEvent = ({
+  conversationId,
+  event,
+}: {
+  conversationId: string;
+  event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
+}): JSX.Element => {
+  const streamingText = useAtomValue(streamingAssistantTextAtomFamily(conversationId));
+
+  return (
+    <MessageEventContent
+      isUser={false}
+      streaming
+      text={streamingText === '' ? event.text : streamingText}
+    />
+  );
+};
+
+const MessageEvent = ({
+  conversationId,
+  event,
+  streamingMessageId,
+}: {
+  conversationId?: string | undefined;
+  event: Extract<AgentConversationEvent, { readonly type: 'message' }>;
+  streamingMessageId?: string | undefined;
+}): JSX.Element => {
+  const isUser = event.role === 'user';
+  const isStreaming = event.id === streamingMessageId;
+
+  if (!isUser && isStreaming && conversationId !== undefined) {
+    return <StreamingMessageEvent conversationId={conversationId} event={event} />;
+  }
+
+  return (
+    <MessageEventContent isUser={isUser} streaming={!isUser && isStreaming} text={event.text} />
   );
 };
 
@@ -203,22 +247,46 @@ const CompactionSummaryEvent = ({
   </div>
 );
 
-const ThinkingEvent = ({
-  event,
-}: {
-  event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
-}): JSX.Element => (
+const ThinkingEventContent = ({ text }: { text: string }): JSX.Element => (
   <details className="group rounded-lg border border-border bg-surface-inset px-3 py-2">
     <summary className="cursor-pointer list-none text-xs font-semibold text-foreground-muted outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background">
       thinking
     </summary>
     <div className="agent-message-markdown mt-2 text-xs leading-5 text-foreground-muted">
       <ReactMarkdown components={linkMarkdownComponents} remarkPlugins={remarkPlugins}>
-        {event.text}
+        {text}
       </ReactMarkdown>
     </div>
   </details>
 );
+
+const StreamingThinkingEvent = ({
+  conversationId,
+  event,
+}: {
+  conversationId: string;
+  event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
+}): JSX.Element => {
+  const streamingText = useAtomValue(streamingThinkingTextAtomFamily(conversationId));
+
+  return <ThinkingEventContent text={streamingText === '' ? event.text : streamingText} />;
+};
+
+const ThinkingEvent = ({
+  conversationId,
+  event,
+  streamingThinkingMessageId,
+}: {
+  conversationId?: string | undefined;
+  event: Extract<AgentConversationEvent, { readonly type: 'thinking' }>;
+  streamingThinkingMessageId?: string | undefined;
+}): JSX.Element => {
+  if (event.id === streamingThinkingMessageId && conversationId !== undefined) {
+    return <StreamingThinkingEvent conversationId={conversationId} event={event} />;
+  }
+
+  return <ThinkingEventContent text={event.text} />;
+};
 
 const ToolExchangePanel = ({
   argumentsText,
@@ -534,16 +602,20 @@ const ErrorEvent = ({
 );
 
 const AgentConversationItemViewImpl = ({
+  conversationId,
   item,
   onRetryError,
   streamingMessageId,
+  streamingThinkingMessageId,
   tabLabel,
   tabLabels,
 }: {
+  conversationId?: string | undefined;
   item: GroupedConversationItem;
   /** Retries the failed turn or compaction the error event describes. */
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  streamingThinkingMessageId?: string | undefined;
   /** Resolved display label for the single tab this row acted on. */
   tabLabel?: string | undefined;
   /** Display label per tab id, for the tab a tool call acted on. */
@@ -561,7 +633,13 @@ const AgentConversationItemViewImpl = ({
   const { event } = item;
 
   if (event.type === 'message') {
-    return <MessageEvent event={event} streamingMessageId={streamingMessageId} />;
+    return (
+      <MessageEvent
+        conversationId={conversationId}
+        event={event}
+        streamingMessageId={streamingMessageId}
+      />
+    );
   }
 
   if (event.type === 'compaction-summary') {
@@ -569,7 +647,13 @@ const AgentConversationItemViewImpl = ({
   }
 
   if (event.type === 'thinking') {
-    return <ThinkingEvent event={event} />;
+    return (
+      <ThinkingEvent
+        conversationId={conversationId}
+        event={event}
+        streamingThinkingMessageId={streamingThinkingMessageId}
+      />
+    );
   }
 
   if (event.type === 'error') {
@@ -593,8 +677,10 @@ const AgentConversationItemViewImpl = ({
 export const AgentConversationItemView = memo(
   AgentConversationItemViewImpl,
   (previous, next) =>
+    previous.conversationId === next.conversationId &&
     previous.onRetryError === next.onRetryError &&
     previous.streamingMessageId === next.streamingMessageId &&
+    previous.streamingThinkingMessageId === next.streamingThinkingMessageId &&
     previous.tabLabel === next.tabLabel &&
     previous.tabLabels === next.tabLabels &&
     isSameConversationItem(previous.item, next.item)

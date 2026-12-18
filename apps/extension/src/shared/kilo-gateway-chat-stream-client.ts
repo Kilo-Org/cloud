@@ -147,58 +147,33 @@ const variantToGatewayEffort = new Map<string, string>([
   ['xhigh', 'xhigh'],
 ]);
 const toolArgumentsSchema = z.record(z.string(), z.unknown());
-const streamingToolCallDeltaSchema = z.object({
-  function: z
-    .object({
-      arguments: z.string().optional(),
-      name: z.string().optional(),
-    })
-    .optional(),
-  id: z.string().optional(),
-  index: z.number(),
-});
-// Prompt_tokens drives the context-usage ratio; cost is optional session spend (USD).
-const usageSchema = z.object({
-  cost: z.number().nullish(),
-  prompt_tokens: z.number(),
-});
-const streamDataSchema = z.object({
-  choices: z.array(
-    z.object({
-      // Providers may send a finish-only chunk with no delta at all.
-      delta: z
-        .object({
-          content: z.string().nullable().optional(),
-          reasoning: z.string().nullable().optional(),
-          reasoning_details: z.array(z.unknown()).nullable().optional(),
-          tool_calls: z.array(z.unknown()).optional(),
-        })
-        .optional(),
-      finish_reason: z.string().nullable().optional(),
-    })
-  ),
-  usage: usageSchema.nullable().optional(),
-});
 // Reasoning blocks stream incrementally like content: text accumulates while structural fields (type/signature/data/index) carry their final value. Providers may require these signed/encrypted blocks replayed verbatim on the assistant tool-call message or they reject the continuation.
 const appendableReasoningKeys = new Set(['data', 'summary', 'text']);
-const numberValueSchema = z.number();
-const stringValueSchema = z.string();
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Structural validation of streamed JSON avoids per-token Zod parsing.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 const isNumberValue = (value: unknown): value is number =>
-  numberValueSchema.safeParse(value).success;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Structural validation of streamed JSON avoids per-token Zod parsing.
+  typeof value === 'number' && !Number.isNaN(value);
 const isStringValue = (value: unknown): value is string =>
-  stringValueSchema.safeParse(value).success;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Structural validation of streamed JSON avoids per-token Zod parsing.
+  typeof value === 'string';
+const isOptionalString = (value: unknown): value is string | undefined =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Structural validation of streamed JSON avoids per-token Zod parsing.
+  value === undefined || typeof value === 'string';
+const isNullableOptionalString = (value: unknown): value is string | null | undefined =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Structural validation of streamed JSON avoids per-token Zod parsing.
+  value === undefined || value === null || typeof value === 'string';
 const mergeReasoningDetail = (
   detailsByIndex: Map<number, Record<string, unknown>>,
   block: unknown,
   fallbackIndex: number
 ): void => {
-  const parsed = toolArgumentsSchema.safeParse(block);
-
-  if (!parsed.success) {
+  if (!isRecord(block)) {
     return;
   }
 
-  const record = parsed.data;
+  const record = block;
   const index = isNumberValue(record['index']) ? record['index'] : fallbackIndex;
   const current = detailsByIndex.get(index) ?? {};
 
@@ -295,15 +270,41 @@ const parseToolCallBuffer = (
 };
 // SSE allows CRLF, LF, or CR; a blank line ends a record. Match a real upstream regardless of framing.
 const sseRecordSeparator = /\r\n\r\n|\r\r|\n\n/;
-const sseLineSeparator = /\r\n|\r|\n/;
+const sseRecordSeparatorGlobal = /\r\n\r\n|\r\r|\n\n/g;
 const parseServerSentEventBlock = (block: string): string | undefined => {
-  const dataLines = block
-    .split(sseLineSeparator)
-    .map(line => line.trim())
-    .filter(line => line.startsWith('data:'))
-    .map(line => line.slice('data:'.length).trim());
+  if (!block.includes('\n') && !block.includes('\r')) {
+    const line = block.trim();
 
-  return dataLines.length === 0 ? undefined : dataLines.join('\n');
+    return line.startsWith('data:') ? line.slice('data:'.length).trim() : undefined;
+  }
+
+  let data: string | undefined = undefined;
+  let lineStart = 0;
+  const blockLength = block.length;
+  for (let position = 0; position <= blockLength; position += 1) {
+    const codePoint = position === blockLength ? undefined : block.codePointAt(position);
+    const isLineEnd = position === blockLength || codePoint === 10 || codePoint === 13;
+
+    if (isLineEnd) {
+      const line = block.slice(lineStart, position).trim();
+
+      if (line.startsWith('data:')) {
+        const value = line.slice('data:'.length).trim();
+        data = data === undefined ? value : `${data}\n${value}`;
+      }
+
+      if (position === blockLength) {
+        break;
+      }
+
+      if (codePoint === 13 && block.codePointAt(position + 1) === 10) {
+        position += 1;
+      }
+      lineStart = position + 1;
+    }
+  }
+
+  return data;
 };
 const parseServerSentEvents = (text: string): string[] =>
   text
@@ -314,37 +315,132 @@ const mergeStreamingToolCall = (
   toolCallsByIndex: Map<number, StreamingToolCallBuffer>,
   value: unknown
 ): void => {
-  const parsed = streamingToolCallDeltaSchema.safeParse(value);
-
-  if (!parsed.success) {
+  const invalid = (): never => {
     throw new TypeError('Gateway stream tool call delta did not include an index.');
+  };
+
+  if (!isRecord(value)) {
+    invalid();
+    return;
+  }
+  const { index } = value;
+  if (!isNumberValue(index)) {
+    invalid();
+    return;
+  }
+  const { id } = value;
+  if (!isOptionalString(id)) {
+    invalid();
+    return;
+  }
+  const functionValue = value['function'];
+  let functionArguments: string | undefined = undefined;
+  let functionName: string | undefined = undefined;
+  if (functionValue !== undefined) {
+    if (!isRecord(functionValue)) {
+      invalid();
+      return;
+    }
+    const argumentsValue = functionValue['arguments'];
+    const nameValue = functionValue['name'];
+    if (!isOptionalString(argumentsValue) || !isOptionalString(nameValue)) {
+      invalid();
+      return;
+    }
+    functionArguments = argumentsValue;
+    functionName = nameValue;
   }
 
-  const { index } = parsed.data;
   const current = toolCallsByIndex.get(index) ?? {
     arguments: '',
     id: undefined,
     name: undefined,
   };
-  const functionValue = parsed.data.function;
   const next: StreamingToolCallBuffer = {
     arguments: current.arguments,
-    id: parsed.data.id ?? current.id,
+    id: id ?? current.id,
     name: current.name,
   };
 
-  if (functionValue !== undefined) {
-    if (functionValue.name !== undefined) {
-      next.name =
-        current.name === undefined ? functionValue.name : current.name + functionValue.name;
-    }
+  if (functionName !== undefined) {
+    next.name = current.name === undefined ? functionName : current.name + functionName;
+  }
 
-    if (functionValue.arguments !== undefined) {
-      next.arguments += functionValue.arguments;
-    }
+  if (functionArguments !== undefined) {
+    next.arguments += functionArguments;
   }
 
   toolCallsByIndex.set(index, next);
+};
+interface StreamChoiceDelta {
+  readonly content: string | null | undefined;
+  readonly reasoning: string | null | undefined;
+  readonly reasoningDetails: unknown[] | null | undefined;
+  readonly toolCalls: unknown[] | undefined;
+}
+interface StreamChoice {
+  readonly delta: StreamChoiceDelta | undefined;
+  readonly finishReason: string | null | undefined;
+}
+const parseStreamChoice = (value: unknown): StreamChoice | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const finishReason = value['finish_reason'];
+  if (!isNullableOptionalString(finishReason)) {
+    return undefined;
+  }
+  const deltaValue = value['delta'];
+  if (deltaValue === undefined) {
+    return { delta: undefined, finishReason };
+  }
+  if (!isRecord(deltaValue)) {
+    return undefined;
+  }
+  const { content, reasoning } = deltaValue;
+  if (!isNullableOptionalString(content) || !isNullableOptionalString(reasoning)) {
+    return undefined;
+  }
+  const reasoningDetailsValue = deltaValue['reasoning_details'];
+  let reasoningDetails: unknown[] | null | undefined = undefined;
+  if (Array.isArray(reasoningDetailsValue)) {
+    reasoningDetails = reasoningDetailsValue;
+  } else if (reasoningDetailsValue === null) {
+    reasoningDetails = null;
+  } else if (reasoningDetailsValue === undefined) {
+    reasoningDetails = undefined;
+  } else {
+    return undefined;
+  }
+  const toolCallsValue = deltaValue['tool_calls'];
+  let toolCalls: unknown[] | undefined = undefined;
+  if (Array.isArray(toolCallsValue)) {
+    toolCalls = toolCallsValue;
+  } else if (toolCallsValue !== undefined) {
+    return undefined;
+  }
+  return {
+    delta: { content, reasoning, reasoningDetails, toolCalls },
+    finishReason,
+  };
+};
+const parseStreamUsage = (value: unknown): StreamingAccumulator['usage'] | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const promptTokens = value['prompt_tokens'];
+  if (!isNumberValue(promptTokens)) {
+    return undefined;
+  }
+  const { cost } = value;
+  if (cost !== undefined && cost !== null && !isNumberValue(cost)) {
+    return undefined;
+  }
+  const costUsd = isNumberValue(cost) ? cost : undefined;
+  return {
+    promptTokens,
+    ...(costUsd === undefined ? {} : { costUsd }),
+  };
 };
 const applyStreamingData = (
   accumulator: StreamingAccumulator,
@@ -355,39 +451,54 @@ const applyStreamingData = (
     return true;
   }
 
-  const parsed = streamDataSchema.safeParse(parseJson(data));
+  const parsedValue = parseJson(data);
 
-  if (!parsed.success) {
+  if (!isRecord(parsedValue)) {
     return false;
   }
-
-  if (parsed.data.usage !== undefined && parsed.data.usage !== null) {
-    const { cost, prompt_tokens: promptTokens } = parsed.data.usage;
-    accumulator.usage = {
-      promptTokens,
-      ...(cost !== null && cost !== undefined ? { costUsd: cost } : {}),
-    };
+  const choicesValue = parsedValue['choices'];
+  if (!Array.isArray(choicesValue)) {
+    return false;
+  }
+  const parsedChoices: StreamChoice[] = [];
+  for (const choiceValue of choicesValue) {
+    const parsedChoice = parseStreamChoice(choiceValue);
+    if (parsedChoice === undefined) {
+      return false;
+    }
+    parsedChoices.push(parsedChoice);
+  }
+  const usageValue = parsedValue['usage'];
+  let usage: StreamingAccumulator['usage'] | undefined = undefined;
+  if (usageValue !== undefined && usageValue !== null) {
+    usage = parseStreamUsage(usageValue);
+    if (usage === undefined) {
+      return false;
+    }
+  }
+  if (usage !== undefined) {
+    accumulator.usage = usage;
   }
 
-  const choice = parsed.data.choices.at(0);
+  const [choice] = parsedChoices;
 
   if (choice === undefined) {
     return false;
   }
 
   if (
-    choice.finish_reason !== null &&
-    choice.finish_reason !== undefined &&
-    choice.finish_reason !== ''
+    choice.finishReason !== null &&
+    choice.finishReason !== undefined &&
+    choice.finishReason !== ''
   ) {
-    accumulator.finishReason = choice.finish_reason;
+    accumulator.finishReason = choice.finishReason;
   }
 
   const { delta } = choice;
   if (delta === undefined) {
     return false;
   }
-  const { content, reasoning, reasoning_details: reasoningDetails, tool_calls: toolCalls } = delta;
+  const { content, reasoning, reasoningDetails, toolCalls } = delta;
 
   if (content !== null && content !== undefined && content.length > 0) {
     accumulator.content += content;
@@ -481,25 +592,40 @@ const consumeKiloGatewayChatCompletionStream = async (
       : false;
   };
 
+  let scanOffset = 0;
   for (;;) {
     // eslint-disable-next-line no-await-in-loop -- stream chunks arrive one at a time.
     const { done, value } = await readNext();
+    const prevLen = pendingText.length;
     pendingText += decoder.decode(value, { stream: !done });
 
-    const blocks = pendingText.split(sseRecordSeparator);
-    pendingText = done ? '' : (blocks.pop() ?? '');
-
+    // A record separator can straddle the chunk boundary by up to three bytes (CRLFCRLF), so rescan from three bytes before the prior tail.
+    scanOffset = Math.max(0, prevLen - 3);
     let streamDone = false;
-    for (const block of blocks) {
-      streamDone = applyBlock(block);
-      if (streamDone) {
+    let recordStart = 0;
+    sseRecordSeparatorGlobal.lastIndex = scanOffset;
+    let match = sseRecordSeparatorGlobal.exec(pendingText);
+    while (match !== null) {
+      const block = pendingText.slice(recordStart, match.index);
+      if (applyBlock(block)) {
+        streamDone = true;
         break;
       }
+      recordStart = match.index + match[0].length;
+      match = sseRecordSeparatorGlobal.exec(pendingText);
     }
 
-    if (streamDone || done) {
+    if (streamDone) {
       break;
     }
+    if (done) {
+      const leftover = pendingText.slice(recordStart);
+      if (leftover !== '') {
+        applyBlock(leftover);
+      }
+      break;
+    }
+    pendingText = pendingText.slice(recordStart);
   }
 
   return toCompletion(accumulator, allowedToolNames);

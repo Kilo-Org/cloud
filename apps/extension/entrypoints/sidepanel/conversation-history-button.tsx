@@ -1,9 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
+import { useAtomValue } from 'jotai';
 import { History, Trash2, X } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import type { CSSProperties, JSX } from 'react';
-import { getStoredConversationTitle } from './agent-conversation-storage';
+import type { CSSProperties, JSX, ReactNode } from 'react';
+import {
+  getSortedStoredConversationHistory,
+  getStoredConversationTitle,
+} from './agent-conversation-storage';
 import type { StoredAgentConversation } from './agent-conversation-storage';
+import { conversationHistorySlotAtom, conversationHistoryVisibleAtom } from './agent-chat-atoms';
 import { dismissLayer, useEscapeKey } from './use-dismiss';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 
@@ -36,7 +41,7 @@ const formatHistoryUpdatedAt = (updatedAt: string): string => {
 
 interface ConversationHistoryDialogProps {
   readonly activeConversationId: string;
-  readonly conversations: StoredAgentConversation[];
+  readonly conversations?: StoredAgentConversation[] | undefined;
   readonly conversationStore: StoredAgentConversationStore;
   readonly onClose: () => void;
   readonly onDeleteConversation: (conversationId: string) => void;
@@ -45,7 +50,7 @@ interface ConversationHistoryDialogProps {
 
 const ConversationHistoryDialog = ({
   activeConversationId,
-  conversations,
+  conversations: conversationsProp,
   conversationStore,
   onClose,
   onDeleteConversation,
@@ -54,6 +59,11 @@ const ConversationHistoryDialog = ({
   const [visibleCount, setVisibleCount] = useState(historyPageSize);
   const historyRef = useRef<HTMLDivElement | null>(null);
   useEscapeKey(true, onClose, dismissLayer.dialog);
+  // Sorting is only needed while the dialog is open; closed panels pay nothing for O(C log C).
+  const conversations = useMemo(
+    () => conversationsProp ?? getSortedStoredConversationHistory(conversationStore),
+    [conversationsProp, conversationStore]
+  );
   const visibleConversations = useMemo(
     () => conversations.slice(0, Math.min(visibleCount, conversations.length)),
     [conversations, visibleCount]
@@ -213,6 +223,13 @@ const ConversationHistoryDialog = ({
   );
 };
 
+export const ConversationHistoryHeaderSlot = (): ReactNode => {
+  const isVisible = useAtomValue(conversationHistoryVisibleAtom);
+  const slot = useAtomValue(conversationHistorySlotAtom);
+
+  return isVisible ? slot : null;
+};
+
 export const ConversationHistoryButton = ({
   activeConversationId,
   conversations,
@@ -221,7 +238,7 @@ export const ConversationHistoryButton = ({
   onOpenConversation,
 }: {
   activeConversationId: string;
-  conversations: StoredAgentConversation[];
+  conversations?: StoredAgentConversation[] | undefined;
   conversationStore: StoredAgentConversationStore;
   onDeleteConversation: (conversationId: string) => void;
   onOpenConversation: (conversationId: string) => void;

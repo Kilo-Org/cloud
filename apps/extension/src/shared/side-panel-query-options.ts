@@ -14,6 +14,12 @@ export const getGatewayModelsQueryKey = ({
   readonly token: string;
 }): readonly string[] => ['side-panel', 'gateway-models', token, organizationId ?? 'personal'];
 
+export const removeGatewayModelsQueries = (
+  queryClient: Pick<QueryClient, 'removeQueries'>
+): void => {
+  queryClient.removeQueries({ queryKey: ['side-panel', 'gateway-models'] });
+};
+
 export const getModelPreferencesQueryKey = ({
   organizationId,
   token,

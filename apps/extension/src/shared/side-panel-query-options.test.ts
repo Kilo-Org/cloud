@@ -9,6 +9,7 @@ import {
   getOrganizationsQueryKey,
   getTabListQueryKey,
   removeAccountScopedAgentsQueries,
+  removeGatewayModelsQueries,
   sessionHistoryQueryKey,
   sessionRepositoriesQueryKey,
   sessionSearchQueryKey,
@@ -127,6 +128,29 @@ describe('agents query keys', () => {
     removeAccountScopedAgentsQueries(queryClient);
 
     for (const key of agentsKeys) {
+      expect(queryClient.getQueryData(key)).toBeUndefined();
+    }
+    expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ status: 'signedIn' });
+  });
+});
+
+describe('gateway models cache', () => {
+  it('clears gateway model entries and keeps unrelated cache entries', () => {
+    const queryClient = new QueryClient();
+    const modelKeys = [
+      getGatewayModelsQueryKey({ organizationId: undefined, token: 'token-a' }),
+      getGatewayModelsQueryKey({ organizationId: 'org-1', token: 'token-b' }),
+    ];
+    const unrelatedKey = ['side-panel', 'auth-validation', 'token-a'];
+
+    for (const key of modelKeys) {
+      queryClient.setQueryData(key, [{ id: 'kilo/auto' }]);
+    }
+    queryClient.setQueryData(unrelatedKey, { status: 'signedIn' });
+
+    removeGatewayModelsQueries(queryClient);
+
+    for (const key of modelKeys) {
       expect(queryClient.getQueryData(key)).toBeUndefined();
     }
     expect(queryClient.getQueryData(unrelatedKey)).toStrictEqual({ status: 'signedIn' });

@@ -1,9 +1,10 @@
 import { Effect, Option, Ref, Stream } from 'effect';
-import type { ModelError, ModelUsage } from './model.js';
+import { ModelError, type ModelUsage, type StopReason } from './model.js';
 import { appendTurn, sinceSummary } from './session.js';
 import { onStore, type StoreError } from './storage.js';
 import { countUsage } from './usage.js';
 import { makeTurn } from './turn.js';
+import { definitionsOf } from './tool.js';
 import type { Wiring } from './wiring.js';
 
 /**
@@ -34,7 +35,7 @@ const instruction =
   'Summarise the conversation above so it can continue without the earlier messages. ' +
   'Keep every fact, decision, name, number, identifier, file path, and open question ' +
   'that a later turn could need. Write compact notes, not prose. ' +
-  'Add nothing that was not said, and do not answer anything.';
+  'Add nothing that was not said, do not answer anything, and do not call any tools.';
 
 /** How the summary is introduced, so the model reads it as the record, not as a question. */
 const heading = 'Summary of the conversation so far:';
@@ -71,6 +72,24 @@ const isFull = (wiring: Wiring): Effect.Effect<boolean> =>
   );
 
 /**
+ * Checks that a summary reply is one, rather than an empty record or a tool
+ * request that would drop the earlier conversation from the model's context.
+ */
+const checkedSummary = (said: string, stop: StopReason): Effect.Effect<string, ModelError> => {
+  if (stop === 'tools') {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser asked for a tool' })
+    );
+  }
+  if (said.length === 0) {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser returned no text' })
+    );
+  }
+  return Effect.succeed(said);
+};
+
+/**
  * Asks the model to summarise what the session holds now.
  *
  * The counts go into the session's total. A summary is a call like any other
@@ -84,6 +103,7 @@ const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
       system: wiring.system,
       turns: sinceSummary(session.turns),
     });
+    const tools = definitionsOf(wiring.tools, wiring.inlineFor);
     return wiring.client
       .stream({
         prompt: {
@@ -100,13 +120,25 @@ const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
            reads it as the session, so without it the summary routes on its own
            and pays full price for a prefix the session already has cached. */
         cacheKey: wiring.id,
+        /* The tools sit in front of the system prompt on the wire, so a
+           summary sent without them changes the prefix from byte 0 and cannot
+           hit the cache entry the session just wrote. */
+        ...(tools.length === 0 ? {} : { tools }),
       })
       .pipe(
         Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
         Stream.runFold(
-          () => '',
-          (held, event) => (event.kind === 'delta' ? held + event.text : held)
-        )
+          (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
+          (held, event) => {
+            if (event.kind === 'delta') {
+              held.said += event.text;
+            } else if (event.kind === 'done') {
+              held.stop = event.stop;
+            }
+            return held;
+          }
+        ),
+        Effect.flatMap(({ said, stop }) => checkedSummary(said, stop))
       );
   });
 

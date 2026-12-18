@@ -1,4 +1,5 @@
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import type { VercelUserByokInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
@@ -145,6 +146,8 @@ function effectiveVercelOnlyProviders(
 /** The `GetProviderInput` fields that decide whether Kilo's own route uses the Vercel AI Gateway. */
 export type VercelRoutingInput = {
   requestedModel: string;
+  /** Absent for the settings preview, which has no request body. */
+  request?: GatewayRequest;
   boundedSpending: boolean;
   /**
    * The organization disabled OpenRouter, directly or through an inference region. Kilo's
@@ -173,8 +176,22 @@ async function assertKiloVercelRoutingMetadataLoaded(requestedModel: string): Pr
   }
 }
 
+// Vercel's Chat Completions endpoint rejects these parts even for models that list
+// audio or video support. OpenRouter's video_url is outside the OpenAI SDK union.
+function hasChatAudioOrVideo(request: GatewayRequest | undefined): boolean {
+  if (request?.kind !== 'chat_completions' || !Array.isArray(request.body.messages)) return false;
+  return request.body.messages.some(
+    message =>
+      Array.isArray(message?.content) &&
+      message.content.some(
+        (part: unknown) =>
+          isRecord(part) && (part.type === 'input_audio' || part.type === 'video_url')
+      )
+  );
+}
+
 export async function shouldRouteToVercel(
-  { requestedModel, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
+  { requestedModel, request, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
 ) {
   if (boundedSpending) {
@@ -189,11 +206,10 @@ export async function shouldRouteToVercel(
     if (routingConfig.coldDefault) {
       throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
     }
-    const enabled =
-      !routingConfig.value.vercelOptOutModels.has(requestedModel) ||
-      !(await isValidOpenRouterModelId(requestedModel));
-    if (!enabled) {
-      // The model is opted out, so both halves of the decision need the config. Read it once, so
+    const preferOpenRouter =
+      routingConfig.value.vercelOptOutModels.has(requestedModel) || hasChatAudioOrVideo(request);
+    if (preferOpenRouter && (await isValidOpenRouterModelId(requestedModel))) {
+      // Both halves of the opt-out decision need the config. Read it once, so
       // neither half can observe a different snapshot than the other.
       const provider = await getRoutingProviderConfig();
       const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));

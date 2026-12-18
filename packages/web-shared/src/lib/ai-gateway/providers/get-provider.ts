@@ -783,7 +783,7 @@ async function kiloRouteFor(
   const { kiloIgnoredProviders = [], boundedSpending = false, openRouterDisabled = false } = input;
   decision.step({ step: 'managed-routes-only' });
   const routesToVercel = await shouldRouteToVercel(
-    { requestedModel, boundedSpending, openRouterDisabled },
+    { requestedModel, request: input.request, boundedSpending, openRouterDisabled },
     async () => withIgnoredProviders(await input.getRoutingProviderConfig(), kiloIgnoredProviders)
   );
   decision.step({
@@ -873,6 +873,7 @@ async function selectProvider(
     (kiloGateway ??= shouldRouteToVercel(
       {
         requestedModel,
+        request,
         boundedSpending: input.boundedSpending ?? false,
         openRouterDisabled: input.openRouterDisabled ?? false,
       },

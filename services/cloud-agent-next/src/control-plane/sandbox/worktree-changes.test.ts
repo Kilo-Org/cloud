@@ -82,6 +82,8 @@ function savedInput(snapshotValue: WorktreeChangesSnapshot, files: WorktreeFileR
 function fakeStorage(seed: Record<string, unknown> = {}) {
   const values = new Map(Object.entries(seed));
   const reads: string[] = [];
+  const lists: string[] = [];
+  const transactions = { count: 0 };
   const storage = {
     kv: {
       get: (key: string) => {
@@ -92,14 +94,21 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
         values.set(key, value);
       },
       delete: (key: string) => values.delete(key),
-      list: ({ prefix }: { prefix?: string } = {}) =>
-        [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix)),
+      list: ({ prefix }: { prefix?: string } = {}) => {
+        lists.push(prefix ?? '');
+        return [...values].filter(([key]) => prefix === undefined || key.startsWith(prefix));
+      },
     },
-    transactionSync: <T>(callback: () => T) => callback(),
+    transactionSync: <T>(callback: () => T) => {
+      transactions.count++;
+      return callback();
+    },
   };
   return {
     values,
     reads,
+    lists,
+    transactions,
     readCount: (key: string) => reads.filter(read => read === key).length,
     storage: storage as unknown as DurableObjectStorage,
   };
@@ -142,6 +151,41 @@ const steadyStateCalls: [
 ];
 
 describe('shared worktree changes', () => {
+  it('reads only the saved snapshot key for getSavedSnapshot', () => {
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [SOURCE_KEY]: 'live',
+        [DELETION_KEY]: { worktreeId: WORKTREE_ID },
+      },
+    });
+
+    expect(f.changes.getSavedSnapshot(WORKTREE_ID)).toEqual(snapshot(3));
+    expect(f.reads).toEqual([CHANGES_KEY]);
+    expect(f.lists).toEqual([]);
+    expect(f.values.get(CHANGES_KEY)).toEqual(snapshot(3));
+  });
+
+  it('reads only the snapshot and targeted file record for getSavedFile', () => {
+    const listed = listedFile('src/example.ts', 3);
+    const fileKey = `${PREFIX}${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(listed)}`;
+    const f = fixture({
+      seed: {
+        [CHANGES_KEY]: snapshot(3),
+        [fileKey]: record('src/example.ts', 3),
+        [SOURCE_KEY]: 'live',
+        [DELETION_KEY]: { worktreeId: WORKTREE_ID },
+      },
+    });
+
+    expect(
+      f.changes.getSavedFile(WORKTREE_ID, { path: 'src/example.ts', expectedRevision: 3 })
+    ).toMatchObject({ status: 'available', file: { path: 'src/example.ts', revision: 3 } });
+    expect(f.reads).toEqual([CHANGES_KEY, fileKey]);
+    expect(f.lists).toEqual([]);
+    expect(f.transactions.count).toBe(1);
+  });
+
   it.each(steadyStateCalls)(
     'does not read deletion or migration state on steady-state %s',
     (_name, call) => {

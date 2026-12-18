@@ -21,6 +21,8 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { randomUUID } from 'crypto';
 import { reportChargeAttempted } from '@kilocode/web-shared/lib/bouncer/credit-events';
+import { bouncerAccountId } from '@kilocode/web-shared/lib/bouncer/client';
+import { chargeStanding } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { findOrganizationPayerFamily } from '@kilocode/worker-utils/account-access';
 import { sendAutoTopUpFailedEmail } from '@kilocode/web-shared/lib/email';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
@@ -30,6 +32,7 @@ import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enu
 import {
   AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS,
   AUTO_TOP_UP_THRESHOLD_DOLLARS,
+  isDisputeDisabledAutoTopUpReason,
   MAX_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
   parseOrgAutoTopUpThresholdCents,
   SYSTEM_AUTO_TOP_UP_USER_ID,
@@ -305,6 +308,7 @@ async function performAutoTopUpForEntity(
       threshold_cents: auto_top_up_configs.threshold_cents,
       attempt_started_at: auto_top_up_configs.attempt_started_at,
       created_by_user_id: auto_top_up_configs.created_by_user_id,
+      disabled_reason: auto_top_up_configs.disabled_reason,
     });
 
   if (!config) {
@@ -340,6 +344,13 @@ async function performAutoTopUpForEntity(
       );
     }
 
+    if (isDisputeDisabledAutoTopUpReason(config.disabled_reason)) {
+      await disableAutoTopUpForEntity(entity, config.disabled_reason, {
+        preserveDisabledReason: true,
+      });
+      return failureResult('stripe_dispute_accepted');
+    }
+
     if (!stripe_customer_id) {
       await disableAutoTopUpForEntity(entity, 'no_stripe_customer');
       return failureResult('no_stripe_customer');
@@ -354,11 +365,28 @@ async function performAutoTopUpForEntity(
     const bouncerOrgId = entity.type === 'organization' ? entity.organization.id : undefined;
     // The off-session invoice is the most frequent organization charge, so its metadata names the
     // family root too. A failed read leaves the field out rather than failing the top-up.
+    const payerFamily =
+      entity.type === 'organization'
+        ? await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null)
+        : null;
     const rootOrganizationId =
       entity.type === 'organization'
-        ? ((await findOrganizationPayerFamily(db, entity.organization.id).catch(() => null))
-            ?.payerRootOrganizationId ?? entity.organization.id)
+        ? (payerFamily?.payerRootOrganizationId ?? entity.organization.id)
         : undefined;
+
+    const chargeVerdict = await chargeStanding({
+      stage: 'checkout',
+      requestId: `auto-topup:${traceId}`,
+      accountId: bouncerAccountId(bouncerUserId, rootOrganizationId),
+      userId: bouncerUserId,
+      flow: 'auto_topup',
+      trustedOrganization: payerFamily?.payerTrustedOrganization,
+    });
+    if (chargeVerdict?.enforced) {
+      await disableAutoTopUpForEntity(entity, 'charge_blocked');
+      return failureResult('charge_blocked');
+    }
+
     // Read before the charge's try: a failed secret read is not a declined card, so it must not
     // disable the entity's auto top-up.
     const client = await getStripeClient();
@@ -580,7 +608,11 @@ function resolveFailureReason(reason: string): { message: string; isUnmappedCode
 /**
  * Disable auto-top-up for an entity (user or organization).
  */
-async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string): Promise<void> {
+async function disableAutoTopUpForEntity(
+  entity: AutoTopUpEntity,
+  reason: string,
+  options: { preserveDisabledReason?: boolean } = {}
+): Promise<void> {
   const { message, isUnmappedCode } = resolveFailureReason(reason);
   const { ownerColumn, ownerId, label: entityLabel } = entityIdentity(entity);
 
@@ -589,10 +621,12 @@ async function disableAutoTopUpForEntity(entity: AutoTopUpEntity, reason: string
   });
 
   // Update auto_top_up_configs (shared for both entity types)
-  await db
-    .update(auto_top_up_configs)
-    .set({ disabled_reason: reason })
-    .where(eq(ownerColumn, ownerId));
+  if (!options.preserveDisabledReason) {
+    await db
+      .update(auto_top_up_configs)
+      .set({ disabled_reason: reason })
+      .where(eq(ownerColumn, ownerId));
+  }
 
   if (entity.type === 'user') {
     await db

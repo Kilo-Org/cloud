@@ -1,3 +1,4 @@
+import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_top_up_configs,
@@ -37,6 +38,7 @@ import {
 import crypto from 'node:crypto';
 import Stripe from 'stripe';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
+import { chargeDecide } from '@kilocode/web-shared/lib/bouncer/client';
 
 // Convert dollars to microdollars
 const toMicrodollars = (dollars: number) => dollars * 1_000_000;
@@ -46,6 +48,19 @@ const ORG_AUTO_TOP_UP_THRESHOLD_DOLLARS = DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENT
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAutoTopUpFailedEmail: jest.fn().mockResolvedValue({ sent: true }),
 }));
+
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
+  const actual = jest.requireActual<typeof BouncerClient>(
+    '@kilocode/web-shared/lib/bouncer/client'
+  );
+  return {
+    __esModule: true,
+    ...actual,
+    chargeDecide: jest.fn().mockResolvedValue(null),
+  };
+});
+
+const mockChargeDecide = jest.mocked(chargeDecide);
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   const client = {
@@ -1113,6 +1128,97 @@ describe('deferred funding opt-out', () => {
       expect(sendAutoTopUpFailedEmail).not.toHaveBeenCalled();
     }
   );
+});
+
+describe('auto top-up charge standing and dispute enforcement', () => {
+  beforeEach(async () => {
+    await cleanupDbForTest();
+    jest.clearAllMocks();
+    mockChargeDecide.mockReset();
+    mockChargeDecide.mockResolvedValue(null);
+  });
+
+  test('refuses an off-session charge for a dispute-disabled user and preserves the reason', async () => {
+    const user = await insertTestUser({
+      google_user_email: `at-dispute-${crypto.randomUUID()}@example.com`,
+      auto_top_up_enabled: true,
+      stripe_customer_id: `cus_dispute_${crypto.randomUUID()}`,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+    const reason = 'stripe_dispute_accepted:dp_test_auto_topup';
+    await db.insert(auto_top_up_configs).values({
+      owned_by_user_id: user.id,
+      created_by_user_id: user.id,
+      stripe_payment_method_id: 'pm_dispute_test',
+      amount_cents: 2000,
+      disabled_reason: reason,
+    });
+
+    await maybePerformAutoTopUp(toUserForBalance(user));
+
+    expect(client.invoices.create).not.toHaveBeenCalled();
+    expect(client.invoices.pay).not.toHaveBeenCalled();
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_user_id, user.id),
+    });
+    expect(config?.disabled_reason).toBe(reason);
+    expect(config?.attempt_started_at).toBeNull();
+    const updatedUser = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updatedUser?.auto_top_up_enabled).toBe(false);
+    expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+  });
+
+  test('refuses an off-session organization charge when charging is blocked', async () => {
+    const owner = await insertTestUser({
+      google_user_email: `at-blocked-owner-${crypto.randomUUID()}@example.com`,
+    });
+    const org = await createOrganization('ATU charge blocked', owner.id);
+    await db
+      .update(organizations)
+      .set({
+        auto_top_up_enabled: true,
+        stripe_customer_id: `cus_blocked_${crypto.randomUUID()}`,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      })
+      .where(eq(organizations.id, org.id));
+    await db.insert(auto_top_up_configs).values({
+      owned_by_organization_id: org.id,
+      created_by_user_id: owner.id,
+      stripe_payment_method_id: 'pm_blocked_test',
+      amount_cents: 2000,
+      disabled_reason: null,
+    });
+    mockChargeDecide.mockResolvedValueOnce({
+      enforced: true,
+      code: 'charge_blocked',
+      flags: [],
+    });
+
+    await maybePerformOrganizationAutoTopUp({
+      id: org.id,
+      auto_top_up_enabled: true,
+      total_microdollars_acquired: 0,
+      microdollars_used: toMicrodollars(10),
+    });
+
+    expect(mockChargeDecide).toHaveBeenCalledTimes(1);
+    expect(client.invoices.create).not.toHaveBeenCalled();
+    expect(client.invoices.pay).not.toHaveBeenCalled();
+    const config = await db.query.auto_top_up_configs.findFirst({
+      where: eq(auto_top_up_configs.owned_by_organization_id, org.id),
+    });
+    expect(config?.disabled_reason).toBe('charge_blocked');
+    expect(config?.attempt_started_at).toBeNull();
+    const updatedOrg = await db.query.organizations.findFirst({
+      where: eq(organizations.id, org.id),
+    });
+    expect(updatedOrg?.auto_top_up_enabled).toBe(false);
+    expect(await db.select().from(bouncer_credit_event_outbox)).toHaveLength(0);
+  });
 });
 
 describe('auto top-up invoice that does not reach paid', () => {

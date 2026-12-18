@@ -47,3 +47,16 @@ export const AUTO_TOP_UP_ATTEMPT_LOCK_TIMEOUT_SECONDS = 60 * 60 * 2; // 2 hours
 export const AUTO_TOP_UP_IN_FLIGHT_WINDOW_SECONDS = 15 * 60; // 15 minutes
 
 export const SYSTEM_AUTO_TOP_UP_USER_ID = 'system-auto-topup';
+
+const DISPUTE_DISABLED_AUTO_TOP_UP_REASON_PREFIX = 'stripe_dispute_accepted';
+
+// An accepted Stripe dispute disables auto-top-up with this reason (optionally suffixed
+// with the dispute id). It must not be cleared by re-enabling a saved payment method.
+export function isDisputeDisabledAutoTopUpReason(
+  reason: string | null | undefined
+): reason is string {
+  return (
+    reason === DISPUTE_DISABLED_AUTO_TOP_UP_REASON_PREFIX ||
+    reason?.startsWith(`${DISPUTE_DISABLED_AUTO_TOP_UP_REASON_PREFIX}:`) === true
+  );
+}

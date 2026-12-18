@@ -173,6 +173,103 @@ describe('HttpTunnelStream', () => {
     stream.adoptSlot(release);
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it('expires before a head and reports the session expired', async () => {
+    vi.useFakeTimers();
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
+    stream.adoptSlot(release);
+    vi.advanceTimersByTime(1_000);
+    expect(await stream.headResult()).toEqual({ ok: false, failure: 'expired' });
+    expect(sent).toEqual([{ type: 'reset', stream: 1, code: 'cancelled' }]);
+    expect(finished).toEqual([1]);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('expires an active response body, resets the stream, and releases the slot', async () => {
+    vi.useFakeTimers();
+    const { port, sent, finished } = fakePort();
+    const release = vi.fn();
+    const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
+    stream.adoptSlot(release);
+    stream.onFrame(head(200));
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([1]) });
+    const reader = result.response.body!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array([1]));
+
+    vi.advanceTimersByTime(1_000);
+
+    expect(sent).toContainEqual({ type: 'reset', stream: 1, code: 'cancelled' });
+    expect(finished).toEqual([1]);
+    expect(release).toHaveBeenCalledTimes(1);
+    await expect(reader.read()).rejects.toThrow('Preview session expired');
+  });
+
+  it('re-arms expiry timers past the 32-bit timeout bound', async () => {
+    vi.useFakeTimers();
+    const { port, finished } = fakePort();
+    const expiresAtMs = Date.now() + 0x8000_0000 + 1_000;
+    const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs });
+    vi.advanceTimersByTime(0x7fff_ffff);
+    expect(stream.finished).toBe(false);
+    expect(finished).toEqual([]);
+    vi.advanceTimersByTime(expiresAtMs - Date.now());
+    expect(stream.finished).toBe(true);
+    expect(await stream.headResult()).toEqual({ ok: false, failure: 'expired' });
+    expect(finished).toEqual([1]);
+  });
+
+  it('checks expiry synchronously on frames and request sends', async () => {
+    vi.useFakeTimers();
+    const { port, sent } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'POST', { expiresAtMs: Date.now() + 1_000 });
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(stream.sendRequestData(new Uint8Array([1]))).toBe(false);
+    expect(stream.sendRequestEnd()).toBe(false);
+    expect(stream.onFrame(head(200))).toBeNull();
+    expect(await stream.headResult()).toEqual({ ok: false, failure: 'expired' });
+    expect(sent).toEqual([{ type: 'reset', stream: 1, code: 'cancelled' }]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('aborts the request body pipeline when the session expires', async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel,
+    });
+    const { port, sent } = fakePort();
+    const pipeline = new RequestBodyPipeline(body);
+    const stream = new HttpTunnelStream(1, port, 'POST', {
+      expiresAtMs: Date.now() + 1_000,
+      onExpired: () => pipeline.abort(),
+    });
+    pipeline.attach(stream);
+
+    vi.advanceTimersByTime(1_000);
+    for (let index = 0; index < 10; index += 1) await Promise.resolve();
+
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(sent).toContainEqual({ type: 'reset', stream: 1, code: 'cancelled' });
+    expect(await stream.headResult()).toEqual({ ok: false, failure: 'expired' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('clears the expiry timer on normal completion', () => {
+    vi.useFakeTimers();
+    const { port, finished } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'GET', { expiresAtMs: Date.now() + 1_000 });
+    stream.onFrame(head(304));
+    stream.onFrame({ type: 'end', stream: 1 });
+    expect(finished).toEqual([1]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });
 
 describe('RequestBodyPipeline', () => {

@@ -41,8 +41,10 @@ import {
   PREVIEW_TUNNEL_JSON_MAX_BYTES,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
+import { PREVIEW_MARKER_EXPIRES_HEADER } from '../shared/preview-headers.js';
 import { BROWSER_TAG, TUNNEL_TAG } from './browser-sockets.js';
 import { PreviewTunnel } from './preview-tunnel-do.js';
+import { TunnelState } from './tunnel-state.js';
 
 const STREAM = 0x8000_0000;
 
@@ -148,11 +150,12 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   throw new Error('condition was not met');
 }
 
-function previewRequest(body: string | null): Request {
+function previewRequest(body: string | null, extraHeaders: Record<string, string> = {}): Request {
   const headers = new Headers({
     'x-kilo-preview-port': '3000',
     'x-kilo-preview-allocation': 'alloc_test',
     'content-type': 'text/plain',
+    ...extraHeaders,
   });
   return new Request('https://preview.test/api', {
     method: body === null ? 'GET' : 'POST',
@@ -161,7 +164,17 @@ function previewRequest(body: string | null): Request {
   });
 }
 
+async function flushMicrotasks(): Promise<void> {
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+}
+
+function openStreamId(tunnel: FakeSocket): number {
+  const open = tunnel.sent[0] as Uint8Array;
+  return new DataView(open.buffer, open.byteOffset).getUint32(1);
+}
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -326,6 +339,187 @@ describe('PreviewTunnel open preparation', () => {
     const response = await pending;
     expect(response.status).toBe(200);
     expect(await response.text()).toBe('');
+  });
+
+  it.each([
+    ['a malformed expiry', 'not-a-number'],
+    ['an already expired session', String(Date.now() - 1)],
+  ])('rejects %s with 401 before opening a stream', async (_label, expires) => {
+    const { instance, tunnel } = setup();
+    const response = await instance.fetch(
+      previewRequest(null, { [PREVIEW_MARKER_EXPIRES_HEADER]: expires })
+    );
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
+  it('returns 401 without opening a stream when the session expires during the tunnel wait', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    let deliver!: (wait: { ok: true; tunnel: TunnelState }) => void;
+    const waiting = new Promise<{ ok: true; tunnel: TunnelState }>(resolve => {
+      deliver = resolve;
+    });
+    vi.spyOn(
+      instance as unknown as {
+        currentOrDemandedTunnel: () => Promise<{ ok: true; tunnel: TunnelState }>;
+      },
+      'currentOrDemandedTunnel'
+    ).mockReturnValue(waiting);
+    const request = previewRequest(null, {
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(1_000);
+    deliver({ ok: true, tunnel: new TunnelState(tunnel as unknown as WebSocket, 7) });
+    const response = await pending;
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
+  it('returns 401 for a WebSocket upgrade that expires during the tunnel wait', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    let deliver!: (wait: { ok: true; tunnel: TunnelState }) => void;
+    const waiting = new Promise<{ ok: true; tunnel: TunnelState }>(resolve => {
+      deliver = resolve;
+    });
+    vi.spyOn(
+      instance as unknown as {
+        currentOrDemandedTunnel: () => Promise<{ ok: true; tunnel: TunnelState }>;
+      },
+      'currentOrDemandedTunnel'
+    ).mockReturnValue(waiting);
+    const request = previewRequest(null, {
+      Upgrade: 'websocket',
+      Connection: 'Upgrade',
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+
+    vi.advanceTimersByTime(1_000);
+    deliver({ ok: true, tunnel: new TunnelState(tunnel as unknown as WebSocket, 7) });
+    const response = await pending;
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    expect(tunnel.sent).toHaveLength(0);
+  });
+
+  it.each([
+    ['HTTP', {}],
+    ['WebSocket', { Upgrade: 'websocket', Connection: 'Upgrade' }],
+  ] as const)(
+    'returns 401 for a %s request when the session expires during a failed tunnel wait',
+    async (_label, upgradeHeaders) => {
+      vi.useFakeTimers();
+      const { instance, tunnel } = setup();
+      let deliver!: (wait: { ok: false; reason: 'unavailable' }) => void;
+      const waiting = new Promise<{ ok: false; reason: 'unavailable' }>(resolve => {
+        deliver = resolve;
+      });
+      vi.spyOn(
+        instance as unknown as {
+          currentOrDemandedTunnel: () => Promise<{ ok: false; reason: 'unavailable' }>;
+        },
+        'currentOrDemandedTunnel'
+      ).mockReturnValue(waiting);
+      const request = previewRequest(null, {
+        ...upgradeHeaders,
+        [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+      });
+      const pending = instance.fetch(request);
+      await flushMicrotasks();
+
+      vi.advanceTimersByTime(1_000);
+      deliver({ ok: false, reason: 'unavailable' });
+      const response = await pending;
+
+      expect(response.status).toBe(401);
+      expect(await response.text()).toBe('Preview session expired');
+      expect(tunnel.sent).toHaveLength(0);
+    }
+  );
+
+  it('returns 401 and resets an opened stream when the session expires before the head', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    const request = previewRequest(null, {
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+    expect(tunnel.sent.length).toBeGreaterThan(0);
+    const stream = openStreamId(tunnel);
+
+    vi.advanceTimersByTime(1_000);
+    const response = await pending;
+
+    expect(response.status).toBe(401);
+    expect(await response.text()).toBe('Preview session expired');
+    const frames = tunnel.sent.slice(1).map(frame => decodeWrapperTunnelFrame(frame as Uint8Array));
+    expect(frames).toContainEqual({
+      ok: true,
+      frame: { type: 'reset', stream, code: 'cancelled' },
+    });
+  });
+
+  it('expires an active streaming response and keeps the tunnel alive for late frames', async () => {
+    vi.useFakeTimers();
+    const { instance, tunnel } = setup();
+    const request = previewRequest(null, {
+      [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+    });
+    const pending = instance.fetch(request);
+    await flushMicrotasks();
+    const stream = openStreamId(tunnel);
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'head',
+        stream,
+        head: { status: 200, headers: [['content-type', 'text/event-stream']] },
+      }).buffer as ArrayBuffer
+    );
+    const response = await pending;
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'data',
+        stream,
+        bytes: new TextEncoder().encode('a'),
+      }).buffer as ArrayBuffer
+    );
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('a');
+
+    vi.advanceTimersByTime(1_000);
+
+    await expect(reader.read()).rejects.toThrow('Preview session expired');
+    const sent = tunnel.sent.slice(1).map(frame => decodeWrapperTunnelFrame(frame as Uint8Array));
+    expect(sent).toContainEqual({
+      ok: true,
+      frame: { type: 'reset', stream, code: 'cancelled' },
+    });
+
+    await instance.webSocketMessage(
+      tunnel as unknown as WebSocket,
+      encodePreviewTunnelFrame({
+        type: 'data',
+        stream,
+        bytes: new Uint8Array([2]),
+      }).buffer as ArrayBuffer
+    );
+    expect(tunnel.readyState).toBe(1);
   });
 
   it('reports request_too_large before an invalid open payload', async () => {

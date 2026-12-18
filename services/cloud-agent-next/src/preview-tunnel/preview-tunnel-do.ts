@@ -372,30 +372,54 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
+    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    if (
+      expiresAtMs !== undefined &&
+      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+    ) {
+      return new Response('Preview session expired', { status: 401 });
+    }
+    const expired = () => expiresAtMs !== undefined && expiresAtMs <= Date.now();
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
-    if (!(await this.httpSlots.acquire())) return previewTunnelFailureResponse('busy');
+    const acquired = await this.httpSlots.acquire();
+    if (expired()) {
+      if (acquired) this.httpSlots.release();
+      return new Response('Preview session expired', { status: 401 });
+    }
+    if (!acquired) return previewTunnelFailureResponse('busy');
     let release: (() => void) | null = () => this.httpSlots.release();
     try {
       const pipeline = new RequestBodyPipeline(request.body);
       const opened = await this.openStream(
-        tunnel => new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method),
+        tunnel =>
+          new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method, {
+            expiresAtMs,
+            onExpired: () => pipeline.abort(),
+          }),
         prepared.encoded,
         {
           attach: stream => pipeline.attach(stream),
           acknowledged: () => pipeline.acknowledged(),
           detach: () => pipeline.detach(),
           abort: () => pipeline.abort(),
-        }
+        },
+        expiresAtMs
       );
-      if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
+      if (!opened.ok) {
+        if (expired()) return new Response('Preview session expired', { status: 401 });
+        return previewTunnelFailureResponse(opened.failure);
+      }
       const stream = opened.stream;
       stream.adoptSlot(release);
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      return head.ok ? head.response : previewTunnelFailureResponse(head.failure);
+      if (head.ok) return head.response;
+      if (expired()) return new Response('Preview session expired', { status: 401 });
+      return previewTunnelFailureResponse(head.failure);
     } finally {
       release?.();
     }
@@ -422,25 +446,30 @@ export class PreviewTunnel extends DurableObject<Env> {
     let release: (() => void) | null = () => this.webSocketSlots.release();
     let closeAcceptedBrowser: ((code?: number, reason?: string) => void) | undefined;
     try {
-      const opened = await this.openStream(tunnel => {
-        const id = this.nextWebSocketId(tunnel);
-        return new WebSocketTunnelStream(id, tunnel, {
-          offered: protocols,
-          accept: protocol => {
-            const pair = new WebSocketPair();
-            const socket = pair[1];
-            this.ctx.acceptWebSocket(socket, [BROWSER_TAG, streamTag(id)]);
-            release = null;
-            closeAcceptedBrowser = (code = 1011, reason = 'Preview upgrade failed') =>
-              this.onSocketClosed(socket, code, reason);
-            const attachment = writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent);
-            this.rememberBrowser(socket, id, attachment);
-            const headers = new Headers();
-            if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
-            return new Response(null, { status: 101, webSocket: pair[0], headers });
-          },
-        });
-      }, prepared.encoded);
+      const opened = await this.openStream(
+        tunnel => {
+          const id = this.nextWebSocketId(tunnel);
+          return new WebSocketTunnelStream(id, tunnel, {
+            offered: protocols,
+            accept: protocol => {
+              const pair = new WebSocketPair();
+              const socket = pair[1];
+              this.ctx.acceptWebSocket(socket, [BROWSER_TAG, streamTag(id)]);
+              release = null;
+              closeAcceptedBrowser = (code = 1011, reason = 'Preview upgrade failed') =>
+                this.onSocketClosed(socket, code, reason);
+              const attachment = writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent);
+              this.rememberBrowser(socket, id, attachment);
+              const headers = new Headers();
+              if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
+              return new Response(null, { status: 101, webSocket: pair[0], headers });
+            },
+          });
+        },
+        prepared.encoded,
+        undefined,
+        expiresAtMs
+      );
       if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
       opened.stream.startAcceptBackstop(this.limits.acceptBackstopMs);
       const result = await opened.stream.opened();
@@ -480,15 +509,21 @@ export class PreviewTunnel extends DurableObject<Env> {
    * Sends the open and waits for the wrapper's acknowledgement. A tunnel that
    * sent no frame since the open is dead: the DO closes it, asks for a new one
    * and tries once more. A tunnel that sent other frames is alive but slow, so
-   * the stream goes on and its head or accept backstop bounds the wait.
+   * the stream goes on and its head or accept backstop bounds the wait. An
+   * expired session returns before an open frame is sent.
    */
   private async openStream<S extends TunnelStream>(
     create: (tunnel: TunnelState) => S,
     encodedOpen: Uint8Array,
-    pipeline?: OpenStreamPipeline<S>
+    pipeline?: OpenStreamPipeline<S>,
+    expiresAtMs?: number
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const wait = await this.currentOrDemandedTunnel();
+      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        pipeline?.abort();
+        return { ok: false, failure: 'expired' };
+      }
       if (!wait.ok) {
         pipeline?.abort();
         return { ok: false, failure: wait.reason };

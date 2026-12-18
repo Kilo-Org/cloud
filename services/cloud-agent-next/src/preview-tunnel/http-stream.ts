@@ -26,6 +26,16 @@ type RequestBodySink = {
   failRequestBody(): void;
 };
 
+/** The longest delay setTimeout accepts without overflowing a signed 32-bit timer. */
+const MAX_TIMER_DELAY_MS = 0x7fff_ffff;
+
+export type HttpStreamOptions = {
+  /** The stream ends when this moment is reached; timers re-arm past the 32-bit bound. */
+  expiresAtMs?: number;
+  /** Called once on expiry so the caller can abort the request body pipeline. */
+  onExpired?: () => void;
+};
+
 /**
  * One HTTP request on the tunnel. The request body goes out within the
  * wrapper's credit. The response body waits in an `InboundBody`, and its
@@ -37,6 +47,8 @@ export class HttpTunnelStream implements TunnelStream {
   readonly ack = new AckWait();
   private readonly gate = new CreditGate();
   private readonly head: Promise<HttpStreamHead>;
+  private readonly expiresAtMs: number | undefined;
+  private readonly onExpired: (() => void) | undefined;
   private resolveHead!: (head: HttpStreamHead) => void;
   private headSettled = false;
   private headSeen = false;
@@ -44,16 +56,21 @@ export class HttpTunnelStream implements TunnelStream {
   private ended = false;
   private done = false;
   private backstop: ReturnType<typeof setTimeout> | null = null;
+  private expiryTimer: ReturnType<typeof setTimeout> | null = null;
   private releaseSlot: (() => void) | null = null;
 
   constructor(
     readonly id: number,
     private readonly tunnel: TunnelPort,
-    private readonly method: string
+    private readonly method: string,
+    options: HttpStreamOptions = {}
   ) {
     this.head = new Promise(resolve => {
       this.resolveHead = resolve;
     });
+    this.expiresAtMs = options.expiresAtMs;
+    this.onExpired = options.onExpired;
+    this.armExpiry();
   }
 
   get finished(): boolean {
@@ -85,11 +102,13 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   sendRequestData(bytes: Uint8Array): boolean {
+    if (this.expiredOrExpire()) return false;
     if (this.done) return false;
     return this.tunnel.send({ type: 'data', stream: this.id, bytes });
   }
 
   sendRequestEnd(): boolean {
+    if (this.expiredOrExpire()) return false;
     if (this.done) return false;
     return this.tunnel.send({ type: 'end', stream: this.id });
   }
@@ -102,6 +121,7 @@ export class HttpTunnelStream implements TunnelStream {
   }
 
   onFrame(frame: PreviewTunnelFrame): string | null {
+    if (this.expiredOrExpire()) return null;
     this.ack.ack();
     switch (frame.type) {
       case 'credit':
@@ -200,10 +220,51 @@ export class HttpTunnelStream implements TunnelStream {
     this.backstop = null;
   }
 
+  private armExpiry(): void {
+    const expiresAtMs = this.expiresAtMs;
+    if (this.done || expiresAtMs === undefined) return;
+    const delay = expiresAtMs - Date.now();
+    this.expiryTimer = setTimeout(
+      () => {
+        this.expiryTimer = null;
+        if (this.done) return;
+        if (expiresAtMs > Date.now()) {
+          this.armExpiry();
+          return;
+        }
+        this.expire();
+      },
+      Math.min(Math.max(delay, 0), MAX_TIMER_DELAY_MS)
+    );
+  }
+
+  private clearExpiry(): void {
+    if (this.expiryTimer === null) return;
+    clearTimeout(this.expiryTimer);
+    this.expiryTimer = null;
+  }
+
+  private expiredOrExpire(): boolean {
+    if (this.expiresAtMs === undefined || this.expiresAtMs > Date.now()) return false;
+    this.expire();
+    return true;
+  }
+
+  private expire(): void {
+    if (this.done) return;
+    if (!this.ended) this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.onExpired?.();
+    this.ack.fail();
+    this.settleHead({ ok: false, failure: 'expired' });
+    this.body?.fail(new Error('Preview session expired'));
+    this.finish();
+  }
+
   private finish(): void {
     if (this.done) return;
     this.done = true;
     this.clearBackstop();
+    this.clearExpiry();
     this.settleHead({ ok: false, failure: 'unavailable' });
     this.gate.fail(streamClosed());
     this.tunnel.finish(this.id);

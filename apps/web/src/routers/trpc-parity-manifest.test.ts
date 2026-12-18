@@ -193,23 +193,85 @@ function addReceiverRoute(
   set.add(route);
 }
 
+/**
+ * Return the local router identifier returned at top level of `function <factoryName>(...) { ... }`
+ * (depth 1 inside the function body), ignoring `return` statements inside nested closures.
+ */
+function findFactoryReturnedIdent(code: string, factoryName: string): string | undefined {
+  const header = new RegExp(`function\\s+${factoryName}\\b[^{]*\\{`).exec(code);
+  if (!header || header.index === undefined) return undefined;
+  let depth = 1;
+  let i = header.index + header[0].length;
+  while (i < code.length && depth > 0) {
+    const ch = code[i];
+    if (ch === '{') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      depth--;
+      i++;
+      continue;
+    }
+    if (depth === 1 && code.startsWith('return', i)) {
+      const prev = i > 0 ? code[i - 1] : ' ';
+      if (!/[A-Za-z0-9_$]/.test(prev ?? '')) {
+        const retMatch = /^return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;/.exec(code.slice(i));
+        if (retMatch?.[1] && retMatch[1] !== 'true' && retMatch[1] !== 'false' && retMatch[1] !== 'null') {
+          return retMatch[1];
+        }
+      }
+    }
+    i++;
+  }
+  return undefined;
+}
+
+/** Skip balanced `(...)` starting at `openParenIndex`, returning index just past matching `)`. */
+function skipBalancedParens(code: string, openParenIndex: number): number {
+  let depth = 0;
+  let i = openParenIndex;
+  let quote: string | undefined;
+  while (i < code.length) {
+    const ch = code[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) return i + 1;
+    }
+    i++;
+  }
+  return i;
+}
+
 function extractFileRouteInfo(code: string): FileRouteInfo {
   const aliases = new Map<string, string>();
   const byReceiver = new Map<string, Set<string>>();
   const mounts: { parentReceiver: string; prefix: string; childSymbol: string }[] = [];
 
-  // Map factory-exported routers: `export const foo = createFoo()` -> `function createFoo() { ... return bar; }`
+  // Map factory-exported routers: `export const foo = createFoo()` -> top-level `return bar;` inside `function createFoo()`.
   for (const match of code.matchAll(
     /export\s+const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*([A-Za-z_$][A-Za-z0-9_$]*)\(\s*\)/g
   )) {
     const exportedSym = match[1];
     const factoryName = match[2];
     if (!exportedSym || !factoryName) continue;
-    const fnMatch = new RegExp(
-      `function\\s+${factoryName}\\b[\\s\\S]*?return\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*;`
-    ).exec(code);
-    if (fnMatch?.[1]) {
-      aliases.set(exportedSym, fnMatch[1]);
+    const returned = findFactoryReturnedIdent(code, factoryName);
+    if (returned) {
+      aliases.set(exportedSym, returned);
     }
   }
 
@@ -224,15 +286,24 @@ function extractFileRouteInfo(code: string): FileRouteInfo {
     }
   }
 
-  // Capture chained `const foo = new Hono<...>().get('/path', ...)` registrations on the declared binding.
+  // Capture every chained `.get/.post/...` registration on `const foo = new Hono<...>()...`.
   for (const match of code.matchAll(
-    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+Hono(?:<[^;]*?>)?\(\s*\)\s*\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g
+    /\bconst\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*new\s+Hono(?:<[^;]*?>)?\(\s*\)/g
   )) {
     const receiver = match[1];
-    const method = match[2]?.toUpperCase();
-    const routePath = match[3];
-    if (receiver && method && routePath) {
-      addReceiverRoute(byReceiver, receiver, `${method} ${routePath}`);
+    if (!receiver || match.index === undefined) continue;
+    let cursor = match.index + match[0].length;
+    while (cursor < code.length) {
+      const rest = code.slice(cursor);
+      const chainMatch = /^\s*\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/.exec(rest);
+      if (!chainMatch) break;
+      const method = chainMatch[1]?.toUpperCase();
+      const routePath = chainMatch[2];
+      if (method && routePath) {
+        addReceiverRoute(byReceiver, receiver, `${method} ${routePath}`);
+      }
+      const openParen = cursor + rest.indexOf('(');
+      cursor = skipBalancedParens(code, openParen);
     }
   }
 
@@ -705,5 +776,14 @@ describe('tRPC parity manifest', () => {
       newPending: [],
       weakRationales: [],
     });
+
+    // Factory-exported router mount scoping on session-sync (`/internal` prefix preserved, unprefixed absent).
+    const sessionSyncIndex =
+      indexCache.get('session-sync') ??
+      indexServiceSources('session-sync', path.join(SERVICES_ROOT, 'session-sync'));
+    expect(workerRouteExistsInIndex(sessionSyncIndex, 'POST /internal/users/:userID/erase')).toBe(
+      true
+    );
+    expect(workerRouteExistsInIndex(sessionSyncIndex, 'POST /users/:userID/erase')).toBe(false);
   });
 });

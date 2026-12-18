@@ -3599,6 +3599,13 @@
       "when": 1797610000001,
       "tag": "0513_manual_request_labels",
       "breakpoints": true
+    },
+    {
+      "idx": 514,
+      "version": "7",
+      "when": 1797610000002,
+      "tag": "0514_usage_rollup_direct_selection_measures",
+      "breakpoints": true
     }
   ]
 }

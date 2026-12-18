@@ -30,6 +30,10 @@ const MEASURES = [
   'cancelled_count',
   'latency_count',
   'generation_time_count',
+  'direct_selection_request_count',
+  'direct_selection_error_count',
+  'direct_selection_cost_microdollars',
+  'direct_selection_market_cost_microdollars',
 ] as const;
 
 const DIMENSIONS = [

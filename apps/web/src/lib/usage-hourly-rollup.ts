@@ -61,6 +61,10 @@ type Measures = {
   latency_count: number;
   generation_time_ms_sum: number;
   generation_time_count: number;
+  direct_selection_request_count: number;
+  direct_selection_error_count: number;
+  direct_selection_cost_microdollars: number;
+  direct_selection_market_cost_microdollars: number;
 };
 
 type UsageHourlyRow = UsageHourlyKey & Measures;
@@ -83,6 +87,10 @@ const MEASURE_NAMES = [
   'latency_count',
   'generation_time_ms_sum',
   'generation_time_count',
+  'direct_selection_request_count',
+  'direct_selection_error_count',
+  'direct_selection_cost_microdollars',
+  'direct_selection_market_cost_microdollars',
 ] as const satisfies readonly (keyof Measures)[];
 
 /**
@@ -146,7 +154,14 @@ async function aggregateSlice(
           COALESCE(SUM(round(latency)::bigint), 0) AS latency_ms_sum,
           COUNT(latency) AS latency_count,
           COALESCE(SUM(round(generation_time)::bigint), 0) AS generation_time_ms_sum,
-          COUNT(generation_time) AS generation_time_count
+          COUNT(generation_time) AS generation_time_count,
+          COUNT(*) FILTER (WHERE is_direct_selection) AS direct_selection_request_count,
+          COUNT(*) FILTER (WHERE is_direct_selection AND has_error)
+            AS direct_selection_error_count,
+          COALESCE(SUM(cost_microdollars) FILTER (WHERE is_direct_selection), 0)
+            AS direct_selection_cost_microdollars,
+          COALESCE(SUM(market_cost) FILTER (WHERE is_direct_selection), 0)
+            AS direct_selection_market_cost_microdollars
         FROM (${usageHourlyRequestSource(start, end)}) AS requests
         GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
       )
@@ -177,7 +192,12 @@ async function aggregateSlice(
         slice.latency_ms_sum::text AS latency_ms_sum,
         slice.latency_count::text AS latency_count,
         slice.generation_time_ms_sum::text AS generation_time_ms_sum,
-        slice.generation_time_count::text AS generation_time_count
+        slice.generation_time_count::text AS generation_time_count,
+        slice.direct_selection_request_count::text AS direct_selection_request_count,
+        slice.direct_selection_error_count::text AS direct_selection_error_count,
+        slice.direct_selection_cost_microdollars::text AS direct_selection_cost_microdollars,
+        slice.direct_selection_market_cost_microdollars::text
+          AS direct_selection_market_cost_microdollars
       FROM slice
       LEFT JOIN kilocode_users u ON u.id = slice.kilo_user_id
       LEFT JOIN organizations o ON o.id = slice.organization_id
@@ -420,6 +440,10 @@ export async function rebuildUsageHourlyHour(
         generation_time_count: row.generation_time_count,
         is_user_byok: row.is_user_byok,
         is_free: row.is_free,
+        direct_selection_request_count: row.direct_selection_request_count,
+        direct_selection_error_count: row.direct_selection_error_count,
+        direct_selection_cost_microdollars: row.direct_selection_cost_microdollars,
+        direct_selection_market_cost_microdollars: row.direct_selection_market_cost_microdollars,
       }));
 
       // The delete always runs, even for an hour without a `usage_hourly_hours`

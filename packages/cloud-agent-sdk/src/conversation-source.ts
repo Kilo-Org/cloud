@@ -5,7 +5,7 @@ import {
   kilo2PartId,
 } from '@kilocode/session-ingest-contracts';
 import { normalize, type NormalizedEvent } from './normalizer';
-import { setBounded } from './bounded-map';
+import { pruneExpiredEntries, setBounded } from './bounded-map';
 import { deepEqual } from './deep-equal';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
 import {
@@ -76,27 +76,29 @@ export function createConversationSourceReader(options: ConversationSourceReader
   const layouts = new Map<string, Kilo2ContentLayout>();
   const reasoningStarts = new Map<string, Map<string, number>>();
   // Last emitted info and parts per message so an update that only appends or
-  // changes one part does not re-emit the whole message.
+  // changes one part does not re-emit the whole message. Entries are re-inserted
+  // with their refresh time, so pruning from the oldest end keeps the cache
+  // bounded without retaining payloads past the TTL.
   const emitted = new Map<string, EmittedMessage>();
-  function readEmitted(messageId: string): EmittedMessage | undefined {
+  function readEmitted(messageId: string, nowMs: number): EmittedMessage | undefined {
     const entry = emitted.get(messageId);
     if (!entry) return undefined;
-    if (now() - entry.updatedAt > ttlMs) {
+    if (nowMs - entry.updatedAt > ttlMs) {
       emitted.delete(messageId);
       return undefined;
     }
     return entry;
   }
-  function invalidateEmittedPart(messageId: string, partId: string): void {
-    const entry = readEmitted(messageId);
+  function invalidateEmittedPart(messageId: string, partId: string, nowMs: number): void {
+    const entry = readEmitted(messageId, nowMs);
     if (entry) entry.parts.delete(partId);
   }
-  function invalidateEmitted(events: NormalizedEvent[]): void {
+  function invalidateEmitted(events: NormalizedEvent[], nowMs: number): void {
     for (const event of events) {
       if (event.type === 'message.removed') {
         emitted.delete(event.messageId);
       } else if (event.type === 'message.part.removed') {
-        invalidateEmittedPart(event.messageId, event.partId);
+        invalidateEmittedPart(event.messageId, event.partId, nowMs);
       }
     }
   }
@@ -123,7 +125,7 @@ export function createConversationSourceReader(options: ConversationSourceReader
     setBounded(layouts, messageId, layout, MAX_TRACKED_MESSAGES);
     return position;
   }
-  function readV2(type: string, properties: unknown): NormalizedEvent[] {
+  function readV2(type: string, properties: unknown, nowMs: number): NormalizedEvent[] {
     if (type === 'conversation.message.updated') {
       const parsed = kilo2ConversationMessageSchema.safeParse(properties);
       if (!parsed.success) return [];
@@ -141,7 +143,7 @@ export function createConversationSourceReader(options: ConversationSourceReader
       const display = projectKilo2Message(source.session, message, parentID);
       if (!display) return [];
       observeReasoning(message.id, display.parts);
-      const previous = readEmitted(message.id);
+      const previous = readEmitted(message.id, nowMs);
       const events: NormalizedEvent[] = [];
       if (!previous || !deepEqual(previous.info, display.info)) {
         events.push({ type: 'message.updated', info: display.info });
@@ -157,7 +159,7 @@ export function createConversationSourceReader(options: ConversationSourceReader
       setBounded(
         emitted,
         message.id,
-        { info: display.info, parts: nextParts, updatedAt: now() },
+        { info: display.info, parts: nextParts, updatedAt: nowMs },
         MAX_TRACKED_MESSAGES
       );
       return events;
@@ -179,7 +181,7 @@ export function createConversationSourceReader(options: ConversationSourceReader
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
     );
-    invalidateEmittedPart(data.data.assistantMessageID, id);
+    invalidateEmittedPart(data.data.assistantMessageID, id, nowMs);
     if (event.type.endsWith('.delta'))
       return [
         {
@@ -219,6 +221,7 @@ export function createConversationSourceReader(options: ConversationSourceReader
   }
   return {
     observeProjected(messages: SessionSnapshot['messages']): void {
+      if (emitted.size) pruneExpiredEntries(emitted, now(), ttlMs);
       for (const message of messages) {
         observeReasoning(message.info.id, message.parts);
         const layout = layoutFromProjected(message);
@@ -235,17 +238,19 @@ export function createConversationSourceReader(options: ConversationSourceReader
     },
     /** Select the native reader at the SDK boundary. Renderers receive display events. */
     read(raw: CloudAgentEvent): { source: ConversationSource; events: NormalizedEvent[] } {
+      const nowMs = now();
+      if (emitted.size) pruneExpiredEntries(emitted, nowMs, ttlMs);
       if (raw.streamEventType === 'kilocode') {
         const envelope = conversationEnvelopeSchema.safeParse(raw.data);
         if (envelope.success && envelope.data.type.startsWith('conversation.'))
           return {
             source: { version: 'v2' },
-            events: readV2(envelope.data.type, envelope.data.properties),
+            events: readV2(envelope.data.type, envelope.data.properties, nowMs),
           };
       }
       const event = normalize(raw);
       const events = event ? [event] : [];
-      invalidateEmitted(events);
+      invalidateEmitted(events, nowMs);
       return { source: { version: 'v1' }, events };
     },
     reset(): void {

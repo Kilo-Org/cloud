@@ -1190,9 +1190,8 @@ describe('conversation source emitted-state diffing', () => {
   it('emits one part update per appended part and nothing for an identical update', () => {
     const reader = createConversationSourceReader();
     const read = (message: unknown) =>
-      reader.read(
-        wire('conversation.message.updated', { sessionID: session.id, source, message })
-      ).events;
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
     const content = Array.from({ length: 12 }, (_, i) => ({ type: 'text', text: `part ${i}` }));
     let partUpdates = 0;
     for (let count = 1; count <= content.length; count += 1) {
@@ -1282,9 +1281,8 @@ describe('conversation source emitted-state diffing', () => {
       content: [{ type: 'text', text: 'stable' }],
     };
     const read = () =>
-      reader.read(
-        wire('conversation.message.updated', { sessionID: session.id, source, message })
-      ).events;
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
     const first = read();
     expect(first).toHaveLength(2);
     expect(read()).toEqual([]);
@@ -1306,6 +1304,60 @@ describe('conversation source emitted-state diffing', () => {
 
     // Reset clears the cache, so the next snapshot re-emits the message.
     reader.reset();
+    expect(read()).toHaveLength(2);
+  });
+
+  it('proactively prunes expired emitted state when reading another event', () => {
+    let now = 1_000;
+    const reader = createConversationSourceReader({ now: () => now, ttlMs: 100 });
+    const message = {
+      id: 'msg_proactive_read',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'stable' }],
+    };
+    const read = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    expect(read()).toHaveLength(2);
+    expect(read()).toEqual([]);
+
+    now = 1_101;
+    reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_board_prune',
+          type: 'rpc.kilocode.board.changed',
+          data: { sessionID: session.id, revision: 2 },
+        },
+      })
+    );
+    // The expired entry was pruned even though the next lookup happens inside
+    // what would have been its TTL window, so the snapshot is re-emitted.
+    now = 1_000;
+    expect(read()).toHaveLength(2);
+  });
+
+  it('proactively prunes expired emitted state when observing projected messages', () => {
+    let now = 1_000;
+    const reader = createConversationSourceReader({ now: () => now, ttlMs: 100 });
+    const message = {
+      id: 'msg_proactive_projection',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'stable' }],
+    };
+    const read = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+    expect(read()).toHaveLength(2);
+    expect(read()).toEqual([]);
+
+    now = 1_101;
+    reader.observeProjected([]);
+    now = 1_000;
     expect(read()).toHaveLength(2);
   });
 });

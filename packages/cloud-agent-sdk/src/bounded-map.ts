@@ -44,6 +44,22 @@ export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number):
 }
 
 /**
+ * Drops entries whose `updatedAt` is older than `ttlMs`, stopping at the first
+ * live entry. Relies on the insertion order maintained by `setBounded`: the
+ * oldest entry is first, and a refreshed key is re-inserted at the end.
+ */
+export function pruneExpiredEntries<K, V extends { updatedAt: number }>(
+  map: Map<K, V>,
+  nowMs: number,
+  ttlMs: number
+): void {
+  for (const [key, entry] of map) {
+    if (nowMs - entry.updatedAt <= ttlMs) return;
+    map.delete(key);
+  }
+}
+
+/**
  * Sets `key` as the newest entry of `map` and evicts the oldest entry that is
  * neither `key` nor `protectedKey`, once `map` grows past `max`. A caller that
  * keeps live state in a record entry — the active session's record — passes it

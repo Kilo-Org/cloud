@@ -1,4 +1,9 @@
-import { addBoundedKeeping, setBounded, setBoundedKeeping } from './bounded-map';
+import {
+  addBoundedKeeping,
+  pruneExpiredEntries,
+  setBounded,
+  setBoundedKeeping,
+} from './bounded-map';
 
 describe('setBounded', () => {
   it('evicts the oldest entry once the map grows past the bound', () => {
@@ -17,6 +22,24 @@ describe('setBounded', () => {
     setBounded(map, 'c', 4, 2);
     expect([...map.keys()]).toEqual(['a', 'c']);
     expect(map.get('a')).toBe(3);
+  });
+});
+
+describe('pruneExpiredEntries', () => {
+  it('removes expired entries from the oldest end and stops at the first live entry', () => {
+    const map = new Map<string, { updatedAt: number }>([
+      ['expired', { updatedAt: 100 }],
+      ['live', { updatedAt: 170 }],
+      ['newest', { updatedAt: 250 }],
+    ]);
+    pruneExpiredEntries(map, 260, 100);
+    expect([...map.keys()]).toEqual(['live', 'newest']);
+  });
+
+  it('keeps entries exactly at the TTL boundary', () => {
+    const map = new Map([['boundary', { updatedAt: 160 }]]);
+    pruneExpiredEntries(map, 260, 100);
+    expect(map.size).toBe(1);
   });
 });
 

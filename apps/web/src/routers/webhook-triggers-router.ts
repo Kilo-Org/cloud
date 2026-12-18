@@ -479,6 +479,24 @@ async function getOrganizationTriggerExecutionUserId(
   return result.config.executionUserId ?? null;
 }
 
+function assertCanDeleteExecutionUserTrigger(
+  executionUserId: string | null | undefined,
+  userId: string,
+  actorRole: OrganizationRole | undefined
+): void {
+  if (!executionUserId || executionUserId === userId) {
+    return;
+  }
+  if (actorRole && canManageOrganization(actorRole)) {
+    return;
+  }
+  throw new TRPCError({
+    code: 'FORBIDDEN',
+    message:
+      'Only the creator or an organization admin can delete a trigger that runs as its creator',
+  });
+}
+
 function assertCreatorWebhookSecretStrength(secret: string): void {
   if (secret.trim().length < MIN_CREATOR_WEBHOOK_SECRET_LENGTH) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE });
@@ -1446,12 +1464,22 @@ export const webhookTriggersRouter = createTRPCRouter({
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
+      let actorRole: OrganizationRole | undefined;
       if (input.organizationId) {
-        await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
+        actorRole = await ensureOrganizationAccess(ctx, input.organizationId, TRIGGER_WRITE_ROLES);
       }
 
       // Verify ownership via PostgreSQL
       const dbTrigger = await assertTriggerOwnership(userId, input.triggerId, input.organizationId);
+
+      if (input.organizationId) {
+        const executionUserId = await getOrganizationTriggerExecutionUserId(
+          input.organizationId,
+          input.triggerId,
+          dbTrigger.id
+        );
+        assertCanDeleteExecutionUserTrigger(executionUserId, userId, actorRole);
+      }
 
       const workerResult = await deleteWorkerTrigger(
         input.organizationId ? undefined : userId,

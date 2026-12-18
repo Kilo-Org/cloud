@@ -640,6 +640,25 @@ describe('isolated-world caching', () => {
     expect(resolves).toBe(0);
   });
 
+  it('scopes context invalidation to the session that reported the context', async () => {
+    const cache = createIsolatedWorldCache();
+    const create = () => Promise.resolve(42);
+
+    await cache.resolve({ create, frameId: 'main' });
+    await cache.resolve({ create, frameId: 'oopif', sessionId: 'child-session' });
+
+    cache.invalidateContext(42, 'child-session');
+
+    expect(cache.peek('main')).toBe(42);
+    expect(cache.peek('oopif', 'child-session')).toBeUndefined();
+
+    await cache.resolve({ create, frameId: 'oopif', sessionId: 'child-session' });
+    cache.invalidateContext(42);
+
+    expect(cache.peek('main')).toBeUndefined();
+    expect(cache.peek('oopif', 'child-session')).toBe(42);
+  });
+
   it('bounds cache entries with LRU eviction and expires them by TTL', async () => {
     let clock = 0;
     const cache = createIsolatedWorldCache({ maxEntries: 2, now: () => clock, ttlMs: 100 });

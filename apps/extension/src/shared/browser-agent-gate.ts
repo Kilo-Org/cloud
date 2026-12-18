@@ -406,6 +406,7 @@ export const tabsNewDestinationCheck = (
 const sensitiveStepFor = async (input: {
   readonly args: Record<string, unknown>;
   readonly authorized: readonly BrowserGrant[];
+  readonly childSessions: ReadonlyMap<string, string>;
   readonly frames: readonly BrowserAgentFrame[];
   /** The target is a frame whose own document this read could not place, so its page is unknown. */
   readonly framePageUnknown?: boolean;
@@ -437,7 +438,9 @@ const sensitiveStepFor = async (input: {
     );
     // Probe every reachable frame concurrently, then judge the verdicts in frame-tree order.
     const verdicts = await Promise.all(
-      reachable.map(frame => readFrameSensitiveFields(input.session, frame.id))
+      reachable.map(frame =>
+        readFrameSensitiveFields(input.session, frame.id, input.childSessions.get(frame.id))
+      )
     );
 
     for (const verdict of verdicts) {
@@ -574,7 +577,7 @@ export interface AgentPreflightInput {
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
   const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
-  const { frames } = await readFrames();
+  const { childSessions, frames } = await readFrames();
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
 
   // `browser_tabs` is one tool over four actions: list filters per tab and select/close are checked by the handler against the group and `act`; only `new` navigates, so it needs the destination's `navigate` grant here.
@@ -740,6 +743,7 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
   const sensitive = await sensitiveStepFor({
     args: input.args,
     authorized: input.authorized,
+    childSessions,
     ...(targetFrame?.frame === true && pageUrl === undefined ? { framePageUnknown: true } : {}),
     frames,
     origin,

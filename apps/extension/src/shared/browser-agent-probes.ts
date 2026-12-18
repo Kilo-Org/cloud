@@ -92,8 +92,8 @@ export interface IsolatedWorldCache {
   }>;
   /** Drops cached entries matching the given frame and/or child session. */
   readonly invalidate: (frameId?: string, sessionId?: string) => void;
-  /** Drops the cached entry holding `executionContextId`, wherever it came from. */
-  readonly invalidateContext: (executionContextId: number) => void;
+  /** Drops the cached entry holding `executionContextId` in the given session. */
+  readonly invalidateContext: (executionContextId: number, sessionId?: string) => void;
   /**
    * Drops one frame/session entry, used when its context turned out to be stale.
    * When `executionContextId` is supplied, only evicts if the cached entry still
@@ -285,9 +285,9 @@ export const createIsolatedWorldCache = ({
         }
       }
     },
-    invalidateContext: executionContextId => {
+    invalidateContext: (executionContextId, sessionId) => {
       for (const [key, entry] of entries) {
-        if (entry.executionContextId === executionContextId) {
+        if (entry.executionContextId === executionContextId && entry.sessionId === sessionId) {
           entries.delete(key);
         }
       }

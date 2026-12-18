@@ -117,7 +117,7 @@ describe('WorkflowScriptDiff memoization', () => {
     mockHighlight.mockClear();
     rerender(<Parent newScript={'const a = 3;\nreturn a;'} oldScript={oldScript} tick={1} />);
     expect(mockBuildDiff).toHaveBeenCalledTimes(2);
-    expect(mockHighlight.mock.calls.map(([line]) => line)).toEqual(['const a = 3;']);
+    expect(mockHighlight.mock.calls.map(([line]) => line)).toStrictEqual(['const a = 3;']);
     expect(container.textContent).toContain('-const a = 1;');
     expect(container.textContent).toContain('+const a = 3;');
     expect(container.textContent).toContain(' return a;');
@@ -134,7 +134,7 @@ describe('WorkflowScriptDiff memoization', () => {
     const rowsBefore = [
       ...container.querySelectorAll('[aria-label="Script changes"] .font-mono > div'),
     ];
-    const changedRowBefore = rowsBefore[2];
+    const changedRowBefore = rowsBefore.at(2);
     expect(changedRowBefore?.textContent).toBe('-b');
     expect(changedRowBefore?.className).toContain('bg-diff-delete-surface');
 
@@ -142,7 +142,7 @@ describe('WorkflowScriptDiff memoization', () => {
     const rowsAfter = [
       ...container.querySelectorAll('[aria-label="Script changes"] .font-mono > div'),
     ];
-    const changedRowAfter = rowsAfter[2];
+    const changedRowAfter = rowsAfter.at(2);
     expect(changedRowAfter?.textContent).toBe(' b');
     expect(changedRowAfter?.className).toContain('text-foreground-muted');
     expect(changedRowAfter?.className).not.toContain('bg-diff-delete-surface');

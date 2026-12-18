@@ -1726,12 +1726,19 @@ export type ConsentView = {
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
-  return lines
+  if (lines.length === 0) return '';
+  const plural = lines.length > 1;
+  const boxes = lines
     .map(
       (line, index) =>
         `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}"${checkedScopes?.has(line.scope) === true ? ' checked' : ''} required><span>${escapeHtml(line.text)}</span></label>`
     )
     .join('\n');
+  return `<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">
+<legend>${plural ? 'Requested permissions' : 'Requested permission'}</legend>
+<p class="hint" id="consent-permissions-hint">${plural ? 'Every listed permission must be checked to allow access, or select Deny.' : 'The listed permission must be checked to allow access, or select Deny.'}</p>
+${boxes}
+</fieldset>`;
 }
 
 /**

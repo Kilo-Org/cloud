@@ -1242,6 +1242,115 @@ describe('consent step-up per organization', () => {
   });
 });
 
+describe('consent permissions grouping', () => {
+  const consent = (view: Partial<Parameters<typeof consentPage>[0]> = {}) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      ...view,
+    });
+
+  it('groups a single requested permission in a labelled fieldset with an upfront hint', async () => {
+    const html = await consent().text();
+    expect(html).toContain(
+      '<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">\n<legend>Requested permission</legend>\n<p class="hint" id="consent-permissions-hint">The listed permission must be checked to allow access, or select Deny.</p>\n<label class="consent-option" for="consent-0"><input type="checkbox" id="consent-0" name="consent" value="profile" required><span>Read your profile</span></label>\n</fieldset>'
+    );
+    expect(html).not.toMatch(/\sstyle=/);
+  });
+
+  it('uses plural copy and preserves checked scopes on a multi-scope retry', async () => {
+    const response = consent({
+      lines: [
+        { scope: 'profile', text: 'Read your profile' },
+        { scope: 'write', text: 'Update your profile' },
+      ],
+      state: 'untick',
+      checkedScopes: new Set(['profile']),
+    });
+    expect(response.status).toBe(400);
+    const html = await response.text();
+    expect(html).toContain('<legend>Requested permissions</legend>');
+    expect(html).toContain(
+      'Every listed permission must be checked to allow access, or select Deny.'
+    );
+    expect(html).toContain(
+      '<label class="consent-option" for="consent-0"><input type="checkbox" id="consent-0" name="consent" value="profile" checked required>'
+    );
+    expect(html).toContain(
+      '<label class="consent-option" for="consent-1"><input type="checkbox" id="consent-1" name="consent" value="write" required>'
+    );
+    expect(html).toContain(
+      '<p class="notice notice-error" role="alert">Tick each box to allow this access, or deny it.</p>'
+    );
+  });
+
+  it('omits the fieldset when no consent lines are requested or none can be approved', async () => {
+    const empty = await consent({ lines: [] }).text();
+    expect(empty).not.toContain('consent-permissions');
+    expect(empty).not.toContain('<fieldset');
+    const refused = await consent({
+      picker: { organizations: [], selected: null, allowPersonal: false },
+    }).text();
+    expect(refused).not.toContain('consent-permissions');
+    expect(refused).not.toContain('name="consent"');
+  });
+
+  it('groups third-party device approval scopes without Allow-specific wording', async () => {
+    const thirdParty = {
+      deviceCodeId: 'device-code',
+      page: 'p'.repeat(43),
+      deny: 'd'.repeat(43),
+      personal: 'e'.repeat(43),
+      organizations: new Map<string, string>(),
+      lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+      picker: { organizations: [], selected: null, allowPersonal: true },
+    };
+    const html = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      device,
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    expect(html).toContain(
+      '<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">\n<legend>Requested permission</legend>\n<p class="hint" id="consent-permissions-hint">The listed permission must be checked to allow access, or select Deny.</p>'
+    );
+    expect(html).toContain('id="consent-0" name="consent" value="kilo-mcp:catalog.read" required');
+    expect(html).not.toMatch(/\sstyle=/);
+    const cannotApprove = await deviceApprovalPage(
+      'ABCD-EFGH',
+      'typed',
+      'Example',
+      { ...device, recent: false, hasPasskey: false },
+      RP_ID,
+      APPROVAL_SESSION,
+      false,
+      thirdParty
+    ).text();
+    expect(cannotApprove).not.toContain('consent-permissions');
+    expect(cannotApprove).not.toContain('name="consent"');
+  });
+
+  it('styles the permission fieldset without browser borders or mobile overflow', async () => {
+    const css = await signInStyle(new Request(`https://uts.test${SIGNIN_STYLE_URL}`)).text();
+    expect(css).toContain(
+      '.consent-permissions {\n  display: grid;\n  gap: 0.75rem;\n  min-inline-size: 0;\n  margin: 0;\n  padding: 0;\n  border: 0;\n}'
+    );
+    expect(css).toContain(
+      '.consent-permissions legend { padding: 0; font-size: 0.75rem; font-weight: 500; line-height: 1.4; }'
+    );
+  });
+});
+
 describe('unavailable page', () => {
   it('links back to where the step started, and keeps Retry-After', async () => {
     const page = unavailablePage(true, '/authorize?client_id=kilo-cli&state=a"b');

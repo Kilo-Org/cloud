@@ -114,7 +114,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
                 <div
                   key={repo.id}
                   className={cn(
-                    'hover:bg-accent flex min-h-11 items-center gap-3 rounded-md p-2 transition-colors motion-reduce:transition-none sm:min-h-9',
+                    'hover:bg-accent flex min-h-11 items-center gap-3 rounded-md px-2 transition-colors motion-reduce:transition-none sm:min-h-9',
                     isChecked && 'bg-accent text-accent-foreground'
                   )}
                 >
@@ -127,7 +127,7 @@ export function RepositoryMultiSelect<TId extends RepositoryId = number>({
                   />
                   <label
                     htmlFor={`repo-${repo.id}`}
-                    className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2 text-sm sm:min-h-9"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 self-stretch text-sm"
                   >
                     {repo.private ? (
                       <Lock className="text-primary h-3.5 w-3.5 shrink-0" aria-hidden="true" />

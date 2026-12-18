@@ -65,10 +65,12 @@ function QueryErrorAlert({
   title,
   error,
   onRetry,
+  isRetrying = false,
 }: {
   title: string;
   error: unknown;
   onRetry: () => Promise<unknown> | void;
+  isRetrying?: boolean;
 }) {
   const retryable = isRetryableQueryError(error);
   return (
@@ -91,9 +93,14 @@ function QueryErrorAlert({
             size="sm"
             className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
             onClick={() => void onRetry()}
+            disabled={isRetrying}
+            aria-busy={isRetrying || undefined}
           >
-            <RefreshCw className="h-4 w-4" aria-hidden="true" />
-            Try again
+            <RefreshCw
+              className={isRetrying ? 'h-4 w-4 animate-spin motion-reduce:animate-none' : 'h-4 w-4'}
+              aria-hidden="true"
+            />
+            {isRetrying ? 'Retrying...' : 'Try again'}
           </Button>
         ) : null}
       </AlertDescription>
@@ -231,16 +238,17 @@ export function ReviewAgentPageClient({
         <TabsContent value="github" className="mt-6 space-y-6">
           {/* GitHub App Required Alert */}
           {!localCodeReviewDevelopmentEnabled &&
-            (githubStatusQuery.isLoading ? (
-              <QueryLoadingAlert
-                title="Checking GitHub connection"
-                description="Loading your GitHub App installation status..."
-              />
-            ) : githubStatusQuery.isError ? (
+            (githubStatusQuery.isError && !githubStatusData ? (
               <QueryErrorAlert
                 title="Could not check GitHub connection"
                 error={githubStatusQuery.error}
                 onRetry={() => githubStatusQuery.refetch()}
+                isRetrying={githubStatusQuery.isFetching}
+              />
+            ) : !githubStatusData ? (
+              <QueryLoadingAlert
+                title="Checking GitHub connection"
+                description="Loading your GitHub App installation status..."
               />
             ) : (
               !isGitHubAppInstalled && (
@@ -306,6 +314,7 @@ export function ReviewAgentPageClient({
                   title="Could not load review settings"
                   error={configQuery.error}
                   onRetry={() => configQuery.refetch()}
+                  isRetrying={configQuery.isFetching}
                 />
               ) : (
                 <ReviewConfigForm platform="github" conversionUiEnabled={conversionUiEnabled} />
@@ -352,16 +361,17 @@ export function ReviewAgentPageClient({
         <TabsContent value="gitlab" className="mt-6 space-y-6">
           {/* GitLab Connection Required Alert */}
           {!localCodeReviewDevelopmentEnabled &&
-            (gitlabStatusQuery.isLoading ? (
-              <QueryLoadingAlert
-                title="Checking GitLab connection"
-                description="Loading your GitLab integration status..."
-              />
-            ) : gitlabStatusQuery.isError ? (
+            (gitlabStatusQuery.isError && !gitlabStatusData ? (
               <QueryErrorAlert
                 title="Could not check GitLab connection"
                 error={gitlabStatusQuery.error}
                 onRetry={() => gitlabStatusQuery.refetch()}
+                isRetrying={gitlabStatusQuery.isFetching}
+              />
+            ) : !gitlabStatusData ? (
+              <QueryLoadingAlert
+                title="Checking GitLab connection"
+                description="Loading your GitLab integration status..."
               />
             ) : (
               !isGitLabConnected && (
@@ -419,6 +429,7 @@ export function ReviewAgentPageClient({
                   title="Could not load review settings"
                   error={configQuery.error}
                   onRetry={() => configQuery.refetch()}
+                  isRetrying={configQuery.isFetching}
                 />
               ) : (
                 <ReviewConfigForm platform="gitlab" conversionUiEnabled={conversionUiEnabled} />

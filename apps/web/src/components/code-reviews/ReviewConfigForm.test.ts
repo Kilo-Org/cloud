@@ -10,7 +10,12 @@ import type { ReviewConfigForm as ReviewConfigFormComponent } from './ReviewConf
 
 type QueryRoute = 'config' | 'repos' | 'compute';
 
-type QueryState = { data: unknown; isLoading: boolean; error: Error | null };
+type QueryState = {
+  data: unknown;
+  isLoading: boolean;
+  isFetching?: boolean;
+  error: Error | null;
+};
 
 type MockMutationOptions = {
   mutationFn?: (variables: unknown) => Promise<unknown>;
@@ -122,6 +127,7 @@ jest.mock('@tanstack/react-query', () => ({
     return {
       data: state.data,
       isLoading: state.isLoading,
+      isFetching: state.isFetching ?? false,
       isError: Boolean(state.error),
       error: state.error,
       refetch: mockRefetch,
@@ -563,6 +569,50 @@ describe('ReviewConfigForm', () => {
     expect(retry.className).toContain('sm:min-h-9');
   });
 
+  it('shows permanent guidance without retry when the repository listing exceeds the budget', async () => {
+    queryStates.repos = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(
+        new Error('This GitHub installation has more repositories than Kilo can list.'),
+        { data: { code: 'PAYLOAD_TOO_LARGE' } }
+      ),
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.textContent).toContain('Could not load repositories');
+    expect(container.textContent).toContain(
+      'This GitHub installation has more repositories than Kilo can list.'
+    );
+    expect(container.textContent).not.toContain('You do not have access to this repository list');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Try again'
+      )
+    ).toBe(false);
+  });
+
+  it('lets a read-only organization member retry loading the repository list', async () => {
+    queryStates.repos = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+
+    await renderForm({ canManage: false, platform: 'github' });
+
+    const retry = buttonByText('Try again');
+    expect(retry.hasAttribute('disabled')).toBe(false);
+    await act(async () => {
+      retry.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
   it('wraps repository status alert titles instead of clipping them on narrow screens', async () => {
     queryStates.repos = {
       data: { ...repositories, integrationInstalled: false },
@@ -607,6 +657,16 @@ describe('ReviewConfigForm', () => {
 
     await renderForm({ platform: 'github' });
 
+    const describedByFor: Record<string, string> = {
+      'enable-agent': 'enable-agent-description',
+      'review-scope-all': 'review-scope-all-description',
+      'review-scope-selected': 'review-scope-selected-description',
+      'use-review-md': 'use-review-md-description',
+      'auto-resolve-fixed-threads': 'auto-resolve-fixed-threads-description',
+      security: 'focus-area-security-description',
+      balanced: 'review-style-balanced-description',
+    };
+
     for (const id of [
       'enable-agent',
       'review-scope-all',
@@ -621,6 +681,13 @@ describe('ReviewConfigForm', () => {
       expect(label?.className).toContain('min-h-11');
       expect(label?.className).toContain('sm:min-h-9');
       expect(label?.querySelector('a, button, input, select, textarea')).toBeNull();
+
+      const descriptionId = describedByFor[id];
+      expect(descriptionId).toBeDefined();
+      const control = container.querySelector<HTMLElement>(`#${id}`);
+      expect(control?.getAttribute('aria-describedby')).toBe(descriptionId);
+      expect(container.querySelector(`#${descriptionId}`)).not.toBeNull();
+      expect(label?.querySelector(`#${descriptionId}`)).toBeNull();
     }
 
     const saveButton = buttonByText('Save Configuration');
@@ -661,6 +728,12 @@ describe('ReviewConfigForm', () => {
     expect(autoConfigureLabel?.className).toContain('min-h-11');
     expect(autoConfigureLabel?.className).toContain('sm:min-h-9');
     expect(autoConfigureLabel?.querySelector('a, button, input, select, textarea')).toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('#auto-configure-webhooks')
+        ?.getAttribute('aria-describedby')
+    ).toBe('auto-configure-webhooks-description');
+    expect(autoConfigureLabel?.querySelector('#auto-configure-webhooks-description')).toBeNull();
 
     for (const text of ['Save Configuration', 'Set up webhooks']) {
       const button = buttonByText(text);

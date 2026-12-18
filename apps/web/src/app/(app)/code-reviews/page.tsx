@@ -1,6 +1,7 @@
 import * as Sentry from '@sentry/nextjs';
 import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { isLocalCodeReviewDevelopmentEnabled } from '@kilocode/web-shared/lib/config.server';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
@@ -22,24 +23,22 @@ export default async function PersonalReviewAgentPage({ searchParams }: ReviewAg
   const platform = search.platform === 'gitlab' ? 'gitlab' : 'github';
   const localCodeReviewDevelopmentEnabled = isLocalCodeReviewDevelopmentEnabled();
 
-  // Seed the connection status and configuration queries from the user this page
-  // already authenticated so the setup state and configuration form render on the
-  // first paint instead of after a client round trip. A failed or slow prefetch is
-  // non-fatal: the client queries still fetch and retry.
+  // Seed the connection status and configuration queries so the setup state and
+  // configuration form render on the first paint instead of after a client round
+  // trip. Use the full request context so credential-scoped procedure guards (such
+  // as the signed-organization check) run during prefetch as they do for tRPC
+  // requests. A failed or slow prefetch is non-fatal: the client queries still
+  // fetch and retry, and the repository list loads client-side.
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const prefetch = (async () => {
-      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: { user }, queryClient });
+      const ctx = await createTRPCContext();
+      const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx, queryClient });
       const results = await Promise.allSettled([
         queryClient.query(trpc.personalReviewAgent.getGitHubStatus.queryOptions()),
         queryClient.query(trpc.personalReviewAgent.getGitLabStatus.queryOptions()),
         queryClient.query(trpc.personalReviewAgent.getReviewConfig.queryOptions({ platform })),
-        queryClient.query(
-          platform === 'gitlab'
-            ? trpc.personalReviewAgent.listGitLabRepositories.queryOptions({ forceRefresh: false })
-            : trpc.personalReviewAgent.listGitHubRepositories.queryOptions({ forceRefresh: false })
-        ),
       ]);
       for (const result of results) {
         if (result.status === 'rejected') Sentry.captureException(result.reason);

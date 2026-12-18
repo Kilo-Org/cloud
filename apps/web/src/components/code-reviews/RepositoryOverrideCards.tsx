@@ -178,6 +178,7 @@ function RepositoryOverrideCardItem({
     () => models.find(model => model.id === override?.modelSlug)?.variants ?? [],
     [models, override?.modelSlug]
   );
+  const councilControlId = `council-${repositoryIdKey(card.repositoryId)}`;
 
   return (
     <div className="space-y-4 rounded-lg border p-4">
@@ -323,21 +324,27 @@ function RepositoryOverrideCardItem({
 
       {councilAvailable && (
         <div className="flex min-h-11 items-start justify-between gap-3 rounded-md border p-3 sm:min-h-9">
-          <label
-            htmlFor={`council-${repositoryIdKey(card.repositoryId)}`}
-            className="flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col gap-0.5 sm:min-h-9"
-          >
-            <span className="text-sm font-medium">Council review</span>
-            <span className="text-muted-foreground text-sm font-normal">
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <label
+              htmlFor={councilControlId}
+              className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+            >
+              Council review
+            </label>
+            <span
+              id={`${councilControlId}-description`}
+              className="text-muted-foreground text-sm font-normal"
+            >
               Run the shared council review for this repository instead of the single reviewer.
               {!card.inScope && ' Applies when the repository returns to the review scope.'}
             </span>
-          </label>
+          </div>
           <Switch
-            id={`council-${repositoryIdKey(card.repositoryId)}`}
+            id={councilControlId}
             checked={card.councilEnabled}
             onCheckedChange={onCouncilChange}
             disabled={disabled}
+            aria-describedby={`${councilControlId}-description`}
             className="mt-0.5 shrink-0"
           />
         </div>

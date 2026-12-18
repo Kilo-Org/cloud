@@ -14,6 +14,7 @@ type QueryState = {
   data: unknown;
   isLoading: boolean;
   isError: boolean;
+  isFetching?: boolean;
   error: unknown;
 };
 
@@ -357,6 +358,75 @@ describe('ReviewAgentPageClient setup and configuration states', () => {
     expect(status?.textContent).toContain('Checking GitHub connection');
     expect(status?.textContent).toContain('Loading your GitHub App installation status');
     expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+  });
+
+  it('shows the connection loading state when the status query is pending without a fetch', async () => {
+    mockQueryStates.githubStatus = {
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+    };
+
+    await renderClient();
+
+    const status = container.querySelector<HTMLElement>('[role="status"]');
+    expect(status?.textContent).toContain('Checking GitHub connection');
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+  });
+
+  it('keeps cached connection status when a background status refetch fails', async () => {
+    mockQueryStates.githubStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: true,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+
+    await renderClient();
+
+    expect(container.textContent).not.toContain('Could not check GitHub connection');
+    expect(container.querySelector('a[href="/integrations/github"]')).toBeNull();
+    expect(container.querySelector('[data-testid="review-config"]')).not.toBeNull();
+
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    mockQueryStates.gitlabStatus = {
+      data: { connected: true },
+      isLoading: false,
+      isError: true,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+    await renderClient({ initialPlatform: 'gitlab' });
+
+    expect(container.textContent).not.toContain('Could not check GitLab connection');
+    expect(container.querySelector('a[href="/integrations/gitlab"]')).toBeNull();
+  });
+
+  it('disables the retry control while a status retry is in flight', async () => {
+    mockQueryStates.githubStatus = {
+      data: undefined,
+      isLoading: false,
+      isError: true,
+      isFetching: true,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+
+    await renderClient();
+
+    const retrying = buttonByText('Retrying...');
+    expect(retrying).not.toBeNull();
+    expect(retrying?.hasAttribute('disabled')).toBe(true);
+    expect(buttonByText('Try again')).toBeNull();
   });
 
   it('offers retry for a retryable status error', async () => {

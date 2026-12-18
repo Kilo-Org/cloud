@@ -1636,9 +1636,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     request: AwsNetworkSecretRequest
   ): Promise<AwsNetworkSecretDecision> {
     await this.initialized;
-    const session = await this.awsEgressAdmission.resolveNetworkSecret(proof, request);
-    if (session.kind !== 'unknown') return session;
-    return this.awsEgressAdmission.resolveWorkspaceNetworkSecret(proof, request, () =>
+    return this.awsEgressAdmission.resolveNetworkSecret(proof, request, () =>
       this.workspaceNetworkSecretAuthority()
     );
   }

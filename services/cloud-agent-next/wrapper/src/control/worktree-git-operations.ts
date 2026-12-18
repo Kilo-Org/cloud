@@ -24,6 +24,7 @@ type ChangesRemoteCacheEntry = {
   branch: string;
   resolution: ChangesRemoteResolution;
   expiresAt: number;
+  generation: number;
 };
 
 type ChangesRemoteInFlight = {
@@ -31,11 +32,15 @@ type ChangesRemoteInFlight = {
   branch: string;
   coalescable: boolean;
   invalidated: boolean;
+  generation: number;
+  branchInvalidationEpoch: number;
   resolution: Promise<ChangesRemoteResolution>;
 };
 
 const changesRemoteCache = new Map<string, ChangesRemoteCacheEntry>();
 const changesRemoteInFlight = new Map<string, ChangesRemoteInFlight[]>();
+let nextChangesRemoteGeneration = 0;
+let changesRemoteBranchInvalidationEpoch = 0;
 
 function canonicalDirectory(directory: string): string {
   return path.resolve(directory);
@@ -76,19 +81,39 @@ function readChangesRemoteCache(key: string, now: number): ChangesRemoteResoluti
   return entry.resolution;
 }
 
+function changesRemoteEntryMatches(
+  directory: string,
+  branch: string,
+  resolution: ChangesRemoteResolution | undefined,
+  targetDirectory: string | undefined,
+  targetBranch: string | undefined
+): boolean {
+  if (targetDirectory !== undefined && directory !== targetDirectory) return false;
+  if (targetBranch === undefined) return true;
+  if (branch === targetBranch) return true;
+  return resolution?.kind === 'fallback' && resolution.branch === targetBranch;
+}
+
 function writeChangesRemoteCache(
   directory: string,
   branch: string,
   key: string,
   resolution: ChangesRemoteResolution,
-  now: number
+  now: number,
+  generation: number
 ): void {
+  const existing = changesRemoteCache.get(key);
+  if (existing !== undefined) {
+    if (now >= existing.expiresAt) changesRemoteCache.delete(key);
+    else if (existing.generation > generation) return;
+  }
   changesRemoteCache.delete(key);
   changesRemoteCache.set(key, {
     directory,
     branch,
     resolution,
     expiresAt: now + CHANGES_REMOTE_REFRESH_TTL_MS,
+    generation,
   });
   if (changesRemoteCache.size <= CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES) return;
   for (const [entryKey, entry] of changesRemoteCache) {
@@ -108,16 +133,34 @@ function writeChangesRemoteCache(
  */
 export function invalidateChangesRemoteRefreshCache(directory?: string, branch?: string): void {
   const targetDirectory = directory === undefined ? undefined : canonicalDirectory(directory);
-  const matches = (entryDirectory: string, entryBranch: string): boolean =>
-    (targetDirectory === undefined || entryDirectory === targetDirectory) &&
-    (branch === undefined || entryBranch === branch);
+  if (branch !== undefined) changesRemoteBranchInvalidationEpoch += 1;
   for (const [key, entry] of changesRemoteCache) {
-    if (matches(entry.directory, entry.branch)) changesRemoteCache.delete(key);
+    if (
+      changesRemoteEntryMatches(
+        entry.directory,
+        entry.branch,
+        entry.resolution,
+        targetDirectory,
+        branch
+      )
+    ) {
+      changesRemoteCache.delete(key);
+    }
   }
   for (const [key, entries] of changesRemoteInFlight) {
     const first = entries[0];
     if (first === undefined) continue;
-    if (!matches(first.directory, first.branch)) continue;
+    if (
+      !changesRemoteEntryMatches(
+        first.directory,
+        first.branch,
+        undefined,
+        targetDirectory,
+        branch
+      )
+    ) {
+      continue;
+    }
     for (const entry of entries) entry.invalidated = true;
     changesRemoteInFlight.delete(key);
   }
@@ -339,14 +382,18 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     branch: string,
     remoteBranch = branch
   ): Promise<string | null> {
-    const remote = await tryResolve(`refs/remotes/origin/${remoteBranch}`);
-    const value = remote ?? (await head());
-    await writeLastKnownRemote(branch, value);
-    // A stacked worktree compares against this branch from a different
-    // directory, so evict every cached resolution for the branch.
-    invalidateChangesRemoteRefreshCache(undefined, branch);
-    if (remoteBranch !== branch) invalidateChangesRemoteRefreshCache(undefined, remoteBranch);
-    return value;
+    try {
+      const remote = await tryResolve(`refs/remotes/origin/${remoteBranch}`);
+      const value = remote ?? (await head());
+      await writeLastKnownRemote(branch, value);
+      return value;
+    } finally {
+      // A stacked worktree compares against this branch from a different
+      // directory, so evict every cached resolution for the branch even when
+      // recording the durable ref fails.
+      invalidateChangesRemoteRefreshCache(undefined, branch);
+      if (remoteBranch !== branch) invalidateChangesRemoteRefreshCache(undefined, remoteBranch);
+    }
   }
 
   return {
@@ -937,6 +984,10 @@ async function runWorktreeRestackBody(
     );
   }
 
+  // The force-push replaced origin/<branch>; a stacked worktree compares
+  // against it from a different directory, so evict it everywhere before the
+  // durable-ref write can fail.
+  invalidateChangesRemoteRefreshCache(undefined, branch);
   await executor.writeLastKnownRemote(branch, rebasedHead);
   return {
     status: 'changed',
@@ -1024,14 +1075,26 @@ export async function refreshChangesRemotes(
         branch: baseBranch,
         coalescable,
         invalidated: false,
+        generation: nextChangesRemoteGeneration++,
+        branchInvalidationEpoch: changesRemoteBranchInvalidationEpoch,
         resolution: Promise.resolve({ kind: 'ok' }),
       };
       addInFlightChangesRemote(key, entry);
       entry.resolution = (async () => {
         try {
           const result = await resolveChangesRemoteRefresh(executor, baseBranch);
-          if (!entry.invalidated) {
-            writeChangesRemoteCache(directory, baseBranch, key, result, executor.now());
+          const fallbackInvalidated =
+            result.kind === 'fallback' &&
+            entry.branchInvalidationEpoch !== changesRemoteBranchInvalidationEpoch;
+          if (!entry.invalidated && !fallbackInvalidated) {
+            writeChangesRemoteCache(
+              directory,
+              baseBranch,
+              key,
+              result,
+              executor.now(),
+              entry.generation
+            );
           }
           return result;
         } finally {

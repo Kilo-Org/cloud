@@ -96,32 +96,41 @@ function deferred() {
 describe('worktree changes refresh cache invalidation', () => {
   test('evicts entries cached while the deletion fence was draining', async () => {
     const f = fixture();
-    const entered = deferred();
-    const gate = deferred();
-    const active = runDirectoryOperation(directory, async () => {
-      entered.resolve();
-      await gate.promise;
-    });
-    await entered.promise;
-
+    const refreshStarted = deferred();
+    const releaseRefresh = deferred();
+    const refreshCached = deferred();
+    const activeGate = deferred();
     let fetchCalls = 0;
     const executor = createWorktreeGitExecutor({
       directory,
+      now: () => 1_000,
       runGit: async args => {
         if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);
         fetchCalls += 1;
+        if (fetchCalls === 1) {
+          refreshStarted.resolve();
+          await releaseRefresh.promise;
+        }
         return { stdout: '', stderr: '', exitCode: 0 };
       },
     });
+
+    const active = runDirectoryOperation(directory, async () => {
+      await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+      refreshCached.resolve();
+      await activeGate.promise;
+    });
+    await refreshStarted.promise;
 
     const preparation = prepareWorktreeDeletion(
       { worktreeId, directory, sessionIds: [] },
       { clients: [f.client], assertDirectory: async () => undefined }
     );
-    await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+    releaseRefresh.resolve();
+    await refreshCached.promise;
     expect(fetchCalls).toBe(1);
 
-    gate.resolve();
+    activeGate.resolve();
     await active;
     await preparation;
     await refreshChangesRemotes(executor, { baseRef: 'origin/main' });

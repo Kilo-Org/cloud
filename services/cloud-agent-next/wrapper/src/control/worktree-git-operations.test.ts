@@ -811,6 +811,97 @@ describe('Changes refresh remote cache', () => {
     invalidateChangesRemoteRefreshCache(directory);
   });
 
+  it('evicts cached fallback resolutions when their fallback branch is invalidated', async () => {
+    const directory = '/tmp/kilo-worktree-refresh-cache-fallback-invalidate';
+    invalidateChangesRemoteRefreshCache(directory);
+    let fetchCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory,
+      now: () => 2_500,
+      runGit: async args => {
+        if (args.includes('fetch')) {
+          fetchCalls += 1;
+          return {
+            stdout: '',
+            stderr: "fatal: couldn't find remote ref missing",
+            exitCode: 1,
+          };
+        }
+        if (args.includes('symbolic-ref')) {
+          return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+        }
+        throw new Error(`unexpected git ${args.join(' ')}`);
+      },
+    });
+
+    await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    expect(fetchCalls).toBe(1);
+
+    invalidateChangesRemoteRefreshCache(undefined, 'main');
+    await refreshChangesRemotes(executor, { baseRef: 'origin/missing' });
+    expect(fetchCalls).toBe(2);
+    invalidateChangesRemoteRefreshCache(directory);
+  });
+
+  it('does not let an older signaled refresh overwrite a newer cached result', async () => {
+    const directory = '/tmp/kilo-worktree-refresh-cache-generation';
+    invalidateChangesRemoteRefreshCache(directory);
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    let fetchCalls = 0;
+    const runGit = async (args: string[]) => {
+      if (args.includes('fetch')) {
+        fetchCalls += 1;
+        if (fetchCalls === 1) {
+          firstStarted.resolve();
+          await releaseFirst.promise;
+          return {
+            stdout: '',
+            stderr: "fatal: couldn't find remote ref missing",
+            exitCode: 1,
+          };
+        }
+        return ok;
+      }
+      if (args.includes('symbolic-ref')) {
+        return { stdout: 'refs/remotes/origin/main\n', stderr: '', exitCode: 0 };
+      }
+      throw new Error(`unexpected git ${args.join(' ')}`);
+    };
+    const controller = new AbortController();
+    const first = createWorktreeGitExecutor({
+      directory,
+      now: () => 3_000,
+      signal: controller.signal,
+      runGit,
+    });
+    const second = createWorktreeGitExecutor({
+      directory,
+      now: () => 3_000,
+      signal: controller.signal,
+      runGit,
+    });
+
+    const firstCall = refreshChangesRemotes(first, { baseRef: 'origin/missing' });
+    await firstStarted.promise;
+    const secondResult = await refreshChangesRemotes(second, { baseRef: 'origin/missing' });
+    expect(fetchCalls).toBe(2);
+    expect(secondResult).toEqual({ request: { baseRef: 'origin/missing' } });
+    releaseFirst.resolve();
+
+    const firstResult = await firstCall;
+    expect(firstResult.baseRefFallback).toEqual({
+      requested: 'origin/missing',
+      used: 'refs/remotes/origin/main',
+    });
+
+    const cached = await refreshChangesRemotes(second, { baseRef: 'origin/missing' });
+    expect(fetchCalls).toBe(2);
+    expect(cached).toEqual({ request: { baseRef: 'origin/missing' } });
+    invalidateChangesRemoteRefreshCache(directory);
+  });
+
   it('does not cache a missing base without a default remote branch', async () => {
     const directory = '/tmp/kilo-worktree-refresh-cache-no-default';
     invalidateChangesRemoteRefreshCache(directory);
@@ -909,6 +1000,48 @@ describe('Changes refresh remote cache', () => {
     invalidateChangesRemoteRefreshCache(directoryB);
   });
 
+  it('invalidates cached refreshes across directories even when recording fails', async () => {
+    const pushingDirectory = '/tmp/kilo-worktree-refresh-cache-push-fail-parent';
+    const childDirectory = '/tmp/kilo-worktree-refresh-cache-push-fail-child';
+    invalidateChangesRemoteRefreshCache(pushingDirectory);
+    invalidateChangesRemoteRefreshCache(childDirectory);
+    const sha = 'c'.repeat(40);
+    let fetchCalls = 0;
+    const parent = createWorktreeGitExecutor({
+      directory: pushingDirectory,
+      runGit: async args => {
+        if (args.includes('rev-parse')) return { stdout: `${sha}\n`, stderr: '', exitCode: 0 };
+        if (args.includes('update-ref')) {
+          return { stdout: '', stderr: 'update-ref failed', exitCode: 1 };
+        }
+        throw new Error(`unexpected git ${args.join(' ')}`);
+      },
+    });
+    const child = createWorktreeGitExecutor({
+      directory: childDirectory,
+      now: () => 4_000,
+      runGit: async args => {
+        if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);
+        fetchCalls += 1;
+        return ok;
+      },
+    });
+
+    await refreshChangesRemotes(child, { baseRef: 'origin/main' });
+    expect(fetchCalls).toBe(1);
+    let failure: unknown;
+    try {
+      await parent.rememberPushedRemote('main');
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(WorktreeGitError);
+    await refreshChangesRemotes(child, { baseRef: 'origin/main' });
+    expect(fetchCalls).toBe(2);
+    invalidateChangesRemoteRefreshCache(pushingDirectory);
+    invalidateChangesRemoteRefreshCache(childDirectory);
+  });
+
   it('invalidates cached refreshes across directories when a pushed remote is recorded', async () => {
     const pushingDirectory = '/tmp/kilo-worktree-refresh-cache-push-parent';
     const childDirectory = '/tmp/kilo-worktree-refresh-cache-push-child';
@@ -966,6 +1099,41 @@ describe('Changes refresh remote cache', () => {
     await runWorktreeSync(executor, { baseBranch: 'main' });
     await refreshChangesRemotes(refreshExecutor, { baseRef: 'origin/main' });
     expect(refreshFetchCalls).toBe(2);
+  });
+
+  it('invalidates a restacked branch refresh cached in another directory', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    await commitFile(fixture.work, 'feature.txt', 'feature\n', 'feature work', fixture.env);
+    run(fixture.seed, ['checkout', 'main'], fixture.env);
+    await commitFile(fixture.seed, 'main.txt', 'main\n', 'main advance', fixture.env);
+    run(fixture.seed, ['push', 'origin', 'main'], fixture.env);
+
+    const otherDirectory = '/tmp/kilo-worktree-refresh-cache-restack-other';
+    invalidateChangesRemoteRefreshCache(otherDirectory);
+    let refreshFetchCalls = 0;
+    const refreshExecutor = createWorktreeGitExecutor({
+      directory: otherDirectory,
+      now: () => 5_000,
+      runGit: async args => {
+        if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);
+        refreshFetchCalls += 1;
+        return ok;
+      },
+    });
+    await refreshChangesRemotes(refreshExecutor, { baseRef: `origin/${branch}` });
+    expect(refreshFetchCalls).toBe(1);
+
+    const executor = createWorktreeGitExecutor({ directory: fixture.work, env: fixture.env });
+    const restacked = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: first,
+    });
+    expect(restacked.status).toBe('changed');
+
+    await refreshChangesRemotes(refreshExecutor, { baseRef: `origin/${branch}` });
+    expect(refreshFetchCalls).toBe(2);
+    invalidateChangesRemoteRefreshCache(otherDirectory);
   });
 
   it('invalidates cached refreshes when a restack finishes', async () => {

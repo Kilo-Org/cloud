@@ -13,20 +13,34 @@ import {
 } from './aws-build.js';
 import { createAwsBuildContexts } from './aws-build-context.js';
 import { builderSandboxIdForBuild } from './builder-identity.js';
-import { BuildInactiveError, type BuilderRefusal } from './builder-errors.js';
-import type { BuildScmGrant } from './scm-credentials.js';
+import {
+  BuildInactiveError,
+  BuilderRetryableError,
+  type BuilderRefusal,
+} from './builder-errors.js';
+import * as ScmCredentials from './scm-credentials.js';
 import type { BuildInputRecord, BuildRow } from './store.js';
 import type * as AwsCredentialResolver from '../byoc/aws-credential-resolver.js';
 
 const resolveByocConfig = vi.hoisted(() => vi.fn());
+const resolveBuildScmCredential = vi.hoisted(() => vi.fn());
 vi.mock('../byoc/aws-credential-resolver.js', async importOriginal => ({
   ...(await importOriginal<typeof AwsCredentialResolver>()),
   resolveAwsEc2ByocConfiguration: resolveByocConfig,
+}));
+vi.mock('./scm-credentials.js', async importOriginal => ({
+  ...(await importOriginal<typeof ScmCredentials>()),
+  resolveBuildScmCredential,
 }));
 
 beforeEach(() => {
   resolveByocConfig.mockReset();
   resolveByocConfig.mockResolvedValue(EC2_TEST_CONFIG);
+  resolveBuildScmCredential.mockReset();
+  resolveBuildScmCredential.mockImplementation(async input => ({
+    grant: input.grant,
+    credential: input.grant.scm!.capability!.credential,
+  }));
 });
 
 const credentialId = '11111111-1111-4111-8111-111111111111';
@@ -86,7 +100,7 @@ function contextsFor(row: BuildRow) {
 }
 
 const pinned = contextsFor(buildRow('preparing')).pinned(buildId);
-const grant = { buildId } as unknown as BuildScmGrant;
+const grant = { buildId } as unknown as ScmCredentials.BuildScmGrant;
 const withGrant = { ...pinned, state: { ...pinned.state, scm: grant } };
 const retired = { ...pinned, state: { ...pinned.state, scm: 'retired' as const } };
 
@@ -128,6 +142,32 @@ describe('createAwsBuildContexts', () => {
       BuildInactiveError
     );
   });
+
+  it('reports an authority verification timeout as retryable', async () => {
+    vi.useFakeTimers();
+    try {
+      const contexts = createAwsBuildContexts({
+        env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+        store: {
+          build: () => buildRow('preparing'),
+          environment: () => ({ environmentId, deletedAt: null }),
+          providerState: () => undefined,
+          setProviderState: () => {},
+        },
+        transaction: write => write(),
+        reference: () => new Promise<null>(() => {}),
+        actorAccess: async () => 'manage',
+        refuse: async () => {},
+        now: () => 1_000_000,
+      });
+      const active = contexts.active(buildId);
+      const rejected = expect(active).rejects.toBeInstanceOf(BuilderRetryableError);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await rejected;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 const activeProof = { instanceId: 'i-0123456789abcdef0', allocationId };
@@ -139,6 +179,53 @@ const publicDownload = {
   authorization: {},
 };
 
+async function activeBuildGrant(): Promise<ScmCredentials.BuildScmGrant> {
+  const owner = {
+    environmentId,
+    buildId,
+    allocationId,
+    sandboxId: builderSandboxIdForBuild(buildId),
+    userId: 'user-1',
+    orgId: input.reference.owner.id,
+  };
+  return ScmCredentials.issueBuildScmGrant({
+    env: {
+      GIT_TOKEN_SERVICE: {
+        issueGitHubSessionCapability: vi.fn(async () => ({
+          success: true as const,
+          capability: 'kgh2.synthetic-build',
+          source: 'installation' as const,
+          installationId: '123',
+          appType: 'standard' as const,
+        })),
+      },
+    } as unknown as Env,
+    provider: 'aws-ec2',
+    owner,
+    outboundContainerId: ScmCredentials.awsBuildOutboundContainerId({
+      ...owner,
+      provider: 'aws-ec2',
+    }),
+    members: [
+      {
+        identity: { platform: 'github', repoFullName: 'acme/widgets' },
+        repoFullName: 'acme/widgets',
+        leaf: 'widgets',
+      },
+    ],
+    now: 1_000_000,
+    deadlineAt: 2_000_000,
+  });
+}
+
+function managedRequest(scm: ScmCredentials.BuildScmGrant) {
+  const header = ['Bearer', scm.scm!.alias].join(' ');
+  return {
+    target: { url: 'https://github.com/acme/widgets.git/info/refs', method: 'GET' as const },
+    authorization: { authorization: header },
+  };
+}
+
 function activeServices(
   options: {
     now?: () => number;
@@ -148,6 +235,8 @@ function activeServices(
       userId: string
     ) => Promise<EnvironmentActorAccess>;
     refuse?: (buildId: string, reason: BuilderRefusal) => Promise<void>;
+    scm?: ScmCredentials.BuildScmGrant;
+    setProviderState?: (buildId: string, value: unknown) => void;
   } = {}
 ) {
   const row = buildRow('preparing');
@@ -165,8 +254,12 @@ function activeServices(
     store: {
       build: () => row,
       environment: () => ({ environmentId, deletedAt: null }),
-      providerState: () => ({ format: 1, workspace }),
-      setProviderState: () => {},
+      providerState: () => ({
+        format: 1,
+        workspace,
+        ...(options.scm === undefined ? {} : { scm: options.scm }),
+      }),
+      setProviderState: options.setProviderState ?? (() => {}),
     },
     transaction: write => write(),
     reference:
@@ -178,7 +271,7 @@ function activeServices(
 }
 
 describe('AWS build admission authority', () => {
-  it('checks PostgreSQL authority concurrently once per admission outside the serial mutex', async () => {
+  it('checks PostgreSQL authority concurrently once per admission', async () => {
     let releaseReference = () => {};
     const referenceGate = new Promise<void>(resolve => {
       releaseReference = resolve;
@@ -209,6 +302,106 @@ describe('AWS build admission authority', () => {
     });
     expect(reference).toHaveBeenCalledTimes(2);
     expect(actorAccess).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns a reference refusal without waiting for actor access', async () => {
+    const reference = vi.fn(async () => null);
+    const actorAccess = vi.fn(() => new Promise<EnvironmentActorAccess>(() => {}));
+    const refuse = vi.fn(async () => {});
+    const services = activeServices({ reference, actorAccess, refuse });
+
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const stalled = new Promise<'stalled'>(resolve => {
+      timeout = setTimeout(() => resolve('stalled'), 100);
+    });
+    let outcome: unknown;
+    try {
+      outcome = await Promise.race([
+        services.admitScm(buildId, activeProof, publicDownload),
+        stalled,
+      ]);
+    } finally {
+      clearTimeout(timeout);
+    }
+    expect(outcome).toEqual({ ok: false, status: 403, code: 'allocation_unavailable' });
+    expect(actorAccess).toHaveBeenCalledOnce();
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'environment_deleted');
+  });
+
+  it('checks authority outside a contended serial admission', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    let referenceCompleted = 0;
+    let accessCompleted = 0;
+    const reference = vi.fn(async () => {
+      await Promise.resolve();
+      referenceCompleted += 1;
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const actorAccess = vi.fn(async () => {
+      await Promise.resolve();
+      accessCompleted += 1;
+      return 'manage' as const;
+    });
+    const services = activeServices({ reference, actorAccess, scm });
+
+    const first = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+    expect(referenceCompleted).toBe(1);
+    expect(accessCompleted).toBe(1);
+
+    const second = services.admitScm(buildId, activeProof, publicDownload);
+    await vi.waitFor(() => {
+      expect(referenceCompleted).toBe(2);
+      expect(accessCompleted).toBe(2);
+    });
+    releaseResolve();
+    await expect(first).resolves.toMatchObject({ ok: true });
+    await expect(second).resolves.toEqual({
+      ok: true,
+      authority: { type: 'unmanaged' },
+    });
+    // The second admission checked authority while the first held the serial mutex; only the
+    // renewed grant's explicit revalidation runs a third lookup inside the serialized section.
+    expect(reference).toHaveBeenCalledTimes(3);
+    expect(actorAccess).toHaveBeenCalledTimes(3);
+  });
+
+  it('revalidates authority inside the serialized admission before persisting a renewal', async () => {
+    const scm = await activeBuildGrant();
+    let releaseResolve = () => {};
+    resolveBuildScmCredential.mockImplementationOnce(
+      input =>
+        new Promise(resolve => {
+          releaseResolve = () =>
+            resolve({ grant: input.grant, credential: input.grant.scm!.capability!.credential });
+        })
+    );
+    const reference = vi.fn(async () => input.reference as unknown as EnvironmentReference);
+    const actorAccess = vi.fn(async (): Promise<EnvironmentActorAccess> => 'manage');
+    const refuse = vi.fn(async () => {});
+    const setProviderState = vi.fn();
+    const services = activeServices({ reference, actorAccess, refuse, scm, setProviderState });
+
+    const admission = services.admitScm(buildId, activeProof, managedRequest(scm));
+    await vi.waitFor(() => expect(resolveBuildScmCredential).toHaveBeenCalledOnce());
+    actorAccess.mockResolvedValue('none');
+    releaseResolve();
+
+    await expect(admission).resolves.toEqual({
+      ok: false,
+      status: 403,
+      code: 'allocation_unavailable',
+    });
+    expect(refuse).toHaveBeenCalledExactlyOnceWith(buildId, 'actor_unauthorized');
+    expect(setProviderState).not.toHaveBeenCalled();
   });
 
   it('caches decrypted BYOC configuration within TTL and invalidates failures and explicit clears', async () => {

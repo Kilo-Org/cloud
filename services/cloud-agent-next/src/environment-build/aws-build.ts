@@ -209,25 +209,35 @@ export function createAwsEnvironmentBuildServices(
     const local = contexts.local(buildId);
     return awsBuildEgressContext(deps.env, local.context, local.available);
   }
-  async function verifyAdmissionAuthority(
-    buildId: string
-  ): Promise<{ ok: true } | { ok: false; status: 401 | 403 | 503; code: string }> {
+  /** Checks local state and current PostgreSQL authority; false refuses and denies the build. */
+  async function confirmAdmissionAuthority(buildId: string): Promise<boolean> {
     const local = contexts.local(buildId);
     if (!local.available) {
       if (local.refusal) await refuseBuild(buildId, local.refusal);
-      return { ok: false, status: 403, code: 'allocation_unavailable' };
+      return false;
     }
-    let verdict: AwsBuildAuthority;
+    const verdict: AwsBuildAuthority = await contexts.authority(local.context);
+    if (!verdict.ok) {
+      await refuseBuild(buildId, verdict.reason);
+      return false;
+    }
+    const current = contexts.local(buildId);
+    if (!current.available) {
+      if (current.refusal) await refuseBuild(buildId, current.refusal);
+      return false;
+    }
+    return true;
+  }
+  async function verifyAdmissionAuthority(
+    buildId: string
+  ): Promise<{ ok: true } | { ok: false; status: 401 | 403 | 503; code: string }> {
     try {
-      verdict = await contexts.authority(local.context);
+      if (!(await confirmAdmissionAuthority(buildId)))
+        return { ok: false, status: 403, code: 'allocation_unavailable' };
+      return { ok: true };
     } catch (error) {
       return { ok: false, ...awsEgressFailure(error) };
     }
-    if (!verdict.ok) {
-      await refuseBuild(buildId, verdict.reason);
-      return { ok: false, status: 403, code: 'allocation_unavailable' };
-    }
-    return { ok: true };
   }
   function byocSource(buildId: string): ByocSource | undefined {
     try {
@@ -253,6 +263,7 @@ export function createAwsEnvironmentBuildServices(
       now: contexts.now,
       resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: contexts.now() }),
       persist: grant => scm.persist(scmTarget(contexts.pinned(buildId)), grant),
+      revalidate: () => confirmAdmissionAuthority(buildId),
       resolveEc2Configuration: source => byocConfiguration.resolve(source),
     });
     if (admissions.size >= 32) {

@@ -9,7 +9,11 @@ import { builderSandboxIdForBuild } from './builder-identity.js';
 import { readAwsBuildState } from './aws-build-state.js';
 import { assertBuildActive } from './build-scm.js';
 import { parseBuildInput, type BuildStore } from './store.js';
-import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+import {
+  BuildInactiveError,
+  BuilderRetryableError,
+  BuilderStateInvalidError,
+} from './builder-errors.js';
 
 const AUTHORITY_CHECK_TIMEOUT_MS = 15_000;
 
@@ -92,7 +96,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
         if (settled) return;
         settled = true;
         if (authorityChecks.get(key) === entry) authorityChecks.delete(key);
-        reject(new Error('Build authority verification timed out'));
+        reject(new BuilderRetryableError('Build authority verification timed out'));
       }, AUTHORITY_CHECK_TIMEOUT_MS);
       promise.then(
         value => {
@@ -117,19 +121,23 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     if (existing) return authorityWithTimeout(existing, key, existing);
     const started = Promise.resolve().then(async (): Promise<AwsBuildAuthority> => {
       try {
-        const [reference, access] = await Promise.allSettled([
-          deps.reference(initial.allocation.environmentId),
-          deps.actorAccess(initial.allocation.owner, initial.allocation.actorUserId),
-        ]);
-        if (reference.status === 'rejected') throw reference.reason;
-        if (!reference.value) return { ok: false, reason: 'environment_deleted' };
+        // Start both queries together, but let a decisive reference refusal answer without
+        // waiting for actor access. Observe its rejection so an early return cannot leak it.
+        const referencePromise = deps.reference(initial.allocation.environmentId);
+        const accessPromise = deps.actorAccess(
+          initial.allocation.owner,
+          initial.allocation.actorUserId
+        );
+        void accessPromise.catch(() => undefined);
+        const reference = await referencePromise;
+        if (!reference) return { ok: false, reason: 'environment_deleted' };
         if (
-          reference.value.configurationRevision !== initial.build.revision ||
-          !sameEnvironmentScope(reference.value, initial.input.reference)
+          reference.configurationRevision !== initial.build.revision ||
+          !sameEnvironmentScope(reference, initial.input.reference)
         )
           return { ok: false, reason: 'configuration_changed' };
-        if (access.status === 'rejected') throw access.reason;
-        if (!environmentBuildActorAllowed(access.value, initial.build.trigger))
+        const access = await accessPromise;
+        if (!environmentBuildActorAllowed(access, initial.build.trigger))
           return { ok: false, reason: 'actor_unauthorized' };
         return { ok: true };
       } finally {

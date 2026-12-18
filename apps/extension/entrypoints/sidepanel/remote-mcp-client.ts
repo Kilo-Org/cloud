@@ -15,6 +15,7 @@ import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
   RemoteMcpServer,
+  RemoteMcpStore,
 } from '../../src/shared/remote-mcp';
 import {
   normalizeRemoteMcpStore,
@@ -595,22 +596,48 @@ const createRefreshStorageArea = ({
   };
 };
 
+const mergeRefreshOutcome = (
+  store: RemoteMcpStore,
+  original: RemoteMcpServer,
+  outcome: RemoteMcpServer
+): RemoteMcpStore => {
+  const current = store.servers.find(server => server.id === original.id);
+  if (
+    current === undefined ||
+    current.url !== original.url ||
+    !hasSameNonOAuthCredentials(current.auth, original.auth)
+  ) {
+    return store;
+  }
+  return upsertRemoteMcpServer(store, {
+    ...current,
+    cachedTools: outcome.cachedTools,
+    lastConnectedAt: outcome.lastConnectedAt,
+    lastError: outcome.lastError,
+    status: outcome.status,
+  });
+};
+
 /*
  * Refresh only enabled servers without a fresh connection, with bounded
  * concurrency, then persist every completed outcome in a single serialized
  * store update. Outcomes are merged onto the latest persisted records so
  * OAuth tokens written mid-connect and concurrent user edits survive, while
- * servers deleted or reconfigured mid-refresh are skipped. The refresh never
- * opens an interactive sign-in prompt; a server that needs one is marked
- * needs_auth for an explicit Connect.
+ * servers deleted or reconfigured mid-refresh are skipped. Each completed
+ * outcome is also exposed through the optional progress callback as a
+ * functional store update so the panel can use a ready server before the
+ * slowest connection settles. The refresh never opens an interactive sign-in
+ * prompt; a server that needs one is marked needs_auth for an explicit Connect.
  */
 export const refreshRemoteMcpServersOnMount = async ({
   fetch: fetchFn,
+  onProgress,
   servers,
   signal,
   storageArea,
 }: {
   readonly fetch: FetchLike;
+  readonly onProgress?: (update: (store: RemoteMcpStore) => RemoteMcpStore) => void;
   readonly servers: readonly RemoteMcpServer[];
   readonly signal?: AbortSignal;
   readonly storageArea: RemoteMcpStorageArea;
@@ -648,6 +675,7 @@ export const refreshRemoteMcpServersOnMount = async ({
         return;
       }
       outcomes.set(server.id, outcome);
+      onProgress?.(current => mergeRefreshOutcome(current, server, outcome));
     }
   };
 
@@ -660,23 +688,15 @@ export const refreshRemoteMcpServersOnMount = async ({
   }
 
   const update = await updateRemoteMcpStore(storageArea, freshStore => {
+    if (isAborted(signal) || accountScopeGeneration() !== generation) {
+      return { result: undefined, store: freshStore };
+    }
     let nextStore = freshStore;
     for (const freshServer of freshStore.servers) {
       const outcome = outcomes.get(freshServer.id);
       const original = targetsById.get(freshServer.id);
-      if (
-        outcome !== undefined &&
-        original !== undefined &&
-        freshServer.url === original.url &&
-        hasSameNonOAuthCredentials(freshServer.auth, original.auth)
-      ) {
-        nextStore = upsertRemoteMcpServer(nextStore, {
-          ...freshServer,
-          cachedTools: outcome.cachedTools,
-          lastConnectedAt: outcome.lastConnectedAt,
-          lastError: outcome.lastError,
-          status: outcome.status,
-        });
+      if (outcome !== undefined && original !== undefined) {
+        nextStore = mergeRefreshOutcome(nextStore, original, outcome);
       }
     }
     if (nextStore === freshStore) {

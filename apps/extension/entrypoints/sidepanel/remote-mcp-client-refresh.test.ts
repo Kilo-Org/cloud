@@ -636,4 +636,246 @@ describe('remote MCP mount refresh batching', () => {
     const saved = loaded.servers.find(server => server.id === oauthServer.id);
     expect(saved?.auth).toStrictEqual({ token: 'user-token', type: 'bearer' });
   });
+
+  it('exposes a completed server to the panel while another remains pending and starts queued work', async () => {
+    const slow = baseServer({
+      id: 'slow',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://slow.example.com/mcp',
+    });
+    const fast = [0, 1, 2, 3].map(index =>
+      baseServer({
+        id: `fast-${index}`,
+        lastConnectedAt: staleTimestamp(),
+        status: 'connected',
+        url: `https://fast-${index}.example.com/mcp`,
+      })
+    );
+    const servers = [slow, ...fast];
+    const storage = createStorage(servers);
+    const pending = new Map<string, () => void>();
+    mocks.connect.mockImplementation(
+      transport =>
+        new Promise<void>(resolve => {
+          pending.set(transport.url.href, resolve);
+        })
+    );
+    mocks.listTools.mockResolvedValue({
+      tools: [{ inputSchema: { type: 'object' }, name: 'refreshed-tool' }],
+    });
+    mocks.close.mockResolvedValue();
+    let panelStore: RemoteMcpStore = { servers };
+    let progressCount = 0;
+    const fastReady = () =>
+      fast.every(server =>
+        panelStore.servers.some(
+          current =>
+            current.id === server.id &&
+            current.status === 'connected' &&
+            current.cachedTools.some(tool => tool.name === 'refreshed-tool')
+        )
+      );
+
+    const refresh = refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      onProgress: update => {
+        progressCount += 1;
+        panelStore = update(panelStore);
+      },
+      servers,
+      storageArea: storage,
+    });
+
+    await vi.waitFor(() => {
+      expect(mocks.connect).toHaveBeenCalledTimes(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY);
+    });
+    expect(pending.has('https://slow.example.com/mcp')).toBe(true);
+    expect(pending.has('https://fast-0.example.com/mcp')).toBe(true);
+    expect(pending.has('https://fast-3.example.com/mcp')).toBe(false);
+
+    pending.get('https://fast-0.example.com/mcp')?.();
+    await vi.waitFor(() => {
+      expect(progressCount).toBe(1);
+    });
+    expect(
+      panelStore.servers
+        .find(server => server.id === 'fast-0')
+        ?.cachedTools.some(tool => tool.name === 'refreshed-tool')
+    ).toBe(true);
+    expect(storage.writes).toStrictEqual([]);
+    await vi.waitFor(() => {
+      expect(mocks.connect).toHaveBeenCalledTimes(5);
+    });
+    expect(pending.has('https://fast-3.example.com/mcp')).toBe(true);
+    expect(pending.has(slow.url)).toBe(true);
+
+    const waitForProgress = async (target: number) => {
+      await vi.waitFor(() => {
+        expect(progressCount).toBe(target);
+      });
+    };
+    for (const [index, server] of fast.slice(1).entries()) {
+      pending.get(server.url)?.();
+      // eslint-disable-next-line no-await-in-loop -- each completion is released in order so progress is asserted between pending connects
+      await waitForProgress(index + 2);
+    }
+    await vi.waitFor(() => {
+      expect(fastReady()).toBe(true);
+    });
+    expect(storage.writes).toStrictEqual([]);
+    pending.get(slow.url)?.();
+    const result = await refresh;
+
+    expect(result).toHaveLength(5);
+    expect(progressCount).toBe(5);
+    expect(storage.serverReads).toBe(1);
+    expect(storage.writes.filter(key => key === REMOTE_MCP_STORAGE_KEY)).toHaveLength(1);
+    const attemptedUrls = mocks.connect.mock.calls.map(([transport]) => transport.url.href);
+    expect(new Set(attemptedUrls).size).toBe(5);
+  });
+
+  it('ignores progress for servers deleted or reconfigured and preserves concurrent edits', async () => {
+    const first = baseServer({
+      id: 'first',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://first.example.com/mcp',
+    });
+    const second = baseServer({
+      id: 'second',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://second.example.com/mcp',
+    });
+    succeedingOutcome();
+    const updates: ((store: RemoteMcpStore) => RemoteMcpStore)[] = [];
+    const storage = createStorage([first, second]);
+
+    await refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      onProgress: update => {
+        updates.push(update);
+      },
+      servers: [first, second],
+      storageArea: storage,
+    });
+
+    expect(updates).toHaveLength(2);
+    const removed: RemoteMcpStore = { servers: [] };
+    const moved: RemoteMcpStore = {
+      servers: [
+        { ...first, url: 'https://moved.example.com/mcp' },
+        { ...second, url: 'https://moved-second.example.com/mcp' },
+      ],
+    };
+    for (const update of updates) {
+      expect(update(removed)).toBe(removed);
+      expect(update(moved)).toBe(moved);
+    }
+
+    const renamed: RemoteMcpStore = {
+      servers: [
+        { ...first, displayName: 'Renamed' },
+        { ...second, displayName: 'Renamed Second' },
+      ],
+    };
+    const changed = updates.reduce((store, update) => update(store), renamed);
+    const updatedFirst = changed.servers.find(server => server.id === first.id);
+    const updatedSecond = changed.servers.find(server => server.id === second.id);
+    expect(updatedFirst?.displayName).toBe('Renamed');
+    expect(updatedSecond?.displayName).toBe('Renamed Second');
+    expect(updatedFirst?.status).toBe('connected');
+    expect(updatedSecond?.status).toBe('connected');
+  });
+
+  it('publishes progress for mixed success and failure outcomes', async () => {
+    const ok = baseServer({
+      id: 'ok',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://ok.example.com/mcp',
+    });
+    const broken = baseServer({
+      id: 'broken',
+      lastConnectedAt: staleTimestamp(),
+      status: 'connected',
+      url: 'https://broken.example.com/mcp',
+    });
+    const storage = createStorage([ok, broken]);
+    mocks.connect.mockImplementation(transport => {
+      if (transport.url.href === broken.url) {
+        return Promise.reject(new Error('connection failed'));
+      }
+      return Promise.resolve();
+    });
+    mocks.listTools.mockResolvedValue({ tools: [] });
+    mocks.close.mockResolvedValue();
+    const progress: RemoteMcpStore[] = [];
+    let panelStore: RemoteMcpStore = { servers: [ok, broken] };
+
+    const result = await refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      onProgress: update => {
+        panelStore = update(panelStore);
+        progress.push(panelStore);
+      },
+      servers: [ok, broken],
+      storageArea: storage,
+    });
+
+    expect(progress).toHaveLength(2);
+    expect(panelStore.servers.find(server => server.id === ok.id)?.status).toBe('connected');
+    expect(panelStore.servers.find(server => server.id === broken.id)?.status).toBe('unavailable');
+    expect(result).toHaveLength(2);
+    expect(result?.find(server => server.id === broken.id)?.status).toBe('unavailable');
+    expect(storage.writes.filter(key => key === REMOTE_MCP_STORAGE_KEY)).toHaveLength(1);
+  });
+
+  it('drops progress and queued work when aborted', async () => {
+    const servers = Array.from({ length: 5 }, (_unused, index) =>
+      baseServer({
+        id: `srv-${index}`,
+        lastConnectedAt: staleTimestamp(),
+        status: 'connected',
+        url: `https://abort-${index}.example.com/mcp`,
+      })
+    );
+    const storage = createStorage(servers);
+    mocks.connect.mockImplementation(
+      (_transport, opts) =>
+        new Promise<void>((_resolve, reject) => {
+          const abort = () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          };
+          if (opts.signal?.aborted === true) {
+            abort();
+            return;
+          }
+          opts.signal?.addEventListener('abort', abort, { once: true });
+        })
+    );
+    mocks.close.mockResolvedValue();
+    const controller = new AbortController();
+    let progressCount = 0;
+
+    const refresh = refreshRemoteMcpServersOnMount({
+      fetch: noopFetch,
+      onProgress: () => {
+        progressCount += 1;
+      },
+      servers,
+      signal: controller.signal,
+      storageArea: storage,
+    });
+    await vi.waitFor(() => {
+      expect(mocks.connect).toHaveBeenCalledTimes(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY);
+    });
+    controller.abort();
+
+    await expect(refresh).resolves.toBeUndefined();
+    expect(mocks.connect).toHaveBeenCalledTimes(REMOTE_MCP_MOUNT_REFRESH_CONCURRENCY);
+    expect(progressCount).toBe(0);
+    expect(storage.writes).toStrictEqual([]);
+  });
 });

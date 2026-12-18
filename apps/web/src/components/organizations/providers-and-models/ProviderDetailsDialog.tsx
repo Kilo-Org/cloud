@@ -20,6 +20,7 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyPriceCell,
   ByokOnlyTag,
+  OpenRouterRequiredTag,
   PolicyPill,
   PromptRetentionLegend,
   ProviderPolicyTag,
@@ -197,6 +198,7 @@ export function ProviderDetailsDialog({
                     !!infoProvider &&
                     !infoProvider.byokOnly &&
                     isKiloByokOnlyOffering(model.modelId, infoProvider.providerSlug);
+                  const byokOnly = infoProvider?.byokOnly || kiloByokOnly;
                   return (
                     <TableRow key={model.modelId}>
                       <TableCell>
@@ -209,8 +211,11 @@ export function ProviderDetailsDialog({
                         />
                       </TableCell>
                       <TableCell>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-medium">{model.modelName}</span>
+                          {showGatewayAvailability && model.openRouterRequired && !byokOnly ? (
+                            <OpenRouterRequiredTag />
+                          ) : null}
                           <ByokOnlyTag
                             value={kiloByokOnly}
                             description={KILO_BYOK_ONLY_OFFERING_DESCRIPTION}
@@ -225,7 +230,7 @@ export function ProviderDetailsDialog({
                           />
                         )}
                       </TableCell>
-                      {infoProvider?.byokOnly || kiloByokOnly ? (
+                      {byokOnly ? (
                         <TableCell colSpan={2}>
                           <ByokOnlyPriceCell />
                         </TableCell>

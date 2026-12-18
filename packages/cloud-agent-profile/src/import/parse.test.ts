@@ -9,6 +9,7 @@ import { buildRepresentativeImportArchive, buildStoredZip, buildZip } from './te
 import {
   MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
+  MAX_IMPORT_CONFIG_SECTION_ENTRIES,
   MAX_IMPORT_ENTRY_EXPANDED_BYTES,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
@@ -973,6 +974,58 @@ describe('instruction glob import limits', () => {
     );
     expect(issueCodes(preview)).not.toContain('unreadable-entry');
     expect(preview.config.instructions).toEqual([]);
+  });
+
+  test('reads at most the allowed number of agent entries across agent and agents', () => {
+    const singular = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES }, (_, index) => [
+        `a${index}`,
+        { prompt: 'P' },
+      ])
+    );
+    const plural = Object.fromEntries(
+      Array.from({ length: 5 }, (_, index) => [`b${index}`, { prompt: 'P' }])
+    );
+    const preview = parseFiles({
+      'kilo.json': JSON.stringify({ agent: singular, agents: plural }),
+    });
+
+    const issues = preview.issues.filter(issue => issue.code === 'config-entries-exceeded');
+    expect(issues).toHaveLength(1);
+    expect(issues[0]?.message).toContain('5');
+    expect(preview.hasErrors).toBe(true);
+    expect(preview.config.agents).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+    expect(preview.config.agents.some(agent => agent.slug.startsWith('b'))).toBe(false);
+  });
+
+  test('reads configs at the allowed number of command entries without an issue', () => {
+    const commands = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES }, (_, index) => [
+        `c${index}`,
+        { template: 'Do it' },
+      ])
+    );
+    const preview = parseFiles({ 'kilo.json': JSON.stringify({ commands }) });
+
+    expect(issueCodes(preview)).not.toContain('config-entries-exceeded');
+    expect(preview.config.commands).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+  });
+
+  test('counts non-object entries toward the family entry cap', () => {
+    const entries = Object.fromEntries(
+      Array.from({ length: MAX_IMPORT_CONFIG_SECTION_ENTRIES + 10 }, (_, index) => [
+        `c${index}`,
+        null,
+      ])
+    );
+    const preview = parseFiles({ 'kilo.json': JSON.stringify({ command: entries }) });
+
+    const unmapped = preview.issues.filter(issue => issue.code === 'unmapped-entry');
+    expect(unmapped).toHaveLength(MAX_IMPORT_CONFIG_SECTION_ENTRIES);
+    const exceeded = preview.issues.filter(issue => issue.code === 'config-entries-exceeded');
+    expect(exceeded).toHaveLength(1);
+    expect(exceeded[0]?.message).toContain('10');
+    expect(preview.config.commands).toEqual([]);
   });
 
   test('parses an archive whose instruction glob spans many directories', () => {

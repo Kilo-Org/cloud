@@ -38,9 +38,16 @@ type RadioGroupItemProps = {
   id?: string;
   className?: string;
   disabled?: boolean;
+  'aria-describedby'?: string;
 };
 
-export function RadioGroupItem({ value, id, className, disabled }: RadioGroupItemProps) {
+export function RadioGroupItem({
+  value,
+  id,
+  className,
+  disabled,
+  'aria-describedby': ariaDescribedBy,
+}: RadioGroupItemProps) {
   const {
     value: selectedValue,
     onValueChange,
@@ -54,6 +61,7 @@ export function RadioGroupItem({ value, id, className, disabled }: RadioGroupIte
       type="button"
       role="radio"
       aria-checked={isSelected}
+      aria-describedby={ariaDescribedBy}
       id={id}
       disabled={isDisabled}
       onClick={() => !isDisabled && onValueChange?.(value)}

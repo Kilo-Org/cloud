@@ -54,6 +54,17 @@ describe('BitbucketSessionCapabilityCodec', () => {
     expect(codec.decode(capability)).toMatchObject({ ...subject, oauthCredentialId });
   });
 
+  it('round-trips an optional review scope inside the opaque capability', () => {
+    const codec = new BitbucketSessionCapabilityCodec(encryptionKey);
+    const capability = codec.issue({ ...subject, reviewScope: { pullRequestId: 42 } });
+
+    expect(capability).toMatch(/^kbb1\./);
+    expect(codec.decode(capability)).toMatchObject({
+      ...subject,
+      reviewScope: { pullRequestId: 42 },
+    });
+  });
+
   it.each([
     { oauthCredentialId: '' },
     { oauthCredentialId: null },
@@ -61,6 +72,10 @@ describe('BitbucketSessionCapabilityCodec', () => {
     { oauthCredentialId: 'oauth-credential-1', tokenDigest: undefined },
     { oauthCredentialId: 'oauth-credential-1', tokenDigest: 'invalid-digest' },
     { oauthCredentialId: 'oauth-credential-1', unexpected: true },
+    { reviewScope: null },
+    { reviewScope: { pullRequestId: 0 } },
+    { reviewScope: { pullRequestId: 1.5 } },
+    { reviewScope: { pullRequestId: 42, unexpected: true } },
   ])('rejects malformed OAuth capability claims %#', overrides => {
     const codec = new BitbucketSessionCapabilityCodec(encryptionKey);
     const capability = `kbb1.${encryptWithSymmetricKey(

@@ -12,7 +12,7 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { renderProviders, stageTrainingRestrictions } from './sync-providers';
-import { mixedTrainingModels, type ZdrRoutes } from './endpoint-retention';
+import { openRouterModelPolicy, type ZdrRoutes } from './endpoint-retention';
 
 jest.mock('./inject-direct-byok-providers', () => ({
   injectDirectByokProviders: async (providers: unknown) => providers,
@@ -59,11 +59,17 @@ const inventory = {
 };
 const routes: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'zdr']])]]);
 
-function render(
-  hasNoTraining: boolean,
-  zdrRoutes: ZdrRoutes | null = routes,
-  trainingDefault = false
-) {
+function render({
+  hasNoTraining = true,
+  zdrRoutes = routes,
+  trainingDefault = false,
+  hasZdr = true,
+}: {
+  hasNoTraining?: boolean;
+  zdrRoutes?: ZdrRoutes | null;
+  trainingDefault?: boolean;
+  hasZdr?: boolean;
+} = {}) {
   const { models } = OpenRouterSearchResponse.parse({ data: { models: [card] } }).data;
   return renderProviders({
     providerModelData: [
@@ -84,22 +90,25 @@ function render(
       'mistral/mistral-5-nano': {
         id: 'mistral/mistral-5-nano',
         name: 'Nano',
-        endpoints: [{ provider_name: 'mistral', has_no_training: hasNoTraining, has_zdr: true }],
+        endpoints: [{ provider_name: 'mistral', has_no_training: hasNoTraining, has_zdr: hasZdr }],
       },
     },
   });
 }
 
-test('the same snapshot lifts the training warning and restricts only managed OpenRouter requests', async () => {
-  const snapshot = await render(true);
+function mistralEndpoint(snapshot: Awaited<ReturnType<typeof render>>) {
+  return snapshot.providers.find(p => p.slug === 'mistral')?.models.find(m => m.slug === id)
+    ?.endpoint;
+}
+
+test('the snapshot excludes Contributor from both warnings and restricts only managed OpenRouter requests', async () => {
+  const snapshot = await render();
   expect(snapshot.openRouterDenyDataCollection?.map(rule => rule.id)).toEqual([id, alias]);
   expect(buildDataCollectionRequiredModelIds(snapshot)).not.toContain(id);
-  const listing = snapshot.providers
-    .find(p => p.slug === 'mistral')
-    ?.models.find(m => m.slug === id);
-  expect(listing?.endpoint).toMatchObject({
-    provider_display_name: 'Mistral',
-    data_policy: { training: false, retainsPrompts: true },
+  expect(mistralEndpoint(snapshot)?.provider_display_name).toBe('Mistral');
+  expect(mistralEndpoint(snapshot)?.data_policy).toEqual({
+    training: false,
+    retainsPrompts: false,
   });
   await db.insert(modelsByProvider).values({ data: snapshot });
   expect(await getModelsByProviderSnapshot()).not.toHaveProperty('openRouterDenyDataCollection');
@@ -194,27 +203,37 @@ test('the same snapshot lifts the training warning and restricts only managed Op
 });
 
 test('verified mixed endpoints override a training provider default', async () => {
-  expect(buildDataCollectionRequiredModelIds(await render(true, routes, true))).not.toContain(id);
+  expect(
+    buildDataCollectionRequiredModelIds(await render({ trainingDefault: true }))
+  ).not.toContain(id);
 });
 
 test('a training Vercel endpoint still requires disclosure, without relaxing OpenRouter routing', async () => {
-  const snapshot = await render(false);
+  const snapshot = await render({ hasNoTraining: false });
   expect(snapshot.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   expect(buildDataCollectionRequiredModelIds(snapshot)).toContain(id);
 });
 
+test('Vercel can still require a retention warning when OpenRouter only allows ZDR', async () => {
+  const snapshot = await render({ hasZdr: false });
+  expect(mistralEndpoint(snapshot)?.data_policy).toEqual({ training: false, retainsPrompts: true });
+});
+
 test('enforcement leads the catalog on addition and outlasts it on removal', async () => {
-  const mixed = await render(true);
-  const unknown = await render(true, null);
+  const mixed = await render();
+  const unknown = await render({ zdrRoutes: null });
   const first = structuredClone(mixed);
   stageTrainingRestrictions(first, null, 0);
+  expect(mistralEndpoint(first)?.data_policy?.retainsPrompts).toBe(true);
   expect(buildDataCollectionRequiredModelIds(first)).toContain(id);
   expect(first.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   const next = structuredClone(mixed);
   stageTrainingRestrictions(next, first, 60_000);
+  expect(mistralEndpoint(next)?.data_policy?.retainsPrompts).toBe(false);
   expect(buildDataCollectionRequiredModelIds(next)).not.toContain(id);
   const removed = structuredClone(unknown);
   stageTrainingRestrictions(removed, next, 120_000);
+  expect(mistralEndpoint(removed)?.data_policy?.retainsPrompts).toBe(true);
   expect(buildDataCollectionRequiredModelIds(removed)).toContain(id);
   expect(removed.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   const stillCached = structuredClone(unknown);
@@ -225,7 +244,7 @@ test('enforcement leads the catalog on addition and outlasts it on removal', asy
 });
 
 test('first sync keeps independent non-training providers available to restricted teams', async () => {
-  const first = await render(true);
+  const first = await render();
   const mixed = first.providers.find(p => p.slug === 'mistral');
   if (!mixed) throw new Error('missing mixed provider');
   const independent = { ...structuredClone(mixed), slug: 'other', name: 'Other' };
@@ -237,7 +256,7 @@ test('first sync keeps independent non-training providers available to restricte
 });
 
 test('a non-training Vercel endpoint cannot substitute for missing OpenRouter evidence', async () => {
-  const snapshot = await render(true, null);
+  const snapshot = await render({ zdrRoutes: null });
   expect(snapshot.openRouterDenyDataCollection).toEqual([]);
   expect(buildDataCollectionRequiredModelIds(snapshot)).toContain(id);
 });
@@ -250,8 +269,26 @@ test('requires two distinct live routes on the same variant and provider', () =>
     [`${id}:free`, 'mistral/zdr'],
   ]) {
     const mismatch: ZdrRoutes = new Map([[modelId, new Map([[tag, 'zdr']])]]);
-    expect(mixedTrainingModels(provider, [card], inventory, mismatch)).toEqual(new Set());
+    expect(openRouterModelPolicy(id, [card], provider, inventory, mismatch).restricted).toBe(false);
   }
+});
+
+test('only known training tags are excluded from the remaining routes’ retention', () => {
+  const safety: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'safety']])]]);
+  expect(openRouterModelPolicy(id, [card], provider, inventory, safety)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: false, safetyRetention: true },
+  });
+  const extra = {
+    [id]: { ...inventory[id], endpoints: [...inventory[id].endpoints, { tag: 'mistral/other' }] },
+  };
+  expect(openRouterModelPolicy(id, [card], provider, extra, safety)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: true },
+  });
+});
+
+test('an explicit non-training card can still retain prompts even when Contributor is listed last', () => {
   const safe = {
     ...card,
     endpoint: {
@@ -260,6 +297,10 @@ test('requires two distinct live routes on the same variant and provider', () =>
       data_policy: { training: false, retainsPrompts: true },
     },
   };
-  expect(mixedTrainingModels(provider, [safe], inventory, routes)).toEqual(new Set());
-  expect(mixedTrainingModels(provider, [safe, card], inventory, null)).toEqual(new Set([id]));
+  expect(openRouterModelPolicy(id, [safe], provider, inventory, routes).restricted).toBe(false);
+  expect(openRouterModelPolicy(id, [safe, card], provider, inventory, null).restricted).toBe(true);
+  expect(openRouterModelPolicy(id, [safe, card], provider, inventory, routes)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: true },
+  });
 });

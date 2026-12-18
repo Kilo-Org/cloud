@@ -3,13 +3,19 @@ import { createRequire } from 'node:module';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type * as AlertModule from '@/components/ui/alert';
 import type { ReviewConfigForm as ReviewConfigFormComponent } from './ReviewConfigForm';
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 type QueryRoute = 'config' | 'repos' | 'compute';
 
-type QueryState = { data: unknown; isLoading: boolean; error: Error | null };
+type QueryState = {
+  data: unknown;
+  isLoading: boolean;
+  isFetching?: boolean;
+  error: Error | null;
+};
 
 type MockMutationOptions = {
   mutationFn?: (variables: unknown) => Promise<unknown>;
@@ -21,6 +27,7 @@ const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
+const mockRefetch = jest.fn<() => Promise<unknown>>(() => Promise.resolve(undefined));
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
 const organizationConfig = {
@@ -120,8 +127,10 @@ jest.mock('@tanstack/react-query', () => ({
     return {
       data: state.data,
       isLoading: state.isLoading,
+      isFetching: state.isFetching ?? false,
+      isError: Boolean(state.error),
       error: state.error,
-      refetch: () => Promise.resolve({ data: state.data }),
+      refetch: mockRefetch,
     };
   },
   useMutation: (options: MockMutationOptions | undefined) => ({
@@ -182,7 +191,8 @@ jest.mock('./CodeReviewComputeNotice', () => ({
   CodeReviewComputeNotice: () => createElement('div', { 'data-testid': 'compute-notice' }),
 }));
 jest.mock('@/components/shared/ModelCombobox', () => ({
-  ModelCombobox: () => createElement('div', { 'data-testid': 'model-combobox' }),
+  ModelCombobox: ({ className }: { className?: string }) =>
+    createElement('div', { 'data-testid': 'model-combobox', className }),
 }));
 jest.mock('./ReviewMdConversionDialog', () => ({ ReviewMdConversionDialog: () => null }));
 jest.mock('./CouncilSpecialistPicker', () => ({ CouncilSpecialistPicker: () => null }));
@@ -242,19 +252,21 @@ jest.mock('@/components/ui/select', () => ({
     ...props
   }: MockElementProps) =>
     mockElement('div', { ...props, 'data-disabled': String(Boolean(disabled)) }, children),
-  SelectTrigger: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
+  SelectTrigger: ({ children, ...props }: MockElementProps) =>
+    mockElement('div', { ...props, 'data-testid': 'select-trigger' }, children),
   SelectValue: () => null,
   SelectContent: ({ children, ...props }: MockElementProps) => mockElement('div', props, children),
   SelectItem: ({ children, value: _value, ...props }: MockElementProps) =>
     mockElement('div', props, children),
 }));
-jest.mock('@/components/ui/alert', () => ({
-  Alert: ({ children, variant, ...props }: MockElementProps) =>
-    mockElement('div', { ...props, 'data-variant': variant }, children),
-  AlertTitle: ({ children, ...props }: MockElementProps) => mockElement('strong', props, children),
-  AlertDescription: ({ children, ...props }: MockElementProps) =>
-    mockElement('div', props, children),
-}));
+jest.mock('@/components/ui/alert', () => {
+  const actual = jest.requireActual<typeof AlertModule>('@/components/ui/alert');
+  return {
+    ...actual,
+    Alert: ({ children, variant, ...props }: MockElementProps) =>
+      mockElement('div', { ...props, 'data-slot': 'alert', 'data-variant': variant }, children),
+  };
+});
 
 type LinkedomModule = {
   parseHTML: (
@@ -477,5 +489,272 @@ describe('ReviewConfigForm', () => {
     expect(mockPatch).toHaveBeenCalledTimes(1);
     const alert = container.querySelector('[data-variant="destructive"]');
     expect(alert?.textContent).toContain('You do not have permission to manage billing');
+  });
+
+  it('shows a loading state while configuration loads', async () => {
+    queryStates.config = { data: undefined, isLoading: true, error: null };
+
+    await renderForm();
+
+    const status = container.querySelector('[role="status"]');
+    expect(status?.textContent).toContain('Loading review configuration');
+    expect(status?.getAttribute('aria-live')).toBe('polite');
+  });
+
+  it('renders a retryable error state when configuration fails to load', async () => {
+    queryStates.config = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(new Error('Request timed out'), { data: { code: 'TIMEOUT' } }),
+    };
+
+    await renderForm();
+
+    expect(container.textContent).toContain('Could not load Code Reviewer configuration');
+    const retry = buttonByText('Try again');
+    expect(retry.className).toContain('min-h-11');
+    expect(retry.className).toContain('sm:min-h-9');
+
+    await act(async () => {
+      retry.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders access guidance without retry when configuration is forbidden', async () => {
+    queryStates.config = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(new Error('Forbidden'), { data: { code: 'FORBIDDEN' } }),
+    };
+
+    await renderForm();
+
+    expect(container.textContent).toContain('Could not load Code Reviewer configuration');
+    expect(container.textContent).toContain('You do not have access to these settings');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Try again'
+      )
+    ).toBe(false);
+  });
+
+  it('renders repository loading and retryable error states', async () => {
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+    await renderForm({ platform: 'github' });
+    expect(container.textContent).toContain('Loading repositories');
+    expect(container.querySelector('[role="status"]')?.textContent).toContain(
+      'Fetching the repositories GitHub can access'
+    );
+
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    queryStates.repos = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+    await renderForm({ platform: 'github' });
+
+    expect(container.textContent).toContain('Could not load repositories');
+    const retry = buttonByText('Try again');
+    expect(retry.className).toContain('min-h-11');
+    expect(retry.className).toContain('sm:min-h-9');
+  });
+
+  it('shows permanent guidance without retry when the repository listing exceeds the budget', async () => {
+    queryStates.repos = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(
+        new Error('This GitHub installation has more repositories than Kilo can list.'),
+        { data: { code: 'PAYLOAD_TOO_LARGE' } }
+      ),
+    };
+
+    await renderForm({ platform: 'github' });
+
+    expect(container.textContent).toContain('Could not load repositories');
+    expect(container.textContent).toContain(
+      'This GitHub installation has more repositories than Kilo can list.'
+    );
+    expect(container.textContent).not.toContain('You do not have access to this repository list');
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        button => button.textContent?.trim() === 'Try again'
+      )
+    ).toBe(false);
+  });
+
+  it('lets a read-only organization member retry loading the repository list', async () => {
+    queryStates.repos = {
+      data: undefined,
+      isLoading: false,
+      error: Object.assign(new Error('Temporary failure'), {
+        data: { code: 'INTERNAL_SERVER_ERROR' },
+      }),
+    };
+
+    await renderForm({ canManage: false, platform: 'github' });
+
+    const retry = buttonByText('Try again');
+    expect(retry.hasAttribute('disabled')).toBe(false);
+    await act(async () => {
+      retry.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockRefetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('wraps repository status alert titles instead of clipping them on narrow screens', async () => {
+    queryStates.repos = {
+      data: { ...repositories, integrationInstalled: false },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+    expect(container.textContent).toContain('GitHub integration is not connected');
+    const githubTitle = container.querySelector<HTMLElement>('[data-slot="alert-title"]');
+    expect(githubTitle?.textContent).toBe('GitHub integration is not connected');
+    expect(githubTitle?.className).toContain('line-clamp-none');
+    expect(githubTitle?.className).not.toContain('line-clamp-1');
+
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    await renderForm({ platform: 'gitlab' });
+    expect(container.textContent).toContain('GitLab integration is not connected');
+    const gitlabTitle = container.querySelector<HTMLElement>('[data-slot="alert-title"]');
+    expect(gitlabTitle?.textContent).toBe('GitLab integration is not connected');
+    expect(gitlabTitle?.className).toContain('line-clamp-none');
+    expect(gitlabTitle?.className).not.toContain('line-clamp-1');
+  });
+
+  it('meets mobile touch targets and avoids nested interactive content in labels', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, repositorySelectionMode: 'selected' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        ...repositories,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const describedByFor: Record<string, string> = {
+      'enable-agent': 'enable-agent-description',
+      'review-scope-all': 'review-scope-all-description',
+      'review-scope-selected': 'review-scope-selected-description',
+      'use-review-md': 'use-review-md-description',
+      'auto-resolve-fixed-threads': 'auto-resolve-fixed-threads-description',
+      security: 'focus-area-security-description',
+      balanced: 'review-style-balanced-description',
+    };
+
+    for (const id of [
+      'enable-agent',
+      'review-scope-all',
+      'review-scope-selected',
+      'use-review-md',
+      'auto-resolve-fixed-threads',
+      'security',
+      'balanced',
+    ]) {
+      const label = container.querySelector<HTMLLabelElement>(`label[for="${id}"]`);
+      expect(label).not.toBeNull();
+      expect(label?.className).toContain('min-h-11');
+      expect(label?.className).toContain('sm:min-h-9');
+      expect(label?.querySelector('a, button, input, select, textarea')).toBeNull();
+
+      const descriptionId = describedByFor[id];
+      expect(descriptionId).toBeDefined();
+      const control = container.querySelector<HTMLElement>(`#${id}`);
+      expect(control?.getAttribute('aria-describedby')).toBe(descriptionId);
+      expect(container.querySelector(`#${descriptionId}`)).not.toBeNull();
+      expect(label?.querySelector(`#${descriptionId}`)).toBeNull();
+    }
+
+    const saveButton = buttonByText('Save Configuration');
+    expect(saveButton.className).toContain('min-h-11');
+    expect(saveButton.className).toContain('sm:min-h-9');
+    expect(saveButton.className).toContain('focus-visible:ring');
+
+    const refreshButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh repositories"]'
+    );
+    expect(refreshButton?.className).toContain('min-h-11');
+    expect(refreshButton?.className).toContain('sm:min-h-9');
+
+    const selectTriggers = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-testid="select-trigger"]')
+    );
+    expect(selectTriggers.length).toBeGreaterThan(0);
+    for (const trigger of selectTriggers) {
+      expect(trigger.className).toContain('min-h-11');
+      expect(trigger.className).toContain('sm:min-h-9');
+    }
+
+    const modelCombobox = container.querySelector<HTMLElement>('[data-testid="model-combobox"]');
+    expect(modelCombobox?.className).toContain('min-h-11');
+    expect(modelCombobox?.className).toContain('sm:min-h-9');
+
+    if (root) act(() => root?.unmount());
+    root = undefined;
+    cleanup?.();
+    cleanup = undefined;
+
+    await renderForm({ platform: 'gitlab' });
+
+    const autoConfigureLabel = container.querySelector<HTMLLabelElement>(
+      'label[for="auto-configure-webhooks"]'
+    );
+    expect(autoConfigureLabel).not.toBeNull();
+    expect(autoConfigureLabel?.className).toContain('min-h-11');
+    expect(autoConfigureLabel?.className).toContain('sm:min-h-9');
+    expect(autoConfigureLabel?.querySelector('a, button, input, select, textarea')).toBeNull();
+    expect(
+      container
+        .querySelector<HTMLElement>('#auto-configure-webhooks')
+        ?.getAttribute('aria-describedby')
+    ).toBe('auto-configure-webhooks-description');
+    expect(autoConfigureLabel?.querySelector('#auto-configure-webhooks-description')).toBeNull();
+
+    for (const text of ['Save Configuration', 'Set up webhooks']) {
+      const button = buttonByText(text);
+      expect(button.className).toContain('min-h-11');
+      expect(button.className).toContain('sm:min-h-9');
+      expect(button.className).toContain('focus-visible:ring');
+    }
+
+    const manualSetupButton = buttonByText('Show manual webhook setup instructions');
+    expect(manualSetupButton.className).toContain('min-h-11');
+    expect(manualSetupButton.className).toContain('sm:min-h-9');
+    await act(async () => {
+      manualSetupButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+
+    const copyUrlButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy webhook URL"]'
+    );
+    expect(copyUrlButton?.className).toContain('min-h-11');
+    expect(copyUrlButton?.className).toContain('min-w-11');
+    expect(copyUrlButton?.className).toContain('sm:min-h-9');
   });
 });

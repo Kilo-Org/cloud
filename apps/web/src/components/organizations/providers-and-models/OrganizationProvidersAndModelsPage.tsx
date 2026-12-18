@@ -330,6 +330,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
         byokOnly: provider.byokOnly || kiloByokOnly,
+        openRouterRequired: model.endpoint.openrouter_required === true,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
@@ -486,6 +487,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
+        openRouterRequired: model.endpoint.openrouter_required === true,
         inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
@@ -626,7 +628,6 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         </Tabs>
 
         <ModelDetailsDialog
-          organizationId={organizationId}
           showGatewayAvailability={showGatewayAvailability}
           open={state.infoModelId !== null}
           canEdit={canEditLists}

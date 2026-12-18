@@ -198,6 +198,7 @@ describe('injectVirtualModels', () => {
         updated_at: new Date(1_790_000_000_000).toISOString(),
         endpoint: {
           provider_display_name: 'Virtual',
+          openrouter_required: true,
           is_free: false,
           pricing: { prompt: '-1', completion: '-1' },
         },
@@ -206,6 +207,7 @@ describe('injectVirtualModels', () => {
         slug: 'openrouter/free',
         endpoint: {
           provider_display_name: 'Virtual',
+          openrouter_required: true,
           is_free: true,
           pricing: { prompt: '0', completion: '0' },
           data_policy: { training: true, retainsPrompts: true },

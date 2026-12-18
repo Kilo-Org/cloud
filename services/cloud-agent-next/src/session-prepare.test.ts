@@ -1316,7 +1316,10 @@ describe('prepareSession endpoint', () => {
     expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({
-          identity: expect.objectContaining({ billingOrigin: 'cloud-agent' }),
+          identity: expect.objectContaining({
+            billingOrigin: 'cloud-agent',
+            createdOnPlatform: undefined,
+          }),
         }),
       })
     );
@@ -2065,29 +2068,39 @@ describe('start endpoint', () => {
     );
   });
 
-  it.each(['cloud-agent-web', 'slack'])(
-    'resolves implicit profiles for approved grouped %s start',
-    async origin => {
-      const caller = appRouter.createCaller(createInternalApiContext({}));
+  it('resolves implicit profiles for approved grouped cloud-agent-web start', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({}));
 
-      await caller.start({
-        message: { prompt: 'Approved start' },
-        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
-        repository: { type: 'github', repo: 'acme/repo' },
-        options: { createdOnPlatform: origin },
-      });
+    await caller.start({
+      message: { prompt: 'Approved start' },
+      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'cloud-agent-web' },
+    });
 
-      expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.objectContaining({
-          profileId: undefined,
-          owner: { type: 'user', id: 'test-user-123' },
-          repoFullName: 'acme/repo',
-          platform: 'github',
-        })
-      );
-    }
-  );
+    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        profileId: undefined,
+        owner: { type: 'user', id: 'test-user-123' },
+        repoFullName: 'acme/repo',
+        platform: 'github',
+      })
+    );
+  });
+
+  it('strips internal automation origins from public start', async () => {
+    const caller = appRouter.createCaller(createInternalApiContext({}));
+
+    await caller.start({
+      message: { prompt: 'Forged origin start' },
+      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'slack' },
+    });
+
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
+  });
 
   it('passes resolved profile output into grouped start registration', async () => {
     const runtimeAgent = {
@@ -2195,7 +2208,7 @@ describe('start endpoint', () => {
     expect(createCliSessionMock).toHaveBeenCalled();
   });
 
-  it('resolves implicit profiles for grouped GitHub starts', async () => {
+  it('does not resolve implicit profiles for a forged GitHub automation origin', async () => {
     const caller = appRouter.createCaller(createInternalApiContext({}));
 
     await caller.start({
@@ -2205,14 +2218,7 @@ describe('start endpoint', () => {
       options: { createdOnPlatform: 'github' },
     });
 
-    expect(mergeProfileConfigurationMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        profileId: undefined,
-        repoFullName: 'acme/repo',
-        platform: 'github',
-      })
-    );
+    expect(mergeProfileConfigurationMock).not.toHaveBeenCalled();
   });
 
   it('does not resolve implicit profiles for grouped non-approved starts', async () => {

@@ -2,8 +2,8 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure, invalid, notFound } from './errors.js';
 import {
+  refreshSandbox,
   requireRunning,
-  requireSandbox,
   sandboxInfo,
   startOutcome,
   startSandbox,
@@ -42,18 +42,20 @@ export async function requireReady(
   }
   if (handle.status === 'stopped') {
     await startSandbox(env, auth, handle);
-    handle = await requireSandbox(env, auth, handle.row.worktreeId);
+    handle = await refreshSandbox(handle, auth);
     const started = startOutcome(handle);
     if (started !== null) return started;
   }
   const wait = preferWaitSeconds(request);
   if (wait > 0) {
     const deadline = Date.now() + wait * 1000;
+    let delay = 400;
     while (Date.now() < deadline) {
-      await sleep(400);
-      handle = await requireSandbox(env, auth, handle.row.worktreeId);
+      await sleep(Math.min(delay, deadline - Date.now()));
+      handle = await refreshSandbox(handle, auth);
       const polled = startOutcome(handle);
       if (polled !== null) return polled;
+      delay = Math.min(delay * 2, 2000);
     }
   }
   throw new V1Failure(503, 'sandbox_starting', 'The sandbox is starting', {

@@ -197,6 +197,33 @@ export async function requireSandbox(
   };
 }
 
+/**
+ * Re-reads runtime readiness through the existing authorized handle. The caller already verified
+ * ownership, so only the Durable Object summary is needed: no Postgres query, pool allocation,
+ * worktree id parsing or stub lookup is repeated while a wake is in progress.
+ */
+export async function refreshSandbox(
+  handle: SandboxHandle,
+  auth: Pick<V1Auth, 'factory'>
+): Promise<SandboxHandle> {
+  const summary = await readSummary(handle.control, handle.row);
+  if (auth.factory) {
+    if (summary.unavailable) {
+      throw unavailable('workspace_unavailable', 'The workspace is unavailable', 2);
+    }
+    assertFactorySandbox(auth.factory, summary.runtime?.workspace?.spec);
+  }
+  if (summary.runtime?.workspace?.desiredState === 'deleted') {
+    throw new V1Failure(409, 'workspace_deleting', 'The sandbox is being deleted');
+  }
+  return {
+    ...handle,
+    status: statusFromRuntime(summary.runtime),
+    runtime: summary.runtime,
+    summaryUnavailable: summary.unavailable,
+  };
+}
+
 /** A summary read failure is not the same answer as a workspace that adopted no spec. */
 async function readSummary(
   control: V1WorkspaceControl,

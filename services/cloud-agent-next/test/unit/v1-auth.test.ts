@@ -767,6 +767,7 @@ function installWorkspace() {
     readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
     getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
+    getV1WorkspaceSummary: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
       preparing: false,
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
@@ -806,10 +807,18 @@ function installWorkspace() {
     runtime: {
       status: 'active',
       workspace: {
-        spec: { providerBinding: BINDING, allocation: 'cloudflare-containers-standard-3' },
+        workspaceId: WORKTREE,
+        contract: 'sandbox_v1',
+        desiredState: 'ready',
+        spec: {
+          owner: { userId: USER, orgId: null },
+          providerBinding: BINDING,
+          allocation: 'cloudflare-containers-standard-3',
+        },
       },
     },
   } as unknown as SandboxHandle;
+  control.getV1WorkspaceSummary.mockResolvedValue(handle.runtime);
   mocks.requireSandbox.mockResolvedValue(handle);
   const chat = { worktreeId: WORKTREE, cloudAgentSessionId: 'chat-1', sessionId: 'session-1' };
   mocks.requireChat.mockResolvedValue(chat);
@@ -1528,21 +1537,16 @@ it('answers 409 when the workspace has no captured changes', async () => {
 });
 
 it('answers the terminal failure observed during Prefer: wait', async () => {
-  const { handle } = installWorkspace();
-  mocks.requireSandbox
-    .mockResolvedValueOnce({ ...handle, status: 'starting' })
-    .mockResolvedValueOnce({
-      ...handle,
-      status: 'failed',
-      runtime: {
-        status: 'error',
-        workspace: {
-          ...handle.runtime.workspace,
-          spec: { ...handle.runtime.workspace.spec, repositories: [] },
-          lastError: 'workspace_setup_failed',
-        },
-      },
-    });
+  const { handle, control } = installWorkspace();
+  mocks.requireSandbox.mockResolvedValueOnce({ ...handle, status: 'starting' });
+  control.getV1WorkspaceSummary.mockResolvedValue({
+    status: 'error',
+    workspace: {
+      ...handle.runtime.workspace,
+      spec: { ...handle.runtime.workspace.spec, repositories: [] },
+      lastError: 'workspace_setup_failed',
+    },
+  });
   const { token } = await personalAccessToken();
   const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, { prefer: 'wait=1' });
   expect(response.status).toBe(409);

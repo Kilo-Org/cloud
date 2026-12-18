@@ -1,8 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import type { ModelStats } from '@kilocode/db/schema';
-import { ENKRYPT_STALE_AFTER_MS, type EnkryptBenchmark } from '@kilocode/db/schema-types';
-import { publishEnkryptBenchmark, publishEnkryptModelStats } from './enkrypt-publication';
+import {
+  ENKRYPT_STALE_AFTER_MS,
+  EnkryptBenchmarkSchema,
+  EnkryptScoreSchema,
+  EnkryptVerificationSchema,
+  type EnkryptBenchmark,
+} from '@kilocode/db/schema-types';
+import {
+  ENKRYPT_PUBLICATION_CACHE_MAX_SNAPSHOTS,
+  publishActiveEnkryptModelStats,
+  publishEnkryptBenchmark,
+  publishEnkryptModelStats,
+} from './enkrypt-publication';
 import { fingerprintEnkryptScore } from './enkrypt-fingerprint';
+import { invalidateModelStatsCache, MODEL_STATS_CACHE_TTL_MS } from './model-stats-cache';
 
 let mockPublicationEnabled = true;
 
@@ -315,5 +327,163 @@ describe('publishEnkryptModelStats', () => {
     expect(publishEnkryptModelStats(stored, metadata()).benchmarks).toEqual(siblings);
     stored.benchmarks.enkrypt.ingestedAt = new Date(ingestedAt + 1).toISOString();
     expect(publishEnkryptModelStats(stored, metadata()).benchmarks).toEqual(siblings);
+  });
+});
+
+describe('publishActiveEnkryptModelStats', () => {
+  it('parses each active model once per snapshot and honors the kill switch', () => {
+    const checkedAt = '2026-08-30T00:00:00.000Z';
+    const now = Date.parse(checkedAt);
+    const verification = { checkedAt, scoreHash: fingerprintEnkryptScore(benchmark) };
+    jest.mocked(Date.now).mockReturnValue(now);
+    const snapshot = {
+      entries: [{ stat: stat() as unknown as ModelStats, verification }],
+      observedAt: now,
+      generation: 0,
+      customLlmIds: new Set<string>(),
+    };
+    const benchmarkParse = jest.spyOn(EnkryptBenchmarkSchema, 'safeParse');
+    const verificationParse = jest.spyOn(EnkryptVerificationSchema, 'safeParse');
+    const scoreParse = jest.spyOn(EnkryptScoreSchema, 'parse');
+
+    const first = publishActiveEnkryptModelStats(snapshot);
+    const second = publishActiveEnkryptModelStats(snapshot);
+    const refreshed = {
+      ...published,
+      lastCheckedAt: checkedAt,
+      staleAfter: '2026-08-31T02:00:00.000Z',
+    };
+    expect(first[0].benchmarks).toEqual({ ...siblings, enkrypt: refreshed });
+    expect(second).toEqual(first);
+    expect(first[0].openrouterData).not.toHaveProperty('enkrypt');
+    expect(benchmarkParse).toHaveBeenCalledTimes(1);
+    expect(verificationParse).toHaveBeenCalledTimes(1);
+    expect(scoreParse).toHaveBeenCalledTimes(1);
+
+    mockPublicationEnabled = false;
+    const disabled = publishActiveEnkryptModelStats(snapshot);
+    expect(disabled[0].benchmarks).toEqual(siblings);
+    expect(disabled[0].openrouterData).not.toHaveProperty('enkrypt');
+    expect(benchmarkParse).toHaveBeenCalledTimes(1);
+    expect(verificationParse).toHaveBeenCalledTimes(1);
+    expect(scoreParse).toHaveBeenCalledTimes(1);
+
+    const disabledSnapshot = {
+      ...snapshot,
+      entries: [{ stat: stat() as unknown as ModelStats, verification }],
+    };
+    expect(publishActiveEnkryptModelStats(disabledSnapshot)[0].benchmarks).toEqual(siblings);
+    expect(benchmarkParse).toHaveBeenCalledTimes(1);
+    expect(verificationParse).toHaveBeenCalledTimes(1);
+    expect(scoreParse).toHaveBeenCalledTimes(1);
+
+    mockPublicationEnabled = true;
+    expect(publishActiveEnkryptModelStats(disabledSnapshot)[0].benchmarks).toEqual({
+      ...siblings,
+      enkrypt: refreshed,
+    });
+    expect(benchmarkParse).toHaveBeenCalledTimes(2);
+    expect(verificationParse).toHaveBeenCalledTimes(2);
+    expect(scoreParse).toHaveBeenCalledTimes(2);
+  });
+
+  function activeSnapshot(observedAt: number, model = stat(), verification?: unknown) {
+    return {
+      entries: [{ stat: model as unknown as ModelStats, verification }],
+      observedAt,
+      generation: 0,
+      customLlmIds: new Set<string>(),
+    };
+  }
+
+  it('re-evaluates freshness for memoized snapshots on each request', () => {
+    const checkedAt = '2026-08-30T00:00:00.000Z';
+    const checkedAtMs = Date.parse(checkedAt);
+    const staleAt = checkedAtMs + ENKRYPT_STALE_AFTER_MS;
+    const observedAt = staleAt - 1;
+    jest.mocked(Date.now).mockReturnValue(observedAt);
+    const snapshot = activeSnapshot(observedAt, stat(), {
+      checkedAt,
+      scoreHash: fingerprintEnkryptScore(benchmark),
+    });
+    const parse = jest.spyOn(EnkryptBenchmarkSchema, 'safeParse');
+
+    expect(publishActiveEnkryptModelStats(snapshot)[0].benchmarks?.enkrypt).toMatchObject({
+      lastCheckedAt: checkedAt,
+      freshness: 'fresh',
+    });
+    jest.mocked(Date.now).mockReturnValue(staleAt);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].benchmarks?.enkrypt).toMatchObject({
+      lastCheckedAt: checkedAt,
+      freshness: 'stale',
+    });
+    expect(parse).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to ingestion time when memoized verification checkedAt is in the future', () => {
+    const futureCheckedAt = new Date(ingestedAt + ENKRYPT_STALE_AFTER_MS).toISOString();
+    jest.mocked(Date.now).mockReturnValue(ingestedAt);
+    const snapshot = activeSnapshot(ingestedAt, stat(), {
+      checkedAt: futureCheckedAt,
+      scoreHash: fingerprintEnkryptScore(benchmark),
+    });
+    expect(publishActiveEnkryptModelStats(snapshot)[0].benchmarks?.enkrypt).toEqual(published);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].benchmarks?.enkrypt).toMatchObject({
+      lastCheckedAt: benchmark.ingestedAt,
+    });
+  });
+
+  it('prunes memoized snapshot entries after the snapshot cache TTL', () => {
+    jest.mocked(Date.now).mockReturnValue(ingestedAt);
+    const model = stat();
+    const snapshot = activeSnapshot(ingestedAt, model);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Preserved name');
+    model.name = 'Updated name';
+    jest.mocked(Date.now).mockReturnValue(ingestedAt + MODEL_STATS_CACHE_TTL_MS);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Updated name');
+  });
+
+  it('prunes memoized snapshot entries when the clock steps backward', () => {
+    jest.mocked(Date.now).mockReturnValue(ingestedAt);
+    const model = stat();
+    const snapshot = activeSnapshot(ingestedAt, model);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Preserved name');
+    model.name = 'Updated name';
+    jest.mocked(Date.now).mockReturnValue(ingestedAt - 1);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Updated name');
+  });
+
+  it('does not cache prepared entries for a non-finite clock value', () => {
+    jest.mocked(Date.now).mockReturnValue(NaN);
+    const model = stat();
+    const snapshot = activeSnapshot(ingestedAt, model);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].benchmarks).toEqual(siblings);
+    model.name = 'Updated name';
+    jest.mocked(Date.now).mockReturnValue(ingestedAt + 1);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Updated name');
+  });
+
+  it('evicts the oldest memoized snapshot beyond the maximum cache size', () => {
+    jest.mocked(Date.now).mockReturnValue(ingestedAt);
+    const parse = jest.spyOn(EnkryptBenchmarkSchema, 'safeParse');
+    const first = activeSnapshot(ingestedAt);
+    expect(publishActiveEnkryptModelStats(first)[0].benchmarks?.enkrypt).toEqual(published);
+    expect(parse).toHaveBeenCalledTimes(1);
+    for (let index = 0; index <= ENKRYPT_PUBLICATION_CACHE_MAX_SNAPSHOTS; index += 1) {
+      publishActiveEnkryptModelStats(activeSnapshot(ingestedAt));
+    }
+    expect(publishActiveEnkryptModelStats(first)[0].benchmarks?.enkrypt).toEqual(published);
+    expect(parse).toHaveBeenCalledTimes(ENKRYPT_PUBLICATION_CACHE_MAX_SNAPSHOTS + 3);
+  });
+
+  it('invalidates memoized snapshot entries when the snapshot cache is invalidated', () => {
+    jest.mocked(Date.now).mockReturnValue(ingestedAt);
+    const model = stat();
+    const snapshot = activeSnapshot(ingestedAt, model);
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Preserved name');
+    model.name = 'Updated name';
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Preserved name');
+    invalidateModelStatsCache();
+    expect(publishActiveEnkryptModelStats(snapshot)[0].name).toBe('Updated name');
   });
 });

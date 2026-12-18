@@ -1,7 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { publishEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
+import { publishActiveEnkryptModelStats } from '@kilocode/web-shared/lib/model-stats/enkrypt-publication';
 import { getModelStatsSnapshot } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 
 export const revalidate = 0;
@@ -16,12 +16,7 @@ const headers = { 'Cache-Control': 'no-store' };
 export async function GET(_request: NextRequest) {
   try {
     const snapshot = await getModelStatsSnapshot();
-    return NextResponse.json(
-      snapshot.entries
-        .filter(({ stat }) => stat.isActive === true)
-        .map(({ stat, verification }) => publishEnkryptModelStats(stat, snapshot, verification)),
-      { headers }
-    );
+    return NextResponse.json(publishActiveEnkryptModelStats(snapshot), { headers });
   } catch (error) {
     console.error('Error fetching model stats:', error);
     captureException(error, {

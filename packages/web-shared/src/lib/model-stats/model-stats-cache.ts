@@ -8,6 +8,7 @@ import { requireCustomLlmsById } from '@kilocode/web-shared/lib/ai-gateway/custo
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+export const MODEL_STATS_CACHE_TTL_MS = CACHE_TTL_MS;
 const FAILURE_RETRY_MS = 15 * 1000;
 
 /** The read client a caller loads the snapshot with; `db` is the Frankfurt primary. */
@@ -40,7 +41,16 @@ type CacheState = {
  * serves one app, so this holds one entry there.
  */
 const cacheByClient = new Map<ModelStatsLoadClient, CacheState>();
+const invalidationListeners = new Set<() => void>();
 let generation = 0;
+
+/** Registers cleanup for derived caches that key off snapshot objects. */
+export function subscribeModelStatsCacheInvalidation(listener: () => void): () => void {
+  invalidationListeners.add(listener);
+  return () => {
+    invalidationListeners.delete(listener);
+  };
+}
 
 function cacheFor(fromDb: ModelStatsLoadClient): CacheState {
   const existing = cacheByClient.get(fromDb);
@@ -50,8 +60,11 @@ function cacheFor(fromDb: ModelStatsLoadClient): CacheState {
   return state;
 }
 
-export function isModelStatsSnapshotFresh(snapshot: ModelStatsCacheMetadata): boolean {
-  const age = Date.now() - snapshot.observedAt;
+export function isModelStatsSnapshotFresh(
+  snapshot: ModelStatsCacheMetadata,
+  now = Date.now()
+): boolean {
+  const age = now - snapshot.observedAt;
   return snapshot.generation === generation && age >= 0 && age < CACHE_TTL_MS;
 }
 
@@ -146,4 +159,5 @@ export function invalidateModelStatsCache(): void {
     state.inFlight = null;
     state.failure = null;
   }
+  for (const listener of invalidationListeners) listener();
 }

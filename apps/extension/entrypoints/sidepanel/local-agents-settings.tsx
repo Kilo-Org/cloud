@@ -61,9 +61,12 @@ const PERMISSION_WAIT_MS = 2000;
  * cannot grant at install time without disabling the extension for every
  * existing user. A refusal or a prompt nobody answers is not an error: the
  * native endpoint reports `host_missing`, the loopback endpoint still works, and
- * every step still runs — but without `downloads` no download can be held or
- * cancelled, so a file a step does start is reported as possibly saved instead
- * of being guarded.
+ * every step still runs. Without `downloads` no download can be held or
+ * cancelled, though Chrome still guards HTTP(S) document download responses via
+ * the `chrome.debugger` response interceptor (`intercept` tier); only
+ * non-interceptable downloads (`blob:`, `data:`, `<a download>`) on Chrome, or
+ * browsers without debugger interception such as Firefox, fall through to being
+ * reported as possibly saved.
  */
 const requestLocalAgentPermissions = async (): Promise<void> => {
   const settled = Promise.withResolvers<void>();

@@ -162,8 +162,10 @@ export const restoreSessions = ({
 };
 
 /**
- * One session's reports as the model reads them: the ones the live hold drained, then the mirror's, each file named
- * once — the same download is queued by whichever side saw it, and a session that reads its reports needs it once.
+ * One session's reports as the model reads them: the mirror's owed reports first, then the ones the live hold
+ * drained, deduplicated by `(filename, tabId)` keeping the first occurrence — the same download is queued by
+ * whichever side saw it, and a session that reads its reports needs it once, so owed entries take precedence over
+ * matching live entries.
  */
 export const mergeReports = (
   live: readonly DownloadHoldReport[],

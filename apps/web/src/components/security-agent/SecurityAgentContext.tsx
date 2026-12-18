@@ -37,6 +37,7 @@ import {
   getSecurityAgentInvalidationScopesForCommand,
   type SecurityAgentInvalidationScope,
 } from './security-agent-command-invalidation';
+import { shouldRetrySecurityAgentQuery } from './security-agent-query-error';
 
 type SecurityAgentContextValue = {
   organizationId: string | undefined;
@@ -49,6 +50,11 @@ type SecurityAgentContextValue = {
   integrationId: string | null;
   isLoadingPermission: boolean;
   isLoadingConfig: boolean;
+  permissionError: unknown;
+  configError: unknown;
+  refetchPermission: () => Promise<unknown>;
+  isFetchingPermission: boolean;
+  isFetchingConfig: boolean;
   reauthorizeUrl: string | undefined;
   isEnabled: boolean | undefined;
   hasConfig: boolean;
@@ -662,22 +668,34 @@ function useSecurityAgentProviderValue(
   }
 
   // Permission status query
-  const { data: permissionData, isLoading: isLoadingPermission } = useQuery(
-    isOrg
+  const {
+    data: permissionData,
+    error: rawPermissionError,
+    refetch: refetchPermission,
+    isLoading: isLoadingPermission,
+    isFetching: isFetchingPermission,
+  } = useQuery({
+    ...(isOrg
       ? trpc.organizations.securityAgent.getPermissionStatus.queryOptions({ organizationId })
-      : trpc.securityAgent.getPermissionStatus.queryOptions()
-  );
+      : trpc.securityAgent.getPermissionStatus.queryOptions()),
+    retry: shouldRetrySecurityAgentQuery,
+    retryDelay: 0,
+  });
 
   // Config query
   const {
     data: configData,
+    error: rawConfigError,
     refetch: refetchConfig,
     isLoading: isLoadingConfig,
-  } = useQuery(
-    isOrg
+    isFetching: isFetchingConfig,
+  } = useQuery({
+    ...(isOrg
       ? trpc.organizations.securityAgent.getConfig.queryOptions({ organizationId })
-      : trpc.securityAgent.getConfig.queryOptions()
-  );
+      : trpc.securityAgent.getConfig.queryOptions()),
+    retry: shouldRetrySecurityAgentQuery,
+    retryDelay: 0,
+  });
 
   // Repositories query
   const { data: reposData } = useQuery(
@@ -1451,6 +1469,8 @@ function useSecurityAgentProviderValue(
     [isOrg, organizationId, orgDeleteFindingsMutate, personalDeleteFindingsMutate]
   );
 
+  const permissionError = permissionData ? null : rawPermissionError;
+  const configError = configData ? null : rawConfigError;
   const hasIntegration = permissionData?.hasIntegration ?? false;
   const hasPermission = permissionData?.hasPermissions ?? false;
   const integrationId = permissionData?.integrationId ?? null;
@@ -1483,6 +1503,11 @@ function useSecurityAgentProviderValue(
       integrationId,
       isLoadingPermission,
       isLoadingConfig,
+      permissionError,
+      configError,
+      refetchPermission,
+      isFetchingPermission,
+      isFetchingConfig,
       reauthorizeUrl,
       isEnabled,
       hasConfig,
@@ -1548,6 +1573,11 @@ function useSecurityAgentProviderValue(
       integrationId,
       isLoadingPermission,
       isLoadingConfig,
+      permissionError,
+      configError,
+      refetchPermission,
+      isFetchingPermission,
+      isFetchingConfig,
       reauthorizeUrl,
       isEnabled,
       hasConfig,

@@ -9,6 +9,7 @@ import { createUserVercelAiGatewayProvider } from '@kilocode/web-shared/lib/ai-g
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { buildDirectProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/build-direct-provider';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { renderProviders, stageTrainingRestrictions } from './sync-providers';
 import { mixedTrainingModels, type ZdrRoutes } from './endpoint-retention';
@@ -118,7 +119,14 @@ test('the same snapshot lifts the training warning and restricts only managed Op
       requestToMutate: { kind: 'chat_completions', body },
       extraHeaders: {},
       userByok:
-        gateway === openRouter ? [{ providerId: 'openrouter', decryptedAPIKey: 'test-key' }] : null,
+        gateway.type === 'custom'
+          ? null
+          : [
+              {
+                providerId: gateway.type === 'vercel' ? 'vercel-ai-gateway' : 'openrouter',
+                decryptedAPIKey: 'test-key',
+              },
+            ],
       originalHeaders: EmptyFraudDetectionHeaders,
       userId: 'test',
       organizationId: null,
@@ -144,6 +152,8 @@ test('the same snapshot lifts the training warning and restricts only managed Op
   expect((await prepare(id)).provider).toEqual({ data_collection: 'deny' });
   expect((await prepare(alias)).provider).toEqual({ data_collection: 'deny' });
   expect((await prepare(`${id}:free`)).provider).toBeUndefined();
+  // Check the original restricted ID too: Vercel maps the upstream ID to a different namespace.
+  expect(await withOpenRouterTrainingPolicy('vercel', id, preferences)).toEqual(preferences);
   const vercel = await prepare(id, undefined, createUserVercelAiGatewayProvider('test-key'));
   expect(vercel).not.toHaveProperty('providerOptions.gateway.disallowPromptTraining', true);
   expect(vercel.provider).toBeUndefined();
@@ -212,6 +222,18 @@ test('enforcement leads the catalog on addition and outlasts it on removal', asy
   expect(stillCached.openRouterDenyDataCollection?.map(rule => rule.id)).toContain(id);
   stageTrainingRestrictions(unknown, stillCached, 780_000);
   expect(unknown.openRouterDenyDataCollection).toEqual([]);
+});
+
+test('first sync keeps independent non-training providers available to restricted teams', async () => {
+  const first = await render(true);
+  const mixed = first.providers.find(p => p.slug === 'mistral');
+  if (!mixed) throw new Error('missing mixed provider');
+  const independent = { ...structuredClone(mixed), slug: 'other', name: 'Other' };
+  first.providers.push(independent);
+  stageTrainingRestrictions(first, null, Date.now());
+  expect(mixed.models.find(m => m.slug === id)?.endpoint?.data_policy?.training).toBe(true);
+  expect(independent.models.find(m => m.slug === id)?.endpoint?.data_policy?.training).toBe(false);
+  expect(buildDataCollectionRequiredModelIds(first)).not.toContain(id);
 });
 
 test('a non-training Vercel endpoint cannot substitute for missing OpenRouter evidence', async () => {

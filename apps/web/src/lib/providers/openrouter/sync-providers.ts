@@ -239,11 +239,15 @@ export async function renderProviders(params: {
     unavailableModelIds
   );
 
-  const openRouterDenyDataCollection = new Set<string>();
+  const mixedProvidersByModel = new Map<string, string[]>();
   for (const data of providerModelData) {
     const { provider, models } = data;
     const mixed = mixedTrainingModels(provider, models, openRouterModels, params.zdrRoutes);
-    for (const id of mixed) openRouterDenyDataCollection.add(id);
+    for (const id of mixed) {
+      const slugs = mixedProvidersByModel.get(id) ?? [];
+      slugs.push(provider.slug);
+      mixedProvidersByModel.set(id, slugs);
+    }
     data.mixedTrainingModelIds = mixed;
     for (const model of models) {
       if (!model.endpoint) continue;
@@ -386,14 +390,17 @@ export async function renderProviders(params: {
   // A gateway without a cached alias pin can send the alias itself upstream.
   for (const id of Object.keys(openRouterModels)) {
     const target = getOpenRouterAliasTarget(openRouterModels, id);
-    if (target && openRouterDenyDataCollection.has(target)) openRouterDenyDataCollection.add(id);
+    const mixedProviders = target && mixedProvidersByModel.get(target);
+    if (mixedProviders) mixedProvidersByModel.set(id, mixedProviders);
   }
   const since = Date.now();
   const result: NormalizedOpenRouterResponse = {
     providers: sortedProviders,
-    openRouterDenyDataCollection: [...openRouterDenyDataCollection]
-      .sort()
-      .map(id => ({ id, since })),
+    openRouterDenyDataCollection: [...mixedProvidersByModel].map(([id, mixedProviders]) => ({
+      id,
+      mixedProviders,
+      since,
+    })),
     total_providers: sortedProviders.length,
     total_models: totalModels,
     generated_at: new Date(since).toISOString(),
@@ -479,21 +486,26 @@ export function stageTrainingRestrictions(
   const restrictions = snapshot.openRouterDenyDataCollection;
   if (!restrictions) return;
   const prior = new Map(previous?.openRouterDenyDataCollection?.map(rule => [rule.id, rule]));
-  const pending = new Set<string>();
+  const pending = new Map<string, string[]>();
   for (const rule of restrictions) {
     rule.since = prior.get(rule.id)?.since ?? now;
     prior.delete(rule.id);
-    if (now - rule.since < TRAINING_POLICY_TTL_MS) pending.add(rule.id);
+    if (now - rule.since < TRAINING_POLICY_TTL_MS) pending.set(rule.id, rule.mixedProviders);
   }
   for (const rule of prior.values()) {
     const releaseAfter = rule.releaseAfter ?? now + MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS;
     if (releaseAfter > now) restrictions.push({ ...rule, releaseAfter });
   }
   if (!pending.size) return;
+  // Only the mixed provider depends on the new routing guard. Other providers may
+  // already serve this model without training, including for teams that require it.
   for (const provider of snapshot.providers) {
     if (provider.byokOnly) continue;
     for (const model of provider.models) {
-      if (model.endpoint?.data_policy && pending.has(getSnapshotModelVariantId(model))) {
+      if (
+        model.endpoint?.data_policy &&
+        pending.get(getSnapshotModelVariantId(model))?.includes(provider.slug)
+      ) {
         model.endpoint.data_policy.training = true;
       }
     }

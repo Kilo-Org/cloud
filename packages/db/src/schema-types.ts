@@ -3202,7 +3202,12 @@ export const NormalizedProvider = z.object({
 });
 
 export const OpenRouterTrainingRestrictions = z.array(
-  z.object({ id: z.string(), since: z.number(), releaseAfter: z.number().optional() })
+  z.object({
+    id: z.string(),
+    mixedProviders: z.array(z.string()),
+    since: z.number(),
+    releaseAfter: z.number().optional(),
+  })
 );
 
 export type NormalizedOpenRouterResponse = z.infer<typeof NormalizedOpenRouterResponse>;

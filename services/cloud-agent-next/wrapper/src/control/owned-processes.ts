@@ -531,14 +531,12 @@ export async function migrateWorkloadProcesses(input: {
   const table = input.table ?? input.entries ?? new Map<number, WorkloadProcessEntry>();
   const memberSet = new Set(input.members);
   const matches = input.identityMatches ?? pidStillMatches;
-  const identityResults = new Map<number, Promise<boolean>>();
-  const matchesOnce = (pid: number, entry: WorkloadProcessEntry): Promise<boolean> => {
-    let result = identityResults.get(pid);
-    if (!result) {
-      result = matches(input.procRoot, entry).catch(() => false);
-      identityResults.set(pid, result);
+  const identityMatches = async (entry: WorkloadProcessEntry): Promise<boolean> => {
+    try {
+      return await matches(input.procRoot, entry);
+    } catch {
+      return false;
     }
-    return result;
   };
   const ensure = input.ensureOomScoreAdj ?? input.ensureOom;
   const written: number[] = [];
@@ -561,14 +559,16 @@ export async function migrateWorkloadProcesses(input: {
       } else {
         protectedOkay = await ensureOomScoreAdj(pid, input.oomScoreAdj, {
           procRoot: input.procRoot,
-          verify: () => matchesOnce(pid, entry),
+          verify: () => identityMatches(entry),
         });
       }
       if (!protectedOkay) input.onProtectionFailure?.(pid);
     }
 
     if (memberSet.has(pid)) continue;
-    if (!(await matchesOnce(pid, entry))) continue;
+    // Re-check freshly after the awaited OOM score read/write: the PID may have
+    // exited and been reused while that turn yielded to the event loop.
+    if (!(await identityMatches(entry))) continue;
     try {
       input.write(pid);
     } catch {
@@ -597,6 +597,29 @@ export async function migrateWorkloadProcesses(input: {
     }
   }
   return migrated;
+}
+
+/**
+ * Drops snapshot members whose PID did not survive until after the process
+ * table was built. Without this, a PID that exited after `snapshotCgroup` and
+ * was reused before `readProcessEntries` would pair the recycled process with
+ * its own table entry, pass identity matching, and be migrated out of its
+ * cgroup (or have its OOM score rewritten).
+ */
+export function confirmedWorkloadMembers<T extends WorkloadProcessEntry>(input: {
+  pids: readonly number[];
+  confirmedPids: Iterable<number>;
+  table: ReadonlyMap<number, T>;
+  rootPid: number;
+}): { pids: number[]; table: Map<number, T> } {
+  const confirmed = new Set(input.confirmedPids);
+  const pids = input.pids.filter(pid => pid === input.rootPid || confirmed.has(pid));
+  const active = new Set(pids);
+  const table = new Map<number, T>();
+  for (const [pid, entry] of input.table) {
+    if (active.has(pid)) table.set(pid, entry);
+  }
+  return { pids, table };
 }
 
 function removeDirectories(directory: string): void {
@@ -889,9 +912,28 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         '/proc',
         snapshot.pids.filter(pid => pid !== root)
       );
-      const { serverPids, toolPids } = classifyWorkloadMembers(snapshot.pids, table, root);
+      const confirmed = await snapshotCgroup(group, deadline);
+      const confirmedInPlace = new Set<number>();
+      for (const [directory, pids] of snapshot.membership) {
+        const current = confirmed.membership.get(directory);
+        if (!current) continue;
+        for (const pid of pids) {
+          if (current.has(pid)) confirmedInPlace.add(pid);
+        }
+      }
+      const reconciled = confirmedWorkloadMembers({
+        pids: snapshot.pids,
+        confirmedPids: confirmedInPlace,
+        table,
+        rootPid: root,
+      });
+      const { serverPids, toolPids } = classifyWorkloadMembers(
+        reconciled.pids,
+        reconciled.table,
+        root
+      );
       const membersFor = (name: string): Set<number> =>
-        snapshot.membership.get(path.normalize(path.join(groupReference, name))) ??
+        confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
         new Set<number>();
       const migrateInto = async (
         pids: number[],
@@ -902,7 +944,7 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       ): Promise<number> =>
         migrateWorkloadProcesses({
           pids,
-          table,
+          table: reconciled.table,
           members,
           procRoot: '/proc',
           write: pid => writeSync(procs, String(pid), 0, 'utf8'),

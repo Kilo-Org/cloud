@@ -57,12 +57,19 @@ export function createUtsWidgetKey(
   return module.createUtsWidgetKey(environment);
 }
 
-export function appUtsTokenProof(key: string, environment: UtsEnvironment): Promise<string> {
+/** A token-endpoint proof from the widget's device-bound key; it names the server nonce when given one. */
+export function appUtsTokenProof(
+  key: string,
+  environment: UtsEnvironment,
+  serverNonce?: string
+): Promise<string> {
   const module = widgetModule();
   if (!key.startsWith(`native:${environment}:`) || !module?.appUtsTokenProof) {
     throw new MobileUtsError('widget_signer_unavailable');
   }
-  return module.appUtsTokenProof(key);
+  return serverNonce === undefined
+    ? module.appUtsTokenProof(key)
+    : module.appUtsTokenProof(key, serverNonce);
 }
 
 export function deleteUtsWidgetKey(key: string): Promise<void> | undefined {

@@ -63,9 +63,9 @@ public class HomeWidgetRefreshModule: Module {
     Function("getOperationEpoch") { self.currentOperationEpoch() }
     AsyncFunction("createUtsWidgetKey") { (environment: String) in try HomeWidgetUts.createKey(environment) }
     AsyncFunction("utsWidgetKeySupport") { (environment: String) in HomeWidgetUts.supportsKeyCreation(environment) }
-    AsyncFunction("appUtsTokenProof") { (id: String) in
+    AsyncFunction("appUtsTokenProof") { (id: String, nonce: String?) in
       guard let target = HomeWidgetUts.Target(key: id) else { throw HomeWidgetUts.Failure.unavailable }
-      return try HomeWidgetUts.tokenProof(target)
+      return try HomeWidgetUts.tokenProof(target, nonce: nonce)
     }
     AsyncFunction("deleteUtsWidgetKey") { (id: String) in
       try HomeWidgetRefreshStore.retireUtsKey(id)

@@ -55,7 +55,7 @@ async function requestUtsToken<T>(
       let proof: string | undefined = undefined;
       if (nativeKey) {
         const { appUtsTokenProof } = await import('./uts-widget-key');
-        proof = await appUtsTokenProof(key, environment);
+        proof = await appUtsTokenProof(key, environment, serverNonce);
       } else {
         const { dpopProof } = await import('./uts-dpop');
         proof = dpopProof(key, url, serverNonce);
@@ -76,10 +76,8 @@ async function requestUtsToken<T>(
       return { body, fresh, response };
     };
     const first = await send(serverNonces.get(issuer));
-    // The native widget key's proof carries no server nonce, so only a JS key answers a
-    // `use_dpop_nonce` refusal, once, with the fresh nonce it names.
+    // A `use_dpop_nonce` refusal is answered once, with a fresh proof naming the nonce it gave.
     const { body, response } =
-      !nativeKey &&
       first.response.status === 400 &&
       first.fresh !== '' &&
       OAuthErrorSchema.safeParse(first.body).data?.error === 'use_dpop_nonce'

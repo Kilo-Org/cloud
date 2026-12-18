@@ -362,16 +362,36 @@ async function cleanupOrphanDbRecord(dbTriggerId: string, triggerId: string): Pr
     .where(eq(cloud_agent_webhook_triggers.id, dbTriggerId));
 }
 
+function assertExecutionUserMatches(
+  executionUserId: string | null | undefined,
+  userId: string,
+  message: string
+): void {
+  if (executionUserId && executionUserId !== userId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message });
+  }
+}
+
 function assertCanRunAsExecutionUser(
   executionUserId: string | null | undefined,
   userId: string
 ): void {
-  if (executionUserId && executionUserId !== userId) {
-    throw new TRPCError({
-      code: 'FORBIDDEN',
-      message: 'Only the creator can run a trigger that runs as its creator',
-    });
-  }
+  assertExecutionUserMatches(
+    executionUserId,
+    userId,
+    'Only the creator can run a trigger that runs as its creator'
+  );
+}
+
+function assertCanViewExecutionUserLogs(
+  executionUserId: string | null | undefined,
+  userId: string
+): void {
+  assertExecutionUserMatches(
+    executionUserId,
+    userId,
+    'Only the creator can view logs for a trigger that runs as its creator'
+  );
 }
 
 function assertCanEditExecutionUserTrigger(
@@ -440,7 +460,8 @@ async function resolveTriggerViewerRole(
 async function getOrganizationTriggerExecutionUserId(
   organizationId: string,
   triggerId: string,
-  dbTriggerId: string
+  dbTriggerId: string,
+  options?: { cleanupOnMissing?: boolean }
 ): Promise<string | null> {
   const result = await getWorkerTrigger(undefined, organizationId, triggerId);
   if (result.found === 'error') {
@@ -450,7 +471,9 @@ async function getOrganizationTriggerExecutionUserId(
     });
   }
   if (!result.found) {
-    await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    if (options?.cleanupOnMissing !== false) {
+      await cleanupOrphanDbRecord(dbTriggerId, triggerId);
+    }
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Trigger not found' });
   }
   return result.config.executionUserId ?? null;
@@ -1474,9 +1497,11 @@ export const webhookTriggersRouter = createTRPCRouter({
         executionUserId = await getOrganizationTriggerExecutionUserId(
           input.organizationId,
           input.triggerId,
-          dbTrigger.id
+          dbTrigger.id,
+          // A read-only query keeps the DB record for investigation on worker 404, like `get`.
+          { cleanupOnMissing: false }
         );
-        assertCanRunAsExecutionUser(executionUserId, ctx.user.id);
+        assertCanViewExecutionUserLogs(executionUserId, ctx.user.id);
       }
       const scopeUserId = input.organizationId ? undefined : ctx.user.id;
       return executionUserId

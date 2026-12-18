@@ -501,7 +501,10 @@ describe('webhook trigger variant inputs', () => {
         requestId: '00000000-0000-4000-8000-000000000005',
         organizationId: '00000000-0000-4000-8000-000000000001',
       })
-    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Only the creator can view logs for a trigger that runs as its creator',
+    });
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
@@ -542,7 +545,7 @@ describe('webhook trigger variant inputs', () => {
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
-  it('cleans up orphaned trigger records when the worker trigger is missing', async () => {
+  it('keeps orphaned trigger records for investigation when the worker trigger is missing', async () => {
     mockGetWorkerTrigger.mockResolvedValue({ found: false });
     await expect(
       createCaller({ user }).getRequestLogs({
@@ -551,7 +554,7 @@ describe('webhook trigger variant inputs', () => {
         organizationId: '00000000-0000-4000-8000-000000000001',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(mockDbDelete).toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 

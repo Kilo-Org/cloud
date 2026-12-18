@@ -250,6 +250,25 @@ export type InteractiveOrganizationSsoContext = {
 };
 
 /**
+ * The SSO context of a personal UTS user bearer (no signed organization) that names an
+ * organization in its input. It answers to that organization's live SSO policy with the
+ * interactive sign-in it carries; one without interactive provenance proves no SSO sign-in, so it
+ * never takes the grant-based admission a workload or delegated bearer keeps.
+ */
+export function personalUtsBearerSsoContext<T extends InteractiveOrganizationSsoContext>(
+  ctx: T
+): T {
+  if (
+    ctx.userBearerFamily !== 'uts' ||
+    typeof ctx.signedOrganizationId === 'string' ||
+    ctx.utsInteractiveSso !== undefined
+  ) {
+    return ctx;
+  }
+  return { ...ctx, utsInteractiveSso: { amr: undefined } };
+}
+
+/**
  * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
  * the procedure or route names it: a personal bearer carries no route organization, so the bearer
  * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`

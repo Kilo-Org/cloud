@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { createCallerForUser, createUtsBearerCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -6,6 +7,7 @@ import {
   cli_sessions_v2,
   organization_memberships,
   organization_sso_domains,
+  organizations,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { KILO_EXTENSION_CLIENT_ID, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
@@ -35,10 +37,89 @@ jest.mock('@/lib/session-ingest-client', () => ({
 const PERSONAL_ID = 'ses_uts_personal_guard_01';
 const ORG_ID = 'ses_uts_org_guard_01';
 const TITLE = 'UTS guard fixture';
+const PERSONAL_GIT_URL = 'https://github.com/uts-guards/personal';
+const ORG_GIT_URL = 'https://github.com/uts-guards/organization';
+
+type UtsCaller = Awaited<ReturnType<typeof createUtsBearerCallerForUser>>;
+type UtsInteractiveSso = { amr: readonly string[] | undefined; ssoOrganizationId?: string };
 
 let user: User;
 let organization: Organization;
 let fetchSpy: jest.SpyInstance;
+
+function mobileCaller(utsInteractiveSso?: UtsInteractiveSso): Promise<UtsCaller> {
+  return createUtsBearerCallerForUser(user.id, {
+    userBearerClientId: KILO_MOBILE_CLIENT_ID,
+    ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+  });
+}
+
+function recentSince(): string {
+  return new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+}
+
+/** Every organization history read the caller makes with an explicit organization or session. */
+async function expectOrganizationReadsRefused(
+  caller: UtsCaller,
+  organizationId: string,
+  sessionId: string
+): Promise<void> {
+  fetchSessionMessagesPage.mockReset();
+  await expect(caller.cliSessionsV2.list({ organizationId })).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
+  await expect(
+    caller.cliSessionsV2.search({ search_string: 'UTS', organizationId })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    caller.cliSessionsV2.recentRepositories({ organizationId, updatedSince: recentSince() })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(caller.cliSessionsV2.get({ session_id: sessionId })).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
+  await expect(
+    caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  await expect(
+    caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId })
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(fetchSessionMessagesPage).not.toHaveBeenCalled();
+}
+
+async function expectOrganizationReadsAdmitted(
+  caller: UtsCaller,
+  organizationId: string,
+  sessionId: string,
+  gitUrl: string
+): Promise<void> {
+  const list = await caller.cliSessionsV2.list({ organizationId });
+  expect(JSON.stringify(list)).toContain(sessionId);
+  expect(JSON.stringify(list)).not.toContain(PERSONAL_ID);
+  const search = await caller.cliSessionsV2.search({ search_string: 'UTS', organizationId });
+  expect(JSON.stringify(search)).toContain(sessionId);
+  expect(JSON.stringify(search)).not.toContain(PERSONAL_ID);
+  const repositories = await caller.cliSessionsV2.recentRepositories({
+    organizationId,
+    updatedSince: recentSince(),
+  });
+  expect(repositories.repositories.map(repository => repository.gitUrl)).toEqual([gitUrl]);
+
+  const detail = await caller.cliSessionsV2.get({ session_id: sessionId });
+  expect(detail.organization_id).toBe(organizationId);
+  const withRuntime = await caller.cliSessionsV2.getWithRuntimeState({ session_id: sessionId });
+  expect(withRuntime.organization_id).toBe(organizationId);
+  expect(withRuntime.runtimeState).toBeNull();
+
+  fetchSessionMessagesPage.mockReset();
+  fetchSessionMessagesPage.mockResolvedValue({
+    kiloSessionId: sessionId,
+    history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+    sessionMetadata: null,
+  });
+  const page = await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId });
+  expect(page.parentSessionId).toBeNull();
+  expect(fetchSessionMessagesPage).toHaveBeenCalledWith(sessionId, user.id, expect.anything());
+}
 
 function mockWorker(): jest.SpyInstance {
   return jest.spyOn(global, 'fetch').mockImplementation(input => {
@@ -63,13 +144,20 @@ describe('UTS personal-only Agent history guards', () => {
     });
     organization = await createTestOrganization('UTS Personal Guards Org', user.id, 0);
     await db.insert(cli_sessions_v2).values([
-      { session_id: PERSONAL_ID, kilo_user_id: user.id, title: TITLE, created_on_platform: 'cli' },
+      {
+        session_id: PERSONAL_ID,
+        kilo_user_id: user.id,
+        title: TITLE,
+        created_on_platform: 'cli',
+        git_url: PERSONAL_GIT_URL,
+      },
       {
         session_id: ORG_ID,
         kilo_user_id: user.id,
         organization_id: organization.id,
         title: TITLE,
         created_on_platform: 'cli',
+        git_url: ORG_GIT_URL,
       },
     ]);
   });
@@ -122,6 +210,49 @@ describe('UTS personal-only Agent history guards', () => {
     const detail = await uts.cliSessionsV2.get({ session_id: PERSONAL_ID });
     expect(detail.session_id).toBe(PERSONAL_ID);
     expect(detail.organization_id).toBeNull();
+  });
+
+  it('refuses every organization read to an extension personal token', async () => {
+    const uts = await createUtsBearerCallerForUser(user.id, {
+      userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+      utsInteractiveSso: { amr: ['sso'] },
+    });
+    await expectOrganizationReadsRefused(uts, organization.id, ORG_ID);
+  });
+
+  it("reads a named member organization's history with the mobile app's personal token", async () => {
+    const uts = await mobileCaller({ amr: ['email'] });
+    await expectOrganizationReadsAdmitted(uts, organization.id, ORG_ID, ORG_GIT_URL);
+  });
+
+  it("keeps the mobile app's personal token personal when the organization is omitted", async () => {
+    const uts = await mobileCaller({ amr: ['email'] });
+    for (const read of [
+      await uts.cliSessionsV2.list({}),
+      await uts.cliSessionsV2.list({ organizationId: null }),
+      await uts.cliSessionsV2.search({ search_string: 'UTS' }),
+    ]) {
+      expect(JSON.stringify(read)).toContain(PERSONAL_ID);
+      expect(JSON.stringify(read)).not.toContain(ORG_ID);
+    }
+    const repositories = await uts.cliSessionsV2.recentRepositories({
+      updatedSince: recentSince(),
+    });
+    expect(repositories.repositories.map(repository => repository.gitUrl)).toEqual([
+      PERSONAL_GIT_URL,
+    ]);
+  });
+
+  it("refuses organization session writes to the mobile app's personal token", async () => {
+    const uts = await mobileCaller({ amr: ['sso'] });
+    await expect(
+      uts.cliSessionsV2.rename({ session_id: ORG_ID, title: 'Renamed by a personal token' })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    const [row] = await db
+      .select({ title: cli_sessions_v2.title })
+      .from(cli_sessions_v2)
+      .where(eq(cli_sessions_v2.session_id, ORG_ID));
+    expect(row?.title).toBe(TITLE);
   });
 
   it('leaves the legacy bearer able to read an owned organization row', async () => {
@@ -185,31 +316,117 @@ describe('UTS personal-only Agent history guards', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('refuses an SSO-required organization roster to a personal mobile token', async () => {
-    const ssoOrganization = await createTestOrganization('UTS Personal Guards SSO Org', user.id, 0);
-    await db.insert(organization_sso_domains).values({
-      organization_id: ssoOrganization.id,
-      domain: 'uts-personal-guards-sso.example',
+  describe('an SSO-required organization', () => {
+    const SSO_ID = 'ses_uts_sso_org_guard_01';
+    const SSO_GIT_URL = 'https://github.com/uts-guards/sso-organization';
+    const workosOrganizationId = `org_uts_guards_${randomUUID()}`;
+    let ssoOrganization: Organization;
+
+    beforeAll(async () => {
+      ssoOrganization = await createTestOrganization('UTS Personal Guards SSO Org', user.id, 0);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrganizationId })
+        .where(eq(organizations.id, ssoOrganization.id));
+      await db.insert(organization_sso_domains).values({
+        organization_id: ssoOrganization.id,
+        domain: 'uts-personal-guards-sso.example',
+      });
+      await db.insert(cli_sessions_v2).values({
+        session_id: SSO_ID,
+        kilo_user_id: user.id,
+        organization_id: ssoOrganization.id,
+        title: TITLE,
+        created_on_platform: 'cli',
+        git_url: SSO_GIT_URL,
+      });
     });
 
-    const uts = await createUtsBearerCallerForUser(user.id, {
-      userBearerClientId: KILO_MOBILE_CLIENT_ID,
-    });
-    fetchSpy = jest.spyOn(global, 'fetch');
-
-    try {
-      await expect(
-        uts.activeSessions.list({ organizationId: ssoOrganization.id })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect(fetchSpy).not.toHaveBeenCalled();
-    } finally {
+    afterAll(async () => {
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, SSO_ID));
       await db
         .delete(organization_sso_domains)
         .where(eq(organization_sso_domains.organization_id, ssoOrganization.id));
       await db
         .delete(organization_memberships)
         .where(eq(organization_memberships.organization_id, ssoOrganization.id));
-    }
+      await db
+        .update(organizations)
+        .set({ external_org_id: null })
+        .where(eq(organizations.id, ssoOrganization.id));
+    });
+
+    const refusedProofs: [string, UtsInteractiveSso | undefined][] = [
+      ['no interactive sign-in', undefined],
+      ['a non-SSO sign-in', { amr: ['email'] }],
+      [
+        'an SSO sign-in through another WorkOS organization',
+        { amr: ['sso'], ssoOrganizationId: 'org_uts_guards_other' },
+      ],
+    ];
+
+    it.each(refusedProofs)(
+      'refuses the roster to a mobile personal token with %s',
+      async (_proof, utsInteractiveSso) => {
+        const uts = await mobileCaller(utsInteractiveSso);
+        fetchSpy = jest.spyOn(global, 'fetch');
+        await expect(
+          uts.activeSessions.list({ organizationId: ssoOrganization.id })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(fetchSpy).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(refusedProofs)(
+      'refuses session history to a mobile personal token with %s',
+      async (_proof, utsInteractiveSso) => {
+        const uts = await mobileCaller(utsInteractiveSso);
+        await expectOrganizationReadsRefused(uts, ssoOrganization.id, SSO_ID);
+      }
+    );
+
+    const admittedProofs: [string, UtsInteractiveSso][] = [
+      ['an SSO sign-in that names no WorkOS organization', { amr: ['sso'] }],
+      [
+        'an SSO sign-in through the organization',
+        { amr: ['sso'], ssoOrganizationId: workosOrganizationId },
+      ],
+    ];
+
+    it.each(admittedProofs)(
+      'admits the roster to a mobile personal token with %s',
+      async (_proof, utsInteractiveSso) => {
+        fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(() =>
+          Promise.resolve(
+            Response.json({
+              sessions: [
+                { id: SSO_ID, status: 'busy', title: TITLE, connectionId: 'conn-uts-sso' },
+                { id: PERSONAL_ID, status: 'busy', title: TITLE, connectionId: 'conn-uts-own' },
+              ],
+            })
+          )
+        );
+        const uts = await mobileCaller(utsInteractiveSso);
+        const roster = await uts.activeSessions.list({ organizationId: ssoOrganization.id });
+        expect(roster.sessions.map(session => session.id)).toEqual([SSO_ID]);
+      }
+    );
+
+    it.each(admittedProofs)(
+      'admits session history to a mobile personal token with %s',
+      async (_proof, utsInteractiveSso) => {
+        const uts = await mobileCaller(utsInteractiveSso);
+        await expectOrganizationReadsAdmitted(uts, ssoOrganization.id, SSO_ID, SSO_GIT_URL);
+      }
+    );
+
+    it('refuses session history to an extension personal token with an SSO sign-in', async () => {
+      const uts = await createUtsBearerCallerForUser(user.id, {
+        userBearerClientId: KILO_EXTENSION_CLIENT_ID,
+        utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: workosOrganizationId },
+      });
+      await expectOrganizationReadsRefused(uts, ssoOrganization.id, SSO_ID);
+    });
   });
 
   it('keeps the legacy explicit-organization active list unchanged', async () => {

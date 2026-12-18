@@ -1,5 +1,5 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KILO_MOBILE_CLIENT_ID } from '@kilocode/uts-contracts';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   baseProcedure,
@@ -107,7 +107,10 @@ import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  personalUtsBearerSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
@@ -633,19 +636,39 @@ function sessionNotFound() {
   return new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
 }
 
-type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0];
+type CliSessionTenantContext = Parameters<typeof ensureOrganizationAccess>[0] &
+  Pick<TRPCContext, 'userBearerClientId'>;
+
+/** A UTS history grant without a signed organization. */
+function isPersonalUtsBearer(ctx: CliSessionTenantContext): boolean {
+  return ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined;
+}
+
+/**
+ * A personal UTS grant that never reads a session in any organization: a personal-only MCP grant,
+ * or a personal grant of any client but the mobile app. The mobile app's personal grant names the
+ * organization it reads, which then answers to membership and the organization's live SSO policy.
+ */
+function isPersonalOnlyUtsBearer(ctx: CliSessionTenantContext): boolean {
+  return (
+    ctx.utsPersonalScopeOnly === true ||
+    (isPersonalUtsBearer(ctx) && ctx.userBearerClientId !== KILO_MOBILE_CLIENT_ID)
+  );
+}
 
 async function assertCliSessionTenant(
   ctx: CliSessionTenantContext,
-  organizationId: string | null
+  organizationId: string | null,
+  access: 'read' | 'write'
 ): Promise<void> {
   assertSignedOrganizationScope(ctx, organizationId ?? undefined);
   if (organizationId === null) return;
-  // A first-party UTS history grant without a signed organization is personal.
-  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) {
+  // A personal UTS grant reads an organization's session only from the mobile app, and changes
+  // none.
+  if (isPersonalOnlyUtsBearer(ctx) || (access === 'write' && isPersonalUtsBearer(ctx))) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
   }
-  await ensureOrganizationAccess(ctx, organizationId);
+  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), organizationId);
 }
 
 async function assertWorktreeScope(ctx: CliSessionTenantContext, organizationId: string | null) {
@@ -662,7 +685,11 @@ async function assertWorktreeSignedScopeAndSso(
 }
 
 /** Verify the user owns the session and still has access to its organization. */
-async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
+async function findSessionWithAccessCheck(
+  sessionId: string,
+  ctx: CliSessionTenantContext,
+  access: 'read' | 'write'
+) {
   const [session] = await db
     .select()
     .from(cli_sessions_v2)
@@ -676,17 +703,21 @@ async function findSessionWithAccessCheck(sessionId: string, ctx: CliSessionTena
   // tenant index can resolve at all.
   if (!session && hostedSummariesConfigured()) {
     const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId });
-    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId);
+    if (hosted !== null) await assertCliSessionTenant(ctx, hosted.organizationId, access);
     return hosted?.row;
   }
 
-  if (session) await assertCliSessionTenant(ctx, session.organization_id);
+  if (session) await assertCliSessionTenant(ctx, session.organization_id, access);
 
   return session;
 }
 
-async function getSessionWithAccessCheck(sessionId: string, ctx: CliSessionTenantContext) {
-  const session = await findSessionWithAccessCheck(sessionId, ctx);
+async function getSessionWithAccessCheck(
+  sessionId: string,
+  ctx: CliSessionTenantContext,
+  access: 'read' | 'write'
+) {
+  const session = await findSessionWithAccessCheck(sessionId, ctx, access);
   if (!session) throw sessionNotFound();
   return session;
 }
@@ -881,14 +912,17 @@ async function addOrganizationCondition(
   const scopedOrganizationId =
     organizationId === undefined ? ctx.signedOrganizationId : organizationId;
   assertSignedOrganizationScope(ctx, scopedOrganizationId ?? undefined);
-  // Personal UTS history grants never list sessions in any organization.
-  if (
-    ctx.utsPersonalScopeOnly === true ||
-    (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined)
-  ) {
+  // Personal-only UTS history grants never list sessions in any organization.
+  if (isPersonalOnlyUtsBearer(ctx)) {
     if (organizationId !== undefined && organizationId !== null) {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
+    whereConditions.push(isNull(cli_sessions_v2.organization_id));
+    return;
+  }
+  // The mobile app's personal grant lists an organization only when the input names it; an
+  // omitted organization stays personal.
+  if (isPersonalUtsBearer(ctx) && (organizationId === undefined || organizationId === null)) {
     whereConditions.push(isNull(cli_sessions_v2.organization_id));
     return;
   }
@@ -906,21 +940,22 @@ async function addOrganizationCondition(
     return;
   }
 
-  await ensureOrganizationAccess(ctx, scopedOrganizationId);
+  await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
   whereConditions.push(eq(cli_sessions_v2.organization_id, scopedOrganizationId));
 }
 
 /**
  * The tenant a hosted (Session Sync) read uses, mirroring `addOrganizationCondition`: a
- * personal-only UTS grant never widens, a signed organization is the caller's tenant when the
- * input omits one, and an unbound caller keeps every accessible tenant.
+ * personal-only UTS grant never widens, the mobile app's personal grant reads only the
+ * organization its input names, a signed organization is the caller's tenant when the input
+ * omits one, and an unbound caller keeps every accessible tenant.
  */
 function hostedOrganizationScope(
   ctx: CliSessionTenantContext,
   organizationId: string | null | undefined
 ): string | null | undefined {
-  if (ctx.utsPersonalScopeOnly === true) return null;
-  if (ctx.userBearerFamily === 'uts' && ctx.signedOrganizationId === undefined) return null;
+  if (isPersonalOnlyUtsBearer(ctx)) return null;
+  if (isPersonalUtsBearer(ctx)) return organizationId ?? null;
   return organizationId === undefined ? ctx.signedOrganizationId : organizationId;
 }
 
@@ -2063,7 +2098,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       } else if (scopedOrganizationId === null) {
         workspaceConditions.push(isNull(cloud_agent_worktrees.organization_id));
       } else {
-        await ensureOrganizationAccess(ctx, scopedOrganizationId);
+        await ensureOrganizationAccess(personalUtsBearerSsoContext(ctx), scopedOrganizationId);
         workspaceConditions.push(eq(cloud_agent_worktrees.organization_id, scopedOrganizationId));
       }
       const workspaceRepositories = await db
@@ -2144,7 +2179,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       ) {
         const hosted = await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id });
         if (hosted !== null) {
-          await assertCliSessionTenant(ctx, hosted.organizationId);
+          await assertCliSessionTenant(ctx, hosted.organizationId, 'read');
           return {
             ...hosted.row,
             prLinkVerificationKey: getPrLinkVerificationKey(hosted.row),
@@ -2172,7 +2207,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         );
       }
 
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertCliSessionTenant(ctx, session.organization_id, 'read');
 
       return { ...session, prLinkVerificationKey: getPrLinkVerificationKey(session) };
     }),
@@ -2239,7 +2274,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
-      const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const session = await getSessionWithAccessCheck(input.session_id, ctx, 'read');
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'read');
 
       try {
@@ -2274,7 +2309,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .input(getSessionMessagesPageInputSchema)
     .query(async ({ ctx, input, signal }) => {
-      const session = await getSessionWithAccessCheck(input.session_id, ctx);
+      const session = await getSessionWithAccessCheck(input.session_id, ctx, 'read');
 
       // The first page also carries what the stream would replay first: the
       // event-log watermark, so the transport can use `fromId` on its first
@@ -2420,7 +2455,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(z.object({ session_id: sessionIdField }))
     .query(async ({ ctx, input }) => {
-      await getSessionWithAccessCheck(input.session_id, ctx);
+      await getSessionWithAccessCheck(input.session_id, ctx, 'read');
 
       let diff: SessionDiffRead | null;
       try {
@@ -2529,7 +2564,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
       // access — for org-scoped sessions, a removed member must not receive
       // cached PR metadata via the stale session row.
-      await assertCliSessionTenant(ctx, session.organization_id);
+      await assertCliSessionTenant(ctx, session.organization_id, 'read');
 
       // 2. If session has cloud_agent_session_id, fetch runtime state from DO
       let runtimeState: z.infer<typeof baseGetSessionNextOutputSchema> | null = null;
@@ -3156,7 +3191,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(DeleteSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
-      const session = await findSessionWithAccessCheck(session_id, ctx);
+      const session = await findSessionWithAccessCheck(session_id, ctx, 'write');
       let cleanup: 'complete' | 'pending' = 'complete';
       let scopedManagedCloudId: string | undefined;
 
@@ -3467,7 +3502,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(RenameSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, title } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx);
+      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
 
       const [updated] = await db
         .update(cli_sessions_v2)
@@ -3538,7 +3573,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(ShareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id, ...shareOptions } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx);
+      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
       try {
@@ -3582,7 +3617,7 @@ export const cliSessionsV2Router = createTRPCRouter({
     .input(UnshareSessionInputSchema)
     .mutation(async ({ ctx, input }) => {
       const { session_id } = input;
-      const session = await getSessionWithAccessCheck(session_id, ctx);
+      const session = await getSessionWithAccessCheck(session_id, ctx, 'write');
       const credential = await sessionIngestUserCredential(ctx, session.organization_id, 'share');
 
       try {

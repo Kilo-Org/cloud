@@ -141,7 +141,7 @@ function groupByAssistantMessage(messages: OpenAI.ChatCompletionMessageParam[]) 
     if (!isRecord(msg)) continue;
     if (msg.role === 'assistant') {
       groups.push({
-        assistantMessage: msg as unknown as OpenAI.ChatCompletionAssistantMessageParam,
+        assistantMessage: msg,
         otherMessages: [],
       });
     } else {
@@ -324,7 +324,7 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
   let replacedTextCount = 0;
   for (const msg of body.messages) {
     if (!isRecord(msg) || msg.role !== 'tool') continue;
-    if (toolNameById.get(msg.tool_call_id as string) !== SANITIZED_TOOL_NAME) continue;
+    if (toolNameById.get(msg.tool_call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof msg.content === 'string') {
       if (containsNul(msg.content)) {
         msg.content = BINARY_DATA_REPLACEMENT;
@@ -355,7 +355,7 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
   let replacedTextCount = 0;
   for (const item of body.input) {
     if (!isRecord(item) || item.type !== 'function_call_output') continue;
-    if (toolNameById.get(item.call_id as string) !== SANITIZED_TOOL_NAME) continue;
+    if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof item.output === 'string') {
       if (containsNul(item.output)) {
         item.output = BINARY_DATA_REPLACEMENT;
@@ -380,7 +380,7 @@ function groupMessagesByAssistant(messages: Anthropic.MessageParam[]) {
     if (!isRecord(message)) continue;
     if (message.role === 'assistant') {
       groups.push({
-        assistantMessage: message as unknown as Anthropic.AssistantMessageParam,
+        assistantMessage: message,
         otherMessages: [],
       });
     } else {
@@ -397,8 +397,10 @@ function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): 
 
   const toolUseIds = new Set<string>();
   message.content = content.filter(block => {
-    if (!isRecord(block) || block.type !== 'tool_use') return true;
-    if (typeof block.id !== 'string' || toolUseIds.has(block.id)) return false;
+    if (!isRecord(block) || block.type !== 'tool_use' || typeof block.id !== 'string') {
+      return true;
+    }
+    if (toolUseIds.has(block.id)) return false;
     toolUseIds.add(block.id);
     return true;
   });
@@ -454,7 +456,7 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
           relocatedToolResultCount++;
         }
         matchedToolUseIds.add(block.tool_use_id);
-        existingResults.push(block as unknown as Anthropic.ToolResultBlockParam);
+        existingResults.push(block);
         return false;
       });
     }
@@ -598,13 +600,9 @@ function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest)
       if (!isRecord(part) || !isRecord(part.functionResponse)) continue;
       const functionResponse = part.functionResponse;
       if (functionResponse.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
-      if (!isRecord(functionResponse.response) && !Array.isArray(functionResponse.response)) {
-        continue;
-      }
-      replacedTextCount += sanitizeBinaryStrings(
-        functionResponse.response as Record<string, unknown> | unknown[],
-        0
-      );
+      const { response } = functionResponse;
+      if (!isRecord(response) && !Array.isArray(response)) continue;
+      replacedTextCount += sanitizeBinaryStrings(response, 0);
     }
   }
   return replacedTextCount;

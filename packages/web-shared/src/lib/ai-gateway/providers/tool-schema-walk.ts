@@ -33,14 +33,14 @@ export function forEachToolSchema(request: GatewayRequest, visit: ToolSchemaVisi
         if (!isRecord(tool) || tool.type !== 'function') continue;
         const fn = tool.function;
         if (!isRecord(fn)) continue;
-        visit(fn.name as string, fn.parameters, fn.strict as boolean | null | undefined);
+        visit(fn.name, fn.parameters, fn.strict);
       }
       break;
     case 'responses':
       if (!Array.isArray(request.body.tools)) break;
       for (const tool of request.body.tools) {
         if (!isRecord(tool) || tool.type !== 'function') continue;
-        visit(tool.name as string, tool.parameters, tool.strict as boolean | null | undefined);
+        visit(tool.name, tool.parameters, tool.strict);
       }
       break;
     case 'messages':
@@ -82,26 +82,16 @@ export function appendToolSchemaConstraints(
         if (!isRecord(tool) || tool.type !== 'function') continue;
         const fn = tool.function;
         if (!isRecord(fn)) continue;
-        const text = constraints(
-          fn.name as string,
-          fn.parameters,
-          fn.strict as boolean | null | undefined
-        );
-        if (text) fn.description = append(fn.description as string | null | undefined, text);
+        const text = constraints(fn.name, fn.parameters, fn.strict);
+        if (text) fn.description = append(fn.description, text);
       }
       break;
     case 'responses':
       if (!Array.isArray(request.body.tools)) break;
       for (const tool of request.body.tools) {
         if (!isRecord(tool) || tool.type !== 'function') continue;
-        const text = constraints(
-          tool.name as string,
-          tool.parameters,
-          tool.strict as boolean | null | undefined
-        );
-        if (text) {
-          tool.description = append(tool.description as string | null | undefined, text);
-        }
+        const text = constraints(tool.name, tool.parameters, tool.strict);
+        if (text) tool.description = append(tool.description, text);
       }
       break;
     case 'messages':
@@ -113,9 +103,7 @@ export function appendToolSchemaConstraints(
           tool.input_schema,
           tool.strict as boolean | null | undefined
         );
-        if (text) {
-          tool.description = append(tool.description as string | null | undefined, text);
-        }
+        if (text) tool.description = append(tool.description as string | null | undefined, text);
       }
       break;
     case 'generate_content':
@@ -158,10 +146,7 @@ export function clearRewrittenToolSchemaStrict(
         if (!isRecord(tool) || tool.type !== 'function') continue;
         const fn = tool.function;
         if (!isRecord(fn)) continue;
-        if (
-          rewritten(fn.name as string, fn.parameters, fn.strict as boolean | null | undefined) &&
-          fn.strict
-        ) {
+        if (rewritten(fn.name, fn.parameters, fn.strict) && fn.strict) {
           delete fn.strict;
         }
       }
@@ -170,14 +155,7 @@ export function clearRewrittenToolSchemaStrict(
       if (!Array.isArray(request.body.tools)) break;
       for (const tool of request.body.tools) {
         if (!isRecord(tool) || tool.type !== 'function') continue;
-        if (
-          rewritten(
-            tool.name as string,
-            tool.parameters,
-            tool.strict as boolean | null | undefined
-          ) &&
-          tool.strict
-        ) {
+        if (rewritten(tool.name, tool.parameters, tool.strict) && tool.strict) {
           tool.strict = false;
         }
       }

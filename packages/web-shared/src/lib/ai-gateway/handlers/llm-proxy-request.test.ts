@@ -229,17 +229,32 @@ describe('parseLlmProxyRequest malformed client fields', () => {
   });
 
   test.each([
-    ['non-array tools', { tools: { type: 'function' } }],
+    ['non-array tools', { tools: { type: 'function' }, messages: [] }],
     ['non-array tool_calls', { messages: [{ role: 'assistant', tool_calls: {} }] }],
     ['non-array tool content', { messages: [{ role: 'tool', tool_call_id: 'c', content: 1 }] }],
+    ['non-string message content', { messages: [{ role: 'user', content: 1 }] }],
+    [
+      'function tool call missing tool.function',
+      { messages: [{ role: 'assistant', content: null, tool_calls: [{ type: 'function' }] }] },
+    ],
+    [
+      'custom tool call missing tool.custom',
+      { messages: [{ role: 'assistant', content: null, tool_calls: [{ type: 'custom' }] }] },
+    ],
     ['function tool missing tool.function', { tools: [{ type: 'function' }], messages: [] }],
+    ['custom tool missing tool.custom', { tools: [{ type: 'custom' }], messages: [] }],
   ])('rejects Chat Completions request with %s', (_name, overrides) => {
     expectRejected({ kind: 'chat_completions' }, { model: 'm', ...overrides });
   });
 
   test.each([
-    ['non-array tools', { tools: 'nope' }],
+    ['non-array tools', { tools: 'nope', messages: [] }],
     ['non-array tool_calls', { messages: [{ role: 'assistant', content: [], tool_calls: {} }] }],
+    ['null message content', { messages: [{ role: 'user', content: null }] }],
+    ['null tool message content', { messages: [{ role: 'tool', content: null }] }],
+    ['omitted tool message content', { messages: [{ role: 'tool' }] }],
+    ['numeric message content', { messages: [{ role: 'user', content: 1 }] }],
+    ['a non-object message content block', { messages: [{ role: 'user', content: [null] }] }],
     [
       'non-string tool_result content',
       { messages: [{ role: 'user', content: [{ type: 'tool_result', content: 1 }] }] },
@@ -252,6 +267,53 @@ describe('parseLlmProxyRequest malformed client fields', () => {
     expectRejected({ kind: 'responses' }, { model: 'm', tools: { type: 'function' } });
   });
 
+  test.each([
+    [
+      'a namespace tool without a tools array',
+      { type: 'namespace', name: 'ns', description: 'tools' },
+    ],
+    [
+      'a namespace tool with a non-object nested tool',
+      { type: 'namespace', name: 'ns', description: 'tools', tools: [null] },
+    ],
+  ])('rejects a Responses request with %s', (_name, tool) => {
+    expectRejected({ kind: 'responses' }, { model: 'm', tools: [tool] });
+  });
+
+  test.each([
+    ['null message content', { type: 'message', role: 'user', content: null }],
+    ['a non-object message content part', { type: 'message', role: 'user', content: [null] }],
+    [
+      'null function_call_output output',
+      { type: 'function_call_output', call_id: 'c', output: null },
+    ],
+    [
+      'null custom_tool_call_output output',
+      { type: 'custom_tool_call_output', call_id: 'c', output: null },
+    ],
+  ])('rejects a Responses input item with %s', (_name, item) => {
+    expectRejected({ kind: 'responses' }, { model: 'm', input: [item] });
+  });
+
+  test('accepts valid Responses message and tool output content shapes', () => {
+    expectAccepted(
+      { kind: 'responses' },
+      {
+        model: 'm',
+        input: [
+          { type: 'message', role: 'user', content: 'hello' },
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hello' }] },
+          { type: 'function_call_output', call_id: 'c1', output: 'ok' },
+          {
+            type: 'custom_tool_call_output',
+            call_id: 'c2',
+            output: [{ type: 'input_text', text: 'ok' }],
+          },
+        ],
+      }
+    );
+  });
+
   test('still accepts null or omitted optional tool fields', () => {
     expectAccepted(
       { kind: 'chat_completions' },
@@ -261,6 +323,14 @@ describe('parseLlmProxyRequest malformed client fields', () => {
         messages: [
           { role: 'assistant', content: null, tool_calls: null },
           { role: 'tool', tool_call_id: 'c', content: null },
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: [
+              { id: 'c1', type: 'function', function: { name: 'f', arguments: '{}' } },
+              { id: 'c2', type: 'custom', custom: { name: 'g', input: '{}' } },
+            ],
+          },
         ],
       }
     );

@@ -125,36 +125,57 @@ function hasModelId(request: GatewayRequest): request is ValidatedGatewayRequest
   return typeof request.body.model === 'string' && request.body.model.trim().length > 0;
 }
 
-function hasValidToolList(tools: unknown, requireChatFunction: boolean): boolean {
+function hasValidResponsesTool(tool: Record<string, unknown>): boolean {
+  if (tool.type !== 'namespace') return true;
+  if (!Array.isArray(tool.tools)) return false;
+  return tool.tools.every(nested => isRecord(nested) && hasValidResponsesTool(nested));
+}
+
+function hasValidToolList(
+  tools: unknown,
+  kind: 'chat_completions' | 'messages' | 'responses'
+): boolean {
   if (tools == null) return true;
   if (!Array.isArray(tools)) return false;
   for (const tool of tools) {
     if (!isRecord(tool)) return false;
-    if (requireChatFunction && tool.type === 'function' && !isRecord(tool.function)) {
-      return false;
+    if (kind === 'chat_completions') {
+      if (tool.type === 'function' && !isRecord(tool.function)) return false;
+      if (tool.type === 'custom' && !isRecord(tool.custom)) return false;
     }
+    if (kind === 'responses' && !hasValidResponsesTool(tool)) return false;
   }
   return true;
 }
 
 function hasValidToolCalls(toolCalls: unknown): boolean {
   if (toolCalls == null) return true;
-  if (!Array.isArray(toolCalls) || !toolCalls.every(isRecord)) return false;
-  return true;
+  if (!Array.isArray(toolCalls)) return false;
+  return toolCalls.every(call => {
+    if (!isRecord(call)) return false;
+    if (call.type === 'function' && !isRecord(call.function)) return false;
+    if (call.type === 'custom' && !isRecord(call.custom)) return false;
+    return true;
+  });
+}
+
+function hasValidMessageContent(content: unknown, allowNull: boolean): boolean {
+  if (allowNull && content == null) return true;
+  return typeof content === 'string' || (Array.isArray(content) && content.every(isRecord));
 }
 
 function hasValidToolResultContent(content: unknown): boolean {
-  return (
-    content == null ||
-    typeof content === 'string' ||
-    (Array.isArray(content) && content.every(isRecord))
-  );
+  return hasValidMessageContent(content, true);
 }
 
-function hasValidMessages(messages: readonly unknown[]): boolean {
+function hasValidMessages(
+  messages: readonly unknown[],
+  kind: 'chat_completions' | 'messages'
+): boolean {
+  const allowNullContent = kind === 'chat_completions';
   for (const message of messages) {
     if (!isRecord(message) || !hasValidToolCalls(message.tool_calls)) return false;
-    if (message.role === 'tool' && !hasValidToolResultContent(message.content)) return false;
+    if (!hasValidMessageContent(message.content, allowNullContent)) return false;
     if (Array.isArray(message.content)) {
       for (const block of message.content) {
         if (!isRecord(block)) return false;
@@ -170,7 +191,17 @@ function hasValidMessages(messages: readonly unknown[]): boolean {
 function hasValidResponsesInput(input: readonly unknown[]): boolean {
   for (const item of input) {
     if (!isRecord(item) || !hasValidToolCalls(item.tool_calls)) return false;
-    if (item.type === 'function_call_output' && !hasValidToolResultContent(item.output)) {
+    if (
+      (item.type === undefined || item.type === null || item.type === 'message') &&
+      'content' in item &&
+      !hasValidMessageContent(item.content, false)
+    ) {
+      return false;
+    }
+    if (
+      (item.type === 'function_call_output' || item.type === 'custom_tool_call_output') &&
+      !hasValidMessageContent(item.output, false)
+    ) {
       return false;
     }
   }
@@ -229,8 +260,8 @@ export function parseLlmProxyRequest(
   if (request.kind === 'chat_completions' || request.kind === 'messages') {
     if (
       !Array.isArray(request.body.messages) ||
-      !hasValidMessages(request.body.messages) ||
-      !hasValidToolList(request.body.tools, request.kind === 'chat_completions')
+      !hasValidMessages(request.body.messages, request.kind) ||
+      !hasValidToolList(request.body.tools, request.kind)
     ) {
       return reject(invalidRequestResponse());
     }
@@ -244,7 +275,7 @@ export function parseLlmProxyRequest(
     if (Array.isArray(input) && !hasValidResponsesInput(input)) {
       return reject(invalidRequestResponse());
     }
-    if (!hasValidToolList(request.body.tools, false)) {
+    if (!hasValidToolList(request.body.tools, 'responses')) {
       return reject(invalidRequestResponse());
     }
   }

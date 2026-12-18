@@ -27,6 +27,7 @@ describe('tool schema walks', () => {
       ],
     ],
     ['messages', []],
+    ['generate_content', []],
   ] as const)(
     'skip malformed tools and chat completions tools without a function object in %s',
     (kind, expectedVisits) => {
@@ -50,7 +51,7 @@ describe('tool schema walks', () => {
     expect(() => clearRewrittenToolSchemaStrict(request, () => true)).not.toThrow();
   });
 
-  test.each(['chat_completions', 'responses', 'messages'] as const)(
+  test.each(['chat_completions', 'responses', 'messages', 'generate_content'] as const)(
     'skip a non-array tools field in %s',
     kind => {
       const request = {
@@ -65,4 +66,22 @@ describe('tool schema walks', () => {
       expect(visits).toEqual([]);
     }
   );
+
+  test('skip malformed generate_content tools and declarations', () => {
+    const request = {
+      kind: 'generate_content',
+      body: {
+        model: 'test-model',
+        tools: [null, { functionDeclarations: [null, 'bad', { name: 'f', parameters: {} }] }],
+      },
+    } as unknown as GatewayRequest;
+    const visits: unknown[] = [];
+
+    expect(() => forEachToolSchema(request, (...args) => visits.push(args))).not.toThrow();
+    expect(visits).toEqual([['f', {}, undefined]]);
+    expect(() => appendToolSchemaConstraints(request, () => 'constraint')).not.toThrow();
+    expect(() => clearRewrittenToolSchemaStrict(request, () => true)).not.toThrow();
+    if (request.kind !== 'generate_content') return;
+    expect(request.body.tools?.[1]?.functionDeclarations?.[2]?.description).toBe('constraint');
+  });
 });

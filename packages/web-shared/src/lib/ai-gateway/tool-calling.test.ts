@@ -1690,6 +1690,33 @@ describe('malformed client tool fields', () => {
     });
   });
 
+  it('keeps malformed tool_use blocks when deduplicating messages tool uses', () => {
+    const request = {
+      kind: 'messages',
+      body: {
+        model: 'test-model',
+        messages: [
+          {
+            role: 'assistant',
+            content: [
+              { type: 'tool_use', id: 1, name: 'malformed', input: {} },
+              { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+              { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+            ],
+          },
+        ],
+      },
+    } as unknown as Extract<GatewayRequest, { kind: 'messages' }>;
+
+    expect(() => repairMessagesTools(request.body)).not.toThrow();
+    const assistant = request.body.messages[0];
+    if (!Array.isArray(assistant.content)) throw new Error('expected assistant content array');
+    expect(assistant.content).toEqual([
+      { type: 'tool_use', id: 1, name: 'malformed', input: {} },
+      { type: 'tool_use', id: 'tu_1', name: 'read', input: {} },
+    ]);
+  });
+
   it('skips malformed tools and non-array tool_calls', () => {
     const request = createRequest({
       tools: [

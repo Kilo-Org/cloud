@@ -269,6 +269,8 @@ function getSnapshotOfferings(
   vercelModelIdOverrides: VercelModelIdOverrides
 ): VercelOffering[] {
   return [...getUniqueModels(providerModelData)].flatMap((model): VercelOffering[] => {
+    // resolveTranscriptionRoute only uses OpenRouter, even for IDs Vercel also lists.
+    if (model.output_modalities.includes('transcription')) return [];
     const vercelModel =
       vercelModels[mapResolvedModelIdToVercel(model.slug, vercelModelIdOverrides)];
     return vercelModel ? [{ model, endpoints: vercelModel.endpoints, isVercelOnly: false }] : [];
@@ -354,9 +356,11 @@ export async function injectVercelModels({
         getSnapshotModelVariantId(model),
         vercelModelIdOverrides
       );
-      const shared = vercelModels[vercelId]?.endpoints.some(
-        endpoint => getVercelEndpointProviderId(endpoint) === vercelProviderId
-      );
+      const shared =
+        !model.output_modalities.includes('transcription') &&
+        vercelModels[vercelId]?.endpoints.some(
+          endpoint => getVercelEndpointProviderId(endpoint) === vercelProviderId
+        );
       if (!shared) model.endpoint.openrouter_required = true;
     }
     openRouterProvidersByVercelId.set(vercelProviderId, [

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
+import { OpenRouterModel } from '@kilocode/db/schema-types';
 import { db, readDb, sql } from '@kilocode/web-shared/lib/drizzle';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
@@ -284,6 +285,37 @@ describe('fetchGatewayModels', () => {
 });
 
 describe('withDisplayPricing', () => {
+  it('preserves the transcription unit through provider card and snapshot parsing', () => {
+    const model = OpenRouterModel.parse({
+      slug: 'test/transcribe',
+      name: 'Transcription',
+      author: 'test',
+      description: '',
+      context_length: 0,
+      input_modalities: ['audio'],
+      output_modalities: ['transcription'],
+      group: 'Other',
+      updated_at: null,
+      endpoint: {
+        provider_display_name: 'Test',
+        is_free: false,
+        pricing: {
+          prompt: '0.05',
+          completion: '0',
+          discount: 0.5,
+          display_pricing: [
+            { kind: 'unit', unitLabel: '/hour', displayMultiplier: 1, price: '0.05' },
+          ],
+        },
+      },
+    });
+    expect(OpenRouterModel.parse(withDisplayPricing(model)).endpoint?.pricing).toEqual({
+      prompt: '0.100000000000',
+      completion: '0.000000000000',
+      display_pricing: [{ kind: 'unit', unitLabel: '/hour', displayMultiplier: 1 }],
+    });
+  });
+
   it('stores the undiscounted peak price of a listing', () => {
     const model = {
       slug: 'test/model',

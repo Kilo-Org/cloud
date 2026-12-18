@@ -3091,6 +3091,21 @@ export const OpenRouterPricing = z.object({
   prompt: z.string(),
   completion: z.string(),
   discount: z.number().optional(),
+  // Provider cards use `prompt` for both token and duration rates. Keep the unit,
+  // not the duplicate (potentially discounted) prices in the display metadata.
+  display_pricing: z
+    .array(
+      z.discriminatedUnion('kind', [
+        z.object({ kind: z.literal('token') }),
+        z.object({
+          kind: z.literal('unit'),
+          unitLabel: z.enum(['/hour', '/second']),
+          displayMultiplier: z.literal(1),
+        }),
+      ])
+    )
+    .optional()
+    .catch(undefined),
   ...TimeOfDayPricingFields,
 });
 

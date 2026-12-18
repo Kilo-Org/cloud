@@ -932,9 +932,9 @@ config check requires that to be the top-level name; its own secrets live in `/w
 GitHub Actions workloads of `Kilo-Org/kilocode` (`github-oidc`, production only,
 `refs/heads/main`, each workflow file pinned to `@refs/heads/main`, except `ci-kilocode-app-key-v2`
 on `refs/heads/v2`; see [GitHub Actions callers](#github-actions-callers)). All are in
-`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no token, lease or
-deploy token except `ci-kilocode-app-key-v2`'s Kilo Maintainer installation token; their bundles are
-`/ci/<workload>`:
+`Kilo-Org/kilocode` (repository id `946087422`, owner id `201822503`) and grant no lease or deploy
+token (several mint scoped GitHub App installation tokens as listed in their policy files); their
+bundles are `/ci/<workload>`:
 
 | Workload | GitHub environment | Workflow files | Events |
 |---|---|---|---|
@@ -970,11 +970,12 @@ These kilocode-side rules hold these policies to what they name:
 - `publish.yml`'s `release-push` job is the only job that may declare `environment: release-commit-push`,
   and `package-managers` and `jetbrains-pin` are the only jobs that may declare `environment: release-keys`.
   `release-commit-push` is the single mandatory two-person environment approval gate (`cloud-codeowners`,
-  `prevent_self_review: true`) for `publish.yml`: `publish` (`environment: release`), `package-managers`,
-  and `jetbrains-pin` (`environment: release-keys`) all transitively require `needs: release-push` in
-  the same `workflow_dispatch` run on `main`. Each job in `release-commit-push` or `release-keys` may
-  run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and digest: STS
-  cannot tell the jobs of one workflow file apart, so another job of `publish.yml` declaring either
+  `prevent_self_review: true`) for `publish.yml`: every publishing job in `release` (`publish`) and
+  `release-keys` (`package-managers`, `jetbrains-pin`) transitively requires `needs: release-push` in
+  the same `workflow_dispatch` run on `main` (only the read-only `oidc-check` diagnostic job declares
+  `release` without depending on `release-push`). Each job in `release-commit-push` or `release-keys`
+  may run only SHA-pinned GitHub-org actions, repository code and runtimes pinned by version and digest:
+  STS cannot tell the jobs of one workflow file apart, so another job of `publish.yml` declaring either
   environment receives its grant too.
 - `publish.yml`'s `notify-approval` job is the only job of `publish.yml` that may declare
   `environment: automation` (reading the Slack alert webhook from `ci-kilocode-notify` to ping
@@ -984,10 +985,12 @@ These kilocode-side rules hold these policies to what they name:
   mode without installing dependencies or executing the CLI.
 - `publish-jetbrains.yml` and `publish-jetbrains-bundled.yml` enforce two-person control in
   `script/jetbrains-release-validate.ts` before reading signing or Marketplace secrets: each run mints
-  a read-only `members: read` token from `ci-kilocode-release-jetbrains` and verifies that the merged
-  `jetbrains-release` PR carries an `APPROVED` review on its final head commit from an active
-  `cloud-codeowners` member distinct from the PR author, commit authors, and (on bot-only PRs) the
-  merger.
+  a read-only `members: read` token from `ci-kilocode-release-jetbrains` and verifies that every PR
+  commit is cryptographically verified (`verification.verified === true`) with attributed non-`web-flow`
+  authors (bots restricted to `kilo-maintainer[bot]`), `JetBrains-Commit` equals the first PR commit's
+  parent, the release version is not superseded by a newer tag, and the merged `jetbrains-release` PR
+  carries an `APPROVED` review on its final head commit from an active `cloud-codeowners` member
+  distinct from the PR author, commit authors, and (on bot-opened PRs) the merger.
 
 GitHub Actions secret bundles of `Kilo-Org/cloud` (repository id `1145038391`, owner id
 `201822503`, immutable subjects, `refs/heads/main` only, one workflow file per policy). They grant

@@ -168,8 +168,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       record.path === listed.path &&
       record.scope === listed.scope &&
       (record.content.status !== 'available' ||
-        record.content.source ===
-          (listed.status === 'deleted' ? 'deleted-original' : 'current'))
+        record.content.source === (listed.status === 'deleted' ? 'deleted-original' : 'current'))
     );
   }
 
@@ -247,8 +246,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
       status: file.status,
     }));
     let remaining =
-      MAX_WORKTREE_CHANGES_BYTES -
-      worktreeTextEncoder.encode(JSON.stringify({ files })).byteLength;
+      MAX_WORKTREE_CHANGES_BYTES - worktreeTextEncoder.encode(JSON.stringify({ files })).byteLength;
     for (const [index, file] of files.entries()) {
       const record = findRecord(snapshot.files[index], records);
       if (record?.diff.status === 'available') {
@@ -280,9 +278,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     if (left.status !== right.status) return false;
     if (left.status === 'available') {
       return (
-        right.status === 'available' &&
-        left.source === right.source &&
-        left.text === right.text
+        right.status === 'available' && left.source === right.source && left.text === right.text
       );
     }
     return right.status === 'unavailable' && left.reason === right.reason;
@@ -391,9 +387,7 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
           const capturedRecord = capturedRecords.get(identity);
           const previousRecord = previousRecords.get(identity);
           const selectedRevision =
-            previousRecord &&
-            capturedRecord &&
-            canReuseFileRevision(previousRecord, capturedRecord)
+            previousRecord && capturedRecord && canReuseFileRevision(previousRecord, capturedRecord)
               ? previousRecord.revision
               : requestedRevision;
           return { ...file, revision: selectedRevision };

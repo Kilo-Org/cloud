@@ -571,6 +571,55 @@ describe('extension account session commitment', () => {
     });
   });
 
+  it('expires the stored grant and clears its cache when the post-refusal read fails', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const warmRequests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(warmRequests, grantId));
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    const record = sessions.get('development');
+    if (record === undefined) {
+      throw new Error('expected an active session');
+    }
+    store.writeSession.mockClear();
+
+    const failureRequests: string[][] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const body = new URLSearchParams(await request.text());
+      failureRequests.push((body.get('scope') ?? '').split(' ').filter(Boolean));
+      return Response.json({ error: 'invalid_grant' }, { status: 400 });
+    });
+    store.readSession
+      .mockResolvedValueOnce(record)
+      .mockRejectedValueOnce(new Error('indexedDB unavailable'));
+    await expect(checkUtsSession(dev, new AbortController().signal)).resolves.toStrictEqual({
+      kind: 'signedOut',
+      reason: 'expired',
+    });
+    expect(failureRequests).toHaveLength(1);
+    expect(store.writeSession.mock.calls).toStrictEqual([['development']]);
+    expect(sessions.has('development')).toBe(false);
+
+    sessions.set('development', record);
+    const remintRequests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(remintRequests, grantId));
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+    await utsAccessToken(dev, scope, { account, signal });
+    expect(remintRequests).toStrictEqual([[scope]]);
+  });
+
   it('cannot see or refresh the other environment’s grant', async context => {
     setup(context);
     const keys = await generateDeviceKey();
@@ -901,6 +950,39 @@ describe('batched access token supply', () => {
     ]);
     expect(store.writeSession).not.toHaveBeenCalled();
     expect(sessions.has('development')).toBe(true);
+  });
+
+  it('rejects token waiters as an issuer failure when the store is unreadable at commit', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const record = sessions.get('development');
+    if (record === undefined) {
+      throw new Error('expected an active session');
+    }
+    const requests: string[][] = [];
+    vi.stubGlobal('fetch', scopedTokenFetcher(requests, grantId));
+    store.readSession
+      .mockResolvedValueOnce(record)
+      .mockRejectedValueOnce(new Error('indexedDB unavailable'));
+    const account = { grantId, subject };
+    const { signal } = new AbortController();
+
+    const results = await Promise.allSettled([
+      utsAccessToken(dev, 'kilo-api:cloud-agent.sessions.write', { account, signal }),
+      utsAccessToken(dev, 'kilo-api:exa.search', { account, signal }),
+    ]);
+
+    expect(requests).toStrictEqual([
+      ['kilo-api:cloud-agent.sessions.write', 'kilo-api:exa.search'],
+    ]);
+    expect(results).toMatchObject([
+      { reason: { reason: 'issuer' }, status: 'rejected' },
+      { reason: { reason: 'issuer' }, status: 'rejected' },
+    ]);
+    expect(store.writeSession).not.toHaveBeenCalled();
+    expect(sessions.get('development')).toStrictEqual(record);
   });
 
   it('releases the lock before minting so independent scope batches run in parallel', async context => {

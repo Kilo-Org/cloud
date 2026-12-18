@@ -273,15 +273,20 @@ async function checkStoredSession(
       subject: expected.subject,
     };
   } catch (error) {
+    const expired = error instanceof UtsAuthError && error.reason === 'expired';
     const latest = await readCurrentStoredSession(target);
     if (!latest.ok) {
+      if (expired) {
+        await expireStoredGrant(target, expected);
+        return { kind: 'signedOut', reason: 'expired' };
+      }
       return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
     }
     if (!isActiveAccount(latest.record, expected)) {
       return await checkStoredSession(target, latest);
     }
     latest.release?.();
-    if (error instanceof UtsAuthError && error.reason === 'expired') {
+    if (expired) {
       await expireStoredGrant(target, expected);
       return { kind: 'signedOut', reason: 'expired' };
     }
@@ -642,8 +647,10 @@ async function mintBatch(plan: BatchPlan): Promise<void> {
     const issued = await navigator.locks.request(utsSessionStore(target.environment), async () => {
       const latest = await readStoredSession(target);
       try {
+        if (!latest.ok) {
+          throw new UtsAuthError('issuer');
+        }
         if (
-          !latest.ok ||
           !isActiveAccount(latest.record, expected) ||
           cacheEpoch(target.environment, expected) !== epoch
         ) {

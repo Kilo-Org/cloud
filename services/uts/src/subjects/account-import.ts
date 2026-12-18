@@ -128,8 +128,6 @@ async function coreImport(
   const matchingSso = hasSsoIdentity(request);
   if (bulk) {
     if (sso !== null && !matchingSso) return ssoMismatch;
-    await lockSsoDomain(tx, domain, 'shared');
-    await lockMailboxes(tx, email);
     if (!identities.some(identity => identity.verified_email === email)) {
       if (sso === null) return unverified;
       if (live === null || live.kind === 'unavailable')
@@ -142,7 +140,6 @@ async function coreImport(
       )
         return ssoMismatch;
     }
-    if ((await freshReadiness(tx, environment)).length === 0) return notReady;
   }
   const [existing] = await tx
     .select({ id: a.id, primaryEmail: a.primaryEmail })
@@ -163,7 +160,6 @@ async function coreImport(
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
-    await lockSsoDomain(tx, domain, 'shared');
     if (
       required !== undefined &&
       (!matchingSso || sso?.app_organization_id.toLowerCase() !== required)

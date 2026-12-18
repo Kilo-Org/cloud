@@ -1545,6 +1545,46 @@ describe('consent', () => {
     expect(await find()).toBe(none);
   });
 
+  it('never reuses a consent written for an RFC 9396 request to approve a later one', async () => {
+    const accountId = await insertAccount(owner);
+    const clientId = await client();
+    const session = await browserSession(accountId);
+    const input = {
+      environment,
+      sessionTokenHash: session,
+      clientId,
+      orgId: null,
+      scopes: [SCOPE],
+    } as const;
+    const find = () =>
+      thirdParty.findConsent({ accountId, clientId, orgId: null, scopes: [SCOPE] });
+
+    const detailed = await thirdParty.grantConsent({ ...input, requiresReview: true });
+    if (detailed.outcome !== 'granted')
+      throw new Error(`expected granted, got ${detailed.outcome}`);
+    // The approval stands for its own request, but a later request without details finds no
+    // stored consent and goes back to the consent page.
+    expect(await find()).toBeNull();
+    const stored = await owner.query<{ requires_review: boolean }>(
+      'SELECT requires_review FROM uts.third_party_consents WHERE id = $1',
+      [detailed.consentId]
+    );
+    expect(stored.rows).toEqual([{ requires_review: true }]);
+
+    // A plain consent the user gives for the same set stays reusable as before.
+    const otherClient = await client();
+    const plain = await thirdParty.grantConsent({ ...input, clientId: otherClient });
+    if (plain.outcome !== 'granted') throw new Error(`expected granted, got ${plain.outcome}`);
+    expect(
+      await thirdParty.findConsent({
+        accountId,
+        clientId: otherClient,
+        orgId: null,
+        scopes: [SCOPE],
+      })
+    ).toBe(plain.consentId);
+  });
+
   it('accepts only a canonical resource set and keeps one active consent per set', async () => {
     const accountId = await insertAccount(owner);
     const clientId = await client();

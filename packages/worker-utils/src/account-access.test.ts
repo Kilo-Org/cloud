@@ -7,6 +7,8 @@ import {
   createEmailDomainBlacklistCache,
   emailDomainSuffixes,
   findBlacklistedDomains,
+  findOrganizationMemberBalanceRow,
+  findOrganizationPayerFamily,
   isEmailBlacklistedByDomain,
   organizationMemberBalance,
   requestOrganizationId,
@@ -154,6 +156,45 @@ describe('account access rules', () => {
 });
 
 const dialect = new PgDialect();
+
+// Captures the family lateral passed to `innerJoinLateral` by either payer-family reader.
+function familyQueryDb() {
+  const laterals: SQL[] = [];
+  const chain: Record<string, unknown> = {};
+  const returnChain = () => chain;
+  Object.assign(chain, {
+    from: returnChain,
+    innerJoinLateral: (lateral: SQL) => {
+      laterals.push(lateral);
+      return chain;
+    },
+    innerJoin: returnChain,
+    leftJoin: returnChain,
+    where: returnChain,
+    limit: async () => [],
+  });
+  return { db: { select: () => chain } as never, laterals };
+}
+
+async function expectCanonicalSsoDomainQuery(run: (db: never) => Promise<unknown>) {
+  const { db, laterals } = familyQueryDb();
+
+  await run(db);
+
+  expect(laterals).toHaveLength(1);
+  const rendered = dialect.sqlToQuery(laterals[0]!).sql;
+  expect(rendered).toContain('organization_sso_domains');
+  expect(rendered).toContain('min(sso.domain)');
+  expect(rendered).not.toContain('root.sso_domain');
+}
+
+describe('organization payer family query', () => {
+  it('findOrganizationPayerFamily reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationPayerFamily(db, 'org')));
+
+  it('findOrganizationMemberBalanceRow reads canonical organization_sso_domains', () =>
+    expectCanonicalSsoDomainQuery(db => findOrganizationMemberBalanceRow(db, 'org', 'user')));
+});
 
 // Answers `select domain from blacklisted_domains where domain in (...)` from the given rows,
 // recording each lookup's rendered SQL and domains.

@@ -2,8 +2,10 @@ import {
   type AuthorizationServerMetadata,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
+  UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
+  UTS_END_SESSION_PATH,
   UTS_GRANT_TYPES,
   UTS_REVOKE_PATH,
   UTS_SCOPE_REGISTRY,
@@ -22,8 +24,10 @@ import type { OAuthService } from '../oauth/routes';
  * section 4) once its user-code secret is read and valid (`deviceServed`); `private_key_jwt`
  * (EdDSA) once `kilo-web`'s key set is valid (`webClientReady`); and the RFC 8693 token exchange,
  * which the always-served home-widget grant offers even where the broker exchange is unwired
- * (development without its STS key set). Without `grant_types_supported`, a reader would assume
- * `authorization_code` and `implicit`. The document exists only while the identity store is
+ * (development without its STS key set); and the RFC 7523 JWT bearer grant of an ID-JAG
+ * (src/oidc-exchange/id-jag.ts) wherever the trust-policy store is wired. Without
+ * `grant_types_supported`, a reader would assume `authorization_code` and `implicit`. The
+ * document exists only while the identity store is
  * bound: without it no flow answers, and RFC 8414 section 2 requires a non-empty
  * `response_types_supported`, so the route answers 503 instead (src/http.ts). The OIDC scopes
  * appear as their wire words; `openIdProviderMetadata` adds the OpenID Provider members.
@@ -70,6 +74,7 @@ export function authorizationServerMetadata(
       UTS_GRANT_TYPES.refreshToken,
       ...(deviceServed ? [UTS_GRANT_TYPES.deviceCode] : []),
       UTS_GRANT_TYPES.tokenExchange,
+      ...(oauth.deps.workloadOidc ? [UTS_GRANT_TYPES.jwtBearer] : []),
     ],
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: webClientReady ? ['none', 'private_key_jwt'] : ['none'],
@@ -83,6 +88,8 @@ export function authorizationServerMetadata(
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
     service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+    // RFC 9396 section 10: third-party clients may send `authorization_details` of these types.
+    authorization_details_types_supported: [...UTS_AUTHORIZATION_DETAILS_TYPES],
   };
 }
 
@@ -92,7 +99,10 @@ export function authorizationServerMetadata(
  * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
- * false.
+ * false. `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts).
+ * Back-Channel Logout stays advertised as unsupported until a client can register its
+ * `backchannel_logout_uri` and ID Tokens carry `sid`; until then no session end sends a Logout
+ * Token (src/oauth/backchannel-logout.ts holds only the signing and delivery).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -121,5 +131,8 @@ export function openIdProviderMetadata(
     request_parameter_supported: false,
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,
+    end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
+    backchannel_logout_supported: false,
+    backchannel_logout_session_supported: false,
   };
 }

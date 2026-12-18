@@ -68,7 +68,7 @@ export async function clientGeoContext(
 }
 
 /** The network an address belongs to: `a.b.c.0/24` for IPv4, `h1:h2:h3::/48` for IPv6. */
-function networkIdentity(value: string | null): string | null {
+export function networkIdentity(value: string | null): string | null {
   const address = value?.trim();
   if (address === undefined || address.length === 0) return null;
   const ipv4 = parseIPv4(address);

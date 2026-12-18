@@ -1558,6 +1558,51 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
   });
 }
 
+/**
+ * The end-session confirmation (OIDC RP-Initiated Logout 1.0 section 2): one same-origin form that
+ * posts `binding` (proof the page was rendered for this browser's issuer session) and the
+ * already-validated return back to the end-session endpoint. When the return is a registered
+ * `post_logout_redirect_uri`, the page names its host and its `form-action` allows that redirect.
+ * `retry` renders it as the retryable 503 of a sign-out that did not finish: posting again ends
+ * the same session once the store or the revocation feed recovers.
+ */
+export function logoutConfirmPage(view: {
+  action: string;
+  binding: string;
+  clientId: string | null;
+  postLogoutRedirectUri: string | null;
+  state: string | null;
+  retry: boolean;
+}): Response {
+  const hidden = (name: string, value: string | null) =>
+    value === null ? '' : `\n<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  const destination =
+    view.postLogoutRedirectUri === null
+      ? ''
+      : `\n<p>Afterwards you return to <code>${escapeHtml(redirectTargetSummary(view.postLogoutRedirectUri))}</code>.</p>`;
+  const notice = view.retry
+    ? '<p class="notice notice-error" role="alert">Signing out did not finish. Try again in a moment.</p>\n'
+    : '';
+  const response = page(
+    'Sign out of Kilo',
+    'logout',
+    `${notice}<p>Sign out of Kilo in this browser? Apps you connected stay connected.</p>${destination}
+<form method="post" action="${escapeHtml(view.action)}" id="logout-form">
+<input type="hidden" name="logout_binding" value="${escapeHtml(view.binding)}">${hidden('client_id', view.clientId)}${hidden('post_logout_redirect_uri', view.postLogoutRedirectUri)}${hidden('state', view.state)}
+<button type="submit" id="logout">Sign out</button>
+</form>`,
+    view.retry ? 503 : 200
+  );
+  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.postLogoutRedirectUri !== null) {
+    response.headers.set(
+      'Content-Security-Policy',
+      contentSecurityPolicy(formActionFor(view.postLogoutRedirectUri), null)
+    );
+  }
+  return response;
+}
+
 function thirdPartyClientDetails(clientId: string): string {
   const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
   return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
@@ -1632,6 +1677,11 @@ export type ConsentView = {
   clientId: string;
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
+  /**
+   * One line per RFC 9396 authorization detail the request carries; absent without any. The page
+   * presents them as the app's own description, never as a limit on the access it grants.
+   */
+  authorizationDetails?: readonly string[];
   orgId: string | null;
   picker?: OrganizationPicker | undefined;
   redirectUri: string;
@@ -1750,12 +1800,21 @@ export function consentPage(view: ConsentView): Response {
       : noEligibleOrganization
         ? '<p class="notice notice-warning" role="alert">Your account has no organization this app can use.</p>\n'
         : '';
+  // Beside RFC 9396 details the full scope list stays in view: the details never read as the grant.
   const requestedAccess =
-    noEligibleOrganization && view.lines.length > 0
+    (noEligibleOrganization || view.authorizationDetails !== undefined) && view.lines.length > 0
       ? `\n<dt>Access requested</dt><dd><ul>${view.lines
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
+  const requestedDetails =
+    view.authorizationDetails === undefined
+      ? ''
+      : `\n<dt>How the app says it will use this access</dt><dd><ul id="consent-authorization-details">${view.authorizationDetails
+          .map(line => `<li>${escapeHtml(line)}</li>`)
+          .join(
+            ''
+          )}</ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>`;
   const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
     requiresStepUp && view.signInAgainHref !== undefined
       ? `
@@ -1824,7 +1883,7 @@ ${allowAction}
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
 ${thirdPartyClientDetails(view.clientId)}${org}
-<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
+<dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}${requestedDetails}
 </dl>
 <form method="post"${view.formAction === undefined ? '' : ` action="${escapeHtml(view.formAction)}"`} id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">
 ${formBody}

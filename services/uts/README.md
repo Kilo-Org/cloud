@@ -244,7 +244,8 @@ moves its expiry later. The route logs `uts.keys.revoke_kid` on each removal,
 `uts.keys.revoke_kid.unpublished` when the immediate publish did not confirm, and
 `uts.keys.revoke_kid.record_failed`/`signer_failed` when a step failed. The feed Worker reads heads and lists through the `FeedReads`
 entrypoint (including one batched `lists(hashes)` call for a sharded refresh's changed shard
-lists), which answers only the feed Worker's `props.caller` and gives each object call 800 ms.
+lists), which answers only the feed Worker's `props.caller` and gives each head object call
+1.1 s and each list object call 800 ms.
 Without an `IDENTITY_STORE` binding no backfill runs, so the objects
 sign no head and the feed answers `unavailable`.
 
@@ -636,6 +637,20 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   `/authorize` error before the user acts in the hand-off is shown (400 JSON), never redirected;
   a denial or a later error, once the user signed in and consented or denied, goes back to the
   redirect URI.
+- **Rich Authorization Requests** (RFC 9396, `authorization-details.ts` in
+  `@kilocode/uts-contracts`): a third-party request may carry one `authorization_details` JSON
+  array of at most 4 objects in at most 1024 characters. Discovery lists the supported types in
+  `authorization_details_types_supported` (`kilo_mcp_tool`: optional `server`, `actions`, HTTPS
+  `locations`, `repo` and a cent-precise `max_usd`); every member is bounded and an unknown member
+  is refused. Malformed JSON, an unsupported type or a first-party client answers
+  `invalid_authorization_details` before the hand-off. The consent page lists the requested scopes
+  beside one line per detail, framed as the app's own description that does not limit the access
+  (no Kilo service enforces the details yet), and always asks: a stored consent never approves
+  details unseen, and `prompt=none` answers `consent_required`. The consent an approval writes is
+  marked `requires_review`, so it never approves a later request, with or without details,
+  silently. The code and its grant family store the details
+  (`authorization_details`), and every token response and access token of the grant, refreshes
+  included, carries them; a scope-only grant carries neither.
 - **Consent** (`consent.ts`): the sign-in hand-off sends a third-party request with a browser
   session to the consent screen. An active consent of the account, client and organization that
   covers the scopes approves at once. Otherwise the page shows the client name, the metadata URL,
@@ -1754,9 +1769,12 @@ The account stays active only when that method remains and its domain does not r
 otherwise it is quarantined for staff recovery (`409 refused credential_recovery_required`). An
 account already in recovery stays quarantined. An account Web never copied keeps its methods and
 is quarantined. An account UTS does not hold gets a tombstone: older snapshots are stale and the
-next newer one imports. A reset older than the account's status, email or copy version leaves the
-methods alone and answers `already_applied` after the revocation. A failed read of the domain
-policy, where it decides the outcome, answers `503` and writes nothing.
+next newer one imports. A reset older than the account's copy version leaves the methods alone and
+answers `already_applied` after the revocation. A newer status or email version does not make it
+stale: a block, unblock or mailbox effect carries no method set, and Web's drain sends an access
+block ahead of an older reset still waiting to be delivered. A reset that arrives after a mailbox
+move names the old address, so it removes every method and quarantines the account. A failed read
+of the domain policy, where it decides the outcome, answers `503` and writes nothing.
 
 **WorkOS relink.** `workos-relink`, `{ operation_id, actor, source_version, subject,
 provider_subject, verified_email, workos_connection_id, delete_passkeys }`, applies Web's relink of
@@ -1947,6 +1965,43 @@ account still holds as its primary email or `email` method answers `409 retry_la
 outbox against the mint and feed Workers: the import cases, each operation's effect on a CLI grant,
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
 feed object answers, terminal deletion and the audit rows.
+
+## Shared Signals receiver (SSF 1.0, CAEP 1.0)
+
+`POST /ssf/events` is an RFC 8935 push receiver (`src/ssf/`). It is served only once
+`SSF_TRANSMITTERS` lists a transmitter, as a JSON array of
+`{ "issuer", "provider", "workosConnectionId"? }`: the public HTTPS issuer of the transmitter and
+the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
+connection of its organization's IdP, and only a `workos` transmitter may name one, so one
+organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
+both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
+supported events.
+
+Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
+`secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
+any other issuer is `400 invalid_issuer` before a key fetch. The signature is checked against the
+key set the transmitter's `/.well-known/ssf-configuration` names, fetched through the SSRF guards
+of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at most 24 hours old
+and at most 30 seconds in the future. An invalid SET answers `400 { err, description }`
+(`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); a valid one answers
+`202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
+after that every request from it answers `429` with `Retry-After` before its body is read.
+
+`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
+`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
+`end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
+caller can send), and publish the feed entries. Like Apple's consent revocation, the device
+operation also deletes issued first-party native authorization codes, which the authorization-code
+delete guard admits for reason `ssf_signal` (migration `0110`). `iss_sub` (of the transmitter's own
+issuer) and `opaque` subjects match a sign-in method of the provider (and, for `workos`, of the
+configured connection); `email` matches the address that provider verified on such a method
+(`verified_email`). A mirrored `workos` method without a verified email matches its account's
+primary email instead, still only within the configured connection. A `complex` subject is read
+through `user`. The operation id derives from the issuer, `jti`, operation and account, so a
+retransmitted SET replays its stored result. The SSF `verification` event and every other event
+are accepted and change nothing. A retryable store failure, a feed failure, or an unreachable key
+set answers `503` with `Retry-After`; a permanent store failure answers `500`.
 
 ## Tests
 

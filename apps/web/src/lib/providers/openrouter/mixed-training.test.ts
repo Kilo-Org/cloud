@@ -12,7 +12,7 @@ import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gatew
 import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { renderProviders, stageTrainingRestrictions } from './sync-providers';
-import { mixedTrainingModels, openRouterRetention, type ZdrRoutes } from './endpoint-retention';
+import { openRouterModelPolicy, type ZdrRoutes } from './endpoint-retention';
 
 jest.mock('./inject-direct-byok-providers', () => ({
   injectDirectByokProviders: async (providers: unknown) => providers,
@@ -269,22 +269,22 @@ test('requires two distinct live routes on the same variant and provider', () =>
     [`${id}:free`, 'mistral/zdr'],
   ]) {
     const mismatch: ZdrRoutes = new Map([[modelId, new Map([[tag, 'zdr']])]]);
-    expect(mixedTrainingModels(provider, [card], inventory, mismatch).size).toBe(0);
+    expect(openRouterModelPolicy(id, [card], provider, inventory, mismatch).restricted).toBe(false);
   }
 });
 
 test('only known training tags are excluded from the remaining routes’ retention', () => {
   const safety: ZdrRoutes = new Map([[id, new Map([['mistral/zdr', 'safety']])]]);
-  const mixed = mixedTrainingModels(provider, [card], inventory, safety).get(id);
-  expect(openRouterRetention(card, provider, inventory, safety, mixed)).toEqual({
-    retainsPrompts: false,
-    safetyRetention: true,
+  expect(openRouterModelPolicy(id, [card], provider, inventory, safety)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: false, safetyRetention: true },
   });
   const extra = {
     [id]: { ...inventory[id], endpoints: [...inventory[id].endpoints, { tag: 'mistral/other' }] },
   };
-  expect(openRouterRetention(card, provider, extra, safety, mixed)).toEqual({
-    retainsPrompts: true,
+  expect(openRouterModelPolicy(id, [card], provider, extra, safety)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: true },
   });
 });
 
@@ -297,10 +297,10 @@ test('an explicit non-training card can still retain prompts even when Contribut
       data_policy: { training: false, retainsPrompts: true },
     },
   };
-  expect(mixedTrainingModels(provider, [safe], inventory, routes).size).toBe(0);
-  const mixed = mixedTrainingModels(provider, [safe, card], inventory, null).get(id);
-  expect(mixed?.excludedTags).toEqual(new Set(['mistral/contributor']));
-  expect(openRouterRetention(card, provider, inventory, routes, mixed)).toEqual({
-    retainsPrompts: true,
+  expect(openRouterModelPolicy(id, [safe], provider, inventory, routes).restricted).toBe(false);
+  expect(openRouterModelPolicy(id, [safe, card], provider, inventory, null).restricted).toBe(true);
+  expect(openRouterModelPolicy(id, [safe, card], provider, inventory, routes)).toEqual({
+    restricted: true,
+    retention: { retainsPrompts: true },
   });
 });

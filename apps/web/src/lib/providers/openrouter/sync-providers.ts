@@ -68,12 +68,7 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
-import {
-  mixedTrainingModels,
-  openRouterRetention,
-  openRouterZdrSource,
-  type ZdrRoutes,
-} from './endpoint-retention';
+import { openRouterModelPolicy, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
 import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
@@ -242,23 +237,32 @@ export async function renderProviders(params: {
   const mixedProvidersByModel = new Map<string, string[]>();
   for (const data of providerModelData) {
     const { provider, models } = data;
-    const mixed = mixedTrainingModels(provider, models, openRouterModels, params.zdrRoutes);
-    for (const id of mixed.keys()) {
-      const slugs = mixedProvidersByModel.get(id) ?? [];
-      slugs.push(provider.slug);
-      mixedProvidersByModel.set(id, slugs);
+    const mixed = new Set<string>();
+    for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
+      const { restricted, retention } = openRouterModelPolicy(
+        id,
+        cards,
+        provider,
+        openRouterModels,
+        params.zdrRoutes
+      );
+      if (restricted) {
+        mixed.add(id);
+        const slugs = mixedProvidersByModel.get(id) ?? [];
+        slugs.push(provider.slug);
+        mixedProvidersByModel.set(id, slugs);
+      }
+      for (const { endpoint } of cards) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        if (restricted) endpoint.provider_display_name = provider.displayName;
+        endpoint.data_policy = {
+          training: restricted ? false : endpoint.data_policy?.training,
+          ...retention,
+        };
+      }
     }
-    data.mixedTrainingModelIds = new Set(mixed.keys());
-    for (const model of models) {
-      if (!model.endpoint) continue;
-      const restricted = mixed.get(getSnapshotModelVariantId(model));
-      delete model.endpoint.provider_slug;
-      if (restricted) model.endpoint.provider_display_name = provider.displayName;
-      model.endpoint.data_policy = {
-        training: restricted ? false : model.endpoint.data_policy?.training,
-        ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes, restricted),
-      };
-    }
+    data.mixedTrainingModelIds = mixed;
   }
 
   await injectVercelModels({

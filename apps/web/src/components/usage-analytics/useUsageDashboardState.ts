@@ -337,7 +337,7 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
         : 'overview';
       const filters = deserializeFiltersFromParams(params);
 
-      setStateInternal({
+      const restoredState: DashboardState = {
         period,
         granularity,
         costSource,
@@ -347,7 +347,12 @@ export function useUsageDashboardState(defaultState?: Partial<DashboardState>): 
         personalView,
         orgScope,
         usageView,
-      });
+      };
+      // Keep the last-synced snapshot aligned with the URL restored by
+      // popstate even though the sync effect returns early under `'ignore'`;
+      // otherwise re-selecting the pre-popstate state would look like a no-op.
+      prevState.current = restoredState;
+      setStateInternal(restoredState);
 
       // After the state update flushes, resume pushing to the URL.
       // One animation frame is enough for React to commit the state.

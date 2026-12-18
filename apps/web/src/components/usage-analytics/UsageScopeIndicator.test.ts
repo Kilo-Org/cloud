@@ -190,6 +190,30 @@ describe('useUsageDashboardState organization scope persistence', () => {
     expect(current().state.orgScope).toBe(scopeState.ORG_SCOPE_SELF);
   });
 
+  it('serializes scope after popstate restoration to the org default', () => {
+    mockSearchParams = new URLSearchParams('scope=self');
+    location.search = '?scope=self';
+    const current = renderHook({ orgScope: 'org-1' });
+    expect(current().state.orgScope).toBe(scopeState.ORG_SCOPE_SELF);
+
+    location.search = '';
+    mockSearchParams = new URLSearchParams();
+    act(() => {
+      window.dispatchEvent(new Event('popstate'));
+    });
+    expect(current().state.orgScope).toBe('org-1');
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    rafCallbacks.splice(0).forEach(callback => callback(0));
+
+    act(() => {
+      current().setState({ orgScope: scopeState.ORG_SCOPE_SELF });
+    });
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    const url = new URL(mockReplace.mock.calls[0]?.[0] ?? '');
+    expect(url.searchParams.get('scope')).toBe(scopeState.ORG_SCOPE_SELF);
+  });
+
   it('defaults non-admin organization members to self', () => {
     const current = renderHook();
     expect(current().state.orgScope).toBe(scopeState.ORG_SCOPE_SELF);

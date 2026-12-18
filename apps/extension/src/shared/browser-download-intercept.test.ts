@@ -7,16 +7,15 @@ import {
   DOWNLOAD_RESPONSE_PATTERNS,
   downloadResponseName,
   downloadResponsePause,
+  isDownloadResponse,
+} from './browser-download-intercept';
+import type { DownloadResponsePause } from './browser-download-intercept';
+import {
   INTERCEPT_POLL_MS,
   INTERCEPT_WAIT_MS,
   interceptWait,
-  isDownloadResponse,
-} from './browser-download-intercept';
-import type {
-  DownloadResponsePause,
-  InterceptWaitReading,
-  InterceptWaitState,
-} from './browser-download-intercept';
+} from './browser-download-intercept-wait';
+import type { InterceptWaitReading, InterceptWaitState } from './browser-download-intercept-wait';
 
 const attachmentPause = (requestId: string) => ({
   documentURL: 'https://app.example/reports/q4.pdf',
@@ -57,6 +56,29 @@ describe('the response pause', () => {
     expect(paused.requestId).toBe('r-network');
     expect(paused.networkId).toBe('net-1');
     expect(pausedOf(attachmentPause('r-plain')).networkId).toBeUndefined();
+  });
+
+  it('marks a 3xx response with a Location as a redirect whose network id still owes the follow-up', () => {
+    const redirect = pausedOf({
+      documentURL: 'https://app.example/start',
+      networkId: 'net-1',
+      requestId: 'r-redirect',
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html' },
+        { name: 'Location', value: 'https://app.example/report.pdf' },
+      ],
+      responseStatusCode: 302,
+    });
+    const terminal = pausedOf({
+      documentURL: 'https://app.example/report.pdf',
+      networkId: 'net-1',
+      requestId: 'r-terminal',
+      responseHeaders: [{ name: 'Content-Type', value: 'application/pdf' }],
+      responseStatusCode: 200,
+    });
+
+    expect(redirect.redirect).toBe(true);
+    expect(terminal.redirect).toBe(false);
   });
 
   it('continues a rendered page and fails a file, with the protocol reason that writes nothing', () => {

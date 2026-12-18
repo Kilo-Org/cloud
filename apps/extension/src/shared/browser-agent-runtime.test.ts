@@ -29,7 +29,13 @@ import {
 import type { BrowserGrant } from './browser-agent-checks';
 import { createRuntimeBrowserBridge } from './local-agents/browser-bridge';
 import { LOCAL_AGENT_ERROR_CODES } from './local-agents/jsonrpc';
-import { INTERCEPT_POLL_MS, INTERCEPT_WAIT_MS } from './browser-download-intercept';
+import { INTERCEPT_IDLE_DISARM_MS } from './browser-download-intercept';
+import { INTERCEPT_POLL_MS, INTERCEPT_WAIT_MS } from './browser-download-intercept-wait';
+import {
+  createStorageSessionResponseInterceptPersistence,
+  RESPONSE_INTERCEPT_STATE_KEY,
+} from './browser-download-intercept-state';
+import type { ResponseInterceptPersistence } from './browser-download-intercept-state';
 import { createDownloadHold } from './browser-download-hold';
 import type {
   ApprovalNeed,
@@ -516,6 +522,7 @@ const createHarness = async (
     readonly downloadsGranted?: boolean;
     readonly downloadsResolver?: () => BrowserDownloadsApi | undefined;
     readonly leases?: TabLeaseRegistry;
+    readonly responseInterceptPersistence?: ResponseInterceptPersistence;
     readonly share?: boolean;
     readonly tabGroups?: BrowserTabGroupController;
     readonly tabsApi?: BrowserTabsApi;
@@ -541,6 +548,9 @@ const createHarness = async (
     ...(downloadsApi === undefined ? {} : { downloadsApi }),
     ...(options.downloadHold === undefined ? {} : { downloadHold: options.downloadHold }),
     leases,
+    ...(options.responseInterceptPersistence === undefined
+      ? {}
+      : { responseInterceptPersistence: options.responseInterceptPersistence }),
     scriptingApi: undefined,
     ...(options.tabGroups === undefined ? {} : { tabGroups: options.tabGroups }),
     tabsApi: options.tabsApi ?? createTabsApi(),
@@ -557,6 +567,24 @@ const createHarness = async (
   }
 
   return { cdp, downloads: fallbackDownloads, leases, runtime };
+};
+
+/** A `storage.session` stand-in shared by two runtimes, as the worker before and after a restart see it. */
+const createInterceptPersistence = (): {
+  readonly persistence: ResponseInterceptPersistence;
+  readonly store: Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>;
+} => {
+  const store = new Map<typeof RESPONSE_INTERCEPT_STATE_KEY, unknown>();
+
+  return {
+    persistence: createStorageSessionResponseInterceptPersistence({
+      getItem: key => store.get(key),
+      setItem: (key, value) => {
+        store.set(key, value);
+      },
+    }),
+    store,
+  };
 };
 
 const createGroups = () => {
@@ -2221,7 +2249,6 @@ describe('agent browser calls', () => {
     vi.useFakeTimers();
 
     try {
-      let outcome: BrowserToolRunOutcome | undefined = undefined;
       const pending = runtime.runTool({
         agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
         arguments: { url: `${MAIN_ORIGIN}/matched.pdf` },
@@ -2230,22 +2257,18 @@ describe('agent browser calls', () => {
         toolName: 'browser_navigate',
       });
 
-      void pending.then(result => {
-        outcome = result;
-      });
-
       // The pause's networkId answers the Document request, so the settle finishes in a few polls rather than
-      // waiting the full INTERCEPT_WAIT_MS for a Document already answered.
+      // Waiting the full INTERCEPT_WAIT_MS for a Document already answered.
       await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      const outcome = await pending;
 
-      expect(outcome).toBeDefined();
       expect(outcome).toMatchObject({
         afterAction: true,
         items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
         kind: 'needs_permission',
       });
       const error =
-        outcome?.kind === 'needs_permission' && !outcome.result.ok ? outcome.result.error : '';
+        outcome.kind === 'needs_permission' && !outcome.result.ok ? outcome.result.error : '';
 
       expect(error).toContain('matched.pdf');
     } finally {
@@ -2284,7 +2307,7 @@ describe('agent browser calls', () => {
     expect(first).toMatchObject({ kind: 'needs_permission' });
 
     // A debugger detach and re-attach restarts Chromium's Fetch request ids: the re-armed interceptor must answer
-    // the reused id instead of treating it as an already-answered pause and leaving the response hanging.
+    // The reused id instead of treating it as an already-answered pause and leaving the response hanging.
     const second = await navigate();
 
     expect(second).toMatchObject({ kind: 'needs_permission' });
@@ -2366,6 +2389,484 @@ describe('agent browser calls', () => {
     expect(error).toContain('redirect.pdf');
   });
 
+  it('holds the settle through a continued redirect until the redirected attachment is paused', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    cdp.setHandlers({
+      'Page.navigate': () => {
+        cdp.emit('Network.requestWillBeSent', {
+          request: { method: 'GET', url: `${MAIN_ORIGIN}/start` },
+          requestId: 'net-redirect',
+          timestamp: 1,
+          type: 'Document',
+        });
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/start`,
+          networkId: 'net-redirect',
+          requestId: 'redirect-1',
+          responseHeaders: [
+            { name: 'Content-Type', value: 'text/html' },
+            { name: 'Location', value: `${MAIN_ORIGIN}/report.pdf` },
+          ],
+          responseStatusCode: 302,
+        });
+        setTimeout(() => {
+          cdp.emit('Fetch.requestPaused', {
+            documentURL: `${MAIN_ORIGIN}/report.pdf`,
+            networkId: 'net-redirect',
+            requestId: 'redirect-2',
+            responseHeaders: [
+              { name: 'Content-Disposition', value: 'attachment; filename="redirect.pdf"' },
+              { name: 'Content-Type', value: 'application/pdf' },
+            ],
+            responseStatusCode: 200,
+          });
+        }, INTERCEPT_POLL_MS * 3);
+
+        return { errorText: 'net::ERR_ABORTED' };
+      },
+    });
+
+    vi.useFakeTimers();
+
+    try {
+      const pending = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+        arguments: { url: `${MAIN_ORIGIN}/redirect` },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_navigate',
+      });
+
+      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 10);
+      const outcome = await pending;
+
+      expect(outcome).toMatchObject({
+        afterAction: true,
+        items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+        kind: 'needs_permission',
+      });
+      const error =
+        outcome.kind === 'needs_permission' && !outcome.result.ok ? outcome.result.error : '';
+
+      expect(error).toContain('redirect.pdf');
+      expect(
+        cdp
+          .sent()
+          .filter(
+            command =>
+              command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
+          )
+          .map(command => [command.method, command.params?.['requestId']])
+      ).toStrictEqual([
+        ['Fetch.continueResponse', 'redirect-1'],
+        ['Fetch.failRequest', 'redirect-2'],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names every download stopped while no intercept call was active', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    for (const [requestId, url, filename] of [
+      ['delayed-a', `${MAIN_ORIGIN}/a.pdf`, 'a.pdf'],
+      ['delayed-b', `${FRAME_ORIGIN}/b.pdf`, 'b.pdf'],
+    ] as const) {
+      cdp.emit('Fetch.requestPaused', {
+        documentURL: url,
+        networkId: `net-${requestId}`,
+        requestId,
+        responseHeaders: [
+          { name: 'Content-Disposition', value: `attachment; filename="${filename}"` },
+          { name: 'Content-Type', value: 'application/pdf' },
+        ],
+        responseStatusCode: 200,
+      });
+    }
+
+    await Promise.resolve();
+
+    const reported = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(reported).toMatchObject({
+      afterAction: true,
+      kind: 'needs_permission',
+      result: { ok: false },
+    });
+    expect(reported.kind === 'needs_permission' ? reported.items : []).toStrictEqual([
+      { class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download },
+      { class: 'sensitive', origin: FRAME_ORIGIN, reason: SENSITIVE_REASON.download },
+    ]);
+    const error =
+      reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : '';
+
+    expect(error).toContain('a.pdf');
+    expect(error).toContain('b.pdf');
+  });
+
+  it('bounds the delayed-stop queue and keeps the newest entries', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    for (let index = 0; index < 70; index += 1) {
+      const name = `file-${String(index).padStart(2, '0')}.pdf`;
+
+      // The same late file twice must not take two queue slots.
+      for (let repeat = 0; repeat < (index === 0 ? 2 : 1); repeat += 1) {
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/${name}`,
+          networkId: `net-${index}-${repeat}`,
+          requestId: `late-${index}-${repeat}`,
+          responseHeaders: [
+            { name: 'Content-Disposition', value: `attachment; filename="${name}"` },
+            { name: 'Content-Type', value: 'application/pdf' },
+          ],
+          responseStatusCode: 200,
+        });
+      }
+    }
+
+    await Promise.resolve();
+
+    const reported = await runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+    const error =
+      reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : '';
+
+    expect(error).toContain('file-69.pdf');
+    expect(error).toContain('file-06.pdf');
+    expect(error).not.toContain('file-00.pdf');
+    expect(error).not.toContain('file-05.pdf');
+  });
+
+  it('answers a pause that lands while Fetch.disable is still in flight', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const disableGate = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Fetch.disable': async () => {
+        await disableGate.promise;
+
+        return {};
+      },
+    });
+
+    await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    vi.useFakeTimers();
+
+    try {
+      const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+
+      for (let turn = 0; turn < 20; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- let the disarm transition reach its Fetch.disable round trip
+        await Promise.resolve();
+      }
+      expect(cdp.commands()).toContain('Fetch.disable');
+
+      cdp.emit('Fetch.requestPaused', {
+        documentURL: `${MAIN_ORIGIN}/during.pdf`,
+        networkId: 'net-during',
+        requestId: 'during-disable',
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="during.pdf"' },
+          { name: 'Content-Type', value: 'application/pdf' },
+        ],
+        responseStatusCode: 200,
+      });
+      for (let turn = 0; turn < 10; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- let the pause listener run while Fetch.disable is still pending
+        await Promise.resolve();
+      }
+
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.failRequest')
+          .map(command => command.params?.['requestId'])
+      ).toContain('during-disable');
+
+      disableGate.resolve();
+      await closing;
+
+      cdp.emit('Fetch.requestPaused', {
+        documentURL: `${MAIN_ORIGIN}/after.pdf`,
+        networkId: 'net-after',
+        requestId: 'after-disable',
+        responseHeaders: [
+          { name: 'Content-Disposition', value: 'attachment; filename="after.pdf"' },
+          { name: 'Content-Type', value: 'application/pdf' },
+        ],
+        responseStatusCode: 200,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(
+        cdp
+          .sent()
+          .filter(command => command.method === 'Fetch.failRequest')
+          .map(command => command.params?.['requestId'])
+      ).not.toContain('after-disable');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses to arm an interceptor for a call whose session closed during preflight', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const preflightGate = Promise.withResolvers<void>();
+    const preflightReached = Promise.withResolvers<void>();
+    let parked = false;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': async () => {
+        if (!parked) {
+          parked = true;
+          preflightReached.resolve();
+          await preflightGate.promise;
+        }
+
+        return {
+          frameTree: {
+            childFrames: [],
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/dashboard` },
+          },
+        };
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await preflightReached.promise;
+    // The session closes while the call is parked before armTabInterceptor: the snapshot misses the interceptor.
+    await runtime.closeSession({ sessionHandle: 'session-1' });
+    preflightGate.resolve();
+    await pending;
+
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+
+    cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/closed.pdf`,
+      networkId: 'net-closed',
+      requestId: 'closed-session',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="closed.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+
+    expect(
+      cdp
+        .sent()
+        .filter(
+          command =>
+            command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
+        )
+        .map(command => command.params?.['requestId'])
+    ).not.toContain('closed-session');
+  });
+
+  it('does not arm an interceptor for a caller disposed while the call is in preflight', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const preflightGate = Promise.withResolvers<void>();
+    const preflightReached = Promise.withResolvers<void>();
+    let parked = false;
+
+    cdp.setHandlers({
+      'Page.getFrameTree': async () => {
+        if (!parked) {
+          parked = true;
+          preflightReached.resolve();
+          await preflightGate.promise;
+        }
+
+        return {
+          frameTree: {
+            childFrames: [],
+            frame: { id: 'main', securityOrigin: MAIN_ORIGIN, url: `${MAIN_ORIGIN}/dashboard` },
+          },
+        };
+      },
+    });
+
+    const caller = agent();
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller,
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await preflightReached.promise;
+    runtime.disposeCaller(caller);
+    preflightGate.resolve();
+    await pending;
+
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+
+    cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/disposed.pdf`,
+      networkId: 'net-disposed',
+      requestId: 'disposed-session',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="disposed.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+
+    expect(
+      cdp
+        .sent()
+        .filter(
+          command =>
+            command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
+        )
+        .map(command => command.params?.['requestId'])
+    ).not.toContain('disposed-session');
+  });
+
+  it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    const first = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+
+    await first.runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    first.cdp.emit('Fetch.requestPaused', {
+      documentURL: `${MAIN_ORIGIN}/persisted.pdf`,
+      networkId: 'net-persisted',
+      requestId: 'persisted-1',
+      responseHeaders: [
+        { name: 'Content-Disposition', value: 'attachment; filename="persisted.pdf"' },
+        { name: 'Content-Type', value: 'application/pdf' },
+      ],
+      responseStatusCode: 200,
+    });
+    await Promise.resolve();
+    await first.runtime.suspend();
+
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toMatchObject({
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+    });
+
+    const second = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+    });
+    const reported = await second.runtime.runTool({
+      agent: { authorized: [readGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(reported).toMatchObject({
+      afterAction: true,
+      kind: 'needs_permission',
+      result: { ok: false },
+    });
+    const error =
+      reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : '';
+
+    expect(error).toContain('persisted.pdf');
+    expect(second.cdp.commands()).toContain('Fetch.enable');
+  });
+
+  it('disarms an idle interceptor before the worker sleeps and wakes it on the next call', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    vi.useFakeTimers();
+
+    try {
+      const navigate = runtime.runTool({
+        agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+        arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_navigate',
+      });
+
+      await vi.advanceTimersByTimeAsync(INTERCEPT_POLL_MS * 3);
+      const navigated = await navigate;
+      expect(navigated).toMatchObject({ kind: 'result', result: { ok: true } });
+      expect(cdp.commands()).not.toContain('Fetch.disable');
+
+      await vi.advanceTimersByTimeAsync(INTERCEPT_IDLE_DISARM_MS);
+      for (let turn = 0; turn < 20; turn += 1) {
+        // eslint-disable-next-line no-await-in-loop -- let the idle disarm finish its Fetch.disable round trip
+        await Promise.resolve();
+      }
+      expect(cdp.commands()).toContain('Fetch.disable');
+
+      const snapshot = await runtime.runTool({
+        agent: { authorized: [readGrant] },
+        arguments: {},
+        caller: agent(),
+        tabId: TAB_ID,
+        toolName: 'browser_snapshot',
+      });
+
+      expect(snapshot.kind).toBe('result');
+      expect(cdp.commands().filter(method => method === 'Fetch.enable')).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('releases the tab response interceptor when the agent session closes or the tab is disposed', async () => {
     const closing = await createHarness({ downloadsGranted: false });
     const navigate = (runtime: BrowserRuntime) =>
@@ -2396,6 +2897,22 @@ describe('agent browser calls', () => {
     expect(disposed.cdp.commands()).not.toContain('Fetch.disable');
     await disposed.runtime.disposeTab(TAB_ID);
     expect(disposed.cdp.commands()).toContain('Fetch.disable');
+
+    const callerDisposed = await createHarness({ downloadsGranted: false });
+
+    await expect(navigate(callerDisposed.runtime)).resolves.toMatchObject({
+      kind: 'result',
+      result: { ok: true },
+    });
+    expect(callerDisposed.cdp.commands()).not.toContain('Fetch.disable');
+    callerDisposed.runtime.disposeCaller(agent());
+
+    for (let turn = 0; turn < 20; turn += 1) {
+      // eslint-disable-next-line no-await-in-loop -- let the session sweep reach its Fetch.disable round trip
+      await Promise.resolve();
+    }
+
+    expect(callerDisposed.cdp.commands()).toContain('Fetch.disable');
   });
 
   it('releases the tab response interceptor when a panel runs on the tab or permission is granted', async () => {
@@ -2426,13 +2943,14 @@ describe('agent browser calls', () => {
     expect(panelFixture.cdp.commands()).toContain('Fetch.disable');
 
     const downloads = createFakeDownloads();
-    let api: BrowserDownloadsApi | undefined = undefined;
-    const grantFixture = await createHarness({ downloadsResolver: () => api });
+    const granted: { downloads?: BrowserDownloadsApi } = {};
+    const grantFixture = await createHarness({ downloadsResolver: () => granted.downloads });
 
     await navigate(grantFixture.runtime);
     expect(grantFixture.cdp.commands()).not.toContain('Fetch.disable');
 
-    api = downloads.api;
+    const { api } = downloads;
+    granted.downloads = api;
 
     const snapshot = await grantFixture.runtime.runTool({
       agent: { authorized: [readGrant] },

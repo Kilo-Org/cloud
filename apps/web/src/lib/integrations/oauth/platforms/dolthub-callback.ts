@@ -18,6 +18,7 @@ import {
   buildIntegrationOAuthRedirectPathFromState,
   organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 
 /**
@@ -28,10 +29,11 @@ import {
  */
 export async function handleDoltHubOAuthCallback(request: NextRequest) {
   try {
-    const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
-    if (authFailedResponse) {
+    const auth = await getUserFromAuth({ adminOnly: false });
+    if (auth.authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
+    const user = auth.user;
 
     const searchParams = request.nextUrl.searchParams;
     const code = searchParams.get('code');
@@ -117,6 +119,12 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
       });
       return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
     }
+
+    const scopeMismatch = signedOrganizationScopeMismatchResponse(
+      auth,
+      owner.type === 'org' ? owner.id : undefined
+    );
+    if (scopeMismatch) return scopeMismatch;
 
     if (owner.type === 'org') {
       // The organization row stores the shared DoltHub access token, so

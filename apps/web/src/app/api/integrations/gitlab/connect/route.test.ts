@@ -7,6 +7,7 @@ import { storeGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
@@ -20,6 +21,7 @@ jest.mock('@/lib/integrations/platforms/gitlab/oauth-credentials', () => ({
   storeGitLabOAuthCredentials: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
 
@@ -327,5 +329,61 @@ describe('GET /api/integrations/gitlab/connect', () => {
       expect.objectContaining({ instanceUrl: instanceUrl.replace(/\/$/, ''), returnTo }),
       USER_ID
     );
+  });
+
+  test('refuses an organization-scoped bearer token targeting personal scope on GET', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-gitlab-123',
+    } as never);
+
+    const response = await callGitLabConnect(makeRequest('/api/integrations/gitlab/connect'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token targeting an organization on POST before caching credentials', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'org-gitlab-123',
+        instanceUrl: 'https://gitlab.example.com',
+        clientId: 'client-id',
+        clientSecret: 'client-secret',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedStoreGitLabOAuthCredentials).not.toHaveBeenCalled();
+    expect(mockedCreateGitLabOAuthState).not.toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('admits an organization-scoped bearer token matching the POST organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'org-gitlab-123',
+    } as never);
+
+    const response = await callGitLabConnectPost(
+      makeJsonRequest('/api/integrations/gitlab/connect', {
+        organizationId: 'ORG-GITLAB-123',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockedCreateGitLabOAuthState).toHaveBeenCalled();
+    expect(mockedBuildGitLabOAuthUrl).toHaveBeenCalled();
   });
 });

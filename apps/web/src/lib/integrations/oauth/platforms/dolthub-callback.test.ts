@@ -14,6 +14,7 @@ import { handleDoltHubOAuthCallback } from '@/lib/integrations/oauth/platforms/d
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/dolthub-service', () => ({
@@ -21,6 +22,7 @@ jest.mock('@/lib/integrations/dolthub-service', () => ({
   upsertDoltHubInstallation: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
@@ -201,5 +203,43 @@ describe('handleDoltHubOAuthCallback owner authorization', () => {
       tokens: TOKENS,
     });
     expect(redirectPath(response)).toBe('/integrations/dolthub?success=installed');
+  });
+
+  test('refuses an organization-scoped bearer token completing a personal flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+    const state = await createOAuthState(`user_${USER_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token completing an organization flow', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'dolthub',
+    });
+
+    const response = await handleDoltHubOAuthCallback(makeRequest(state));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedExchangeDoltHubOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDoltHubInstallation).not.toHaveBeenCalled();
   });
 });

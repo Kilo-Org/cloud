@@ -16,9 +16,11 @@ jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   beginProviderOAuthAttempt: jest.fn(async () => undefined),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<object>('@sentry/nextjs'),
   captureException: jest.fn(),
 }));
 
@@ -113,5 +115,20 @@ describe('GET /api/integrations/discord/connect', () => {
     expect(await verifyOAuthState(state ?? null)).toEqual(
       expect.objectContaining({ owner: `user_${USER_ID}`, userId: USER_ID })
     );
+  });
+
+  test('refuses an organization-scoped bearer token targeting personal scope', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID,
+    } as never);
+
+    const response = await callDiscordConnect(makeRequest('/api/integrations/discord/connect'));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
   });
 });

@@ -117,6 +117,10 @@ const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
 const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 const storeUpdateChain = createSerialAsyncChain();
+let storeMutationVersion = 0;
+
+/* Monotonic counter for persisted remote MCP store mutations; cache readers compare it before and after loading. */
+export const remoteMcpStoreMutationVersion = (): number => storeMutationVersion;
 const normalizedStores = new WeakMap<object, RemoteMcpStore>();
 const normalizedServers = new WeakMap<object, RemoteMcpServer>();
 const normalizedToolLists = new WeakMap<object, readonly RemoteMcpCachedTool[]>();
@@ -459,6 +463,7 @@ export const saveRemoteMcpStore = (
       await restoreToolsEntry(storageArea, toolsKey, previousToolsValue).catch(() => {});
       throw error;
     }
+    storeMutationVersion += 1;
   });
 };
 
@@ -569,6 +574,7 @@ export const updateRemoteMcpStore = <Result>(
       } else {
         await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
       }
+      storeMutationVersion += 1;
     }
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
@@ -581,7 +587,7 @@ export const updateRemoteMcpOAuthState = (
   storageArea: RemoteMcpStorageArea,
   serverId: string,
   patch?: Partial<RemoteMcpOAuthState>
-): Promise<RemoteMcpStoreUpdateOutcome<undefined>> => {
+): Promise<RemoteMcpStoreUpdateOutcome<RemoteMcpOAuthState | undefined>> => {
   const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
   const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
   const generation = accountScopeGeneration();
@@ -654,10 +660,13 @@ export const updateRemoteMcpOAuthState = (
       }
       throw error;
     }
+    storeMutationVersion += 1;
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
-    return { result: undefined, status: 'applied' };
+    const persistedOAuth =
+      updatedServer.auth.type === 'oauth' ? updatedServer.auth.oauth : undefined;
+    return { result: persistedOAuth, status: 'applied' };
   });
 };
 

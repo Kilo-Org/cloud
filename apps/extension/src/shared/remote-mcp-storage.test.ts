@@ -6,6 +6,7 @@ import {
   loadRemoteMcpOAuthState,
   loadRemoteMcpStore,
   normalizeRemoteMcpStore,
+  remoteMcpStoreMutationVersion,
   saveRemoteMcpStore,
   updateRemoteMcpOAuthState,
   updateRemoteMcpStore,
@@ -545,7 +546,10 @@ describe('remote MCP storage', () => {
       tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
     });
 
-    expect(outcome.status).toBe('applied');
+    expect(outcome).toStrictEqual({
+      result: { tokens: { access_token: 'oauth-token', token_type: 'Bearer' } },
+      status: 'applied',
+    });
     expect(accesses).toStrictEqual([
       `get:${REMOTE_MCP_STORAGE_KEY}`,
       `get:${REMOTE_MCP_STORAGE_KEY}`,
@@ -567,6 +571,32 @@ describe('remote MCP storage', () => {
     oauthOnly = false;
     const loaded = await loadRemoteMcpStore(storage);
     expect(loaded.servers[0]?.cachedTools).toStrictEqual(savedServer.cachedTools);
+  });
+
+  it('reports a mutation version for every persisted store change', async () => {
+    const storage = createStorage();
+    const beforeSave = remoteMcpStoreMutationVersion();
+    await saveRemoteMcpStore(storage, { servers: [savedServer] });
+    expect(remoteMcpStoreMutationVersion()).toBe(beforeSave + 1);
+
+    const beforeOAuth = remoteMcpStoreMutationVersion();
+    await updateRemoteMcpOAuthState(storage, savedServer.id, {
+      tokens: { access_token: 'oauth-token', token_type: 'Bearer' },
+    });
+    expect(remoteMcpStoreMutationVersion()).toBe(beforeOAuth + 1);
+
+    const beforeNoop = remoteMcpStoreMutationVersion();
+    await updateRemoteMcpStore(storage, store => ({ result: undefined, store }));
+    expect(remoteMcpStoreMutationVersion()).toBe(beforeNoop);
+
+    const beforeUpdate = remoteMcpStoreMutationVersion();
+    await updateRemoteMcpStore(storage, store => ({
+      result: undefined,
+      store: {
+        servers: store.servers.map(server => ({ ...server, displayName: 'Renamed' })),
+      },
+    }));
+    expect(remoteMcpStoreMutationVersion()).toBe(beforeUpdate + 1);
   });
 
   it('preserves legacy inline cached tools across an OAuth-only write', async () => {

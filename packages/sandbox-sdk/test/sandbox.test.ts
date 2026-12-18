@@ -416,6 +416,365 @@ void test('create sends the environment and profile ids the API advertises', asy
   });
 });
 
+void test('concurrent readiness waits share one wake and poll loop across handles', async () => {
+  let waiting = false;
+  let polls = 0;
+  let starts = 0;
+  const { client, calls } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) return Response.json({ ...sandbox, status: 'stopped' });
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const boxes = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  waiting = true;
+  const infos = await Promise.all(boxes.map(box => box.waitReady({ pollIntervalMs: 1 })));
+  assert.deepEqual(
+    infos.map(info => info.status),
+    ['running', 'running', 'running']
+  );
+  assert.equal(starts, 1);
+  assert.equal(polls, 2);
+  assert.equal(calls.filter(call => call.method === 'POST').length, 1);
+  assert.ok(boxes.every(box => box.info.status === 'running'));
+});
+
+void test('terminal readiness failures update every joined handle', async () => {
+  const failed = { ...sandbox, status: 'failed', errorCode: 'workspace_setup_failed' };
+  let waiting = false;
+  let polls = 0;
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      return Response.json(failed);
+    }
+    return fail(400, 'unexpected');
+  });
+  const [first, second] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  waiting = true;
+  const results = await Promise.allSettled([
+    first.waitReady({ pollIntervalMs: 1 }),
+    second.waitReady({ pollIntervalMs: 1 }),
+  ]);
+  assert.equal(polls, 1);
+  assert.ok(results.every(result => result.status === 'rejected'));
+  assert.equal(first.info.errorCode, 'workspace_setup_failed');
+  assert.equal(second.info.errorCode, 'workspace_setup_failed');
+});
+
+void test('concurrent 409-ready operations coalesce wake and readiness polls', async () => {
+  let waiting = false;
+  let ready = false;
+  let fileReads = 0;
+  let polls = 0;
+  let starts = 0;
+  let releaseFiles!: () => void;
+  const filesGate = new Promise<void>(resolve => {
+    releaseFiles = resolve;
+  });
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) return Response.json({ ...sandbox, status: 'stopped' });
+      ready = true;
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    if (call.method === 'GET' && call.url.pathname === `${sandboxPath}/files`) {
+      if (!ready) {
+        fileReads++;
+        if (fileReads === 3) releaseFiles();
+        await filesGate;
+        return fail(409, 'sandbox_not_running');
+      }
+      return new Response('ok');
+    }
+    return fail(400, 'unexpected');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  waiting = true;
+  assert.deepEqual(
+    await Promise.all([
+      box.files.readText('a.txt'),
+      box.files.readText('b.txt'),
+      box.files.readText('c.txt'),
+    ]),
+    ['ok', 'ok', 'ok']
+  );
+  assert.equal(fileReads, 3);
+  assert.equal(starts, 1);
+  assert.equal(polls, 2);
+});
+
+void test('concurrent start calls share one lifecycle request', async () => {
+  let releaseStart!: () => void;
+  const gate = new Promise<void>(resolve => {
+    releaseStart = resolve;
+  });
+  let starts = 0;
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) return Response.json(sandbox);
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      await gate;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const first = box.start();
+  const second = box.start();
+  const third = box.start();
+  releaseStart();
+  assert.deepEqual(await Promise.all([first, second, third]), [lifecycle, lifecycle, lifecycle]);
+  assert.equal(starts, 1);
+});
+
+void test('leader cancellation hands polling leadership to a follower and preserves wake state', async () => {
+  let waiting = false;
+  let polls = 0;
+  let starts = 0;
+  let pendingStarted!: () => void;
+  const pending = new Promise<void>(resolve => {
+    pendingStarted = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) return Response.json({ ...sandbox, status: 'stopped' });
+      if (polls === 2) {
+        pendingStarted();
+        return new Promise<Response>((_, reject) => {
+          call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+        });
+      }
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const [leaderBox, followerBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  const leader = new AbortController();
+  const reason = new Error('leader cancelled');
+  waiting = true;
+  const leaderWait = leaderBox.waitReady({ pollIntervalMs: 1, signal: leader.signal });
+  const followerWait = followerBox.waitReady({ pollIntervalMs: 1 });
+  await pending;
+  leader.abort(reason);
+  await assert.rejects(leaderWait, error => error === reason);
+  assert.equal((await followerWait).status, 'running');
+  assert.equal(starts, 1);
+  assert.equal(polls, 3);
+  assert.equal(followerBox.info.status, 'running');
+});
+
+void test('follower cancellation does not disturb shared readiness polling', async () => {
+  let waiting = false;
+  let polls = 0;
+  let starts = 0;
+  let poll2Started!: () => void;
+  const poll2 = new Promise<void>(resolve => {
+    poll2Started = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>(resolve => {
+    releasePoll = resolve;
+  });
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) return Response.json({ ...sandbox, status: 'stopped' });
+      if (polls === 2) {
+        poll2Started();
+        await pollGate;
+        return Response.json(sandbox);
+      }
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const [leaderBox, followerBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  const follower = new AbortController();
+  const reason = new Error('follower cancelled');
+  waiting = true;
+  const leaderWait = leaderBox.waitReady({ pollIntervalMs: 1 });
+  const followerWait = followerBox.waitReady({ pollIntervalMs: 1, signal: follower.signal });
+  await poll2;
+  follower.abort(reason);
+  await assert.rejects(followerWait, error => error === reason);
+  releasePoll();
+  assert.equal((await leaderWait).status, 'running');
+  assert.equal(starts, 1);
+  assert.equal(polls, 2);
+});
+
+void test('aborting the last waiter removes the flight for a later wait', async () => {
+  let waiting = false;
+  let polls = 0;
+  let starts = 0;
+  let pendingStarted!: () => void;
+  const pending = new Promise<void>(resolve => {
+    pendingStarted = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) return Response.json({ ...sandbox, status: 'stopped' });
+      if (polls === 2) {
+        pendingStarted();
+        return new Promise<Response>((_, reject) => {
+          call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+        });
+      }
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const cancel = new AbortController();
+  const reason = new Error('last waiter cancelled');
+  waiting = true;
+  const first = box.waitReady({ pollIntervalMs: 1, signal: cancel.signal });
+  await pending;
+  cancel.abort(reason);
+  await assert.rejects(first, error => error === reason);
+  assert.equal((await box.waitReady({ pollIntervalMs: 1 })).status, 'running');
+  assert.equal(starts, 1);
+  assert.equal(polls, 3);
+});
+
+void test('leader cancellation during start does not poison remaining readiness waiters', async () => {
+  let waiting = false;
+  let polls = 0;
+  let starts = 0;
+  let startStarted!: () => void;
+  const startPending = new Promise<void>(resolve => {
+    startStarted = resolve;
+  });
+  const { client } = mock(call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!waiting) return Response.json(sandbox);
+      polls++;
+      if (polls <= 2) return Response.json({ ...sandbox, status: 'stopped' });
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      if (starts === 1) {
+        startStarted();
+        return new Promise<Response>((_, reject) => {
+          call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
+        });
+      }
+      return Response.json(lifecycle, { status: 202 });
+    }
+    return fail(400, 'unexpected');
+  });
+  const [leaderBox, followerBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  const leader = new AbortController();
+  const reason = new Error('leader cancelled during start');
+  waiting = true;
+  const leaderWait = leaderBox.waitReady({ pollIntervalMs: 1, signal: leader.signal });
+  const followerWait = followerBox.waitReady({ pollIntervalMs: 1 });
+  await startPending;
+  leader.abort(reason);
+  await assert.rejects(leaderWait, error => error === reason);
+  assert.equal((await followerWait).status, 'running');
+  assert.equal(starts, 2);
+  assert.equal(polls, 3);
+});
+
+void test('onReady joining an active starting wait promotes it to wake when stopped', async () => {
+  let polling = false;
+  let polls = 0;
+  let starts = 0;
+  let started = false;
+  let pollingStarted!: () => void;
+  const pollPending = new Promise<void>(resolve => {
+    pollingStarted = resolve;
+  });
+  let releasePoll!: () => void;
+  const pollGate = new Promise<void>(resolve => {
+    releasePoll = resolve;
+  });
+  const { client } = mock(async call => {
+    if (call.method === 'GET' && call.url.pathname === sandboxPath) {
+      if (!polling) return Response.json(sandbox);
+      polls++;
+      if (polls === 1) {
+        pollingStarted();
+        await pollGate;
+        return Response.json({ ...sandbox, status: 'stopped' });
+      }
+      return Response.json(sandbox);
+    }
+    if (call.method === 'POST' && call.url.pathname === `${sandboxPath}/start`) {
+      starts++;
+      started = true;
+      return Response.json(lifecycle, { status: 202 });
+    }
+    if (call.method === 'GET' && call.url.pathname === `${sandboxPath}/files`) {
+      if (!started) return fail(503, 'sandbox_starting', { dispatched: false });
+      return new Response('ok');
+    }
+    return fail(400, 'unexpected');
+  });
+  const [firstBox, secondBox] = await Promise.all([
+    client.sandboxes.get(sandboxId),
+    client.sandboxes.get(sandboxId),
+  ]);
+  polling = true;
+  const first = firstBox.files.readText('a.txt');
+  await pollPending;
+  const second = secondBox.files.readText('b.txt');
+  releasePoll();
+  assert.deepEqual(await Promise.all([first, second]), ['ok', 'ok']);
+  assert.equal(starts, 1);
+  assert.equal(polls, 2);
+});
+
 void test('create sends branch overrides for an environment and refuses two repos without one', async () => {
   const { client, calls } = mock(() => Response.json(sandbox, { status: 201 }));
   const environmentId = '11111111-1111-4111-8111-111111111111';

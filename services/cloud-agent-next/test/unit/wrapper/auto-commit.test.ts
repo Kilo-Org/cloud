@@ -159,7 +159,7 @@ function setupSignedCommitGit(input: {
     input.diff ??
     `:100644 100644 ${'1'.repeat(40)} ${signedBlobSha} M\0file.ts\0` +
       `:100644 000000 ${'2'.repeat(40)} ${'0'.repeat(40)} D\0gone.ts\0`;
-  mockGit.mockImplementation(async args => {
+  mockGit.mockImplementation(async (args, options) => {
     if (args[0] === 'status') return ok(' M file.ts');
     if (args[0] === 'commit') return ok();
     if (args.includes('reflog')) return raw(`${commitHash}\n`);
@@ -181,9 +181,29 @@ function setupSignedCommitGit(input: {
     }
     if (args.includes('merge-base')) return ok();
     if (args.includes('diff-tree')) return raw(diff);
-    if (args.includes('cat-file') && args.includes('-s')) return ok(`${signedContents.length}\n`);
-    if (args.includes('cat-file') && args.includes('blob'))
-      return { ...ok(), stdoutBytes: signedContents };
+    if (args.includes('cat-file') && args.some(arg => arg.startsWith('--batch-check'))) {
+      const shas = String(options?.stdin ?? '')
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      return raw(shas.map(sha => `${sha} blob ${signedContents.length}\n`).join(''));
+    }
+    if (args.includes('cat-file') && args.includes('--batch')) {
+      const shas = String(options?.stdin ?? '')
+        .trim()
+        .split('\n')
+        .filter(Boolean);
+      return {
+        ...ok(),
+        stdoutBytes: Buffer.concat(
+          shas.flatMap(sha => [
+            Buffer.from(`${sha} blob ${signedContents.length}\n`),
+            signedContents,
+            Buffer.from('\n'),
+          ])
+        ),
+      };
+    }
     return ok();
   });
   vi.stubGlobal(

@@ -353,14 +353,161 @@ type CollectedChanges =
   | { kind: 'ok'; additions: FileAddition[]; deletions: FileDeletion[] }
   | { kind: 'unavailable'; reason: string };
 
+type BatchHeader = { oid: string; type: string; size: number };
+
+function parseBatchHeader(bytes: Uint8Array): BatchHeader | null {
+  const fields = Buffer.from(bytes).toString('utf8').split(' ');
+  if (fields.length !== 3) return null;
+  const [oid, type, rawSize] = fields;
+  if (!FULL_COMMIT_HASH.test(oid)) return null;
+  if (!/^\d+$/.test(rawSize)) return null;
+  const size = Number(rawSize);
+  if (!Number.isSafeInteger(size)) return null;
+  return { oid, type, size };
+}
+
+function uniqueValidShas(shas: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const valid: string[] = [];
+  for (const sha of shas) {
+    if (!FULL_COMMIT_HASH.test(sha) || seen.has(sha)) continue;
+    seen.add(sha);
+    valid.push(sha);
+  }
+  return valid;
+}
+
+export type BatchedGitBlobReader = {
+  readSizes: (shas: readonly string[]) => Promise<Map<string, number | undefined>>;
+  readBlobs: (shas: readonly string[]) => Promise<Map<string, Buffer | undefined>>;
+};
+
+/**
+ * Reads blob sizes and raw blob contents with at most one `git cat-file
+ * --batch-check` and one `git cat-file --batch` subprocess, fed deduplicated
+ * full object IDs on stdin. Binary payloads are parsed from raw stdout bytes.
+ */
+export function createBatchedGitBlobReader(
+  local: (
+    args: string[],
+    extra?: Pick<GitOptions, 'maxOutputBytes' | 'stdin'>
+  ) => Promise<ExecResult>
+): BatchedGitBlobReader {
+  const knownSizes = new Map<string, number>();
+
+  const seedUndefined = <V>(
+    shas: readonly string[],
+    out: Map<string, V | undefined>
+  ): Map<string, V | undefined> => {
+    for (const sha of shas) out.set(sha, undefined);
+    return out;
+  };
+
+  return {
+    async readSizes(shas) {
+      const sizes = seedUndefined(shas, new Map<string, number | undefined>());
+      const valid = uniqueValidShas(shas);
+      if (valid.length === 0) return sizes;
+      const result = await local(
+        ['cat-file', '--batch-check=%(objectname) %(objecttype) %(objectsize)'],
+        {
+          stdin: `${valid.join('\n')}\n`,
+          maxOutputBytes: Math.max(1024, valid.length * 256 + 64),
+        }
+      );
+      const bytes = result.stdoutBytes;
+      if (
+        result.exitCode !== 0 ||
+        result.terminationReason !== undefined ||
+        result.stdoutTruncated === true ||
+        !bytes ||
+        bytes.length === 0 ||
+        bytes[bytes.length - 1] !== 0x0a
+      )
+        return sizes;
+      const lines = bytes.toString('utf8').split('\n');
+      lines.pop();
+      if (lines.length !== valid.length) return sizes;
+      const parsed: { sha: string; size: number | undefined }[] = [];
+      for (let index = 0; index < valid.length; index += 1) {
+        const header = parseBatchHeader(Buffer.from(lines[index], 'utf8'));
+        if (header === null || header.oid !== valid[index]) return sizes;
+        parsed.push({
+          sha: valid[index],
+          size: header.type === 'blob' ? header.size : undefined,
+        });
+      }
+      for (const entry of parsed) {
+        sizes.set(entry.sha, entry.size);
+        if (entry.size !== undefined) knownSizes.set(entry.sha, entry.size);
+      }
+      return sizes;
+    },
+
+    async readBlobs(shas) {
+      const blobs = seedUndefined(shas, new Map<string, Buffer | undefined>());
+      const valid = uniqueValidShas(shas);
+      if (valid.length === 0) return blobs;
+      let totalKnown = 0;
+      let allKnown = true;
+      for (const sha of valid) {
+        const size = knownSizes.get(sha);
+        if (size === undefined) {
+          allKnown = false;
+          break;
+        }
+        totalKnown += size;
+      }
+      const result = await local(['cat-file', '--batch'], {
+        stdin: `${valid.join('\n')}\n`,
+        maxOutputBytes:
+          (allKnown ? totalKnown : MAX_SIGNED_COMMIT_TOTAL_BYTES) + valid.length * 128 + 64,
+      });
+      const bytes = result.stdoutBytes;
+      if (
+        result.exitCode !== 0 ||
+        result.terminationReason !== undefined ||
+        result.stdoutTruncated === true ||
+        !bytes
+      )
+        return blobs;
+      const parsed = new Map<string, Buffer>();
+      let offset = 0;
+      for (const sha of valid) {
+        const newline: number = bytes.indexOf(0x0a, offset);
+        if (newline < 0) return blobs;
+        const header = parseBatchHeader(bytes.subarray(offset, newline));
+        if (header === null || header.oid !== sha || header.type !== 'blob') return blobs;
+        const cached = knownSizes.get(sha);
+        if (cached !== undefined && cached !== header.size) return blobs;
+        const contentStart: number = newline + 1;
+        const contentEnd = contentStart + header.size;
+        if (contentEnd >= bytes.length || bytes[contentEnd] !== 0x0a) return blobs;
+        parsed.set(sha, bytes.subarray(contentStart, contentEnd));
+        offset = contentEnd + 1;
+      }
+      if (offset !== bytes.length) return blobs;
+      for (const [sha, blob] of parsed) blobs.set(sha, blob);
+      return blobs;
+    },
+  };
+}
+
 export async function collectFileChanges(input: {
   changes: readonly FileChange[];
-  readSize: (sha: string) => Promise<number | undefined>;
-  readBlob: (sha: string, size: number) => Promise<Buffer | undefined>;
+  readSize?: (sha: string) => Promise<number | undefined>;
+  readBlob?: (sha: string, size: number) => Promise<Buffer | undefined>;
+  readSizes?: (shas: readonly string[]) => Promise<Map<string, number | undefined>>;
+  readBlobs?: (shas: readonly string[]) => Promise<Map<string, Buffer | undefined>>;
 }): Promise<CollectedChanges> {
-  const additions: FileAddition[] = [];
+  if (input.changes.length > MAX_SIGNED_COMMIT_FILES)
+    return {
+      kind: 'unavailable',
+      reason: 'the change set is too large for one signed commit request',
+    };
+
   const deletions: FileDeletion[] = [];
-  let totalBytes = 0;
+  const pending: FileChange[] = [];
   for (const change of input.changes) {
     if (change.status === 'D') {
       deletions.push({ path: change.path });
@@ -391,7 +538,31 @@ export async function collectFileChanges(input: {
         kind: 'unavailable',
         reason: 'a file mode change cannot be committed through the API',
       };
-    const size = await input.readSize(change.newSha);
+    pending.push(change);
+  }
+  if (pending.length === 0) return { kind: 'ok', additions: [], deletions };
+
+  const uniqueShas: string[] = [];
+  const seen = new Set<string>();
+  for (const change of pending) {
+    if (seen.has(change.newSha)) continue;
+    seen.add(change.newSha);
+    uniqueShas.push(change.newSha);
+  }
+
+  let sizes: Map<string, number | undefined>;
+  if (input.readSizes !== undefined) {
+    sizes = await input.readSizes(uniqueShas);
+  } else if (input.readSize !== undefined) {
+    sizes = new Map<string, number | undefined>();
+    for (const sha of uniqueShas) sizes.set(sha, await input.readSize(sha));
+  } else {
+    return { kind: 'unavailable', reason: 'a changed file could not be read' };
+  }
+
+  let totalBytes = 0;
+  for (const change of pending) {
+    const size = sizes.get(change.newSha);
     if (size === undefined || !Number.isSafeInteger(size) || size < 0)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     if (size > MAX_SIGNED_COMMIT_FILE_BYTES)
@@ -405,16 +576,30 @@ export async function collectFileChanges(input: {
         kind: 'unavailable',
         reason: 'the change set is too large for one signed commit request',
       };
-    const blob = await input.readBlob(change.newSha, size);
-    if (blob === undefined || blob.length !== size)
+  }
+
+  let blobs: Map<string, Buffer | undefined>;
+  if (input.readBlobs !== undefined) {
+    blobs = await input.readBlobs(uniqueShas);
+  } else if (input.readBlob !== undefined) {
+    blobs = new Map<string, Buffer | undefined>();
+    for (const sha of uniqueShas) {
+      const size = sizes.get(sha);
+      if (size === undefined) continue;
+      blobs.set(sha, await input.readBlob(sha, size));
+    }
+  } else {
+    return { kind: 'unavailable', reason: 'a changed file could not be read' };
+  }
+
+  const additions: FileAddition[] = [];
+  for (const change of pending) {
+    const size = sizes.get(change.newSha);
+    const blob = blobs.get(change.newSha);
+    if (size === undefined || blob === undefined || blob.length !== size)
       return { kind: 'unavailable', reason: 'a changed file could not be read' };
     additions.push({ path: change.path, contents: blob.toString('base64') });
   }
-  if (additions.length + deletions.length > MAX_SIGNED_COMMIT_FILES)
-    return {
-      kind: 'unavailable',
-      reason: 'the change set is too large for one signed commit request',
-    };
   return { kind: 'ok', additions, deletions };
 }
 
@@ -471,7 +656,7 @@ export async function publishSignedCommit(
     });
   const local = (
     args: string[],
-    extra: Pick<GitOptions, 'maxOutputBytes'> = {}
+    extra: Pick<GitOptions, 'maxOutputBytes' | 'stdin'> = {}
   ): Promise<ExecResult> =>
     immutableGit(workspacePath, args, { timeoutMs: GITHUB_LOCAL_TIMEOUT_MS, signal, ...extra });
   const localOid = async (ref: string): Promise<string | undefined> => {
@@ -599,18 +784,11 @@ export async function publishSignedCommit(
     const changes = parseRawTreeDiff(diff.stdoutBytes);
     if (changes === null) return unavailable('the changed paths could not be read');
 
+    const blobReader = createBatchedGitBlobReader(local);
     const collected = await collectFileChanges({
       changes,
-      readSize: async sha => {
-        const result = await local(['cat-file', '-s', sha]);
-        const size = Number(result.stdout.trim());
-        return result.exitCode === 0 && Number.isSafeInteger(size) ? size : undefined;
-      },
-      readBlob: async (sha, size) => {
-        const result = await local(['cat-file', 'blob', sha], { maxOutputBytes: size + 1 });
-        if (result.exitCode !== 0 || result.stdoutTruncated === true) return undefined;
-        return result.stdoutBytes;
-      },
+      readSizes: shas => blobReader.readSizes(shas),
+      readBlobs: shas => blobReader.readBlobs(shas),
     });
     if (collected.kind === 'unavailable') return unavailable(collected.reason);
 

@@ -3,8 +3,11 @@ import {
   computeCreditLotAllocations,
   computeExpiration,
   earliestUnexpiredExpiry,
+  reconcileCreditExpirationsInTransaction,
+  type DrizzleTransaction,
   type ExpiringTransaction,
 } from './credit-expiration';
+import { credit_transactions, kilocode_users, organizations } from './schema';
 
 type Entity = { id: string; microdollars_used: number };
 type LotInit = Partial<ExpiringTransaction> & {
@@ -441,4 +444,182 @@ describe('credit expiration structural work bounds', () => {
       parseSpy.mockRestore();
     }
   });
+});
+
+describe('reconcileCreditExpirationsInTransaction', () => {
+  type OwnerRow = {
+    id: string;
+    microdollars_used: number;
+    total_microdollars_acquired: number;
+    next_credit_expiration_at: string | null;
+  };
+
+  function fakeTx(entity: OwnerRow, lots: ExpiringTransaction[]) {
+    let creditTransactionSelects = 0;
+    let baselineUpdates = 0;
+    const inserts: unknown[] = [];
+    const updates: { table: unknown; values: Record<string, unknown> }[] = [];
+
+    const tx = {
+      select() {
+        let result: unknown[] = [];
+        const builder: Record<string, unknown> = {
+          from(table: unknown) {
+            if (table === credit_transactions) {
+              creditTransactionSelects += 1;
+              result = lots;
+            } else {
+              result = [entity];
+            }
+            return builder;
+          },
+          where() {
+            return builder;
+          },
+          for() {
+            return builder;
+          },
+          leftJoinLateral() {
+            return builder;
+          },
+          limit() {
+            return builder;
+          },
+          as() {
+            return builder;
+          },
+          then(resolve: (value: unknown) => void, reject: (reason: unknown) => void) {
+            return Promise.resolve(result).then(resolve, reject);
+          },
+        };
+        return builder;
+      },
+      insert() {
+        return {
+          values(values: unknown) {
+            inserts.push(values);
+            return Promise.resolve();
+          },
+        };
+      },
+      update(table: unknown) {
+        return {
+          set(values: Record<string, unknown>) {
+            updates.push({ table, values });
+            return { where: () => Promise.resolve() };
+          },
+        };
+      },
+      execute() {
+        baselineUpdates += 1;
+        return Promise.resolve();
+      },
+    };
+
+    return {
+      tx: tx as unknown as DrizzleTransaction,
+      creditTransactionSelects: () => creditTransactionSelects,
+      inserts,
+      updates,
+      baselineUpdates: () => baselineUpdates,
+    };
+  }
+
+  const dueLots = [
+    makeLot({
+      id: 'expired',
+      amount_microdollars: 100,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: '2026-01-01T00:00:00.000Z',
+    }),
+    makeLot({
+      id: 'future',
+      amount_microdollars: 20,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: '2026-06-01T00:00:00.000Z',
+    }),
+    makeLot({
+      id: 'never',
+      amount_microdollars: 10,
+      expiration_baseline_microdollars_used: 0,
+      expiry_date: null,
+    }),
+  ];
+  const notDueLots = dueLots.slice(1);
+
+  for (const owner of [
+    { type: 'user' as const, id: 'user-1' },
+    { type: 'organization' as const, id: 'org-1' },
+  ]) {
+    it(`loads ${owner.type} lots in one query and reconciles expirations`, async () => {
+      const entity: OwnerRow = {
+        id: owner.id,
+        microdollars_used: 50,
+        total_microdollars_acquired: 100,
+        next_credit_expiration_at: '2026-01-01T00:00:00.000Z',
+      };
+      const fake = fakeTx(entity, dueLots);
+      const state = await reconcileCreditExpirationsInTransaction(owner, fake.tx, NOW);
+
+      expect(fake.creditTransactionSelects()).toBe(1);
+      expect(fake.inserts).toHaveLength(1);
+      expect(fake.inserts[0]).toEqual([
+        expect.objectContaining({
+          original_transaction_id: 'expired',
+          amount_microdollars: -50,
+          credit_category: 'credits_expired',
+        }),
+      ]);
+      expect(fake.baselineUpdates()).toBe(1);
+      expect(fake.updates).toHaveLength(1);
+      expect(fake.updates[0]?.table).toBe(owner.type === 'user' ? kilocode_users : organizations);
+      expect(fake.updates[0]?.values).toMatchObject({
+        total_microdollars_acquired: 50,
+        next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+      });
+      if (owner.type === 'organization') {
+        expect(fake.updates[0]?.values).toHaveProperty('microdollars_balance');
+      } else {
+        expect(fake.updates[0]?.values).not.toHaveProperty('microdollars_balance');
+      }
+      expect(state).toEqual({
+        ...entity,
+        total_microdollars_acquired: 50,
+        next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+      });
+    });
+
+    it(`loads ${owner.type} lots in one query when nothing is due`, async () => {
+      const entity: OwnerRow = {
+        id: owner.id,
+        microdollars_used: 0,
+        total_microdollars_acquired: 30,
+        next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+      };
+      const fake = fakeTx(entity, notDueLots);
+      const state = await reconcileCreditExpirationsInTransaction(owner, fake.tx, NOW);
+
+      expect(fake.creditTransactionSelects()).toBe(1);
+      expect(fake.inserts).toEqual([]);
+      expect(fake.baselineUpdates()).toBe(0);
+      expect(fake.updates).toEqual([]);
+      expect(state).toEqual(entity);
+    });
+
+    it(`skips ${owner.type} credit query when onlyIfDue short-circuits`, async () => {
+      const entity: OwnerRow = {
+        id: owner.id,
+        microdollars_used: 0,
+        total_microdollars_acquired: 30,
+        next_credit_expiration_at: '2026-06-01T00:00:00.000Z',
+      };
+      const fake = fakeTx(entity, dueLots);
+      const state = await reconcileCreditExpirationsInTransaction(owner, fake.tx, NOW, {
+        onlyIfDue: true,
+      });
+
+      expect(fake.creditTransactionSelects()).toBe(0);
+      expect(state).toEqual(entity);
+    });
+  }
 });

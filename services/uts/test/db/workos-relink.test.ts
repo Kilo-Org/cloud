@@ -888,10 +888,10 @@ describe('the credential delete guard under relink evidence', () => {
       );
       const {
         rows: [allowed],
-      } = await forger.query<{ ok: boolean }>(
-        'SELECT uts.is_current_workos_relink($1, $2) AS ok',
-        [subject, connection]
-      );
+      } = await forger.query<{ ok: boolean }>('SELECT uts.is_current_workos_relink($1, $2) AS ok', [
+        subject,
+        connection,
+      ]);
       expect(allowed).toEqual({ ok: false });
       await expect(
         forger.query(

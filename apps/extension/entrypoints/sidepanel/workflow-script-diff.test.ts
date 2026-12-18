@@ -304,6 +304,23 @@ describe('workflow script unified diff', () => {
     });
   });
 
+  it('deletes a first line without flagging the next line after terminator normalization', () => {
+    expect(buildUnifiedScriptDiff('x\r\na\r\nb\r\nc\r\nd', 'a\nb\nc\nd')).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,4 +1,3 @@',
+          lines: [
+            { kind: 'del', text: 'x' },
+            { kind: 'context', text: 'a' },
+            { kind: 'context', text: 'b' },
+            { kind: 'context', text: 'c' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('prints -0,0 for a hunk whose old side is empty', () => {
     expect(buildUnifiedScriptDiff('', 'a\nb')).toStrictEqual({
       kind: 'hunks',
@@ -338,10 +355,27 @@ describe('workflow script unified diff', () => {
     expect(buildUnifiedScriptDiff(bigScript, bigScript)).toStrictEqual({ kind: 'unchanged' });
   });
 
-  it('treats scripts differing only in ECMA-262 line terminators as unchanged', () => {
+  it('treats scripts differing only in CR, LF, and CRLF terminators as unchanged', () => {
     expect(buildUnifiedScriptDiff('a\r\nb\r\nc', 'a\nb\nc')).toStrictEqual({ kind: 'unchanged' });
-    expect(buildUnifiedScriptDiff('a\r\nb', 'a\u2028b')).toStrictEqual({ kind: 'unchanged' });
-    expect(buildUnifiedScriptDiff('a\rb', 'a\u2029b')).toStrictEqual({ kind: 'unchanged' });
+    expect(buildUnifiedScriptDiff('a\rb\rc', 'a\nb\nc')).toStrictEqual({ kind: 'unchanged' });
+  });
+
+  it('surfaces changes when U+2028 or U+2029 terminators differ', () => {
+    const expected = {
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,2 +1,2 @@',
+          lines: [
+            { kind: 'context', text: 'a' },
+            { kind: 'del', text: 'b' },
+            { kind: 'add', text: 'b' },
+          ],
+        },
+      ],
+    };
+    expect(buildUnifiedScriptDiff('a\r\nb', 'a\u2028b')).toStrictEqual(expected);
+    expect(buildUnifiedScriptDiff('a\rb', 'a\u2029b')).toStrictEqual(expected);
   });
 
   it('splits lines on CR, U+2028, and U+2029 without phantom empty lines', () => {

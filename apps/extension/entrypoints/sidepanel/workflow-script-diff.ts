@@ -30,10 +30,36 @@ export const DIFF_CONTEXT_LINES = 3;
  * ending in a terminator keeps the trailing empty line, so a
  * trailing-newline-only change still diffs as one changed line instead of
  * being silently swallowed.
+ *
+ * Each line also carries a comparison key that includes any preceding U+2028
+ * or U+2029 terminator, so a terminator swap is not silently treated as
+ * unchanged. CR, LF, and CRLF are equivalent line breaks in JavaScript and map
+ * to the empty key prefix, so pure line-ending normalization or a line moving
+ * to the start of the script does not look like a content edit. U+2028 and
+ * U+2029 are data characters inside string and template literals and keep
+ * their identity.
  */
-const LINE_TERMINATOR_PATTERN = /\r\n|[\r\n\u2028\u2029]/;
-const splitScriptLines = (script: string): string[] =>
-  script === '' ? [] : script.split(LINE_TERMINATOR_PATTERN);
+const LINE_TERMINATOR_PATTERN = /(\r\n|[\r\n\u2028\u2029])/;
+// eslint-disable-next-line typescript-eslint/consistent-type-definitions -- AGENTS.md prefers type
+type ScriptLines = { keys: string[]; lines: string[] };
+
+const canonicalTerminator = (terminator: string | undefined): string =>
+  terminator === '\u2028' || terminator === '\u2029' ? terminator : '';
+
+const splitScriptLines = (script: string): ScriptLines => {
+  if (script === '') {
+    return { keys: [], lines: [] };
+  }
+  const parts = script.split(LINE_TERMINATOR_PATTERN);
+  const lines: string[] = [];
+  const keys: string[] = [];
+  for (let index = 0; index < parts.length; index += 2) {
+    const line = parts[index] ?? '';
+    lines.push(line);
+    keys.push(canonicalTerminator(parts[index - 1]) + line);
+  }
+  return { keys, lines };
+};
 
 const linesEqual = (left: readonly string[], right: readonly string[]): boolean =>
   left.length === right.length && left.every((line, index) => line === right[index]);
@@ -350,31 +376,35 @@ export const buildUnifiedScriptDiff = (oldScript: string, newScript: string): Sc
   if (oldScript === newScript) {
     return { kind: 'unchanged' };
   }
-  const oldLines = splitScriptLines(oldScript);
-  const newLines = splitScriptLines(newScript);
-  if (linesEqual(oldLines, newLines)) {
+  const oldSource = splitScriptLines(oldScript);
+  const newSource = splitScriptLines(newScript);
+  if (linesEqual(oldSource.keys, newSource.keys)) {
     return { kind: 'unchanged' };
   }
+  const oldLines = oldSource.lines;
+  const newLines = newSource.lines;
   if (oldLines.length > MAX_DIFF_LINES || newLines.length > MAX_DIFF_LINES) {
     return { kind: 'tooLarge' };
   }
 
-  const minimumLength = Math.min(oldLines.length, newLines.length);
+  const oldKeys = oldSource.keys;
+  const newKeys = newSource.keys;
+  const minimumLength = Math.min(oldKeys.length, newKeys.length);
   let prefixLength = 0;
-  while (prefixLength < minimumLength && oldLines[prefixLength] === newLines[prefixLength]) {
+  while (prefixLength < minimumLength && oldKeys[prefixLength] === newKeys[prefixLength]) {
     prefixLength += 1;
   }
   let suffixLength = 0;
   const maximumSuffix = minimumLength - prefixLength;
   while (
     suffixLength < maximumSuffix &&
-    oldLines[oldLines.length - 1 - suffixLength] === newLines[newLines.length - 1 - suffixLength]
+    oldKeys[oldKeys.length - 1 - suffixLength] === newKeys[newKeys.length - 1 - suffixLength]
   ) {
     suffixLength += 1;
   }
 
-  const oldMiddle = oldLines.slice(prefixLength, oldLines.length - suffixLength);
-  const newMiddle = newLines.slice(prefixLength, newLines.length - suffixLength);
+  const oldMiddle = oldKeys.slice(prefixLength, oldKeys.length - suffixLength);
+  const newMiddle = newKeys.slice(prefixLength, newKeys.length - suffixLength);
   const ops = computeEditScript(oldMiddle, newMiddle, prefixLength, prefixLength);
   const blocks = mergeBlocks(collectBlocks(ops, prefixLength, prefixLength));
 

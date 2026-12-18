@@ -182,26 +182,23 @@ describe('WorkflowScriptDiff memoization', () => {
 
     for (const terminator of ['\r', '\u2028', '\u2029']) {
       mockBuildDiff.mockReturnValueOnce({
-        kind: 'hunks',
         hunks: [
           {
             header: '@@ -1,1 +1,1 @@',
             lines: [{ kind: 'add', text: `// note${terminator}alert(1)` }],
           },
         ],
+        kind: 'hunks',
       });
       const view = render(<Parent newScript="new" oldScript="old" tick={0} />);
       const spans = [
         ...view.container.querySelectorAll('[aria-label="Script changes"] .font-mono span'),
-      ];
-      expect(
-        spans.some(
-          span => span.className === 'text-syntax-comment' && span.textContent === '// note'
-        )
-      ).toBe(true);
-      expect(
-        spans.some(span => span.className === 'text-syntax-number' && span.textContent === '1')
-      ).toBe(true);
+      ].map(span => ({ className: span.className, textContent: span.textContent }));
+      expect(spans).toContainEqual({
+        className: 'text-syntax-comment',
+        textContent: '// note',
+      });
+      expect(spans).toContainEqual({ className: 'text-syntax-number', textContent: '1' });
       view.unmount();
     }
   });

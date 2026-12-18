@@ -9,14 +9,17 @@ export const MAX_RESTORE_MESSAGES = 1000;
 const MAX_RESTORE_BYTES = 32 * 1024 * 1024;
 
 const messageSchema = z.object({ message: kilo2MessageSchema, parentID: z.string().optional() });
-const pageSchema = z.object({
+const pageHeaderSchema = z.object({
   kind: z.literal('success'),
-  source: z.object({ version: z.literal('v2'), session: z.object({ id: z.string() }) }),
+  source: z.object({ version: z.string(), session: z.unknown().optional() }),
   info: z.object({ id: z.string(), title: z.string().optional() }).passthrough(),
-  messages: z.array(messageSchema),
+  messages: z.custom<unknown[]>(Array.isArray),
   nextCursor: z.string().nullable(),
   omittedItemCount: z.number(),
 });
+const v2SessionSchema = z.object({ id: z.string() });
+const messagesSchema = z.array(messageSchema);
+const locationSchema = z.object({ project: z.object({ id: z.string() }) });
 
 /**
  * Restore native context from the Session DO's history, without v1 session-ingest.
@@ -38,13 +41,9 @@ export async function restoreKilo2History(
   let omitted = 0;
   let truncated = false;
   let title: string | undefined;
-  const encoder = new TextEncoder();
   do {
     const data = await input.readHistoryPage(cursor);
-    const header = pageSchema
-      .omit({ source: true, messages: true })
-      .extend({ source: z.object({ version: z.string() }), messages: z.array(z.unknown()) })
-      .parse(data);
+    const header = pageHeaderSchema.parse(data);
     if (header.info.id !== input.sessionId)
       throw new Error('Cloud history belongs to another native session');
     title ??= header.info.title?.trim().slice(0, 200) || undefined;
@@ -58,19 +57,26 @@ export async function restoreKilo2History(
       break;
     }
     omitted += header.omittedItemCount;
-    const page = pageSchema.parse(data);
-    if (page.info.id !== input.sessionId || page.source.session.id !== input.sessionId)
+    const session = v2SessionSchema.parse(header.source.session);
+    if (session.id !== input.sessionId)
       throw new Error('Cloud history belongs to another native session');
+    const pageMessages = messagesSchema.parse(header.messages);
     // Pages run from newest to oldest, so the budget keeps the newest messages.
-    for (const message of [...page.messages].sort((left, right) => order(right, left))) {
-      const size = encoder.encode(JSON.stringify(message)).byteLength;
-      truncated = messages.length === MAX_RESTORE_MESSAGES || bytes + size > MAX_RESTORE_BYTES;
-      if (truncated) break;
+    for (const message of pageMessages.sort((left, right) => order(right, left))) {
+      if (messages.length === MAX_RESTORE_MESSAGES) {
+        truncated = true;
+        break;
+      }
+      const size = Buffer.byteLength(JSON.stringify(message), 'utf8');
+      if (bytes + size > MAX_RESTORE_BYTES) {
+        truncated = true;
+        break;
+      }
       messages.push(message);
       bytes += size;
     }
     if (truncated) break;
-    cursor = page.nextCursor ?? undefined;
+    cursor = header.nextCursor ?? undefined;
     if (cursor && seen.has(cursor)) throw new Error('Cloud history pagination did not advance');
     if (cursor) seen.add(cursor);
   } while (cursor);
@@ -84,9 +90,9 @@ export async function restoreKilo2History(
   }
   if (!messages.length) return false;
   input.onRestore();
-  const location = z
-    .object({ project: z.object({ id: z.string() }) })
-    .parse(await api.request(`/api/location?${kilo2LocationQuery(input.directory)}`, { signal }));
+  const location = locationSchema.parse(
+    await api.request(`/api/location?${kilo2LocationQuery(input.directory)}`, { signal })
+  );
   const time = messages[0].message.time.created;
   const tokens = { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } };
   let cost = 0;

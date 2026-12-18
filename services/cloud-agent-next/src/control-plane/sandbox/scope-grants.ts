@@ -1,3 +1,5 @@
+import { matchesWebWorkspace, withoutRepositories } from './web-workspace-scm.js';
+import { readWorkspaceScmGrant, revokeWorkspaceScmGrant } from './workspace-scm-grant.js';
 import { eq } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
@@ -41,7 +43,11 @@ export function listScopeGrants(db: GrantDatabase): SessionCredentialGrant[] {
 }
 
 export function writeScopeGrant(db: GrantDatabase, grant: SessionCredentialGrant): void {
-  const row = { id: scopeGrantId(grant), grant: JSON.stringify(grant) };
+  // Handle rotation and signing may write a route view. Never copy workspace authority back.
+  const workspace = grant.scm && readWorkspaceScmGrant(db);
+  const stored =
+    workspace && matchesWebWorkspace(workspace, grant) ? withoutRepositories(grant) : grant;
+  const row = { id: scopeGrantId(grant), grant: JSON.stringify(stored) };
   db.insert(scopeGrants).values(row).onConflictDoUpdate({ target: scopeGrants.id, set: row }).run();
 }
 
@@ -58,6 +64,8 @@ export function removeScopeMember(
   for (const grant of listScopeGrants(db)) {
     const remaining = removeSessionCredentialMembership([grant], sessionId)[0];
     if (remaining === undefined) {
+      const workspace = readWorkspaceScmGrant(db);
+      if (workspace && matchesWebWorkspace(workspace, grant)) revokeWorkspaceScmGrant(db);
       const id = scopeGrantId(grant);
       db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
       retireAcceptedHandlesSync(store, id);
@@ -67,6 +75,7 @@ export function removeScopeMember(
 
 /** Deletes every scope grant and the whole accepted-handle side store together. */
 export function retireScopeGrants(db: GrantDatabase, store: SyncAcceptedHandleStorage): void {
+  if (readWorkspaceScmGrant(db)?.webDirectory !== undefined) revokeWorkspaceScmGrant(db);
   for (const { id } of db.select({ id: scopeGrants.id }).from(scopeGrants).all()) {
     db.delete(scopeGrants).where(eq(scopeGrants.id, id)).run();
   }

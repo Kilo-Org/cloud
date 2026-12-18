@@ -3,7 +3,7 @@ import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability
 import type { AgentSandboxProvider, Env } from '../types.js';
 import { parseControlPlaneCredential } from './managed-credential.js';
 import { grantScmEntries, selectScmEntry } from './session-credential-members.js';
-import { refreshScmCapability, repositorySchema, scmSchema } from './session-credentials.js';
+import { refreshAdmittedScm, repositorySchema, scmSchema } from './session-credentials.js';
 
 /**
  * A grant that reaches its repositories only through contained capabilities and needs no chat.
@@ -46,7 +46,8 @@ type ContainedScmGrant = {
 export function addContainedScmEntryIssues(
   grant: ContainedScmGrant,
   ctx: z.RefinementCtx,
-  message: string
+  message: string,
+  purpose: 'workflow' | 'web' = 'workflow'
 ): void {
   for (const entry of grantScmEntries(grant)) {
     const alias = entry.scm.alias ? parseControlPlaneCredential(entry.scm.alias) : null;
@@ -60,8 +61,9 @@ export function addContainedScmEntryIssues(
       alias.purpose !== entry.scm.purpose ||
       (entry.repository.type === 'github' &&
         (entry.repository.authentication !== 'managed' ||
-          entry.repository.accessPurpose !== 'workflow' ||
-          entry.repository.allowUserAuthorization))
+          ((purpose === 'workflow' || entry.repository.hostedRepositoryId !== undefined) &&
+            (entry.repository.accessPurpose !== 'workflow' ||
+              entry.repository.allowUserAuthorization))))
     )
       ctx.addIssue({ code: 'custom', message });
   }
@@ -99,7 +101,7 @@ export async function resolveContainedScmCredential<G extends ContainedScmGrant>
     const entry = selectScmEntry(parsed.data, input.credential, url);
     if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git')
       return null;
-    const refresh = refreshScmCapability(
+    const refresh = refreshAdmittedScm(
       input.env,
       parsed.data,
       entry.repository,

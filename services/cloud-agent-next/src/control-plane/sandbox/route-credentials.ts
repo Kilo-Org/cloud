@@ -1,3 +1,4 @@
+import { isIsolatedSingleSessionSandbox } from '../../workspace.js';
 import jwt from 'jsonwebtoken';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { canShareLegacyRepositoryCredentials, readRuntimeContract } from './runtime-contract.js';
@@ -101,7 +102,8 @@ import {
   pruneCredentialRenewalRetries,
   type CredentialRenewalRetries,
 } from './credential-renewal.js';
-import { listScopeGrants, scopeGrantId, writeScopeGrant } from './scope-grants.js';
+import { publishWebWorkspace, webGrantForIssue, withoutRepositories } from './web-workspace-scm.js';
+import { readScopeGrant, listScopeGrants, scopeGrantId, writeScopeGrant } from './scope-grants.js';
 import { type SessionEnvironmentReference } from '../../environment-build/reference.js';
 import {
   type CloudAgentMcpGrant,
@@ -397,8 +399,11 @@ async function issueRouteGrant(
     throw new WorkspaceScmUnavailableError();
   }
   const sessionRepositories = repositories.kind === 'session';
-  const existing =
-    sessionRepositories || stored === undefined ? stored : withoutRepositories(stored);
+  const existing = sessionRepositories
+    ? webGrantForIssue(db, source, stored, allocation.allocationId)
+    : stored && withoutRepositories(stored);
+  if (sessionRepositories && source.workspaceId && source.workspaceId !== scopeId)
+    throw new WorkspaceScmUnavailableError();
   const outboundContainerId = outboundContainerIdFor(platform, owners) ?? undefined;
   if (
     runtimeContract !== 'legacy' &&
@@ -511,17 +516,6 @@ function withoutRepositorySource(
   return rest;
 }
 
-/** A grant stored before its chat moved to the workspace grant keeps no repository of its own. */
-function withoutRepositories(grant: SessionCredentialGrant): SessionCredentialGrant {
-  const {
-    repository: _repository,
-    scm: _scm,
-    additionalRepositories: _additional,
-    ...rest
-  } = grant;
-  return rest;
-}
-
 /**
  * The route grant as the wrapper receives it. A chat on a sandbox v1 workspace carries the
  * workspace grant's aliases, so its Git record is the one the sandbox preparation wrote.
@@ -535,9 +529,29 @@ function wrapperGrant(
   return repositories.kind === 'workspace' ? { ...grant, ...repositories.repositories } : grant;
 }
 
-function publishRouteGrant(db: RouteDatabase, route: RouteRecord): void {
+function publishRouteGrant(
+  owners: CredentialOwners,
+  db: RouteDatabase,
+  route: RouteRecord,
+  allocationId: string | null
+): void {
   db.transaction(tx => {
-    if (route.grant !== null) writeScopeGrant(tx, route.grant);
+    if (route.grant !== null) {
+      // Shared and review sandboxes can retain independent worktrees during deletion.
+      if (
+        route.credentialSource?.workspaceId &&
+        route.grant.scm &&
+        isIsolatedSingleSessionSandbox(route.grant.sandboxId, owners.provider.pin()?.sandboxKind)
+      )
+        publishWebWorkspace(
+          tx,
+          route.credentialSource,
+          route.grant,
+          allocationId,
+          readScopeGrant(tx, scopeGrantId(route.grant))
+        );
+      writeScopeGrant(tx, route.grant);
+    }
     writeRoute(tx, route);
   });
 }
@@ -758,7 +772,7 @@ async function reissueRouteGrant(
   }
   const cloudAgentMcp = await tryIssueCloudAgentMcpGrant(platform, cred, owners, route);
   const next: RouteRecord = { ...route, grant: issued.grant, spec: issued.spec };
-  publishRouteGrant(db, next);
+  publishRouteGrant(owners, db, next, state.allocationId);
   // Git/alias material is independent of the runtime-proxy handle, so a
   // re-issue still sends the frame even when the handle string did not change.
   // The canonical handoff runs separately in `runDeliver` maintenance.
@@ -2205,7 +2219,8 @@ export function createCredentials(
         diagnostic
       ),
     issueTimeoutMs: () => grantIssueTimeoutMs(wire.platform(), cred),
-    publish: (route: RouteRecord) => publishRouteGrant(db, route),
+    publish: (route: RouteRecord, allocationId: string | null) =>
+      publishRouteGrant(wire.owners(), db, route, allocationId),
     sendPrepare: (sessionId: string, attemptId: string) =>
       sendSessionPrepareWithRuntimeProxy(
         wire.platform(),

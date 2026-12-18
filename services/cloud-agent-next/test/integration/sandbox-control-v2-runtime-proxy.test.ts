@@ -57,6 +57,10 @@ import {
 import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
 import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
+import {
+  workspaceScmGrantSchema,
+  writeWorkspaceScmGrant,
+} from '../../src/control-plane/sandbox/workspace-scm-grant.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { answerStackProxyRequest } from '../../src/aws-stack-proxy/stack-proxy-requests.js';
@@ -582,6 +586,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       sandbox,
       sandboxId,
       origin,
+      allocationId: identity.allocationId,
       handle: first.credentials.proxy.handle,
       wrapper,
     };
@@ -654,6 +659,52 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       expect(response.status).toBe(400);
       expect(signer.calls).toHaveLength(0);
       expect(await readQuota(sandbox)).toEqual({ utcDay, count: 5 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it.each(['cached', 'stale'])('denies a %s capability after the web grant expires', async mode => {
+    const { sandbox, origin, handle, wrapper, allocationId } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    try {
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (!grant?.scm?.capability || !grant.repository || !grant.outboundContainerId)
+          throw new Error('missing signing grant');
+        const now = Date.now();
+        writeWorkspaceScmGrant(
+          db,
+          workspaceScmGrantSchema.parse({
+            workspaceId: grant.scopeId,
+            webDirectory: grant.directory,
+            allocationId,
+            sandboxId: grant.sandboxId,
+            userId: grant.userId,
+            orgId: grant.orgId,
+            provider: grant.provider,
+            outboundContainerId: grant.outboundContainerId,
+            containmentEnabled: true,
+            preparedAt: now - 2000,
+            expiresAt: now - 1000,
+            repository: grant.repository,
+            scm:
+              mode === 'cached'
+                ? grant.scm
+                : { ...grant.scm, capability: { ...grant.scm.capability, expiresAt: now - 1 } },
+          })
+        );
+        writeScopeGrant(db, grant);
+      });
+      const response = await requestGitSign(
+        handle,
+        origin,
+        signingCommit('expired workspace'),
+        signer
+      );
+      expect(response.status).toBe(403);
+      expect(signer.calls).toHaveLength(0);
     } finally {
       wrapper.close();
     }

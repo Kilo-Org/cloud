@@ -246,6 +246,12 @@ repository.
    access for the triggering GitHub account. That account is not necessarily an
    organization member.
 
+5. For a new isolated web worktree, the sandbox MUST store managed repository access
+   separately from chat credentials. Sibling chats MUST use the same aliases.
+   The owner, organization, directory, repositories and allocation MUST match.
+   The sandbox MUST revoke access when the last member leaves or the allocation ends.
+   Existing chat grants retain their repositories until retirement.
+
 ### Stacked Worktrees
 
 1. The user MAY create a stacked workspace from an existing worktree's sidebar
@@ -999,6 +1005,11 @@ The following use SHOULD and are not enforced today:
    Start rule 9.)
 
 ## Changelog
+
+### 2026-12-17 -- Web workspace repository access
+
+- The sandbox owns the repository grant for a new web worktree.
+
 
 ### 2026-12-16 -- Vercel compute retired
 

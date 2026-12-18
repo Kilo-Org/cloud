@@ -35,7 +35,7 @@ import {
   authorizeCloudAgentGitHubRepo,
   installationBotIdentityFromEnv,
 } from '../services/git-token-service-client.js';
-import { gitTokenRpcAuth } from '../services/git-token-rpc-auth.js';
+import { gitTokenRpcAuth, type GitTokenRpcAuthEnv } from '../services/git-token-rpc-auth.js';
 import { readProfileBundle } from '../session-profile.js';
 import {
   isLocalFacadeUrl,
@@ -868,7 +868,7 @@ function isCapabilityCurrent(
 }
 
 async function assertHostedGitHubRepositoryAccess(input: {
-  env: CredentialEnv;
+  env: GitTokenRpcAuthEnv & Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>;
   userId: string;
   organizationId: string;
   repositories: HostedGitHubRepositories;
@@ -1995,6 +1995,48 @@ export function removeSessionCredentialMembership(
   });
 }
 
+export async function refreshAdmittedScm(
+  env: GitTokenRpcAuthEnv & Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
+  grant: Parameters<typeof refreshScmCapability>[1],
+  repository: CredentialRepository,
+  outboundContainerId: string,
+  now: number,
+  existing: ScmGrant
+): Promise<ScmGrant> {
+  let hostedRepositoryVerifiedAt = existing.hostedRepositoryVerifiedAt;
+  if (repository.type === 'github' && repository.hostedRepositoryId !== undefined) {
+    if (!grant.orgId || !repository.expectedIntegrationId)
+      throw new Error('Missing hosted repository identity');
+    if (
+      !isCapabilityCurrent(existing.capability, outboundContainerId, now) ||
+      hostedRepositoryVerifiedAt === undefined ||
+      hostedRepositoryVerifiedAt > now ||
+      now - hostedRepositoryVerifiedAt >= HOSTED_REPOSITORY_AUTHORIZATION_TTL_MS
+    ) {
+      await assertHostedGitHubRepositoryAccess({
+        env: env,
+        userId: grant.userId,
+        organizationId: grant.orgId,
+        repositories: {
+          integrationId: repository.expectedIntegrationId,
+          primary: { id: repository.hostedRepositoryId, fullName: repository.repo },
+          additional: [],
+        },
+      });
+      hostedRepositoryVerifiedAt = now;
+    }
+  }
+  const scm = await refreshScmCapability(
+    env,
+    grant,
+    repository,
+    outboundContainerId,
+    now,
+    existing
+  );
+  return hostedRepositoryVerifiedAt === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt };
+}
+
 export async function resolveSessionCredential(input: {
   env: CredentialEnv;
   grant: SessionCredentialGrant;
@@ -2027,42 +2069,15 @@ export async function resolveSessionCredential(input: {
     if (!entry || entry.scm.purpose !== alias.purpose || entry.repository.type === 'git') {
       return null;
     }
-    const repository = entry.repository;
-    let hostedRepositoryVerifiedAt = entry.scm.hostedRepositoryVerifiedAt;
-    if (repository.type === 'github' && repository.hostedRepositoryId !== undefined) {
-      if (!grant.orgId || !repository.expectedIntegrationId) return null;
-      if (
-        !isCapabilityCurrent(entry.scm.capability, input.outboundContainerId, now) ||
-        hostedRepositoryVerifiedAt === undefined ||
-        hostedRepositoryVerifiedAt > now ||
-        now - hostedRepositoryVerifiedAt >= HOSTED_REPOSITORY_AUTHORIZATION_TTL_MS
-      ) {
-        await assertHostedGitHubRepositoryAccess({
-          env: input.env,
-          userId: grant.userId,
-          organizationId: grant.orgId,
-          repositories: {
-            integrationId: repository.expectedIntegrationId,
-            primary: { id: repository.hostedRepositoryId, fullName: repository.repo },
-            additional: [],
-          },
-        });
-        hostedRepositoryVerifiedAt = now;
-      }
-    }
-    const scm = await refreshScmCapability(
+    const scm = await refreshAdmittedScm(
       input.env,
       grant,
-      repository,
+      entry.repository,
       input.outboundContainerId,
       now,
       entry.scm
     );
-    grant = withEntryScm(
-      grant,
-      entry.additionalIndex,
-      hostedRepositoryVerifiedAt === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt }
-    );
+    grant = withEntryScm(grant, entry.additionalIndex, scm);
     const refreshed = sessionCredentialGrantSchema.safeParse(grant);
     return refreshed.success && scm.capability
       ? { grant: refreshed.data, credential: scm.capability.credential }

@@ -238,7 +238,7 @@ export async function applyAllocationEvent(
   }
   await owners.allocation.commit(state, previous);
   // Every stop and every new allocation ends the repository access issued to the old one.
-  revokeStaleWorkspaceScmGrant(platform, db, state);
+  revokeStaleWorkspaceScmGrant(platform, db, state, storage.kv);
   // Before chats bind again: an allocation that connects to a ready workspace gets its own grant.
   if (event.type === 'hello-accepted') await owners.workspaceScm.issueForConnected(state);
   // A confirmed stop leaves the provider's disk retained. Schedule its release

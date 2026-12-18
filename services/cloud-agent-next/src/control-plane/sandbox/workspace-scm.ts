@@ -1,3 +1,6 @@
+import { readScopeGrantView } from './scope-view-store.js';
+import { listScopeGrants, retireScopeGrants } from './scope-grants.js';
+import { matchesWebWorkspace } from './web-workspace-scm.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { isValidSandboxId } from '../../sandbox-id.js';
 import type { SandboxPrepareSpec } from '../../shared/control-plane-protocol.js';
@@ -84,10 +87,18 @@ export function dropWorkspaceScmGrant(
 export function revokeStaleWorkspaceScmGrant(
   platform: Platform,
   db: WorkspaceScmDatabase,
-  state: Pick<AllocationState, 'kind' | 'allocationId'>
+  state: Pick<AllocationState, 'kind' | 'allocationId'>,
+  store: DurableObjectStorage['kv']
 ): void {
   const grant = readWorkspaceScmGrant(db);
   if (grant === null || serves(state, grant.allocationId)) return;
+  if (grant.webDirectory !== undefined) {
+    // A scope with its repositories removed cannot be rebound by itself. Retire both
+    // atomically so a surviving preparation reissues both at the next hello.
+    db.transaction(tx => retireScopeGrants(tx, store));
+    logRevoked(platform, grant.workspaceId, 'web_allocation_ended');
+    return;
+  }
   dropWorkspaceScmGrant(
     platform,
     db,
@@ -184,18 +195,29 @@ export function createWorkspaceScm(
    * live workspace and its exact owner, and to the allocation that is running.
    */
   function authority(state: Pick<AllocationState, 'kind' | 'allocationId'>) {
+    const grant = readWorkspaceScmGrant(db);
+    if (grant === null || grant.expiresAt <= Date.now() || !serves(state, grant.allocationId))
+      return null;
     const workspace = readWorkspaceSpec(db);
+    if (grant.webDirectory !== undefined) {
+      // Failed routes retain their rows for diagnostics. Only a live member can keep access.
+      const scope = listScopeGrants(db).find(candidate => matchesWebWorkspace(grant, candidate));
+      if (
+        isSandboxV1Workspace(workspace) ||
+        !scope ||
+        scope.expiresAt <= Date.now() ||
+        readScopeGrantView(db, scope).memberRoots.length === 0
+      )
+        return null;
+      return grant;
+    }
     if (
       workspace === null ||
       (workspace.desiredState !== 'preparing' && workspace.desiredState !== 'ready')
     )
       return null;
-    const grant = readWorkspaceScmGrant(db);
     if (
-      grant === null ||
       grant.workspaceId !== workspace.workspaceId ||
-      grant.expiresAt <= Date.now() ||
-      !serves(state, grant.allocationId) ||
       grant.userId !== workspace.spec.owner.userId ||
       (grant.orgId ?? null) !== workspace.spec.owner.orgId
     )
@@ -328,7 +350,8 @@ export function createWorkspaceScm(
   async function renewDue(state: Pick<AllocationState, 'kind' | 'allocationId'>): Promise<void> {
     const platform = deps.platform();
     const grant = readWorkspaceScmGrant(db);
-    if (grant === null) return;
+    // Web routes renew both leases in the same publication transaction.
+    if (grant === null || grant.webDirectory !== undefined) return;
     if (grant.expiresAt - Date.now() >= platform.timers().credentialGrantReissueBelowMs) return;
     const workspace = readWorkspaceSpec(db);
     const persisted =
@@ -381,7 +404,7 @@ export function createWorkspaceScm(
     /** When the alarm renews the grant, or null when there is none. */
     renewalAt(): number | null {
       const grant = readWorkspaceScmGrant(db);
-      if (grant === null) return null;
+      if (grant === null || grant.webDirectory !== undefined) return null;
       return grant.expiresAt - deps.platform().timers().credentialGrantReissueBelowMs;
     },
     renewDue,

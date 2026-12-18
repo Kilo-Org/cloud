@@ -105,7 +105,7 @@ export function getWorktreeWorkspacePath(
   return `${getBaseWorkspacePath(kilocodeOrganizationId, userId)}/worktrees/${parsed.data}`;
 }
 
-function isIsolatedSingleSessionSandbox(
+export function isIsolatedSingleSessionSandbox(
   sandboxId: string | undefined,
   sandboxKind: SandboxKind | undefined
 ): boolean {

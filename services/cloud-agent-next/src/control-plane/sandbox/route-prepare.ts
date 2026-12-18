@@ -220,7 +220,7 @@ type RouteCredentials = {
   ): Promise<RouteGrantIssue>;
   /** One bound for a grant issuance and for the Session DO calls around it. */
   issueTimeoutMs(): number;
-  publish(route: RouteRecord): void;
+  publish(route: RouteRecord, allocationId: string | null): void;
   /** Mints the attempt's runtime-proxy handle and sends `session.prepare`; runs off the queue. */
   sendPrepare(sessionId: string, attemptId: string): Promise<void>;
   maintainScope(
@@ -424,7 +424,8 @@ function routeContext(
   storage: DurableObjectStorage,
   db: RouteDatabase,
   owners: RouteOwners,
-  state: AllocationState
+  state: AllocationState,
+  allocationId = state.allocationId
 ): RouteContext {
   return {
     db,
@@ -453,7 +454,7 @@ function routeContext(
         'Credential grant issuance timed out',
         diagnostic?.markTimeout
       ),
-    publishGrant: route => owners.credentials.publish(route),
+    publishGrant: route => owners.credentials.publish(route, allocationId),
     announceRestart: (route, lostAttemptId) => {
       // The stop epoch as of publishing the attempt: the read starts before any later Stop.
       const stopEpoch = owners.stop.read().then(stop => stop.epoch);
@@ -695,8 +696,10 @@ export async function runPrepare(
   if (selectedPin !== undefined && state.kind === 'stopped') {
     await owners.provider.bind(selectedPin);
   }
+  // Bind the first web grant before compute starts, using the id this ensure will launch.
+  const allocationId = state.allocationId ?? crypto.randomUUID();
   const { route, started } = await ensureRoute(
-    routeContext(platform, storage, db, owners, state),
+    routeContext(platform, storage, db, owners, state, allocationId),
     spec,
     source,
     environment ?? null
@@ -711,7 +714,7 @@ export async function runPrepare(
       await platform.dispatch({
         type: 'ensure',
         at: Date.now(),
-        allocationId: crypto.randomUUID(),
+        allocationId,
       });
       state = await owners.allocation.read();
     }
@@ -974,7 +977,7 @@ async function applyRouteEffects(
           owners.credentials.issueTimeoutMs(),
           'Credential binding timed out'
         );
-        owners.credentials.publish({ ...route, ...issued });
+        owners.credentials.publish({ ...route, ...issued }, next.allocationId);
       } catch (error) {
         const failure = grantIssueFailure(error, 'runtime_proxy_bind_failed');
         await failCurrentAttempt(

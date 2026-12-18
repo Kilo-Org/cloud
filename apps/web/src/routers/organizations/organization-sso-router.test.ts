@@ -86,7 +86,7 @@ describe('organization SSO router', () => {
       api_token_pepper: 'old-api-pepper',
       web_session_pepper: 'old-web-pepper',
     });
-    organization = await createOrganization('SSO Router Organization', admin.id, false);
+    organization = await createOrganization('SSO Router Organization', admin.id);
   });
 
   afterAll(async () => {
@@ -166,9 +166,10 @@ describe('organization SSO router', () => {
 
   test('does not eagerly rotate same-domain credentials when SSO is enabled', async () => {
     const caller = await createSessionCallerForUser(admin.id);
+    const target = await createSsoOrganization('Rotation Check Organization', null, false);
 
     await caller.organizations.sso.addSsoDomain({
-      organizationId: organization.id,
+      organizationId: target.id,
       domain: 'example.com',
     });
 
@@ -882,7 +883,7 @@ describe('organization SSO router', () => {
         .update(organizations)
         .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, retired.id));
-      const claimant = await createSsoOrganization('Retired Domain Claimant', null);
+      const claimant = await createSsoOrganization('Retired Domain Claimant', null, false);
 
       await expect(
         caller.organizations.sso.addSsoDomain({ organizationId: claimant.id, domain })

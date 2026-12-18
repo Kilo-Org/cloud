@@ -457,8 +457,13 @@ const fallbackCases = [
     name: 'an oversized objects info directory',
     mutate: async (checkout: string) => {
       const info = path.join(checkout, '.git', 'objects', 'info');
-      for (let index = 0; index <= 10_000; index++) {
-        await fs.writeFile(path.join(info, `entry-${index}`), '');
+      const batchSize = 128;
+      for (let start = 0; start <= 10_000; start += batchSize) {
+        await Promise.all(
+          Array.from({ length: Math.min(batchSize, 10_001 - start) }, (_, offset) =>
+            fs.writeFile(path.join(info, `entry-${start + offset}`), '')
+          )
+        );
       }
     },
   },
@@ -508,7 +513,7 @@ for (const scenario of fallbackCases) {
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 }
 
 it('delivers missing partial-clone objects on the fallback fetch', async () => {

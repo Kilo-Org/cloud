@@ -644,7 +644,9 @@ proof('Web primary to local UTS receiver', () => {
           .select({
             kind: uts_web_authority_outbox.kind,
             dead_reason: uts_web_authority_outbox.dead_reason,
-            connection: sql<string | null>`${uts_web_authority_outbox.body}->>'workos_connection_id'`,
+            connection: sql<
+              string | null
+            >`${uts_web_authority_outbox.body}->>'workos_connection_id'`,
           })
           .from(uts_web_authority_outbox)
           .where(eq(uts_web_authority_outbox.subject, quarantined.user.id))

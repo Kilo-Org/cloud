@@ -200,26 +200,42 @@ export async function POST(request: NextRequest) {
     // integration actually covers them), so they must NOT gate this credit-spending, PR-opening
     // action — otherwise a user could add an arbitrary full_name to their config and pass this
     // check. The worker enforces installation scope regardless; this keeps the fail-fast honest.
-    // forceRefresh keeps the allowlist off the cached snapshot: a synced-empty cache (connect-time
-    // sync stored zero repositories, then access was granted) would otherwise reject a repo the
-    // provider now reports, and GitLab never invalidates that cache.
-    const repositoryList = organizationId
-      ? platform === 'gitlab'
-        ? await caller.organizations.reviewAgent.listGitLabRepositories({
-            organizationId,
-            forceRefresh: true,
-          })
-        : await caller.organizations.reviewAgent.listGitHubRepositories({
-            organizationId,
-            forceRefresh: true,
-          })
-      : platform === 'gitlab'
-        ? await caller.personalReviewAgent.listGitLabRepositories({ forceRefresh: true })
-        : await caller.personalReviewAgent.listGitHubRepositories({ forceRefresh: true });
+    // Read the cached snapshot first so a repo the provider already reports costs no external
+    // pagination or Postgres JSONB rewrite. Only when the repo is missing from the cache do we
+    // fall back to a single forced refresh (a synced-empty cache or stale GitLab/GitHub snapshot
+    // after access was granted). If no integration is installed, a refresh cannot help.
+    const listRepositories = (forceRefresh: boolean) =>
+      organizationId
+        ? platform === 'gitlab'
+          ? caller.organizations.reviewAgent.listGitLabRepositories({
+              organizationId,
+              forceRefresh,
+            })
+          : caller.organizations.reviewAgent.listGitHubRepositories({
+              organizationId,
+              forceRefresh,
+            })
+        : platform === 'gitlab'
+          ? caller.personalReviewAgent.listGitLabRepositories({ forceRefresh })
+          : caller.personalReviewAgent.listGitHubRepositories({ forceRefresh });
 
-    const allowedRepoFullNames = buildAllowedRepositoryFullNames(repositoryList.repositories, []);
+    const cachedRepositoryList = await listRepositories(false);
+    let allowedRepoFullNames = buildAllowedRepositoryFullNames(
+      cachedRepositoryList.repositories,
+      []
+    );
     if (!allowedRepoFullNames.has(repo)) {
-      return redirectToError(organizationId, 'repository_not_allowed', 303);
+      if (!cachedRepositoryList.integrationInstalled) {
+        return redirectToError(organizationId, 'repository_not_allowed', 303);
+      }
+      const refreshedRepositoryList = await listRepositories(true);
+      allowedRepoFullNames = buildAllowedRepositoryFullNames(
+        refreshedRepositoryList.repositories,
+        []
+      );
+      if (!allowedRepoFullNames.has(repo)) {
+        return redirectToError(organizationId, 'repository_not_allowed', 303);
+      }
     }
 
     const customInstructions = config.customInstructions?.trim();

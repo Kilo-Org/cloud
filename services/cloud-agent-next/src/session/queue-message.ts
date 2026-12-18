@@ -314,6 +314,13 @@ export async function preflightAndAdmitPromptMessage<T>(
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
 ): Promise<T> {
   const prefetched = ctx.prefetchedMetadata;
+  if (
+    prefetched !== undefined &&
+    (prefetched.identity.userId !== ctx.userId ||
+      prefetched.identity.sessionId !== input.cloudAgentSessionId)
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+  }
   await preflightSessionRuntime({
     env: ctx.env,
     ctx: ctx.executionCtx,

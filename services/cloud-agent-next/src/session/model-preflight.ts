@@ -27,11 +27,25 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
 };
 
+function assertPrefetchedMetadataIdentity(
+  metadata: CloudAgentSessionState,
+  userId: string,
+  sessionId: string
+): void {
+  if (metadata.identity.userId !== userId || metadata.identity.sessionId !== sessionId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+  }
+}
+
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
+  const prefetched = input.metadata;
+  if (prefetched !== undefined) {
+    assertPrefetchedMetadataIdentity(prefetched, input.userId, input.cloudAgentSessionId);
+  }
   const metadata =
-    input.metadata ??
+    prefetched ??
     (await fetchSessionMetadata(
       input.env,
       input.userId,

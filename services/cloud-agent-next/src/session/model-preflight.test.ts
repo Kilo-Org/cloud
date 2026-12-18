@@ -126,13 +126,30 @@ describe('model preflight for stored sessions', () => {
         userId: 'user-1',
         cloudAgentSessionId: metadata.identity.sessionId,
         procedure: 'send',
-        metadata: { ...metadata, workspace: { sandboxId: 'ses-abcdef', sandboxProvider: 'cloudflare' } },
+        metadata: {
+          ...metadata,
+          workspace: { sandboxId: 'ses-abcdef', sandboxProvider: 'cloudflare' },
+        },
       })
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
     });
     expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata whose identity does not match the request', async () => {
+    await expect(
+      preflightExistingPromptModel({
+        env,
+        userId: 'other-user',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        metadata,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
   it('validates an explicit continuation model in stored runtime context', async () => {

@@ -479,11 +479,14 @@ export class AwsStackProxy extends DurableObject<Env> {
         .map(([key]) => key);
       if (settled.length) await this.ctx.storage.delete(settled);
     }
+    // A heartbeat can arrive in the same millisecond as the snapshot, so keep
+    // the renewal timestamp strictly after the snapshot it acknowledges.
+    const renewedAt = Math.max(Date.now(), link.snapshotAt + 1);
     const sent = this.send(socket, {
       type: 'renew',
       freshForMs: AWS_STACK_PROXY_FRESHNESS_MS,
     });
-    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, Date.now());
+    if (sent) await this.ctx.storage.put(KEYS.freshSentAt, renewedAt);
   }
 
   /** The proxy names a sandbox and allocation; only a matching grant row authorizes the request. */

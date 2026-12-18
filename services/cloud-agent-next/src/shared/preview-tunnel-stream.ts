@@ -44,6 +44,11 @@ export class CreditGate {
   }
 }
 
+/** The initial receive buffer size; it doubles on demand up to the window. */
+export const PREVIEW_TUNNEL_INITIAL_BUFFER_BYTES = 4 * 1024;
+/** Credit is granted back once this many consumed bytes are batched. */
+export const PREVIEW_TUNNEL_CREDIT_BATCH_BYTES = PREVIEW_TUNNEL_WINDOW_BYTES / 2;
+
 /**
  * The receiver's body: chunks wait here until the consumer reads, and the
  * credit for a chunk goes back when the consumer takes it. It never holds more
@@ -54,9 +59,12 @@ export class InboundBody {
   private buffer: Uint8Array | null = null;
   private readOffset = 0;
   private queuedBytes = 0;
+  private direct: Uint8Array | null = null;
+  private consumedBytes = 0;
   private waiter: (() => void) | null = null;
   private ended = false;
   private failure: Error | null = null;
+  private readonly onConsumed: (bytes: number) => void;
 
   constructor(callbacks: {
     onConsumed: (bytes: number) => void;
@@ -64,10 +72,11 @@ export class InboundBody {
     /** The reader took the last chunk after the end. */
     onClosed?: () => void;
   }) {
+    this.onConsumed = callbacks.onConsumed;
     this.stream = new ReadableStream<Uint8Array>(
       {
         pull: async controller => {
-          while (this.queuedBytes === 0 && !this.ended && this.failure === null) {
+          while (this.buffered === 0 && !this.ended && this.failure === null) {
             await new Promise<void>(resolve => {
               this.waiter = resolve;
             });
@@ -76,27 +85,40 @@ export class InboundBody {
             controller.error(this.failure);
             return;
           }
-          if (this.queuedBytes === 0) {
+          if (this.buffered === 0) {
             this.release();
             controller.close();
             callbacks.onClosed?.();
             return;
           }
-          const buffer = this.buffer;
-          if (buffer === null) throw new Error('Preview body has no receive storage');
-          const bytes = Math.min(
-            this.queuedBytes,
-            PREVIEW_TUNNEL_DATA_MAX_BYTES,
-            buffer.length - this.readOffset
-          );
-          const chunk = buffer.slice(this.readOffset, this.readOffset + bytes);
-          this.readOffset = (this.readOffset + bytes) % buffer.length;
-          this.queuedBytes -= bytes;
-          // Keep the storage for the life of the body, so a reader that keeps up
-          // does not allocate a new window for each frame.
-          if (this.queuedBytes === 0) this.readOffset = 0;
+          let chunk: Uint8Array;
+          if (this.direct !== null) {
+            const direct = this.direct;
+            const bytes = Math.min(direct.byteLength, PREVIEW_TUNNEL_DATA_MAX_BYTES);
+            if (bytes === direct.byteLength) {
+              this.direct = null;
+              chunk = direct;
+            } else {
+              this.direct = direct.subarray(bytes);
+              chunk = direct.subarray(0, bytes);
+            }
+          } else {
+            const buffer = this.buffer;
+            if (buffer === null) throw new Error('Preview body has no receive storage');
+            const bytes = Math.min(
+              this.queuedBytes,
+              PREVIEW_TUNNEL_DATA_MAX_BYTES,
+              buffer.length - this.readOffset
+            );
+            chunk = buffer.slice(this.readOffset, this.readOffset + bytes);
+            this.readOffset = (this.readOffset + bytes) % buffer.length;
+            this.queuedBytes -= bytes;
+            // Keep the storage for the life of the body, so a reader that keeps up
+            // does not allocate a new window for each frame.
+            if (this.queuedBytes === 0) this.readOffset = 0;
+          }
           controller.enqueue(chunk);
-          callbacks.onConsumed(chunk.byteLength);
+          this.consume(chunk.byteLength);
         },
         cancel: () => {
           this.ended = true;
@@ -109,16 +131,22 @@ export class InboundBody {
   }
 
   get buffered(): number {
-    return this.queuedBytes;
+    return this.queuedBytes + (this.direct?.byteLength ?? 0);
   }
 
   /** Queues a chunk; false when it would exceed the window, which is a protocol violation. */
   push(chunk: Uint8Array): boolean {
     if (this.ended || this.failure !== null) return true;
-    if (this.queuedBytes + chunk.byteLength > PREVIEW_TUNNEL_WINDOW_BYTES) return false;
+    if (this.buffered + chunk.byteLength > PREVIEW_TUNNEL_WINDOW_BYTES) return false;
     if (chunk.byteLength === 0) return true;
+    // A reader that is already waiting takes the frame without receive storage.
+    if (this.waiter !== null && this.buffered === 0) {
+      this.direct = chunk;
+      this.wake();
+      return true;
+    }
     // Coalesce frames so one-byte DATA cannot retain one object per byte.
-    const buffer = (this.buffer ??= new Uint8Array(PREVIEW_TUNNEL_WINDOW_BYTES));
+    const buffer = this.ensureCapacity(this.queuedBytes + chunk.byteLength);
     const writeOffset = (this.readOffset + this.queuedBytes) % buffer.length;
     const firstBytes = Math.min(chunk.byteLength, buffer.length - writeOffset);
     buffer.set(chunk.subarray(0, firstBytes), writeOffset);
@@ -142,10 +170,40 @@ export class InboundBody {
     this.wake();
   }
 
+  private consume(bytes: number): void {
+    this.consumedBytes += bytes;
+    if (this.consumedBytes < PREVIEW_TUNNEL_CREDIT_BATCH_BYTES) return;
+    const consumed = this.consumedBytes;
+    this.consumedBytes = 0;
+    this.onConsumed(consumed);
+  }
+
+  private ensureCapacity(required: number): Uint8Array {
+    const current = this.buffer;
+    if (current !== null && current.length >= required) return current;
+    let capacity = current?.length ?? PREVIEW_TUNNEL_INITIAL_BUFFER_BYTES;
+    while (capacity < required) {
+      capacity = Math.min(capacity * 2, PREVIEW_TUNNEL_WINDOW_BYTES);
+    }
+    const grown = new Uint8Array(capacity);
+    if (current !== null && this.queuedBytes > 0) {
+      const first = Math.min(this.queuedBytes, current.length - this.readOffset);
+      grown.set(current.subarray(this.readOffset, this.readOffset + first), 0);
+      if (first < this.queuedBytes) {
+        grown.set(current.subarray(0, this.queuedBytes - first), first);
+      }
+    }
+    this.buffer = grown;
+    this.readOffset = 0;
+    return grown;
+  }
+
   private release(): void {
     this.buffer = null;
     this.readOffset = 0;
     this.queuedBytes = 0;
+    this.direct = null;
+    this.consumedBytes = 0;
   }
 
   private wake(): void {

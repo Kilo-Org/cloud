@@ -4,6 +4,10 @@ import {
   PREVIEW_TUNNEL_WINDOW_BYTES,
   type PreviewTunnelFrame,
 } from '../shared/preview-tunnel-protocol.js';
+import {
+  PREVIEW_TUNNEL_CREDIT_BATCH_BYTES,
+  PREVIEW_TUNNEL_INITIAL_BUFFER_BYTES,
+} from '../shared/preview-tunnel-stream.js';
 import { HttpTunnelStream, RequestBodyPipeline } from './http-stream.js';
 import type { TunnelPort } from './tunnel-state.js';
 import { StreamSlots } from './stream-slots.js';
@@ -62,23 +66,42 @@ describe('HttpTunnelStream', () => {
     );
   });
 
-  it('returns credit as the browser reads and keeps the slot until the body drains', async () => {
+  it('batches credit as the browser reads and keeps the slot until the body drains', async () => {
     const { port, sent, finished } = fakePort();
     const release = vi.fn();
     const stream = new HttpTunnelStream(1, port, 'GET');
     stream.adoptSlot(release);
     stream.onFrame(head(200));
-    stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([1, 2, 3]) });
+    stream.onFrame({ type: 'data', stream: 1, bytes: chunk });
+    stream.onFrame({ type: 'data', stream: 1, bytes: chunk });
     const result = await stream.headResult();
     if (!result.ok) throw new Error('expected a response');
     const reader = result.response.body!.getReader();
-    expect((await reader.read()).value).toEqual(new Uint8Array([1, 2, 3]));
-    expect(sent).toContainEqual({ type: 'credit', stream: 1, bytes: 3 });
+    expect((await reader.read()).value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+    expect(sent.filter(frame => frame.type === 'credit')).toEqual([]);
+    expect((await reader.read()).value?.byteLength).toBe(PREVIEW_TUNNEL_DATA_MAX_BYTES);
+    expect(sent).toEqual([
+      { type: 'credit', stream: 1, bytes: PREVIEW_TUNNEL_CREDIT_BATCH_BYTES },
+    ]);
     expect(release).not.toHaveBeenCalled();
     stream.onFrame({ type: 'end', stream: 1 });
     expect((await reader.read()).done).toBe(true);
     expect(release).toHaveBeenCalledTimes(1);
     expect(finished).toEqual([1]);
+  });
+
+  it('allocates response receive storage on demand', async () => {
+    const { port } = fakePort();
+    const stream = new HttpTunnelStream(1, port, 'GET');
+    stream.onFrame(head(200));
+    expect(
+      stream.onFrame({ type: 'data', stream: 1, bytes: new Uint8Array([1, 2, 3]) })
+    ).toBeNull();
+    const storage = (stream as unknown as { body: { buffer: Uint8Array | null } }).body;
+    expect(storage.buffer?.byteLength).toBe(PREVIEW_TUNNEL_INITIAL_BUFFER_BYTES);
+    const result = await stream.headResult();
+    if (!result.ok) throw new Error('expected a response');
+    await result.response.body?.cancel();
   });
 
   it.each(['disconnect', 'reset'] as const)(

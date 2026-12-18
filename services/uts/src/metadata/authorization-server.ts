@@ -2,8 +2,10 @@ import {
   type AuthorizationServerMetadata,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
+  UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
+  UTS_END_SESSION_PATH,
   UTS_GRANT_TYPES,
   UTS_REVOKE_PATH,
   UTS_SCOPE_REGISTRY,
@@ -86,6 +88,8 @@ export function authorizationServerMetadata(
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
     service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+    // RFC 9396 section 10: third-party clients may send `authorization_details` of these types.
+    authorization_details_types_supported: [...UTS_AUTHORIZATION_DETAILS_TYPES],
   };
 }
 
@@ -95,7 +99,10 @@ export function authorizationServerMetadata(
  * tokens (`EdDSA` only), subjects are the public account id, and the claims are those the
  * `openid` and `email` scopes release. UTS takes no request objects and no `claims` parameter;
  * `request_uri_parameter_supported` defaults to true when omitted, so all three are published as
- * false.
+ * false. `end_session_endpoint` is RP-Initiated Logout 1.0 (src/oauth/end-session.ts).
+ * Back-Channel Logout stays advertised as unsupported until a client can register its
+ * `backchannel_logout_uri` and ID Tokens carry `sid`; until then no session end sends a Logout
+ * Token (src/oauth/backchannel-logout.ts holds only the signing and delivery).
  */
 export function openIdProviderMetadata(
   config: UtsConfig,
@@ -124,5 +131,8 @@ export function openIdProviderMetadata(
     request_parameter_supported: false,
     request_uri_parameter_supported: false,
     claims_parameter_supported: false,
+    end_session_endpoint: `${config.endpoints.issuer}${UTS_END_SESSION_PATH}`,
+    backchannel_logout_supported: false,
+    backchannel_logout_session_supported: false,
   };
 }

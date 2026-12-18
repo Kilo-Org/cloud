@@ -1,5 +1,5 @@
 {
-  "id": "b9a84306-4e4a-42b8-8c85-a2a56ad3295d",
+  "id": "eeceb28b-baf8-40fa-9396-743c4fa94f24",
   "prevId": "9664580f-26cb-4d5a-b4d2-f536a6a395e3",
   "version": "7",
   "dialect": "postgresql",
@@ -810,6 +810,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "authorization_details": {
+          "name": "authorization_details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -946,6 +952,10 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
+        "authorization_codes_authorization_details_check": {
+          "name": "authorization_codes_authorization_details_check",
+          "value": "((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))"
+        },
         "authorization_codes_service_account_id_check": {
           "name": "authorization_codes_service_account_id_check",
           "value": "((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))"
@@ -8058,6 +8068,13 @@
           "type": "text[]",
           "primaryKey": false,
           "notNull": false
+        },
+        "requires_review": {
+          "name": "requires_review",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         }
       },
       "indexes": {
@@ -8295,6 +8312,12 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "authorization_details": {
+          "name": "authorization_details",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -8419,6 +8442,10 @@
         "third_party_grant_families_service_account_id_check": {
           "name": "third_party_grant_families_service_account_id_check",
           "value": "((service_account_id IS NULL) OR ((length(service_account_id) >= 1) AND (length(service_account_id) <= 128) AND (service_account_id ~~ 'bot-sa-%'::text)))"
+        },
+        "third_party_grant_families_authorization_details_check": {
+          "name": "third_party_grant_families_authorization_details_check",
+          "value": "((authorization_details IS NULL) OR ((jsonb_typeof(authorization_details) = 'array'::text) AND (octet_length((authorization_details)::text) <= 4096)))"
         },
         "third_party_grant_families_amr_check": {
           "name": "third_party_grant_families_amr_check",
@@ -9315,12 +9342,6 @@
         "sso_organization_id": {
           "name": "sso_organization_id",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "factory_binding": {
-          "name": "factory_binding",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }

@@ -1644,7 +1644,7 @@ describe('native passkey sign-in', () => {
     expect(result).toMatchObject({
       status: 400,
       body: {
-        error: 'invalid_grant',
+        error: 'grant_limit',
         error_description:
           'too many active sign-ins; sign out of a device at http://localhost:3000/account/sessions and try again in about 20 minutes',
       },

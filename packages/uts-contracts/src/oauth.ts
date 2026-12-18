@@ -10,6 +10,7 @@ import {
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
+import { UtsAuthorizationDetailsSchema } from './authorization-details';
 import { UTS_MAX_TOKENS_PER_CALL, UtsAudienceSchema, UtsScopeSchema } from './token';
 
 /** Paths of the mint Worker's OAuth endpoints on the issuer origin (design 5.4). */
@@ -19,6 +20,12 @@ export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
 /** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
 export const UTS_USERINFO_PATH = '/userinfo';
+/** OIDC RP-Initiated Logout 1.0 section 2: the end-session endpoint, on the issuer origin. */
+export const UTS_END_SESSION_PATH = '/logout';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the `typ` header of a Logout Token. */
+export const UTS_LOGOUT_TOKEN_JWT_TYPE = 'logout+jwt';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the one member of a Logout Token's `events`. */
+export const OIDC_BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
@@ -258,6 +265,8 @@ export const OAUTH_ERROR_CODES = [
   'request_not_supported',
   /** OIDC Core 1.0 section 6.2: the client sent a `request_uri` parameter. */
   'request_uri_not_supported',
+  /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
+  'invalid_authorization_details',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 
@@ -294,6 +303,8 @@ export const TokenResponseSchema = z
     refresh_token_expires_in: z.number().int().positive().optional(),
     /** OIDC Core 1.0 section 3.1.3.3: present when the grant holds an OIDC scope. */
     id_token: z.string().min(1).optional(),
+    /** RFC 9396 section 7: present when the grant was authorized with `authorization_details`. */
+    authorization_details: UtsAuthorizationDetailsSchema.optional(),
   })
   .refine(
     response =>

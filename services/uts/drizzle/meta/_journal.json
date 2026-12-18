@@ -782,8 +782,22 @@
     {
       "idx": 111,
       "version": "7",
-      "when": 1797552379323,
-      "tag": "0111_factory_workflow_binding",
+      "when": 1797550205019,
+      "tag": "0111_authorization_details",
+      "breakpoints": true
+    },
+    {
+      "idx": 112,
+      "version": "7",
+      "when": 1797550223120,
+      "tag": "0112_authorization_details_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797555369122,
+      "tag": "0113_factory_workflow_binding",
       "breakpoints": true
     }
   ]

@@ -41,6 +41,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   client_id_metadata_document_supported: z.boolean().optional(),
   /** RFC 8414, section 2: human-readable developer documentation URL. */
   service_documentation: z.url().optional(),
+  /** RFC 9396, section 10: the `authorization_details` types `/authorize` accepts. */
+  authorization_details_types_supported: z.array(z.string().min(1)).min(1).optional(),
 });
 export type AuthorizationServerMetadata = z.infer<typeof AuthorizationServerMetadataSchema>;
 
@@ -58,6 +60,12 @@ export const OpenIdProviderMetadataSchema = AuthorizationServerMetadataSchema.ex
   request_parameter_supported: z.literal(false),
   request_uri_parameter_supported: z.literal(false),
   claims_parameter_supported: z.literal(false),
+  /** OIDC RP-Initiated Logout 1.0 section 2.1. Optional so a reader accepts an older document. */
+  end_session_endpoint: z.url().optional(),
+  /** OIDC Back-Channel Logout 1.0 section 2.1. */
+  backchannel_logout_supported: z.boolean().optional(),
+  /** OIDC Back-Channel Logout 1.0 section 2.1: Logout Tokens carry `sid`. */
+  backchannel_logout_session_supported: z.boolean().optional(),
 });
 export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema>;
 

@@ -38,6 +38,8 @@ import {
 import {
   resolveEffectiveOrganizationSsoPolicy,
   resolveSsoAuthorityForDomain,
+  findIneligibleHumanMembersForSsoDomains,
+  OrganizationSsoDomainMismatchError,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   addUserToOrganization,
@@ -618,6 +620,12 @@ async function captureDirectoryDomain(
     }
     const { capturedDomain } = choice;
     if (!choice.captured || capturedDomain === null) return;
+    const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+      organizationId,
+      allowedDomains: [capturedDomain],
+      includeDirectChildren: true,
+    });
+    if (ineligible.count > 0) return;
     await tx.insert(organization_sso_domains).values({
       organization_id: organizationId,
       domain: capturedDomain,
@@ -1633,9 +1641,16 @@ export async function addDirectoryMembership(
     );
 
   let created = false;
-  for (const organizationId of targets) {
-    const added = await addUserToOrganization(organizationId, user.id, 'member');
-    created = created || added;
+  try {
+    for (const organizationId of targets) {
+      const added = await addUserToOrganization(organizationId, user.id, 'member');
+      created = created || added;
+    }
+  } catch (error) {
+    if (error instanceof OrganizationSsoDomainMismatchError) {
+      throw new DirectorySyncConflictError('domain_not_captured', error.message);
+    }
+    throw error;
   }
 
   return {

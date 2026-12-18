@@ -414,8 +414,6 @@ export async function findIneligibleHumanMembersForSsoDomains(
   const rows = await tx
     .select({
       userId: kilocode_users.id,
-      emailDomain: kilocode_users.email_domain,
-      normalizedEmail: kilocode_users.normalized_email,
       googleEmail: kilocode_users.google_user_email,
     })
     .from(organization_memberships)
@@ -437,12 +435,11 @@ export async function findIneligibleHumanMembersForSsoDomains(
   const ineligibleByUserId = new Map<string, string>();
   for (const row of rows) {
     if (ineligibleByUserId.has(row.userId)) continue;
-    const email = row.normalizedEmail ?? row.googleEmail;
-    const domain =
-      (row.emailDomain ? normalizeSsoDomain(row.emailDomain) : null) ??
-      normalizedDomainFromEmail(email);
+    // Derive from the full primary email host, matching assertHumanEmailEligibleForOrganizationSso
+    // (kilocode_users.email_domain is eTLD+1 and normalized_email can lag).
+    const domain = normalizedDomainFromEmail(row.googleEmail);
     if (domain === null || !allowed.has(domain)) {
-      ineligibleByUserId.set(row.userId, email ?? row.userId);
+      ineligibleByUserId.set(row.userId, row.googleEmail ?? row.userId);
     }
   }
 

@@ -521,17 +521,34 @@ async function insertOrganizationMembership(
   const [targetUser] = await tx
     .select({
       isBot: kilocode_users.is_bot,
-      normalizedEmail: kilocode_users.normalized_email,
       googleEmail: kilocode_users.google_user_email,
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, membership.userId))
     .limit(1);
-  if (targetUser) {
+  if (targetUser && !targetUser.isBot) {
+    // Lock the organization (and its parent, if any) FOR SHARE so concurrent
+    // addSsoDomain / removeSsoDomain / setParent FOR UPDATE transactions serialize
+    // against this membership admission.
+    const [orgRow] = await tx
+      .select({
+        id: organizations.id,
+        parentOrganizationId: organizations.parent_organization_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.id, membership.organizationId))
+      .for('share');
+    if (orgRow?.parentOrganizationId) {
+      await tx
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.id, orgRow.parentOrganizationId))
+        .for('share');
+    }
     await assertHumanEmailEligibleForOrganizationSso(tx, {
       organizationId: membership.organizationId,
-      email: targetUser.normalizedEmail ?? targetUser.googleEmail,
-      isBot: targetUser.isBot,
+      email: targetUser.googleEmail,
+      isBot: false,
     });
   }
 

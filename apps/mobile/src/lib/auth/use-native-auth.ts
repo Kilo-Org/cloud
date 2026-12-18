@@ -275,7 +275,21 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (challenge.method !== 'passkey') {
         throw new MobileUtsError('invalid_response');
       }
-      const response = await authenticateWithPasskey(challenge.options);
+      const response = await authenticateWithPasskey(challenge.options).catch(
+        (passkeyError: unknown) => {
+          // Classify only platform passkey-ceremony errors so unrelated downstream errors
+          // (e.g. token exchange or session setup) are never silenced as a dismissed prompt.
+          const failure = classifyPasskeyError(passkeyError);
+          if (failure === 'cancelled') {
+            return null;
+          }
+          if (failure !== 'failed') {
+            reportFailure(i18n.t(passkeyFailureKey(failure)));
+            return null;
+          }
+          throw passkeyError;
+        }
+      );
       if (!response) {
         return;
       }
@@ -297,18 +311,6 @@ export function useNativeAuth(binding?: PendingLinkBinding): NativeAuthResult {
       if (isLinkRequired(error)) {
         reportFailure(signupStepUpMessage(undefined, { apple: false, google: false }));
         return;
-      }
-      if (!(error instanceof MobileUtsError)) {
-        // A platform refusal: a dismissed Face ID / Touch ID sheet is no failure, and a missing
-        // or unsupported passkey gets its own copy instead of the generic refusal.
-        const failure = classifyPasskeyError(error);
-        if (failure === 'cancelled') {
-          return;
-        }
-        if (failure !== 'failed') {
-          reportFailure(i18n.t(passkeyFailureKey(failure)));
-          return;
-        }
       }
       reportFailure(refusalMessage(error));
     } finally {

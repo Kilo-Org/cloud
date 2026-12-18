@@ -627,6 +627,16 @@ describe('useNativeAuth passkey sign-in', () => {
 
     expect(toast.error).toHaveBeenCalledWith(i18n.t('login.passkeyNotFound'));
   });
+
+  it('does not classify downstream token-exchange errors as a passkey cancel', async () => {
+    mockCompleteSignIn.mockRejectedValue(new Error('upstream request cancelled'));
+    const resultRef = await mountNativeAuth();
+    await act(async () => {
+      await mounted(resultRef).signInWithPasskey();
+    });
+
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('login.couldNotCompleteSignIn'));
+  });
 });
 
 describe('useNativeAuth busy guard', () => {

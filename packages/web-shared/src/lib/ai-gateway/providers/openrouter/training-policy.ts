@@ -6,18 +6,24 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { desc, sql } from 'drizzle-orm';
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
+export const TRAINING_POLICY_TTL_MS = 30_000;
+
 // Read just the routing index published atomically with the provider cards. Older snapshots
 // have no overrides and have not relaxed any training flags.
-export const TRAINING_POLICY_TTL_MS = 30_000;
+async function readTrainingRestrictions() {
+  const [row] = await readDb
+    .select({ ids: sql<unknown>`${modelsByProvider.data} -> 'openRouterDenyDataCollection'` })
+    .from(modelsByProvider)
+    .orderBy(desc(modelsByProvider.id))
+    .limit(1);
+  return OpenRouterTrainingRestrictions.parse(row?.ids ?? []);
+}
+
 const getRestrictedOpenRouterModels = createCachedFetch<ReadonlySet<string> | null>(
   async () => {
     try {
-      const [row] = await readDb
-        .select({ ids: sql<unknown>`${modelsByProvider.data} -> 'openRouterDenyDataCollection'` })
-        .from(modelsByProvider)
-        .orderBy(desc(modelsByProvider.id))
-        .limit(1);
-      const restrictions = OpenRouterTrainingRestrictions.parse(row?.ids ?? []);
+      // Retry once inside the shared refresh before falling back for the entire TTL.
+      const restrictions = await readTrainingRestrictions().catch(readTrainingRestrictions);
       return new Set(restrictions.map(({ id }) => id.toLowerCase()));
     } catch {
       // Returning null instead of throwing prevents the cache from reusing a stale allow decision.
@@ -38,6 +44,9 @@ export async function withOpenRouterTrainingPolicy(
 ): Promise<OpenRouterProviderConfig | undefined> {
   if (preferences?.data_collection === 'deny') return preferences;
   const restricted = await getRestrictedOpenRouterModels();
-  if (restricted && !restricted.has(model.trim().toLowerCase())) return preferences;
-  return { ...preferences, data_collection: 'deny' };
+  const id = model.trim().toLowerCase();
+  // Free offerings never qualify for a relaxed training warning. On a read failure, keep
+  // their existing preferences rather than making training-only free routes unreachable.
+  const deny = restricted?.has(id) ?? !(id.endsWith(':free') || id === 'openrouter/free');
+  return deny ? { ...preferences, data_collection: 'deny' } : preferences;
 }

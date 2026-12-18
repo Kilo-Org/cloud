@@ -103,8 +103,8 @@ test('the same snapshot lifts the training warning and restricts only managed Op
   await db.insert(modelsByProvider).values({ data: snapshot });
   expect(await getModelsByProviderSnapshot()).not.toHaveProperty('openRouterDenyDataCollection');
 
-  // Both cache entries expire before real time resumes, including the simulated failed refresh.
-  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 120_000);
+  // All cache entries expire before real time resumes, including the simulated failed refresh.
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 180_000);
   const openRouter = createUserOpenRouterProvider('test-key');
   const prepare = async (
     model: string,
@@ -146,6 +146,7 @@ test('the same snapshot lifts the training warning and restricts only managed Op
   expect((await prepare(`${id}:free`)).provider).toBeUndefined();
   const vercel = await prepare(id, undefined, createUserVercelAiGatewayProvider('test-key'));
   expect(vercel).not.toHaveProperty('providerOptions.gateway.disallowPromptTraining', true);
+  expect(vercel.provider).toBeUndefined();
   const custom = buildDirectProvider(
     'custom',
     ['chat_completions'],
@@ -161,13 +162,23 @@ test('the same snapshot lifts the training warning and restricts only managed Op
     provider: { data_collection: 'allow' },
   });
 
-  // If the last successful snapshot did not restrict a model, a failed refresh cannot
-  // safely assume that the catalog still permits training on it.
+  // A single transient failure must not restrict unrelated requests.
   clock.mockReturnValue(Date.now() + 60_000);
-  jest.spyOn(readDb, 'select').mockImplementationOnce(() => {
+  const unavailable = () => {
     throw new Error('unavailable');
-  });
+  };
+  const select = jest.spyOn(readDb, 'select').mockImplementationOnce(unavailable);
+  expect((await prepare('other/model')).provider).toBeUndefined();
+
+  // A stale snapshot cannot safely allow collection on paid models. Free variants never
+  // qualify for a relaxed warning, so their caller's preferences still apply.
+  clock.mockReturnValue(Date.now() + 60_000);
+  select.mockImplementationOnce(unavailable).mockImplementationOnce(unavailable);
   expect((await prepare('other/model')).provider).toEqual({ data_collection: 'deny' });
+  expect((await prepare('other/model:free')).provider).toBeUndefined();
+  expect((await prepare('other/model:free', { data_collection: 'deny' })).provider).toEqual({
+    data_collection: 'deny',
+  });
 });
 
 test('verified mixed endpoints override a training provider default', async () => {

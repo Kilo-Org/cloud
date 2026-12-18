@@ -67,7 +67,6 @@ function renderSessionInfo(
       open: true,
       onOpenChange: jest.fn(),
       sessionId: 'agent_session',
-      sandboxScopeId: 'worktree_test',
       computeBillingEnabled,
       model: 'anthropic/claude-sonnet-4',
       sessionCostBreakdown,
@@ -202,6 +201,23 @@ describe('SessionInfoDialog compute costs', () => {
       expect(markup).not.toContain('$0.66');
     }
   );
+
+  it('shows uncharged compute instead of an idle price', () => {
+    mockCompute = {
+      data: {
+        hasUnchargedUsage: true,
+        amountMicrodollars: 0,
+        seconds: 0,
+        scope: 'session',
+        runs: [],
+        earlierRuns: null,
+      },
+      isError: false,
+    };
+    const markup = render();
+    expect(markup).toContain('No charge');
+    expect(markup).not.toContain('No usage yet');
+  });
 
   it('includes a loaded zero compute charge without inventing usage', () => {
     mockCompute = {

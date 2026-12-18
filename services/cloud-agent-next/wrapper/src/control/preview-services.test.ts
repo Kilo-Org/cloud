@@ -16,6 +16,7 @@ type FakeProcess = {
   pid: number;
   ppid?: number;
   argv: string[];
+  exe?: string;
   cwd?: string;
   socketInodes?: number[];
 };
@@ -40,9 +41,13 @@ function makeProcRoot(processes: FakeProcess[]): string {
     mkdirSync(directory);
     writeFileSync(
       join(directory, 'stat'),
-      `${process.pid} (${process.argv[0] ?? 'x'}) S ${process.ppid ?? 1} 1 1 0`
+      `${process.pid} (${process.argv[0] ?? 'x'}) S ${process.ppid ?? 1} ${process.pid} ${process.pid} ${'0 '.repeat(15)}${1000 + process.pid} 0 0`
     );
     writeFileSync(join(directory, 'cmdline'), process.argv.join('\0') + '\0');
+    const exe =
+      process.exe ??
+      (process.argv[0]?.startsWith('/') ? process.argv[0] : `/usr/bin/${process.argv[0] ?? 'x'}`);
+    symlinkSync(exe, join(directory, 'exe'));
     mkdirSync(join(directory, 'fd'));
     for (const [index, inode] of (process.socketInodes ?? []).entries()) {
       symlinkSync(`socket:[${inode}]`, join(directory, 'fd', String(index + 3)));

@@ -4,14 +4,18 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   confirmedWorkloadMembers,
+  createManagedSweepRunner,
   isKernelThread,
   migrateWorkloadProcesses,
   PF_KTHREAD,
   processIdentity,
   scanProcessIdentities,
+  selectServerBaseline,
   setupDescendants,
+  stableWorkloadEntry,
   type ProcessScan,
 } from './owned-processes';
+import { classifyWorkloadMembers } from './workload-cgroup';
 
 function stat(pid: number, comm: string, flags: number, startedAt: number): string {
   const kernelThread = (flags & PF_KTHREAD) !== 0;
@@ -108,7 +112,13 @@ describe('process identity scan', () => {
 });
 
 describe('workload process migration', () => {
-  const entry = (pid: number) => ({ pid, ppid: 1, argv: ['tool'] });
+  const entry = (pid: number) => ({
+    pid,
+    ppid: 1,
+    argv: ['tool'],
+    exe: '/usr/bin/tool',
+    startTime: String(pid),
+  });
 
   it('confirms a batch of migrated pids with one cgroup.procs read', async () => {
     const written: number[] = [];
@@ -185,7 +195,13 @@ describe('workload process migration', () => {
 });
 
 describe('confirmed workload members', () => {
-  const entry = (pid: number, argv: string[]) => ({ pid, ppid: 1, argv });
+  const entry = (pid: number, argv: string[]) => ({
+    pid,
+    ppid: 1,
+    argv,
+    exe: '/usr/bin/tool',
+    startTime: String(pid),
+  });
 
   it('drops a recycled pid that left the cgroup before the process table was read', () => {
     const table = new Map([
@@ -215,6 +231,184 @@ describe('confirmed workload members', () => {
 
     expect(confirmed.pids).toEqual([10, 21]);
     expect([...confirmed.table.keys()]).toEqual([21]);
+  });
+});
+
+describe('workload member classification', () => {
+  const entry = (pid: number, ppid: number, argv: string[], exe: string, startTime: string) => ({
+    pid,
+    ppid,
+    argv,
+    exe,
+    startTime,
+  });
+
+  it('protects only pinned server-chain identities and keeps spoofed processes in tools', () => {
+    const table = new Map([
+      // Trusted-looking direct child whose identity is not in the startup baseline.
+      [101, entry(101, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/bin/node', '1')],
+      // Legitimate direct shim child pinned by captureBaseline.
+      [102, entry(102, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/bin/node', '2')],
+      // Legitimate single-hop native server child pinned by captureBaseline.
+      [
+        103,
+        entry(103, 102, ['/usr/local/lib/kilo/.kilo', 'serve'], '/usr/local/lib/kilo/.kilo', '3'),
+      ],
+      // Tool child of the shim whose argv/lookalike executable is not pinned.
+      [104, entry(104, 102, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '4')],
+      // Pinned identity whose parent is a tool, not on the server chain.
+      [105, entry(105, 104, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/bin/node', '5')],
+      // Pinned identity outside the root descendant chain.
+      [106, entry(106, 999, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '6')],
+    ]);
+    const baseline = new Set(['102:2', '103:3', '105:5', '106:6']);
+
+    const result = classifyWorkloadMembers([101, 102, 103, 104, 105, 106], table, 100, baseline);
+
+    expect(result.serverPids.sort((a, b) => a - b)).toEqual([102, 103]);
+    expect(result.toolPids.sort((a, b) => a - b)).toEqual([101, 104, 105, 106]);
+  });
+
+  it('classifies every member as tool work when no server baseline was captured', () => {
+    const table = new Map([
+      [102, entry(102, 100, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '2')],
+    ]);
+
+    const result = classifyWorkloadMembers([102], table, 100);
+
+    expect(result).toEqual({ serverPids: [], toolPids: [102] });
+  });
+});
+
+describe('workload baseline capture', () => {
+  const identity = (pid: number, parent: number, startedAt: number) => ({
+    pid,
+    parent,
+    group: pid,
+    identity: `${pid}:${startedAt}`,
+    state: 'S',
+    flags: 0,
+  });
+
+  const baselineEntry = (
+    pid: number,
+    parent: number,
+    startedAt: number,
+    config: { allowed: boolean; kind: 'shim' | 'native' | 'tool' }
+  ) => {
+    const base = {
+      ...identity(pid, parent, startedAt),
+      ppid: parent,
+      startTime: String(startedAt),
+      allowed: config.allowed,
+    };
+    if (config.kind === 'shim') {
+      return {
+        ...base,
+        argv: ['node', '/usr/local/bin/kilo', 'serve'],
+        exe: '/usr/bin/node',
+      };
+    }
+    if (config.kind === 'native') {
+      return {
+        ...base,
+        argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
+        exe: '/usr/local/lib/kilo/.kilo',
+      };
+    }
+    return { ...base, argv: ['bash'], exe: '/usr/bin/bash' };
+  };
+
+  it('requires stable stat identity, parent, argv and kernel executable between reads', () => {
+    const before = identity(42, 7, 4242);
+    const argv = ['node', '/usr/local/bin/kilo', 'serve'];
+    const stable = {
+      pid: 42,
+      before,
+      after: before,
+      argvBefore: argv,
+      argvAfter: argv,
+      exeBefore: '/usr/bin/node',
+      exeAfter: '/usr/bin/node',
+    };
+
+    expect(stableWorkloadEntry(stable)).toEqual({
+      pid: 42,
+      ppid: 7,
+      argv,
+      exe: '/usr/bin/node',
+      startTime: '4242',
+    });
+    expect(stableWorkloadEntry({ ...stable, exeAfter: '/usr/local/bin/kilo' })).toBeUndefined();
+    expect(stableWorkloadEntry({ ...stable, argvAfter: [...argv, '--port=0'] })).toBeUndefined();
+    expect(stableWorkloadEntry({ ...stable, after: identity(42, 7, 9999) })).toBeUndefined();
+    expect(stableWorkloadEntry({ ...stable, after: identity(42, 8, 4242) })).toBeUndefined();
+  });
+
+  it('captures only the direct wrapper child and one native hop beneath a shim', () => {
+    const entries = [
+      baselineEntry(100, 10, 1, { allowed: true, kind: 'shim' }),
+      baselineEntry(101, 100, 2, { allowed: true, kind: 'native' }),
+      // Descendants of a native server never enter the server baseline.
+      baselineEntry(102, 101, 3, { allowed: true, kind: 'native' }),
+      baselineEntry(103, 101, 4, { allowed: true, kind: 'shim' }),
+      // A tool child of the shim is ignored even if its arguments look trusted.
+      baselineEntry(104, 100, 5, { allowed: false, kind: 'tool' }),
+    ];
+
+    expect([...selectServerBaseline({ entries, rootPid: 100 })]).toEqual(['100:1', '101:2']);
+  });
+
+  it('stops at a native server and rejects a second shim or ambiguous native child', () => {
+    const nativeRoot = [
+      baselineEntry(200, 10, 1, { allowed: true, kind: 'native' }),
+      baselineEntry(201, 200, 2, { allowed: true, kind: 'native' }),
+    ];
+    expect([...selectServerBaseline({ entries: nativeRoot, rootPid: 200 })]).toEqual(['200:1']);
+
+    const secondShim = [
+      baselineEntry(300, 10, 1, { allowed: true, kind: 'shim' }),
+      baselineEntry(301, 300, 2, { allowed: true, kind: 'shim' }),
+    ];
+    expect([...selectServerBaseline({ entries: secondShim, rootPid: 300 })]).toEqual(['300:1']);
+
+    const ambiguous = [
+      baselineEntry(400, 10, 1, { allowed: true, kind: 'shim' }),
+      baselineEntry(401, 400, 2, { allowed: true, kind: 'native' }),
+      baselineEntry(402, 400, 3, { allowed: true, kind: 'native' }),
+    ];
+    expect(() => selectServerBaseline({ entries: ambiguous, rootPid: 400 })).toThrow(
+      'Native process ownership is ambiguous'
+    );
+    expect(() =>
+      selectServerBaseline({
+        entries: [baselineEntry(500, 10, 1, { allowed: false, kind: 'tool' })],
+        rootPid: 500,
+      })
+    ).toThrow('Native process identity unavailable');
+  });
+
+  it('skips overlapping periodic sweeps and reconciles after the active sweep settles', async () => {
+    let release!: () => void;
+    const events: string[] = [];
+    let runs = 0;
+    const runner = createManagedSweepRunner(async () => {
+      const run = ++runs;
+      events.push(`start${run}`);
+      if (run === 1) await new Promise<void>(resolve => (release = resolve));
+      events.push(`end${run}`);
+    });
+
+    const first = runner.sweep();
+    await runner.sweep();
+    expect(runs).toBe(1);
+
+    const reconcile = runner.reconcile();
+    expect(runs).toBe(1);
+    release();
+    await first;
+    await reconcile;
+    expect(events).toEqual(['start1', 'end1', 'start2', 'end2']);
   });
 });
 

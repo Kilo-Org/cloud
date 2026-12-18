@@ -18,11 +18,11 @@ import {
   statfsSync,
   writeSync,
 } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
-import { pidStillMatches, readProcessEntries } from '../tool-cgroup.js';
+import { kiloServerProcessKind, pidStillMatches, readProcessEntries } from '../tool-cgroup.js';
 import { nativeControlPlaneLogsEnabled } from '../../../src/shared/control-diagnostics.js';
 import { releaseGate, spawnGated } from './gated-spawn.js';
 
@@ -78,7 +78,10 @@ export type OwnedProcessScope = {
   seal(): void;
   dispose(): boolean;
   observesOccupancy(): boolean;
-  captureBaseline(allowed: (argv: string[]) => boolean, deadlineAt?: number): Promise<void>;
+  captureBaseline(
+    allowed: (entry: WorkloadProcessEntry) => boolean,
+    deadlineAt?: number
+  ): Promise<void>;
   /**
    * Record the processes already running before this scope spawned anything, so
    * `stopSpawned` can tell provider-managed processes from setup descendants
@@ -622,6 +625,115 @@ export function confirmedWorkloadMembers<T extends WorkloadProcessEntry>(input: 
   return { pids, table };
 }
 
+/**
+ * Accepts a process entry only when both `/proc` reads observed the same
+ * parent, start time, argv and kernel-resolved executable.
+ */
+export function stableWorkloadEntry(input: {
+  pid: number;
+  before: ProcessIdentity;
+  after: ProcessIdentity;
+  argvBefore: readonly string[];
+  argvAfter: readonly string[];
+  exeBefore: string;
+  exeAfter: string;
+}): WorkloadProcessEntry | undefined {
+  if (
+    input.before.identity !== input.after.identity ||
+    input.before.parent !== input.after.parent
+  ) {
+    return undefined;
+  }
+  if (input.exeBefore !== input.exeAfter) return undefined;
+  if (input.argvBefore.length !== input.argvAfter.length) return undefined;
+  if (input.argvBefore.some((arg, index) => arg !== input.argvAfter[index])) return undefined;
+  return {
+    pid: input.pid,
+    ppid: input.after.parent,
+    argv: [...input.argvAfter],
+    exe: input.exeAfter,
+    startTime: input.after.identity.slice(input.after.identity.indexOf(':') + 1),
+  };
+}
+
+export type CapturedBaselineEntry = ProcessIdentity & WorkloadProcessEntry & { allowed: boolean };
+
+/**
+ * Walks the single server chain starting at the spawned root child. A native
+ * server ends the chain, a shim may add only one native child, and any
+ * disallowed, missing or ambiguous hop rejects the capture.
+ */
+export function selectServerBaseline(input: {
+  entries: readonly CapturedBaselineEntry[];
+  rootPid: number;
+}): Set<string> {
+  let pid: number | undefined = input.rootPid;
+  const captured = new Set<string>();
+  while (pid !== undefined) {
+    const entry = input.entries.find(candidate => candidate.pid === pid);
+    if (!entry?.allowed || captured.has(entry.identity)) {
+      throw new Error('Native process identity unavailable');
+    }
+    captured.add(entry.identity);
+    const kind = kiloServerProcessKind(entry);
+    if (kind === 'native') break;
+    const descendants = input.entries.filter(
+      candidate =>
+        candidate.parent === pid &&
+        candidate.allowed &&
+        (kind !== 'shim' || kiloServerProcessKind(candidate) === 'native')
+    );
+    if (descendants.length > 1) throw new Error('Native process ownership is ambiguous');
+    pid = descendants[0]?.pid;
+  }
+  return captured;
+}
+
+/**
+ * Runs at most one sweep at a time. Periodic ticks skip while a sweep is in
+ * flight, while an explicit reconciliation waits for it and then runs once
+ * with the newest baseline.
+ */
+export function createManagedSweepRunner(run: () => Promise<void>): {
+  sweep(): Promise<void>;
+  reconcile(): Promise<void>;
+} {
+  let inFlight: Promise<void> | undefined;
+  const track = (operation: Promise<void>): void => {
+    inFlight = operation;
+    void operation.then(
+      () => {
+        if (inFlight === operation) inFlight = undefined;
+      },
+      () => {
+        if (inFlight === operation) inFlight = undefined;
+      }
+    );
+  };
+  return {
+    async sweep() {
+      if (inFlight !== undefined) return;
+      const operation = run();
+      track(operation);
+      await operation;
+    },
+    async reconcile() {
+      while (inFlight !== undefined) {
+        const operation = inFlight;
+        try {
+          await operation;
+        } catch {
+          // A prior sweep failure must not prevent reconciliation.
+        }
+        if (inFlight === operation) inFlight = undefined;
+      }
+      const operation = run();
+      track(operation);
+      await operation;
+    },
+  };
+}
+
 function removeDirectories(directory: string): void {
   let entries;
   try {
@@ -870,7 +982,6 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
   let abandoned = false;
   let cgroupRemoval: Promise<boolean> | undefined;
   let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let sweeping = false;
   let lastOomKills = 0;
   let lastOomGroupKills = 0;
   let statsEmission: WorkloadStatsEmissionState = {
@@ -896,10 +1007,9 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     }
   };
 
-  const sweepManaged = async (): Promise<void> => {
+  const runSweepManaged = async (): Promise<void> => {
     const managed = group?.managed;
-    if (sweeping || !managed || !group || removed || stopped) return;
-    sweeping = true;
+    if (!managed || !group || removed || stopped) return;
     const deadline = createDeadline(Date.now() + OBSERVATION_TIMEOUT_MS);
     observations.add(deadline);
     try {
@@ -930,7 +1040,8 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       const { serverPids, toolPids } = classifyWorkloadMembers(
         reconciled.pids,
         reconciled.table,
-        root
+        root,
+        baseline
       );
       const membersFor = (name: string): Set<number> =>
         confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
@@ -1064,15 +1175,18 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
         workloadFailure: 'unavailable',
       });
     } finally {
-      sweeping = false;
       observations.delete(deadline);
       deadline.close();
     }
   };
 
+  const managedSweep = createManagedSweepRunner(runSweepManaged);
+
   const startSweep = (): void => {
     if (sweepTimer !== undefined || !activePlacement) return;
-    sweepTimer = setInterval(() => void sweepManaged(), WORKLOAD_SWEEP_INTERVAL_MS);
+    sweepTimer = setInterval(() => {
+      void managedSweep.sweep().catch(() => undefined);
+    }, WORKLOAD_SWEEP_INTERVAL_MS);
     sweepTimer.unref?.();
   };
 
@@ -1412,54 +1526,72 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       baseline.clear();
       const deadline = createDeadline(Math.min(deadlineAt, stopDeadline?.deadlineAt ?? Infinity));
       observations.add(deadline);
+      let captured: Set<string> | undefined;
       try {
         const observed = occupancyGroup();
         if (!observed || sealed) return;
-        const entries: (ProcessIdentity & { allowed: boolean })[] = [];
+        const readArgv = async (pid: number): Promise<string[]> =>
+          (await readText(`/proc/${pid}/cmdline`, deadline)).split('\0').filter(Boolean);
+        const readExe = async (pid: number): Promise<string> => {
+          try {
+            return await deadline.wait(() => readlink(`/proc/${pid}/exe`));
+          } catch {
+            deadline.check();
+            return '';
+          }
+        };
+        const entries: CapturedBaselineEntry[] = [];
         for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
           const before = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          const argv = (await readText(`/proc/${pid}/cmdline`, deadline))
-            .split('\0')
-            .filter(Boolean);
+          const argvBefore = await readArgv(pid);
+          const exeBefore = await readExe(pid);
           const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (before.identity !== after.identity || before.parent !== after.parent) {
-            throw new Error('Native process identity changed');
-          }
-          entries.push({ ...after, allowed: allowed(argv) });
+          const argvAfter = await readArgv(pid);
+          const exeAfter = await readExe(pid);
+          const entry = stableWorkloadEntry({
+            pid,
+            before,
+            after,
+            argvBefore,
+            argvAfter,
+            exeBefore,
+            exeAfter,
+          });
+          if (!entry) throw new Error('Native process identity changed');
+          entries.push({ ...after, ...entry, allowed: allowed(entry) });
         }
         const roots = [...children].filter(live);
         const root = roots[0];
         if (roots.length !== 1 || !root) {
           throw new Error('Native process ownership is ambiguous');
         }
-        if (entries.find(entry => entry.pid === root.process.pid)?.identity !== root.identity) {
+        const rootPid = root.process.pid;
+        if (rootPid === undefined) throw new Error('Native process identity unavailable');
+        if (entries.find(entry => entry.pid === rootPid)?.identity !== root.identity) {
           contained = false;
           if (placement) placement.writerContainmentLost = true;
           throw new Error('Native process containment changed');
         }
-        let pid = root.process.pid;
-        const captured = new Set<string>();
-        while (pid !== undefined) {
-          const entry = entries.find(entry => entry.pid === pid);
-          if (!entry?.allowed || captured.has(entry.identity)) {
-            throw new Error('Native process identity unavailable');
-          }
-          captured.add(entry.identity);
-          const descendants = entries.filter(
-            candidate => candidate.parent === pid && candidate.allowed
-          );
-          if (descendants.length > 1) throw new Error('Native process ownership is ambiguous');
-          pid = descendants[0]?.pid;
-        }
+        captured = selectServerBaseline({ entries, rootPid });
         deadline.check();
-        if (!sealed) {
-          for (const identity of captured) baseline.add(identity);
+        if (sealed) {
+          captured = undefined;
+          return;
         }
+        for (const identity of captured) baseline.add(identity);
       } catch {
         baseline.clear();
+        captured = undefined;
       } finally {
         observations.delete(deadline);
         deadline.close();
+      }
+      if (captured !== undefined) {
+        try {
+          await managedSweep.reconcile();
+        } catch {
+          // Reconciliation failures are reported by the sweep; keep the captured baseline.
+        }
       }
     },
     async verify(allowBaseline = false, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {

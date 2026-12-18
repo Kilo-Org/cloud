@@ -17,7 +17,7 @@ import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
-import { isKiloServerProcess, readMemTotalBytes } from '../tool-cgroup.js';
+import { readMemTotalBytes, type ProcessEntry } from '../tool-cgroup.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
 export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
@@ -114,7 +114,7 @@ export type ControlWorkload = {
   failure?: WorkloadFailure;
 };
 
-export type WorkloadProcessEntry = { pid: number; ppid: number; argv: string[] };
+export type WorkloadProcessEntry = ProcessEntry;
 
 export type WorkloadStats = {
   currentBytes?: number;
@@ -357,10 +357,19 @@ export function computeWorkloadBudget(input: {
   return { ok: true, containerLimitBytes: limit, aggregateMaxBytes, toolsMaxBytes, source };
 }
 
+/**
+ * Classifies managed cgroup members using only the startup baseline captured by
+ * `captureBaseline` and strict server-chain ancestry. A member is protected as
+ * server only when its parent is already on the server chain and its
+ * kernel-immutable `pid:startTime` identity is pinned in `serverIdentities`.
+ * Command-line arguments and executable names are not consulted here, so a
+ * workload process is never placed in the uncapped server group from them.
+ */
 export function classifyWorkloadMembers(
   members: Iterable<number>,
   table: Map<number, WorkloadProcessEntry>,
-  rootPid: number
+  rootPid: number,
+  serverIdentities: ReadonlySet<string> = new Set()
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
   const childrenByPpid = new Map<number, WorkloadProcessEntry[]>();
@@ -372,12 +381,18 @@ export function classifyWorkloadMembers(
   const serverPids: number[] = [];
   const toolPids: number[] = [];
   const reached = new Set<number>();
+  const serverChain = new Set<number>([rootPid]);
   const queue = [rootPid];
   for (let index = 0; index < queue.length; index += 1) {
     for (const child of childrenByPpid.get(queue[index]) ?? []) {
       if (!memberSet.has(child.pid) || reached.has(child.pid)) continue;
       reached.add(child.pid);
-      (isKiloServerProcess(child.argv) ? serverPids : toolPids).push(child.pid);
+      if (serverChain.has(child.ppid) && serverIdentities.has(`${child.pid}:${child.startTime}`)) {
+        serverChain.add(child.pid);
+        serverPids.push(child.pid);
+      } else {
+        toolPids.push(child.pid);
+      }
       queue.push(child.pid);
     }
   }

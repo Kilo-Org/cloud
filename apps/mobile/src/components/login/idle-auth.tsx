@@ -267,8 +267,9 @@ export function IdleAuth({
     setBrowserAuthStarting(true);
     onSignInStart?.();
     try {
-      // The typed (or linked) address rides along so the browser page pre-fills it.
-      await start('signin', otpEmail, pendingLink?.token);
+      // Read the live ref at press time: typing updates emailRef without re-rendering IdleAuth.
+      const currentEmail = pendingLink ? pendingLink.email : emailRef.current;
+      await start('signin', currentEmail, pendingLink?.token);
     } finally {
       browserAuthStartingRef.current = false;
       setBrowserAuthStarting(false);

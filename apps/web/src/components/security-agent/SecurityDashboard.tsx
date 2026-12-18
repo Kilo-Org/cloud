@@ -12,7 +12,6 @@ import {
   CircleHelp,
   Clock,
   FileSearch,
-  Loader2,
   RefreshCw,
   Settings2,
   ShieldAlert,
@@ -37,6 +36,10 @@ import { RepositoryFilter } from './RepositoryFilter';
 import { SecurityAgentActionBar, SecurityAgentActionBarField } from './SecurityAgentActionBar';
 import { SecurityAgentGitHubInstallCta } from './SecurityAgentGitHubInstallCta';
 import { useSecurityAgent } from './SecurityAgentContext';
+import {
+  SecurityAgentQueryErrorState,
+  SecurityAgentQueryLoadingState,
+} from './SecurityAgentQueryState';
 
 const emptyDashboardStats: DashboardStats = {
   sla: {
@@ -153,6 +156,12 @@ export function SecurityDashboard() {
     filteredRepositories,
     handleSync,
     isSyncing,
+    permissionError,
+    configError,
+    refetchPermission,
+    refetchConfig,
+    isFetchingPermission,
+    isFetchingConfig,
   } = useSecurityAgent();
   const trpc = useTRPC();
   const [repoFullName, setRepoFullName] = useState<string | undefined>(undefined);
@@ -186,11 +195,18 @@ export function SecurityDashboard() {
   });
 
   if (isLoadingPermission) {
+    return <SecurityAgentQueryLoadingState operation="permission" />;
+  }
+
+  if (permissionError) {
     return (
-      <div className="text-muted-foreground flex items-center justify-center gap-2 py-16 text-sm">
-        <Loader2 className="size-6 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        Loading security dashboard...
-      </div>
+      <SecurityAgentQueryErrorState
+        error={permissionError}
+        operation="permission"
+        isOrg={isOrg}
+        isRetrying={isFetchingPermission}
+        onRetry={() => void refetchPermission()}
+      />
     );
   }
 
@@ -199,6 +215,18 @@ export function SecurityDashboard() {
       ? `/organizations/${organizationId}/integrations`
       : '/integrations/github';
     return <SecurityAgentGitHubInstallCta installUrl={installUrl} />;
+  }
+
+  if (configError) {
+    return (
+      <SecurityAgentQueryErrorState
+        error={configError}
+        operation="config"
+        isOrg={isOrg}
+        isRetrying={isFetchingConfig}
+        onRetry={() => void refetchConfig()}
+      />
+    );
   }
 
   const lastSyncTime = lastSyncData?.lastSyncTime;
@@ -385,18 +413,18 @@ function DashboardSkeleton() {
       <div className="grid gap-px overflow-hidden rounded-xl sm:grid-cols-2 xl:grid-cols-4">
         {[0, 1, 2, 3].map(index => (
           <div key={index} className="bg-card space-y-3 p-5">
-            <Skeleton className="h-4 w-28" />
-            <Skeleton className="h-8 w-16" />
-            <Skeleton className="h-3 w-36" />
+            <Skeleton className="h-4 w-28 motion-reduce:animate-none" />
+            <Skeleton className="h-8 w-16 motion-reduce:animate-none" />
+            <Skeleton className="h-3 w-36 motion-reduce:animate-none" />
           </div>
         ))}
       </div>
-      <Skeleton className="h-64 w-full rounded-xl" />
+      <Skeleton className="h-64 w-full rounded-xl motion-reduce:animate-none" />
       <div className="grid gap-6 lg:grid-cols-2">
-        <Skeleton className="h-96 w-full rounded-xl" />
-        <Skeleton className="h-96 w-full rounded-xl" />
+        <Skeleton className="h-96 w-full rounded-xl motion-reduce:animate-none" />
+        <Skeleton className="h-96 w-full rounded-xl motion-reduce:animate-none" />
       </div>
-      <Skeleton className="h-72 w-full rounded-xl" />
+      <Skeleton className="h-72 w-full rounded-xl motion-reduce:animate-none" />
     </output>
   );
 }

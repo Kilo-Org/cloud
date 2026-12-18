@@ -685,6 +685,7 @@ async function repositoryDefaultBranch(
     response = await fetch(url, {
       headers: {
         authorization: `Bearer ${credential.token}`,
+        'user-agent': 'Kilo-Cloud-Agent',
         accept: github ? 'application/vnd.github+json' : 'application/json',
         ...(github ? { 'x-github-api-version': '2022-11-28' } : {}),
       },

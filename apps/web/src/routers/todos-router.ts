@@ -881,21 +881,19 @@ const itemsRouter = createTRPCRouter({
         );
       if (!session || session.organizationId !== list.organization_id)
         throw notFound('Session not found');
-      await db.transaction(async tx => {
-        await tx
-          .insert(todo_item_sessions)
-          .values({
-            todo_item_id: item.id,
-            session_id: session.sessionId,
-            kilo_user_id: ctx.user.id,
-            origin: input.origin,
-          })
-          .onConflictDoUpdate({
-            target: [todo_item_sessions.session_id, todo_item_sessions.kilo_user_id],
-            set: { todo_item_id: item.id, origin: input.origin, linked_at: sql`now()` },
-            setWhere: ne(todo_item_sessions.todo_item_id, item.id),
-          });
-      });
+      await db
+        .insert(todo_item_sessions)
+        .values({
+          todo_item_id: item.id,
+          session_id: session.sessionId,
+          kilo_user_id: ctx.user.id,
+          origin: input.origin,
+        })
+        .onConflictDoUpdate({
+          target: [todo_item_sessions.session_id, todo_item_sessions.kilo_user_id],
+          set: { todo_item_id: item.id, origin: input.origin, linked_at: sql`now()` },
+          setWhere: ne(todo_item_sessions.todo_item_id, item.id),
+        });
       const sessions = await loadLinkedSessions(db, ctx.user.id, list.organization_id, [item.id]);
       return serializeItem(item, sessions.get(item.id) ?? []);
     }),

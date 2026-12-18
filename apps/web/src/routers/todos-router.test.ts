@@ -182,7 +182,7 @@ async function captureSelectSql(run: () => Promise<unknown>): Promise<string[]> 
   const selectSpy = jest
     .spyOn(dbMethods, 'select')
     .mockImplementation((...args: unknown[]) =>
-      wrap(boundSelect(...(args as Parameters<typeof db.select>)))
+      wrap(boundSelect(...(args as Parameters<typeof db.select>)) as object)
     );
   try {
     await run();
@@ -681,16 +681,19 @@ describe('todos transaction structure', () => {
       {
         name: 'lists.move',
         run: () => caller.lists.move({ id: otherList.id, beforeId: list.id, afterId: null }),
+        transactions: 1,
         queries: { execute: 1, select: 2, insert: 0, update: 1, delete: 0 },
       },
       {
         name: 'items.create',
         run: () => caller.items.create({ listId: list.id, title: 'C' }),
+        transactions: 1,
         queries: { execute: 1, select: 1, insert: 1, update: 0, delete: 0 },
       },
       {
         name: 'items.move',
         run: () => caller.items.move({ id: itemA.id, beforeId: itemB.id, afterId: null }),
+        transactions: 1,
         queries: { execute: 1, select: 2, insert: 0, update: 1, delete: 0 },
       },
       {
@@ -701,12 +704,14 @@ describe('todos transaction structure', () => {
             sessionId: session.session_id,
             origin: 'linked',
           }),
-        queries: { execute: 0, select: 0, insert: 1, update: 0, delete: 0 },
+        transactions: 0,
+        queries: { execute: 0, select: 0, insert: 0, update: 0, delete: 0 },
       },
     ];
 
     for (const testCase of bounded) {
       const observed = await observeTransaction(testCase.run);
+      expect(observed.transactions).toBe(testCase.transactions);
       expect(observed.queries).toEqual(testCase.queries);
       expect(observed.ensureCalls).toBe(1);
       expect(observed.ensureCallsInsideTransaction).toBe(0);

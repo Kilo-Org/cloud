@@ -22,6 +22,11 @@ const hostedRoots = vi.hoisted(() => ({
   page: { items: [] as unknown[], nextCursor: null as string | null },
 }));
 
+const organizationAccess = vi.hoisted(() => ({
+  getPgDb: vi.fn(),
+  hasOrganizationAccess: vi.fn(),
+}));
+
 vi.mock('../../session-sync-root-sessions.js', () => ({
   listHostedRootSessions: async (_env: unknown, _ctx: unknown, params: Record<string, unknown>) => {
     hostedRoots.params.push(params);
@@ -29,10 +34,21 @@ vi.mock('../../session-sync-root-sessions.js', () => ({
   },
 }));
 
+vi.mock('../../db/pg', () => ({ getPgDb: organizationAccess.getPgDb }));
+
+vi.mock('@kilocode/worker-utils', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, hasOrganizationAccess: organizationAccess.hasOrganizationAccess };
+});
+
 function fixture(
   options: { legacyTokenOrganizationId?: string; hostedTenant?: HostedTenant } = {}
 ) {
   hostedRoots.params = [];
+  organizationAccess.getPgDb.mockReset();
+  organizationAccess.getPgDb.mockReturnValue('pg-db');
+  organizationAccess.hasOrganizationAccess.mockReset();
+  organizationAccess.hasOrganizationAccess.mockResolvedValue(true);
   hostedRoots.page = {
     items: [
       {
@@ -94,6 +110,7 @@ describe('listHostedSessions', () => {
     });
     // An unbound credential keeps the base rule: personal roots plus accessible organizations.
     expect(hostedRoots.params).toEqual([{ userId, organizationId: undefined, limit: 25, cursor }]);
+    expect(organizationAccess.hasOrganizationAccess).not.toHaveBeenCalled();
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
   });
 
@@ -104,6 +121,7 @@ describe('listHostedSessions', () => {
       nextCursor: cursor,
     });
     expect(hostedRoots.params).toEqual([{ userId, organizationId: null, limit: 25, cursor }]);
+    expect(organizationAccess.hasOrganizationAccess).not.toHaveBeenCalled();
   });
 
   it('reads exactly the organization of an organization-bound hosted token', async () => {
@@ -114,7 +132,26 @@ describe('listHostedSessions', () => {
       nextCursor: cursor,
     });
     expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
+    expect(organizationAccess.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization-bound hosted token that lost organization membership', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ hostedTenant: { organizationId } });
+    organizationAccess.hasOrganizationAccess.mockResolvedValue(false);
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(organizationAccess.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(hostedRoots.params).toEqual([]);
   });
 
   it('reads exactly the organization of an organization-bound legacy token', async () => {
@@ -125,7 +162,26 @@ describe('listHostedSessions', () => {
       nextCursor: cursor,
     });
     expect(hostedRoots.params).toEqual([{ userId, organizationId, limit: 25, cursor }]);
+    expect(organizationAccess.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
     expect(test.durableObjectAccess).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization-bound legacy token that lost organization membership', async () => {
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    const test = fixture({ legacyTokenOrganizationId: organizationId });
+    organizationAccess.hasOrganizationAccess.mockResolvedValue(false);
+
+    await expect(test.caller.listHostedSessions({ limit: 25, cursor })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    expect(organizationAccess.hasOrganizationAccess).toHaveBeenCalledWith('pg-db', {
+      kiloUserId: userId,
+      organizationId,
+    });
+    expect(hostedRoots.params).toEqual([]);
   });
 
   it('rejects a client-supplied owner and invalid cursor before reading any root source', async () => {

@@ -3,7 +3,10 @@ import {
   sessionIdSchema,
   validateCloudAgentRootSessionsCursor,
 } from '@kilocode/session-ingest-contracts';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
+import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { getPgDb } from '../../db/pg.js';
 import { effectiveHostedTenant } from '../../hosted-tenant.js';
 import { protectedProcedure } from '../auth.js';
 import { listHostedRootSessions } from '../../session-sync-root-sessions.js';
@@ -52,6 +55,19 @@ export const listHostedSessions = protectedProcedure
     // personal-bound token. An unbound credential keeps the previous rule and lists the caller's
     // personal roots plus the organizations it can still reach.
     const tenant = effectiveHostedTenant(ctx);
+    if (
+      tenant !== undefined &&
+      tenant.organizationId !== null &&
+      !(await hasOrganizationAccess(getPgDb(ctx.env), {
+        kiloUserId: ctx.userId,
+        organizationId: tenant.organizationId,
+      }))
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Organization access denied',
+      });
+    }
     const page = await listHostedRootSessions(ctx.env, undefined, {
       userId: ctx.userId,
       organizationId: tenant === undefined ? undefined : tenant.organizationId,

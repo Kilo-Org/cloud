@@ -205,14 +205,17 @@ export async function verifyAppleCreditPurchase(
 
 const TERMINAL_GOOGLE_PLAY_HTTP_STATUSES: ReadonlySet<number> = new Set([400, 404, 410]);
 
+/**
+ * Only a Play API response is evidence that Play itself rejected the receipt.
+ * Auth helpers can throw errors with a top-level numeric `status` of their own
+ * (for example a Vercel WIF failure), and those must stay retryable instead of
+ * being read as a purchase rejection.
+ */
 function googlePlayErrorHttpStatus(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null) return undefined;
-  const candidate = error as {
-    response?: { status?: unknown };
-    status?: unknown;
-    code?: unknown;
-  };
-  const status = candidate.response?.status ?? candidate.status ?? candidate.code;
+  const response = Reflect.get(error, 'response');
+  if (typeof response !== 'object' || response === null) return undefined;
+  const status = Reflect.get(response, 'status');
   return typeof status === 'number' ? status : undefined;
 }
 

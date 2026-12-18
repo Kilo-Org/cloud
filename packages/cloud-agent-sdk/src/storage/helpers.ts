@@ -16,17 +16,26 @@ const partIdKey = (part: Part): string => part.id;
  * leaves `arr` untouched.
  */
 function insertSortedBy<T>(arr: readonly T[], item: T, key: (value: T) => string): T[] {
-  const result = [...arr];
-  let low = 0;
-  let high = result.length;
   const itemKey = key(item);
+  let low = 0;
+  let high = arr.length;
   while (low < high) {
     const mid = (low + high) >>> 1;
-    const midValue = result[mid];
+    const midValue = arr[mid];
     if (midValue !== undefined && key(midValue) < itemKey) low = mid + 1;
     else high = mid;
   }
-  result.splice(low, 0, item);
+  const result = new Array<T>(arr.length + 1);
+  let write = 0;
+  for (const value of arr) {
+    if (write === low) {
+      result[write] = item;
+      write += 1;
+    }
+    result[write] = value;
+    write += 1;
+  }
+  if (write === low) result[write] = item;
   return result;
 }
 
@@ -116,12 +125,12 @@ type PartsSnapshot = Map<string, readonly ReadonlyPart[] | null>;
  * then by part id, so a rebuild only visits the parts of the message it is
  * rebuilding.
  *
- * A view wraps a clone of the part it was built from, so it may be reused only
- * while the part now stored is the very object the view was built from. Every
- * storage path replaces a part object instead of mutating it (`applyTextDeltas`
- * returns a new object and `upsertPart` stores a clone), so a replaced part
- * always misses this cache and is rebuilt, and a reused view can never show
- * content the store has already moved past.
+ * A view wraps the stored part directly, so it may be reused only while the
+ * part now stored is the very object the view was built from. Every storage
+ * path replaces a part object instead of mutating it (`applyTextDeltas` returns
+ * a new object and `upsertPart` stores the incoming part object directly), so
+ * a replaced part always misses this cache and is rebuilt, and a reused view
+ * can never show content the store has already moved past.
  */
 type PartViewCache = Map<string, Map<string, { source: Part; view: ReadonlyPart }>>;
 
@@ -318,25 +327,23 @@ function upsertPartDroppingStaleSyntheticParts(
   evidence: PartOrderingEvidence,
   authoritative = false
 ): Part[] {
+  const incomingId = part.id;
+  const incomingType = part.type;
   const incomingIsSynthetic = Reflect.get(part, 'synthetic') === true;
   // A non-synthetic text or file part drops the synthetic placeholder parts of
   // the same type on its message: the optimistic text row and the optimistic
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
-    !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
-    ? arr.filter(
-        existing =>
-          existing.id === part.id ||
-          existing.messageID !== messageId ||
-          existing.type !== part.type ||
-          Reflect.get(existing, 'synthetic') !== true
-      )
-    : arr;
-  const idx = filtered.findIndex(p => p.id === part.id);
+    !incomingIsSynthetic && (incomingType === 'text' || incomingType === 'file');
+  const idx = arr.findIndex(p => p.id === incomingId);
+  const dropsSynthetic = (existing: Part): boolean =>
+    existing.id !== incomingId &&
+    existing.messageID === messageId &&
+    existing.type === incomingType &&
+    Reflect.get(existing, 'synthetic') === true;
 
   if (idx >= 0) {
-    const existing = filtered[idx];
+    const existing = arr[idx];
     const storedEventTime =
       existing === undefined ? undefined : storedPartUpdateTime(evidence, messageId, existing.id);
     if (
@@ -357,10 +364,29 @@ function upsertPartDroppingStaleSyntheticParts(
     )
       return arr;
     // The rejection paths above drop the incoming part, so they must not pay
-    // for a copy of it.
-    const nextPart = clonePart(part);
-    const nextArr = [...filtered];
-    nextArr[idx] = nextPart;
+    // for an allocation or a payload read. Accepted parts are immutable and
+    // stored as is; build the next array in a single allocation.
+    const nextPart = part;
+    let nextArr: Part[];
+    if (shouldDropSynthetic) {
+      nextArr = new Array<Part>(arr.length);
+      let write = 0;
+      for (let i = 0; i < arr.length; i += 1) {
+        if (i === idx) {
+          nextArr[write] = nextPart;
+          write += 1;
+          continue;
+        }
+        const candidate = arr[i];
+        if (candidate === undefined || dropsSynthetic(candidate)) continue;
+        nextArr[write] = candidate;
+        write += 1;
+      }
+      nextArr.length = write;
+    } else {
+      nextArr = [...arr];
+      nextArr[idx] = nextPart;
+    }
     // Remember the ordering evidence the accepted update actually won on: its
     // own event time, else the settle time that ordered it here. Dropping that
     // evidence for an older recorded event time would let a later out-of-order
@@ -374,9 +400,32 @@ function upsertPartDroppingStaleSyntheticParts(
     return nextArr;
   }
 
-  const nextPart = clonePart(part);
+  const nextPart = part;
   rememberPartUpdateTime(evidence, messageId, nextPart.id, eventTime);
-  return insertSortedBy(filtered, nextPart, partIdKey);
+  if (shouldDropSynthetic) {
+    const nextArr = new Array<Part>(arr.length + 1);
+    let write = 0;
+    let inserted = false;
+    const itemKey = partIdKey(nextPart);
+    for (let i = 0; i < arr.length; i += 1) {
+      const candidate = arr[i];
+      if (candidate === undefined || dropsSynthetic(candidate)) continue;
+      if (!inserted && partIdKey(candidate) >= itemKey) {
+        nextArr[write] = nextPart;
+        write += 1;
+        inserted = true;
+      }
+      nextArr[write] = candidate;
+      write += 1;
+    }
+    if (!inserted) {
+      nextArr[write] = nextPart;
+      write += 1;
+    }
+    nextArr.length = write;
+    return nextArr;
+  }
+  return insertSortedBy(arr, nextPart, partIdKey);
 }
 
 const SUPPORTED_DELTA_FIELDS = new Set(['text']);
@@ -472,15 +521,15 @@ function publishPartsChanged(
  * One parts read for the whole message: the cached snapshot when this message
  * already has one, `EMPTY_PARTS` when it stores nothing, else the snapshot
  * recorded for later reads, assembled from the immutable views `views` already
- * holds for the parts that did not change and fresh clone-plus-view builds for
- * the ones that did. A `null` marker (a change that dropped the snapshot) is
- * falsy, so it rebuilds.
+ * holds for the parts that did not change and fresh view builds for the ones
+ * that did. A `null` marker (a change that dropped the snapshot) is falsy, so
+ * it rebuilds.
  *
  * The cache is per message, so a rebuild costs one visit to this message's own
  * parts: a part whose stored object is still the one its cached view came from
  * is reused as is, and a streamed delta batch that replaced a single part
- * clones only that part. Entries are swept after each build to the ids the
- * message still stores, so a deleted part cannot leak its view.
+ * builds a view only for that part. Entries are swept after each build to the
+ * ids the message still stores, so a deleted part cannot leak its view.
  */
 function readPartsSnapshot(
   messageId: string,
@@ -505,7 +554,7 @@ function readPartsSnapshot(
   const built = arr.map(part => {
     const entry = byPart.get(part.id);
     if (entry && entry.source === part) return entry.view;
-    const view = createReadonlyPartView(clonePart(part));
+    const view = createReadonlyPartView(part);
     byPart.set(part.id, { source: part, view });
     return view;
   });

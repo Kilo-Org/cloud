@@ -6,6 +6,7 @@ import {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
   createSubscriberRegistry,
@@ -18,6 +19,7 @@ import {
   orderMessageIds,
   partsKey,
   publishPartsChanged,
+  readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -427,6 +429,35 @@ describe('insertSortedBy', () => {
     insertSortedBy(parts, makePart('b'), partKey);
     expect(parts).toHaveLength(2);
   });
+
+  test('copies elements through one iterator pass without slice or splice', () => {
+    // The insertion builds the next array in one allocation by iterating the
+    // source once; it must not re-index the source in a second loop, copy it
+    // with slice/splice, or clone the existing elements.
+    let iteratorReads = 0;
+    const parts = new Proxy([makePart('b'), makePart('d')], {
+      get(target, property, receiver) {
+        if (property === Symbol.iterator) iteratorReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const sliceSpy = jest.spyOn(Array.prototype, 'slice');
+    const spliceSpy = jest.spyOn(Array.prototype, 'splice');
+    try {
+      const sliceCalls = sliceSpy.mock.calls.length;
+      const spliceCalls = spliceSpy.mock.calls.length;
+      const inserted = insertSortedBy(parts, makePart('c'), partKey);
+      expect(iteratorReads).toBe(1);
+      expect(sliceSpy.mock.calls.length - sliceCalls).toBe(0);
+      expect(spliceSpy.mock.calls.length - spliceCalls).toBe(0);
+      expect(inserted.map(part => part.id)).toEqual(['b', 'c', 'd']);
+      expect(inserted[0]).toBe(parts[0]);
+      expect(inserted[2]).toBe(parts[1]);
+    } finally {
+      sliceSpy.mockRestore();
+      spliceSpy.mockRestore();
+    }
+  });
 });
 
 describe('upsertPartDroppingStaleSyntheticParts', () => {
@@ -539,6 +570,113 @@ describe('upsertPartDroppingStaleSyntheticParts', () => {
 
     expect(result.map(part => part.id)).toEqual(['prt-real']);
   });
+
+  test('keeps placeholders of another message or type when replacing a part', () => {
+    const existing = makePart('b', 'old', 'msg-1');
+    const samePlaceholder = { ...makePart('text-ph', 'optimistic', 'msg-1'), synthetic: true };
+    const syntheticFile = {
+      id: 'file-ph',
+      sessionID: 's',
+      messageID: 'msg-1',
+      type: 'file',
+      mime: '',
+      url: '',
+      synthetic: true,
+    } as Part;
+    const otherMessagePlaceholder = {
+      ...makePart('m2-ph', 'optimistic', 'msg-2'),
+      synthetic: true,
+    };
+    const other = makePart('c', 'other', 'msg-1');
+    const arr = Object.freeze([
+      existing,
+      samePlaceholder,
+      syntheticFile,
+      otherMessagePlaceholder,
+      other,
+    ]) as unknown as Part[];
+
+    const incoming = makePart('b', 'new', 'msg-1');
+    const result = upsert(arr, incoming);
+
+    expect(result.map(part => part.id)).toEqual(['b', 'file-ph', 'm2-ph', 'c']);
+    expect(result).toHaveLength(4);
+    expect(result[0]).toBe(incoming);
+    expect(result[1]).toBe(syntheticFile);
+    expect(result[2]).toBe(otherMessagePlaceholder);
+    expect(result[3]).toBe(other);
+    expect(arr).toHaveLength(5);
+    expect(arr[0]).toBe(existing);
+  });
+
+  test('inserts among retained parts in id order when dropping placeholders', () => {
+    const existingB = makePart('b', 'second', 'msg-1');
+    const retainedFile = {
+      id: 'c-ph',
+      sessionID: 's',
+      messageID: 'msg-1',
+      type: 'file',
+      mime: '',
+      url: '',
+      synthetic: true,
+    } as Part;
+    const existingD = makePart('d', 'fourth', 'msg-1');
+    const droppedText = { ...makePart('a-ph', 'optimistic', 'msg-1'), synthetic: true };
+    const arr = Object.freeze([
+      droppedText,
+      existingB,
+      retainedFile,
+      existingD,
+    ]) as unknown as Part[];
+
+    const atEnd = makePart('e', 'last', 'msg-1');
+    const appended = upsert(arr, atEnd);
+    expect(appended.map(part => part.id)).toEqual(['b', 'c-ph', 'd', 'e']);
+    expect(appended).toHaveLength(4);
+    expect(appended[0]).toBe(existingB);
+    expect(appended[1]).toBe(retainedFile);
+    expect(appended[2]).toBe(existingD);
+    expect(appended[3]).toBe(atEnd);
+    expect(arr).toHaveLength(4);
+
+    const inMiddle = makePart('c', 'middle', 'msg-1');
+    const inserted = upsert(arr, inMiddle);
+    expect(inserted.map(part => part.id)).toEqual(['b', 'c', 'c-ph', 'd']);
+    expect(inserted).toHaveLength(4);
+    expect(inserted[0]).toBe(existingB);
+    expect(inserted[1]).toBe(inMiddle);
+    expect(inserted[2]).toBe(retainedFile);
+    expect(inserted[3]).toBe(existingD);
+  });
+
+  test('stores tool part updates and inserts without cloning or copying untouched parts', () => {
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const first = makeToolPart('p-1', 'running', { start: 1 });
+      const second = makeToolPart('p-2', 'running', { start: 2 });
+      const arr = [first, second];
+
+      const incoming = makeToolPart('p-1', 'completed', { start: 1, end: 2 });
+      const updated = upsert(arr, incoming, 100);
+      expect(updated).not.toBe(arr);
+      expect(updated).toHaveLength(2);
+      expect(updated[0]).toBe(incoming);
+      expect(updated[1]).toBe(second);
+      expect(arr[0]).toBe(first);
+      expect(structuredCloneSpy).not.toHaveBeenCalled();
+
+      const insertedPart = makeToolPart('p-0', 'running', { start: 0 });
+      const inserted = upsert(arr, insertedPart, 50);
+      expect(inserted.map(part => part.id)).toEqual(['p-0', 'p-1', 'p-2']);
+      expect(inserted).toHaveLength(3);
+      expect(inserted[0]).toBe(insertedPart);
+      expect(inserted[1]).toBe(first);
+      expect(inserted[2]).toBe(second);
+      expect(structuredCloneSpy).not.toHaveBeenCalled();
+    } finally {
+      structuredCloneSpy.mockRestore();
+    }
+  });
 });
 
 describe('tool part lifecycle ordering', () => {
@@ -583,10 +721,10 @@ describe('tool part lifecycle ordering', () => {
     expect(result).toBe(arr);
   });
 
-  test('drops a rejected update without reading its payload and copies an accepted one', () => {
-    // The accept path owns the copy. A copy reads every own enumerable
-    // property, so a counting getter on a bulky payload shows whether a
-    // dropped update is read at all.
+  test('drops a rejected update without reading its payload and stores an accepted one without cloning', () => {
+    // A counting getter on a bulky payload shows whether a dropped update is
+    // read at all. Accepted parts are immutable and stored as is, so neither
+    // path reads or clones the payload.
     const arr = upsert([], makeToolPart('p-1', 'completed'), 200);
     let payloadReads = 0;
     const withPayload = (part: Part): Part => {
@@ -620,10 +758,133 @@ describe('tool part lifecycle ordering', () => {
     expect(bounded).toBe(arr);
     expect(payloadReads).toBe(0);
 
-    const accepted = upsert(arr, withPayload(makeToolPart('p-2', 'running')), 300);
+    const acceptedPart = withPayload(makeToolPart('p-2', 'running'));
+    const accepted = upsert(arr, acceptedPart, 300);
     expect(accepted).not.toBe(arr);
-    expect(payloadReads).toBe(1);
+    expect(accepted.find(part => part.id === 'p-2')).toBe(acceptedPart);
+    expect(payloadReads).toBe(0);
     expect(JSON.stringify(accepted.find(part => part.id === 'p-2'))).toContain('xxxxxxxxxx');
+  });
+
+  test('upserts text and file parts without structuredClone, filter copies, or input mutation', () => {
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    const filterSpy = jest.spyOn(Array.prototype, 'filter');
+    try {
+      const callUpsert = (parts: Part[], part: Part): Part[] => {
+        const cloneCalls = structuredCloneSpy.mock.calls.length;
+        const filterCalls = filterSpy.mock.calls.length;
+        const result = upsert(parts, part);
+        const nextCloneCalls = structuredCloneSpy.mock.calls.length;
+        const nextFilterCalls = filterSpy.mock.calls.length;
+        expect(nextCloneCalls - cloneCalls).toBe(0);
+        expect(nextFilterCalls - filterCalls).toBe(0);
+        return result;
+      };
+      const existing = makePart('b', 'old');
+      const arr = Object.freeze([existing]) as unknown as Part[];
+      const updated = makePart('b', 'new');
+      const updatedResult = callUpsert(arr, updated);
+      expect(updatedResult).not.toBe(arr);
+      expect(updatedResult.find(part => part.id === 'b')).toBe(updated);
+
+      const inserted = makePart('a', 'first');
+      const insertedResult = callUpsert(arr, inserted);
+      expect(insertedResult.map(part => part.id)).toEqual(['a', 'b']);
+      expect(insertedResult).toHaveLength(2);
+      expect(insertedResult[0]).toBe(inserted);
+      expect(insertedResult[1]).toBe(existing);
+
+      const synthetic = { ...makePart('placeholder', 'optimistic'), synthetic: true };
+      const withSynthetic = Object.freeze([synthetic, existing]) as unknown as Part[];
+      const real = makePart('a', 'real');
+      const droppedResult = callUpsert(withSynthetic, real);
+      expect(droppedResult.map(part => part.id)).toEqual(['a', 'b']);
+      expect(droppedResult).toHaveLength(2);
+      expect(droppedResult[0]).toBe(real);
+      expect(droppedResult[1]).toBe(existing);
+
+      const realExisting = makePart('b', 'real replacement');
+      const replacedResult = callUpsert(withSynthetic, realExisting);
+      expect(replacedResult.map(part => part.id)).toEqual(['b']);
+      expect(replacedResult).toHaveLength(1);
+      expect(replacedResult[0]).toBe(realExisting);
+      expect(withSynthetic).toHaveLength(2);
+      expect(withSynthetic[0]).toBe(synthetic);
+
+      const syntheticFile = {
+        id: 'placeholder-file',
+        sessionID: 's',
+        messageID: 'm',
+        type: 'file',
+        mime: '',
+        url: '',
+        synthetic: true,
+      } as Part;
+      const fileArr = Object.freeze([syntheticFile, existing]) as unknown as Part[];
+      const realFile = {
+        id: 'a-file',
+        sessionID: 's',
+        messageID: 'm',
+        type: 'file',
+        mime: 'image/png',
+        url: 'https://cdn/file.png',
+      } as Part;
+      const fileResult = callUpsert(fileArr, realFile);
+      expect(fileResult.map(part => part.id)).toEqual(['a-file', 'b']);
+      expect(fileResult).toHaveLength(2);
+      expect(fileResult[0]).toBe(realFile);
+      expect(fileResult[1]).toBe(existing);
+    } finally {
+      structuredCloneSpy.mockRestore();
+      filterSpy.mockRestore();
+    }
+  });
+
+  test('readPartsSnapshot wraps stored parts directly and preserves view cache identity', () => {
+    const structuredCloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const stored = makePart('a', 'original');
+      const other = makePart('b', 'other');
+      const arr = [stored, other];
+      const snapshot = new Map<string, readonly ReadonlyPart[] | null>();
+      const views = createPartViewCache();
+      const callSnapshot = (parts: Part[]): readonly ReadonlyPart[] => {
+        const cloneCalls = structuredCloneSpy.mock.calls.length;
+        const result = readPartsSnapshot('m', parts, snapshot, views);
+        const nextCloneCalls = structuredCloneSpy.mock.calls.length;
+        expect(nextCloneCalls - cloneCalls).toBe(0);
+        return result;
+      };
+
+      const built = callSnapshot(arr);
+      expect(built.map(part => part.id)).toEqual(['a', 'b']);
+      expect(built[0]).not.toBe(stored);
+      expect((built[0] as Part & { text: string }).text).toBe('original');
+
+      // The view wraps the stored object directly, so a storage-side change
+      // would be visible through it; a clone would hide it.
+      (stored as Part & { text: string }).text = 'changed';
+      expect((built[0] as Part & { text: string }).text).toBe('changed');
+
+      // Mutations through the readonly view stay blocked.
+      (built[0] as { text: string }).text = 'blocked';
+      expect((stored as Part & { text: string }).text).toBe('changed');
+
+      // Reusing the cache across an invalidation returns the same view for the
+      // unchanged part and sweeps parts the message no longer stores.
+      snapshot.set('m', null);
+      const rebuilt = callSnapshot([stored]);
+      expect(rebuilt[0]).toBe(built[0]);
+      expect(views.get('m')?.has('b')).toBe(false);
+
+      const replacement = makePart('a', 'replacement');
+      snapshot.set('m', null);
+      const replaced = callSnapshot([replacement]);
+      expect(replaced[0]).not.toBe(built[0]);
+      expect((replaced[0] as Part & { text: string }).text).toBe('replacement');
+    } finally {
+      structuredCloneSpy.mockRestore();
+    }
   });
 
   test('non-tool and markerless upserts skip the preview check', () => {

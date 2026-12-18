@@ -217,6 +217,39 @@ describe('fetchPreviewPort upstream', () => {
     expect(cancelled).toBe(true);
   });
 
+  it('revalidates the parent before the first chunk when headers arrive after the interval', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const check = vi.fn(async () => 'revoked' as const);
+    const container = fakeContainer({
+      tcp: {
+        fetch: async () => {
+          vi.setSystemTime(start + UTS_SOCKET_RECHECK_INTERVAL_MS);
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('first'));
+              },
+            }),
+            { status: 200 }
+          );
+        },
+      },
+    });
+    const response = await fetchPreviewPort(container, 5173, request(), () => false, undefined, {
+      record: {
+        sub: 'user-1',
+        sid: 'abcdefab-0000-4000-8000-000000000001',
+        issuedAt: Math.floor(start / 1000),
+      },
+      check,
+      checkedAtMs: start,
+    });
+    expect(response.status).toBe(200);
+    await expect(response.body!.getReader().read()).rejects.toThrow('Session revoked');
+    expect(check).toHaveBeenCalledTimes(1);
+  });
+
   it('clears stream timers and skips revalidation once a short response ends', async () => {
     vi.useFakeTimers();
     const check = vi.fn(async () => 'live' as const);

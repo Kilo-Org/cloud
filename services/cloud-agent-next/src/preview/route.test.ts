@@ -2124,8 +2124,47 @@ describe('upgraded preview WebSocket revalidation', () => {
       expect(sent.headers.get('x-kilo-preview-parent-sid')).toBe(credential.sid);
       expect(sent.headers.get('x-kilo-preview-parent-issued-at')).toBe(String(credential.issuedAt));
       expect(sent.headers.get('x-kilo-preview-parent-kid')).toBe(credential.kid);
+      expect(Number(sent.headers.get('x-kilo-preview-checked-at'))).toBeGreaterThan(0);
     } finally {
       proof.mockRestore();
+    }
+  });
+
+  it('revalidates before the first chunk when upstream headers arrive after the interval', async () => {
+    vi.useFakeTimers();
+    try {
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const credential = { kind: 'pat' as const, patId: 'pat-1', exp: nowSeconds + 600 };
+      const token = sessionToken({ credential });
+      const proof = vi
+        .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+        .mockResolvedValueOnce(true)
+        .mockResolvedValueOnce(false);
+      const { deps, fetchUpstream } = fixture();
+      const responseReady = Promise.withResolvers<Response>();
+      fetchUpstream.mockReturnValueOnce(responseReady.promise);
+      const pending = handlePreviewRequest(proxyRequest(token), env, deps);
+      for (let i = 0; i < 100 && fetchUpstream.mock.calls.length === 0; i += 1) {
+        await Promise.resolve();
+      }
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      responseReady.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('first'));
+            },
+          }),
+          { status: 200 }
+        )
+      );
+      const response = await pending;
+      expect(response.status).toBe(200);
+      await expect(response.body!.getReader().read()).rejects.toThrow('Preview session revoked');
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

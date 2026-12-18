@@ -94,6 +94,19 @@ export class HttpTunnelStream implements TunnelStream {
     return this.tunnel.send({ type: 'end', stream: this.id });
   }
 
+  /** Ends the stream at its deadline, resetting the wrapper and discarding any buffered body. */
+  cancel(): void {
+    if (this.done) return;
+    this.ack.fail();
+    if (!this.ended) this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.settleHead({ ok: false, failure: 'unavailable' });
+    if (this.body !== null) {
+      this.body.fail(streamClosed());
+      if (this.ended) void this.body.stream.cancel().catch(() => {});
+    }
+    this.finish();
+  }
+
   failRequestBody(): void {
     if (this.done) return;
     this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });

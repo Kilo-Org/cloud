@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import { bridgeSockets, previewSocketGate, relaySockets } from './websocket-bridge.js';
+import {
+  bridgeSockets,
+  previewSocketGate,
+  relaySockets,
+  utsSocketGate,
+} from './websocket-bridge.js';
 import {
   UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
@@ -299,6 +304,71 @@ describe('previewSocketGate', () => {
       expect(browser.sent).toEqual([]);
       expect(browser.closes).toEqual([{ code: 1013, reason: 'Session revalidation required' }]);
       expect(check).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('runs the first revalidation when admission was longer ago than the interval', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      const check = vi.fn(async () => 'revoked' as const);
+      const gate = previewSocketGate({
+        check,
+        checkedAtMs: start - UTS_SOCKET_RECHECK_INTERVAL_MS,
+      });
+      expect(await gate.check()).toEqual({
+        action: 'close',
+        closeCode: 1008,
+        reason: 'Preview session revoked',
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('utsSocketGate', () => {
+  const record = {
+    sub: 'user-1',
+    sid: 'abcdefab-0000-4000-8000-000000000001',
+    issuedAt: Math.floor(Date.now() / 1000),
+  };
+
+  it('runs the first parent revalidation when admission was longer ago than the interval', async () => {
+    vi.useFakeTimers();
+    try {
+      const check = vi.fn(async () => 'revoked' as const);
+      const gate = utsSocketGate({
+        record,
+        check,
+        checkedAtMs: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS,
+      });
+      expect(await gate.check()).toEqual({
+        action: 'close',
+        closeCode: 1008,
+        reason: 'Session revoked',
+      });
+      expect(check).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses the admission timestamp for the unchecked window', async () => {
+    vi.useFakeTimers();
+    try {
+      const check = vi.fn(async () => 'live' as const);
+      const gate = utsSocketGate({
+        record,
+        check,
+        checkedAtMs: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS,
+      });
+      expect(await gate.check()).toEqual({ action: 'allow' });
+      expect(await gate.check()).toEqual({ action: 'allow' });
+      expect(check).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

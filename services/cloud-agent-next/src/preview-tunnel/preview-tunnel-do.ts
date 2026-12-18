@@ -1,8 +1,8 @@
 import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
-import { readPreviewParentMarkers } from '../preview/socket-auth.js';
-import { gateResponseStream, utsSocketGate } from '../preview/websocket-bridge.js';
+import { readPreviewCheckedAtMarker, readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { armExpiryTimer, gateResponseStream, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -156,6 +156,58 @@ function sendQuietly(socket: WebSocket, data: string | Uint8Array): void {
   } catch {
     // The browser left; its close event cleans up.
   }
+}
+
+function previewExpiredResponse(): Response {
+  return new Response('Preview session expired', { status: 401 });
+}
+
+type ExpiryWatch = {
+  readonly signal: Promise<'expired'>;
+  isExpired(): boolean;
+  cancel(): void;
+};
+
+function watchExpiry(
+  expiresAtMs: number | undefined,
+  onExpired: () => void
+): ExpiryWatch | undefined {
+  if (expiresAtMs === undefined) return undefined;
+  const deferred = Promise.withResolvers<'expired'>();
+  let expired = false;
+  const expire = () => {
+    if (expired) return;
+    expired = true;
+    onExpired();
+    deferred.resolve('expired');
+  };
+  const stop = armExpiryTimer(expiresAtMs, expire);
+  return {
+    signal: deferred.promise,
+    isExpired: () => {
+      if (!expired && Date.now() >= expiresAtMs) expire();
+      return expired;
+    },
+    cancel: stop,
+  };
+}
+
+async function raceExpiry<T>(
+  pending: Promise<T>,
+  expiry: ExpiryWatch | undefined
+): Promise<{ kind: 'value'; value: T } | { kind: 'expired' }> {
+  if (expiry === undefined) return { kind: 'value', value: await pending };
+  if (expiry.isExpired()) return { kind: 'expired' };
+  const settled = pending.then(
+    value => ({ kind: 'value' as const, value }),
+    (error: unknown) => ({ kind: 'error' as const, error })
+  );
+  const outcome = await Promise.race([
+    settled,
+    expiry.signal.then(() => ({ kind: 'expired' as const })),
+  ]);
+  if (outcome.kind === 'error') throw outcome.error;
+  return outcome;
 }
 
 /**
@@ -377,42 +429,83 @@ export class PreviewTunnel extends DurableObject<Env> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
     const parent = readPreviewParentMarkers(request.headers);
+    const receivedAtMs = Date.now();
+    const checkedAtMs = readPreviewCheckedAtMarker(request.headers) ?? receivedAtMs;
     if (
       expiresAtMs !== undefined &&
       (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
     ) {
-      return new Response('Preview session expired', { status: 401 });
+      return previewExpiredResponse();
     }
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
-    if (!(await this.httpSlots.acquire())) return previewTunnelFailureResponse('busy');
+    let pipeline: RequestBodyPipeline | undefined;
+    let activeStream: HttpTunnelStream | undefined;
+    const expiry = watchExpiry(expiresAtMs, () => {
+      pipeline?.abort();
+      activeStream?.cancel();
+    });
+    const slotPromise = this.httpSlots.acquire();
+    const acquired = await raceExpiry(slotPromise, expiry);
+    if (acquired.kind === 'expired') {
+      void slotPromise.then(acquired => {
+        if (acquired) this.httpSlots.release();
+      });
+      expiry?.cancel();
+      return previewExpiredResponse();
+    }
+    if (!acquired.value) {
+      expiry?.cancel();
+      return previewTunnelFailureResponse('busy');
+    }
     let release: (() => void) | null = () => this.httpSlots.release();
     try {
-      const pipeline = new RequestBodyPipeline(request.body);
+      pipeline = new RequestBodyPipeline(request.body);
       const opened = await this.openStream(
-        tunnel => new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method),
+        tunnel => {
+          const stream = new HttpTunnelStream(this.nextHttpStreamId(tunnel), tunnel, method);
+          activeStream = stream;
+          return stream;
+        },
         prepared.encoded,
         {
-          attach: stream => pipeline.attach(stream),
-          acknowledged: () => pipeline.acknowledged(),
-          detach: () => pipeline.detach(),
-          abort: () => pipeline.abort(),
-        }
+          attach: stream => pipeline?.attach(stream),
+          acknowledged: () => pipeline?.acknowledged(),
+          detach: () => pipeline?.detach(),
+          abort: () => pipeline?.abort(),
+        },
+        expiry
       );
-      if (!opened.ok) return previewTunnelFailureResponse(opened.failure);
+      if (!opened.ok) {
+        return expiry?.isExpired()
+          ? previewExpiredResponse()
+          : previewTunnelFailureResponse(opened.failure);
+      }
       const stream = opened.stream;
       stream.adoptSlot(release);
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
-      const head = await stream.headResult();
-      if (!head.ok) return previewTunnelFailureResponse(head.failure);
-      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
-        if (head.response.body !== null) await head.response.body.cancel().catch(() => {});
-        return new Response('Preview session expired', { status: 401 });
+      const head = await raceExpiry(stream.headResult(), expiry);
+      if (head.kind === 'expired') {
+        stream.cancel();
+        return previewExpiredResponse();
       }
-      return this.gateHttpResponse(head.response, expiresAtMs, parent);
+      if (!head.value.ok) {
+        return expiry?.isExpired()
+          ? previewExpiredResponse()
+          : previewTunnelFailureResponse(head.value.failure);
+      }
+      if (expiry?.isExpired() || (expiresAtMs !== undefined && expiresAtMs <= Date.now())) {
+        stream.cancel();
+        if (head.value.response.body !== null) {
+          await head.value.response.body.cancel().catch(() => {});
+        }
+        return previewExpiredResponse();
+      }
+      return this.gateHttpResponse(head.value.response, expiresAtMs, parent, checkedAtMs);
     } finally {
+      expiry?.cancel();
       release?.();
     }
   }
@@ -420,7 +513,8 @@ export class PreviewTunnel extends DurableObject<Env> {
   private gateHttpResponse(
     response: Response,
     expiresAtMs: number | undefined,
-    parent: UtsSocketRecord | null
+    parent: UtsSocketRecord | null,
+    checkedAtMs: number
   ): Response {
     const body = response.body;
     if (body === null) return response;
@@ -430,24 +524,30 @@ export class PreviewTunnel extends DurableObject<Env> {
         ? undefined
         : utsSocketGate({
             record: parent,
+            checkedAtMs,
             check: record =>
               checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
           });
-    return new Response(gateResponseStream(body, { expiresAtMs, gate }), {
-      status: response.status,
-      headers: response.headers,
-    });
+    return new Response(
+      gateResponseStream(body as ReadableStream<Uint8Array>, { expiresAtMs, gate }),
+      {
+        status: response.status,
+        headers: response.headers,
+      }
+    );
   }
 
   private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {
     const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
     const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
     const parent = readPreviewParentMarkers(request.headers);
+    const receivedAtMs = Date.now();
+    const checkedAtMs = readPreviewCheckedAtMarker(request.headers) ?? receivedAtMs;
     if (
       expiresAtMs !== undefined &&
       (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
     ) {
-      return new Response('Preview session expired', { status: 401 });
+      return previewExpiredResponse();
     }
     const protocols = offeredProtocols(request.headers.get('Sec-WebSocket-Protocol'));
     const prepared = prepareOpenFrame({
@@ -471,7 +571,7 @@ export class PreviewTunnel extends DurableObject<Env> {
             release = null;
             closeAcceptedBrowser = (code = 1011, reason = 'Preview upgrade failed') =>
               this.onSocketClosed(socket, code, reason);
-            const attachment = writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent);
+            const attachment = writeTunnelSeq(socket, tunnel.seq, expiresAtMs, parent, checkedAtMs);
             this.rememberBrowser(socket, id, attachment);
             const headers = new Headers();
             if (protocol !== '') headers.set('Sec-WebSocket-Protocol', protocol);
@@ -489,7 +589,7 @@ export class PreviewTunnel extends DurableObject<Env> {
       if (expiresAtMs !== undefined || parent !== null) {
         if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewExpiredResponse();
         }
         try {
           await this.armBrowserAlarm();
@@ -502,7 +602,7 @@ export class PreviewTunnel extends DurableObject<Env> {
         }
         if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
           closeAcceptedBrowser?.(1008, 'Preview session expired');
-          return new Response('Preview session expired', { status: 401 });
+          return previewExpiredResponse();
         }
       }
       return result.response;
@@ -523,15 +623,28 @@ export class PreviewTunnel extends DurableObject<Env> {
   private async openStream<S extends TunnelStream>(
     create: (tunnel: TunnelState) => S,
     encodedOpen: Uint8Array,
-    pipeline?: OpenStreamPipeline<S>
+    pipeline?: OpenStreamPipeline<S>,
+    expiry?: ExpiryWatch
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const wait = await this.currentOrDemandedTunnel();
-      if (!wait.ok) {
+      if (expiry?.isExpired()) {
         pipeline?.abort();
-        return { ok: false, failure: wait.reason };
+        return { ok: false, failure: 'unavailable' };
       }
-      const tunnel = wait.tunnel;
+      const wait = await raceExpiry(this.currentOrDemandedTunnel(), expiry);
+      if (wait.kind === 'expired') {
+        pipeline?.abort();
+        return { ok: false, failure: 'unavailable' };
+      }
+      if (!wait.value.ok) {
+        pipeline?.abort();
+        return { ok: false, failure: wait.value.reason };
+      }
+      if (expiry?.isExpired()) {
+        pipeline?.abort();
+        return { ok: false, failure: 'unavailable' };
+      }
+      const tunnel = wait.value.tunnel;
       const stream = create(tunnel);
       tunnel.streams.set(stream.id, stream);
       const frame = encodedOpen.slice();
@@ -542,7 +655,12 @@ export class PreviewTunnel extends DurableObject<Env> {
         continue;
       }
       pipeline?.attach(stream);
-      const outcome = await stream.ack.wait(this.limits.ackTimeoutMs);
+      const ack = await raceExpiry(stream.ack.wait(this.limits.ackTimeoutMs), expiry);
+      if (ack.kind === 'expired') {
+        pipeline?.abort();
+        return { ok: false, failure: 'unavailable' };
+      }
+      const outcome = ack.value;
       if (outcome === 'acked') {
         pipeline?.acknowledged();
         return { ok: true, stream };
@@ -552,6 +670,10 @@ export class PreviewTunnel extends DurableObject<Env> {
         return { ok: false, failure: 'unavailable' };
       }
       if (outcome === 'timeout' && tunnel.framesReceived > heard) {
+        if (expiry?.isExpired()) {
+          pipeline?.abort();
+          return { ok: false, failure: 'unavailable' };
+        }
         pipeline?.acknowledged();
         return { ok: true, stream };
       }

@@ -43,7 +43,7 @@ import {
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import { fetchPreviewPort, previewNotRunningResponse } from '../preview/container-port-fetch.js';
-import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { readPreviewCheckedAtMarker, readPreviewParentMarkers } from '../preview/socket-auth.js';
 import { checkUtsSocketRevocation } from '../uts-socket-revocation.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
 import {
@@ -899,6 +899,7 @@ export class SandboxContainers extends DurableObject<Env> {
    * admission, so a stale resolve cannot reach a replacement container.
    */
   async fetch(request: Request): Promise<Response> {
+    const receivedAtMs = Date.now();
     const marker = request.headers.get(PREVIEW_MARKER_PORT_HEADER);
     if (marker === null) return new Response('Not found', { status: 404 });
     const allocationRef = request.headers.get(PREVIEW_MARKER_ALLOCATION_HEADER);
@@ -910,6 +911,7 @@ export class SandboxContainers extends DurableObject<Env> {
     const expiry = expiresHeader === null ? undefined : Number(expiresHeader);
     const expiresAtMs = expiry !== undefined && Number.isSafeInteger(expiry) ? expiry : undefined;
     const parent = readPreviewParentMarkers(request.headers);
+    const checkedAtMs = readPreviewCheckedAtMarker(request.headers) ?? receivedAtMs;
     return fetchPreviewPort(
       container,
       Number.parseInt(marker, 10),
@@ -923,6 +925,7 @@ export class SandboxContainers extends DurableObject<Env> {
               ...parent,
               expiresAt: expiresAtMs === undefined ? undefined : expiresAtMs / 1000,
             },
+            checkedAtMs,
             check: record =>
               checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
           }

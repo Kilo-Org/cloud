@@ -147,17 +147,19 @@ export const utsSocketLivenessSchema = z.object({
 
 export type UtsSocketLivenessState = z.infer<typeof utsSocketLivenessSchema>;
 
-export function utsSocketLiveness(record: UtsSocketRecord | null): UtsSocketLivenessState {
+export function utsSocketLiveness(
+  record: UtsSocketRecord | null,
+  checkedAtMs: number = Date.now()
+): UtsSocketLivenessState {
   if (record === null) return {};
-  const now = Date.now();
   return {
     utsSid: record.sid,
     utsSub: record.sub,
     utsIssuedAt: record.issuedAt,
     utsExpiresAt: record.expiresAt,
     utsKid: record.kid,
-    utsAuthorizedAt: now,
-    utsRevocationCheckedAt: now,
+    utsAuthorizedAt: checkedAtMs,
+    utsRevocationCheckedAt: checkedAtMs,
   };
 }
 

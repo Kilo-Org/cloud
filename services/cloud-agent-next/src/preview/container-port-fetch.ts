@@ -113,6 +113,7 @@ export async function fetchPreviewPort(
   expiresAtMs?: number,
   authorization?: PreviewSocketAuthorization
 ): Promise<Response> {
+  const receivedAtMs = Date.now();
   if (!isValidPreviewPort(port) || isReserved(port)) {
     return fixedResponse(403, PREVIEW_RESERVED_PORT_TEXT);
   }
@@ -148,8 +149,12 @@ export async function fetchPreviewPort(
   }
   clearTimeout(timer);
 
+  const checkedAuthorization =
+    authorization === undefined
+      ? undefined
+      : { ...authorization, checkedAtMs: authorization.checkedAtMs ?? receivedAtMs };
   if (response.webSocket !== null && response.webSocket !== undefined) {
-    return bridgeWebSocket(response, expiresAtMs, authorization);
+    return bridgeWebSocket(response, expiresAtMs, checkedAuthorization);
   }
   if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
     if (response.body !== null) await response.body.cancel().catch(() => {});
@@ -158,12 +163,15 @@ export async function fetchPreviewPort(
   if (response.body === null) {
     return new Response(null, { status: response.status, headers: response.headers });
   }
-  const gate = authorization === undefined ? undefined : utsSocketGate(authorization);
+  const gate = checkedAuthorization === undefined ? undefined : utsSocketGate(checkedAuthorization);
   if (expiresAtMs === undefined && gate === undefined) {
     return new Response(response.body, { status: response.status, headers: response.headers });
   }
-  return new Response(gateResponseStream(response.body, { expiresAtMs, gate }), {
-    status: response.status,
-    headers: response.headers,
-  });
+  return new Response(
+    gateResponseStream(response.body as ReadableStream<Uint8Array>, { expiresAtMs, gate }),
+    {
+      status: response.status,
+      headers: response.headers,
+    }
+  );
 }

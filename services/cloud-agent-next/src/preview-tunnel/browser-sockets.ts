@@ -41,9 +41,10 @@ export function writeTunnelSeq(
   socket: WebSocket,
   tunnelSeq: number,
   expiresAtMs?: number,
-  parent: UtsSocketRecord | null = null
+  parent: UtsSocketRecord | null = null,
+  checkedAtMs?: number
 ): BrowserSocketAttachment {
-  const uts = utsSocketLiveness(parent);
+  const uts = utsSocketLiveness(parent, checkedAtMs);
   socket.serializeAttachment({ tunnelSeq, expiresAtMs, ...uts });
   return { tunnelSeq, expiresAtMs, uts };
 }

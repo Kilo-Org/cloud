@@ -12,6 +12,8 @@ import {
 export type PreviewSocketAuthorization = {
   record: UtsSocketRecord;
   check: UtsSocketRevocationChecker;
+  /** When the parent authorization was last confirmed, to anchor rechecks. */
+  checkedAtMs?: number;
 };
 
 const frameEncoder = new TextEncoder();
@@ -209,6 +211,8 @@ export type PreviewSocketGateOptions = {
   check: () => Promise<UtsSocketRevocationOutcome>;
   expiresAtMs?: number;
   intervalMs?: number;
+  /** When the credential was last confirmed, to anchor rechecks. */
+  checkedAtMs?: number;
 };
 
 type PreviewSocketCheck =
@@ -228,8 +232,9 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
   const { expiresAtMs } = options;
   // Cadence follows check start time so latency cannot push rechecks to ~2x intervalMs;
   // the unchecked bound follows confirmed completions.
-  let lastCheckStartedAt = Date.now();
-  let lastConfirmedAt = lastCheckStartedAt;
+  const checkedAtMs = options.checkedAtMs ?? Date.now();
+  let lastCheckStartedAt = checkedAtMs;
+  let lastConfirmedAt = checkedAtMs;
   let pending: Promise<PreviewSocketCheck> | undefined;
   const close = (closeCode: number, reason: string) => ({
     action: 'close' as const,
@@ -285,8 +290,12 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
 }
 
 /** The preview's UTS parent-authorization gate. */
-export function utsSocketGate({ record, check }: PreviewSocketAuthorization): SocketRelayGate {
-  const state = utsSocketLiveness(record);
+export function utsSocketGate({
+  record,
+  check,
+  checkedAtMs,
+}: PreviewSocketAuthorization): SocketRelayGate {
+  const state = utsSocketLiveness(record, checkedAtMs);
   let pending: Promise<UtsSocketRevocationOutcome> | undefined;
   return {
     intervalMs: UTS_SOCKET_RECHECK_INTERVAL_MS,
@@ -334,12 +343,15 @@ export function armExpiryTimer(expiresAtMs: number, onExpired: () => void): () =
       onExpired();
       return;
     }
-    timer = setTimeout(() => {
-      timer = undefined;
-      if (cancelled) return;
-      if (Date.now() >= expiresAtMs) onExpired();
-      else arm();
-    }, Math.min(MAX_TIMER_MS, remaining));
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (cancelled) return;
+        if (Date.now() >= expiresAtMs) onExpired();
+        else arm();
+      },
+      Math.min(MAX_TIMER_MS, remaining)
+    );
   };
   arm();
   return () => {

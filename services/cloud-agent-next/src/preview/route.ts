@@ -33,7 +33,7 @@ import {
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
-import { setPreviewParentMarkers } from './socket-auth.js';
+import { setPreviewCheckedAtMarker, setPreviewParentMarkers } from './socket-auth.js';
 import {
   armExpiryTimer,
   gateResponseStream,
@@ -817,7 +817,8 @@ function upstreamRequest(
   forwarded: readonly PreviewHeader[],
   coordinates: PreviewProviderCoordinates,
   expiresAtMs?: number,
-  parentSession?: UtsSocketRecord
+  parentSession?: UtsSocketRecord,
+  checkedAtMs?: number
 ): Request {
   const url = new URL(request.url);
   const headers = new Headers();
@@ -834,6 +835,7 @@ function upstreamRequest(
     headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(expiresAtMs));
   }
   if (parentSession !== undefined) setPreviewParentMarkers(headers, parentSession);
+  if (checkedAtMs !== undefined) setPreviewCheckedAtMarker(headers, checkedAtMs);
   const method = request.method.toUpperCase();
   const init: RequestInit & { duplex?: 'half' } = {
     method: request.method,
@@ -941,6 +943,7 @@ async function handleProxy(
   let claims;
   let expiresAtMs: number | undefined;
   let parentSession: UtsSocketRecord | undefined;
+  let checkedAtMs: number | undefined;
   let credentialOutcome: Promise<CredentialOutcome> | null = null;
   let socketCheck: (() => Promise<UtsSocketRevocationOutcome>) | undefined;
   if (credential.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
@@ -955,6 +958,7 @@ async function handleProxy(
     const verifiedClaims = result.value;
     claims = verifiedClaims;
     expiresAtMs = verifiedClaims.expiresAt * 1000;
+    checkedAtMs = Date.now();
     parentSession = verifiedClaims.parentSession;
     socketCheck = async () => {
       const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
@@ -1050,6 +1054,7 @@ async function handleProxy(
       if (outcome.status === 'forbidden') return fixed(403, 'Preview access denied');
       return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     }
+    checkedAtMs = Date.now();
   }
 
   let lookup = await lookupPromise;
@@ -1080,6 +1085,7 @@ async function handleProxy(
     }
     return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
   }
+  if (socketCheck !== undefined && checkedAtMs === undefined) checkedAtMs = Date.now();
   // The upstream refuses reserved ports before a request reaches the sandbox.
   const coordinates = target.coordinates;
   if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
@@ -1093,26 +1099,28 @@ async function handleProxy(
       deps.fetchUpstream(
         env,
         coordinates,
-        upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
+        upstreamRequest(
+          request,
+          claims.port,
+          forwarded,
+          coordinates,
+          expiresAtMs,
+          parentSession,
+          checkedAtMs
+        )
       );
     if (expiresAtMs === undefined) {
       response = await upstream();
     } else {
-      let expire!: () => void;
-      const expired = new Promise<'expired'>(resolve => {
-        expire = () => resolve('expired');
-      });
-      const deadline = expiresAtMs;
-      cancelExpiry = armExpiryTimer(deadline, expire);
+      const expired = Promise.withResolvers<'expired'>();
+      cancelExpiry = armExpiryTimer(expiresAtMs, () => expired.resolve('expired'));
       const pending = upstream();
       const outcome = await Promise.race([
         pending.then(value => ({ kind: 'response' as const, value })),
-        expired.then(() => ({ kind: 'expired' as const })),
+        expired.promise.then(() => ({ kind: 'expired' as const })),
       ]);
       if (outcome.kind === 'expired') {
-        void pending
-          .then(late => late.body?.cancel())
-          .catch(() => {});
+        void pending.then(late => late.body?.cancel()).catch(() => {});
         invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
         return fixed(401, 'Preview session expired');
       }
@@ -1138,7 +1146,7 @@ async function handleProxy(
   if (sanitized.status === 101 && sanitized.webSocket != null && socketCheck !== undefined) {
     const pair = new WebSocketPair();
     relaySockets(pair[1], sanitized.webSocket, {
-      gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
+      gate: previewSocketGate({ check: socketCheck, expiresAtMs, checkedAtMs }),
       ...(expiresAtMs === undefined
         ? {}
         : {
@@ -1159,11 +1167,14 @@ async function handleProxy(
     const gate =
       socketCheck === undefined
         ? undefined
-        : previewSocketGate({ check: socketCheck, expiresAtMs });
-    return new Response(gateResponseStream(sanitized.body, { expiresAtMs, gate }), {
-      status: sanitized.status,
-      headers: sanitized.headers,
-    });
+        : previewSocketGate({ check: socketCheck, expiresAtMs, checkedAtMs });
+    return new Response(
+      gateResponseStream(sanitized.body as ReadableStream<Uint8Array>, { expiresAtMs, gate }),
+      {
+        status: sanitized.status,
+        headers: sanitized.headers,
+      }
+    );
   }
   return sanitized;
 }

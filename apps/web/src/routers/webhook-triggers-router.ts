@@ -31,7 +31,6 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNotNull, isNull } from 'drizzle-orm';
-import pLimit from 'p-limit';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isUniqueViolation } from '@/lib/db-errors';
@@ -73,6 +72,7 @@ import {
 import {
   createWorkerTrigger,
   getWorkerTrigger,
+  getWorkerTriggerExecutionUsers,
   updateWorkerTrigger,
   deleteWorkerTrigger,
   invokeWorkerScheduledTrigger,
@@ -81,13 +81,10 @@ import {
   isWebhookAgentConfigured,
   webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
+  type WorkerTriggerExecutionUsers,
 } from '@/lib/webhook-agent/webhook-agent-client';
 
 const TRIGGER_WRITE_ROLES: OrganizationRole[] = ['owner', 'admin', 'member'];
-
-// `list` reads the worker once per row to answer editability. The cap keeps a
-// large organization's list from turning one query into an unbounded burst.
-const TRIGGER_EDITABILITY_CONCURRENCY = 4;
 
 export const WebhookTriggerCreateInput = z
   .object({
@@ -779,8 +776,9 @@ export const webhookTriggersRouter = createTRPCRouter({
    * `withEditability` also answers, per organization row, whether this viewer
    * may write it — the question `get` answers for one trigger. That answer
    * depends on the execution identity the worker holds for a run-as-creator
-   * trigger, so it costs one worker read per row, capped and isolated per row:
-   * a worker failure leaves that row at what the viewer's role alone allows
+   * trigger, so it costs one batched worker read for the organization's rows,
+   * isolated per row: a worker failure leaves affected rows at what the
+   * viewer's role alone allows
    * rather than failing a list the database can serve. A surface that renders a
    * write control per row asks for it and the web list, which does not, keeps
    * its single database read. Without the flag an organization row reports
@@ -855,37 +853,34 @@ export const webhookTriggersRouter = createTRPCRouter({
       ) => ({ ...row, canEdit, canEditReason });
 
       const organizationId = input.organizationId;
-      const readsEditability = organizationId !== undefined && input.withEditability === true;
-      const limit = pLimit(TRIGGER_EDITABILITY_CONCURRENCY);
-      return Promise.all(
-        rows.map(row =>
-          limit(async () => {
-            if (organizationId === undefined) {
-              return projectRow(row, true, null);
-            }
-            if (!readsEditability) {
-              return projectRow(row, null, null);
-            }
-            // The worker client throws on a transient error. That is one row's
-            // unknown execution identity, not a reason to fail a list the
-            // database can serve, so it degrades exactly like `found: 'error'`
-            // and keeps what the viewer's role alone allows.
-            let executionUserId: string | null = null;
-            try {
-              const workerResult = await getWorkerTrigger(undefined, organizationId, row.triggerId);
-              executionUserId =
-                workerResult.found === true ? (workerResult.config.executionUserId ?? null) : null;
-            } catch (error) {
-              console.error('Worker request failed while reading list editability', {
-                triggerId: row.triggerId,
-                error: error instanceof Error ? error.message : String(error),
-              });
-            }
-            const editability = triggerEditability(actorRole, executionUserId, userId);
-            return projectRow(row, editability.canEdit, editability.canEditReason);
-          })
-        )
-      );
+      if (organizationId === undefined) {
+        return rows.map(row => projectRow(row, true, null));
+      }
+      if (input.withEditability !== true) {
+        return rows.map(row => projectRow(row, null, null));
+      }
+      if (rows.length === 0) {
+        return [];
+      }
+      // A worker failure is an unknown execution identity, not a reason to fail
+      // a list the database can serve: the client degrades affected rows to
+      // null, which keeps what the viewer's role alone allows.
+      let executionUsers: WorkerTriggerExecutionUsers = new Map();
+      try {
+        executionUsers = await getWorkerTriggerExecutionUsers(
+          organizationId,
+          rows.map(row => row.triggerId)
+        );
+      } catch (error) {
+        console.error('Worker request failed while reading list editability', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+      return rows.map(row => {
+        const executionUserId = executionUsers.get(row.triggerId) ?? null;
+        const editability = triggerEditability(actorRole, executionUserId, userId);
+        return projectRow(row, editability.canEdit, editability.canEditReason);
+      });
     }),
 
   /**

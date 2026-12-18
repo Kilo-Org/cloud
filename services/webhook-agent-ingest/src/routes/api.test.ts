@@ -212,6 +212,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     return { success: true };
   });
   const getConfigForResponse = vi.fn(async () => config);
+  const getExecutionUserId = vi.fn(async (): Promise<string | null> => null);
   const idFromName = vi.fn((name: string) => name);
   const invokeScheduled = vi.fn(async (): Promise<ScheduledInvocation> => ({
     success: true,
@@ -227,6 +228,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     deleteTrigger,
     updateConfig,
     getConfigForResponse,
+    getExecutionUserId,
     invokeScheduled,
   };
   const env = {
@@ -245,6 +247,7 @@ function createRouteHarness(initialConfig: StoredConfig | null) {
     exists,
     getConfig,
     getConfigForResponse,
+    getExecutionUserId,
     getRequest,
     idFromName,
     invokeScheduled,
@@ -573,6 +576,95 @@ describe('trigger environment selection routes', () => {
 
     expect(response.status).toBe(400);
     expect(updateConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe('trigger execution user batch route', () => {
+  const path = '/org/org-1/triggers/execution-users';
+
+  it('deduplicates trigger ids and returns the organization execution users', async () => {
+    const { env, getExecutionUserId, idFromName } = createRouteHarness(null);
+    getExecutionUserId.mockResolvedValue('user-42');
+
+    const response = await apiRequest(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggerIds: ['trigger-a', 'trigger-b', 'trigger-a'] }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(getExecutionUserId).toHaveBeenCalledTimes(2);
+    expect(idFromName.mock.calls.map(call => call[0])).toEqual([
+      'org/org-1/trigger-a',
+      'org/org-1/trigger-b',
+    ]);
+    expect(await response.json()).toEqual({
+      success: true,
+      data: { executionUsers: { 'trigger-a': 'user-42', 'trigger-b': 'user-42' } },
+    });
+  });
+
+  it('rejects an empty or oversized triggerIds array', async () => {
+    const { env, getExecutionUserId } = createRouteHarness(null);
+
+    for (const triggerIds of [[], Array.from({ length: 101 }, (_, i) => `trigger-${i}`)]) {
+      const response = await apiRequest(
+        path,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ triggerIds }),
+        },
+        env
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(getExecutionUserId).not.toHaveBeenCalled();
+  });
+
+  it('isolates a failing trigger lookup to null while returning healthy triggers', async () => {
+    const { env, getExecutionUserId } = createRouteHarness(null);
+    getExecutionUserId
+      .mockRejectedValueOnce(new Error('DO unavailable'))
+      .mockResolvedValueOnce('user-42');
+
+    const response = await apiRequest(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggerIds: ['trigger-a', 'trigger-b'] }),
+      },
+      env
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      success: true,
+      data: { executionUsers: { 'trigger-a': null, 'trigger-b': 'user-42' } },
+    });
+  });
+
+  it('requires internal authentication', async () => {
+    const { env, getExecutionUserId } = createRouteHarness(null);
+
+    const response = await apiRequest(
+      path,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ triggerIds: ['trigger-a'] }),
+      },
+      env,
+      false
+    );
+
+    expect(response.status).toBe(401);
+    expect(getExecutionUserId).not.toHaveBeenCalled();
   });
 });
 

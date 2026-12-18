@@ -15,6 +15,7 @@ let buildInboundUrl!: Client['buildInboundUrl'];
 let createWorkerTrigger!: Client['createWorkerTrigger'];
 let deleteWorkerTrigger!: Client['deleteWorkerTrigger'];
 let getWorkerTrigger!: Client['getWorkerTrigger'];
+let getWorkerTriggerExecutionUsers!: Client['getWorkerTriggerExecutionUsers'];
 let getWorkerRequest!: Client['getWorkerRequest'];
 let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
 let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
@@ -40,6 +41,7 @@ beforeAll(async () => {
     createWorkerTrigger,
     deleteWorkerTrigger,
     getWorkerTrigger,
+    getWorkerTriggerExecutionUsers,
     getWorkerRequest,
     invokeWorkerScheduledTrigger,
     isWebhookAgentConfigured,
@@ -274,6 +276,131 @@ describe('webhook agent client sandbox allocation forwarding', () => {
       found: true,
       config: { sandboxAllocation: 'isolated-standard' },
     });
+  });
+});
+
+describe('webhook trigger execution user batching', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('reads up to 100 triggers in a single deduplicated batch request', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          data: { executionUsers: { 'trigger-1': 'user-1', 'trigger-2': null } },
+        }),
+        { status: 200 }
+      )
+    );
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', [
+      'trigger-1',
+      'trigger-2',
+      'trigger-1',
+    ]);
+
+    expect(result).toEqual(
+      new Map([
+        ['trigger-1', 'user-1'],
+        ['trigger-2', null],
+      ])
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toContain(
+      '/api/org/org-1/triggers/execution-users'
+    );
+    expect(fetchSpy.mock.calls[0]?.[1]?.method).toBe('POST');
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({
+      triggerIds: ['trigger-1', 'trigger-2'],
+    });
+  });
+
+  it('chunks more than 100 triggers into one request per 100', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (_input, init) => {
+      const { triggerIds } = JSON.parse(String(init?.body)) as { triggerIds: string[] };
+      return new Response(
+        JSON.stringify({
+          data: {
+            executionUsers: Object.fromEntries(triggerIds.map(id => [id, `user-${id}`])),
+          },
+        }),
+        { status: 200 }
+      );
+    });
+    const triggerIds = Array.from({ length: 150 }, (_, index) => `trigger-${index}`);
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', triggerIds);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const batches = fetchSpy.mock.calls.map(
+      call => (JSON.parse(String(call[1]?.body)) as { triggerIds: string[] }).triggerIds
+    );
+    expect(batches.map(batch => batch.length)).toEqual([100, 50]);
+    expect(result.size).toBe(150);
+    expect(result.get('trigger-149')).toBe('user-trigger-149');
+  });
+
+  it('does not call the worker for an empty trigger list', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', []);
+
+    expect(result.size).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('falls back to bounded per-trigger reads when the batch endpoint is absent', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+      if (init?.method === 'POST') {
+        return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 });
+      }
+      const triggerId = String(input).split('/').pop();
+      return new Response(
+        JSON.stringify({
+          data: { triggerId, executionUserId: `user-${triggerId}` },
+        }),
+        { status: 200 }
+      );
+    });
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', ['trigger-1', 'trigger-2']);
+
+    expect(result).toEqual(
+      new Map([
+        ['trigger-1', 'user-trigger-1'],
+        ['trigger-2', 'user-trigger-2'],
+      ])
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('degrades a chunk to null on a non-404 batch failure without fallback', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ error: 'Unavailable' }), { status: 503 }));
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', ['trigger-1', 'trigger-2']);
+
+    expect(result).toEqual(
+      new Map([
+        ['trigger-1', null],
+        ['trigger-2', null],
+      ])
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it('degrades a chunk to null when the batch request throws', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('fetch failed'));
+
+    const result = await getWorkerTriggerExecutionUsers('org-1', ['trigger-1']);
+
+    expect(result).toEqual(new Map([['trigger-1', null]]));
+    errorSpy.mockRestore();
   });
 });
 

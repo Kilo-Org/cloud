@@ -204,6 +204,7 @@ export class TriggerDO extends DurableObject<Env> {
       this.prototype.exists,
       this.prototype.getConfig,
       this.prototype.getConfigForResponse,
+      this.prototype.getExecutionUserId,
       this.prototype.getAuthConfig,
       this.prototype.listRequests,
       this.prototype.getRequest,
@@ -485,6 +486,21 @@ export class TriggerDO extends DurableObject<Env> {
   async getConfigForResponse(): Promise<TriggerConfigResponse | null> {
     const config = await this.getConfig();
     return this.sanitizeConfigForResponse(config);
+  }
+
+  /**
+   * The trigger's run-as creator, or null when it runs as the caller or does not
+   * exist. Reads only the one column so listing editability never deserializes
+   * the full trigger configuration.
+   */
+  async getExecutionUserId(): Promise<string | null> {
+    await this.ensureSchema();
+    const row = this.db
+      .select({ executionUserId: triggerConfigTable.execution_user_id })
+      .from(triggerConfigTable)
+      .limit(1)
+      .get();
+    return row?.executionUserId ?? null;
   }
 
   /**

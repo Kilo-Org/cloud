@@ -17,6 +17,7 @@ import jwt from 'jsonwebtoken';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
+  getWorkerTriggerExecutionUsers as getWorkerTriggerExecutionUsersType,
   updateWorkerTrigger as updateWorkerTriggerType,
   deleteWorkerTrigger as deleteWorkerTriggerType,
   invokeWorkerScheduledTrigger as invokeWorkerScheduledTriggerType,
@@ -69,6 +70,7 @@ jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
 
 const mockCreateWorkerTrigger = jest.fn<typeof createWorkerTriggerType>();
 const mockGetWorkerTrigger = jest.fn<typeof getWorkerTriggerType>();
+const mockGetWorkerTriggerExecutionUsers = jest.fn<typeof getWorkerTriggerExecutionUsersType>();
 const mockUpdateWorkerTrigger = jest.fn<typeof updateWorkerTriggerType>();
 const mockDeleteWorkerTrigger = jest.fn<typeof deleteWorkerTriggerType>();
 const mockInvokeWorkerScheduledTrigger = jest.fn<typeof invokeWorkerScheduledTriggerType>();
@@ -150,6 +152,7 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
     new TRPCError({ code: 'SERVICE_UNAVAILABLE', message: 'Webhook triggers are unavailable' }),
   createWorkerTrigger: mockCreateWorkerTrigger,
   getWorkerTrigger: mockGetWorkerTrigger,
+  getWorkerTriggerExecutionUsers: mockGetWorkerTriggerExecutionUsers,
   updateWorkerTrigger: mockUpdateWorkerTrigger,
   deleteWorkerTrigger: mockDeleteWorkerTrigger,
   invokeWorkerScheduledTrigger: mockInvokeWorkerScheduledTrigger,
@@ -2585,13 +2588,16 @@ describe('webhook trigger list editability', () => {
     jest.clearAllMocks();
     mockSelectWhere.mockResolvedValue([listRow]);
     mockEnsureOrganizationAccess.mockResolvedValue('member');
-    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([['trigger-id', null]])
+    );
   });
 
   it('marks a personal row writable without reading the worker', async () => {
     const rows = await createCaller({ user }).list({});
 
     expect(rows).toEqual([expect.objectContaining({ canEdit: true, canEditReason: null })]);
+    expect(mockGetWorkerTriggerExecutionUsers).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
@@ -2599,27 +2605,37 @@ describe('webhook trigger list editability', () => {
     const rows = await createCaller({ user }).list({ organizationId });
 
     expect(rows).toEqual([expect.objectContaining({ canEdit: null, canEditReason: null })]);
+    expect(mockGetWorkerTriggerExecutionUsers).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('skips the worker for an empty organization list', async () => {
+    mockSelectWhere.mockResolvedValue([]);
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toEqual([]);
+    expect(mockGetWorkerTriggerExecutionUsers).not.toHaveBeenCalled();
     expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   });
 
   it("refuses another member's run-as-creator trigger and names the reason", async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
-    });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([['trigger-id', 'another-user']])
+    );
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toEqual([
       expect.objectContaining({ canEdit: false, canEditReason: 'creator_run' }),
     ]);
+    expect(mockGetWorkerTriggerExecutionUsers).toHaveBeenCalledWith(organizationId, ['trigger-id']);
   });
 
   it('refuses owners and admins writing another members run-as-creator trigger', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
-    });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([['trigger-id', 'another-user']])
+    );
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
       const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
@@ -2629,10 +2645,9 @@ describe('webhook trigger list editability', () => {
 
   it('allows the creator to write their run-as-creator trigger', async () => {
     mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
-    mockGetWorkerTrigger.mockResolvedValueOnce({
-      found: true,
-      config: { ...triggerConfig, executionUserId: user.id },
-    });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValueOnce(
+      new Map<string, string | null>([['trigger-id', user.id]])
+    );
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
   });
@@ -2651,6 +2666,19 @@ describe('webhook trigger list editability', () => {
     ]);
   });
 
+  it('names creator_run for a non-write role on another member trigger', async () => {
+    mockEnsureOrganizationAccess
+      .mockRejectedValueOnce(new TRPCError({ code: 'UNAUTHORIZED' }))
+      .mockResolvedValueOnce('billing_manager');
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([['trigger-id', 'another-user']])
+    );
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+
   it('keeps child members writable when they also inherit a billing manager role', async () => {
     mockEnsureOrganizationAccess.mockImplementation(async (_ctx, _organizationId, roles) =>
       roles?.includes('member') ? 'member' : 'billing_manager'
@@ -2665,27 +2693,51 @@ describe('webhook trigger list editability', () => {
   });
 
   it('keeps a role-permitted row writable when the worker cannot answer', async () => {
-    mockGetWorkerTrigger.mockResolvedValue({ found: 'error', error: 'Unavailable', status: 503 });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([['trigger-id', null]])
+    );
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
   });
 
-  it("keeps the rest of the list when one row's worker read rejects", async () => {
+  it('reads execution users for all rows in one batch rather than one call per row', async () => {
     mockSelectWhere.mockResolvedValue([
       listRow,
       { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
     ]);
-    mockGetWorkerTrigger.mockRejectedValueOnce(new Error('fetch failed')).mockResolvedValueOnce({
-      found: true,
-      config: { ...triggerConfig, executionUserId: 'another-user' },
-    });
+    mockGetWorkerTriggerExecutionUsers.mockResolvedValue(
+      new Map<string, string | null>([
+        ['trigger-id', null],
+        ['other-trigger', 'another-user'],
+      ])
+    );
 
     const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
 
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+    expect(mockGetWorkerTriggerExecutionUsers).toHaveBeenCalledTimes(1);
+    expect(mockGetWorkerTriggerExecutionUsers).toHaveBeenCalledWith(organizationId, [
+      'trigger-id',
+      'other-trigger',
+    ]);
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('keeps the list when the batched worker lookup rejects', async () => {
+    mockSelectWhere.mockResolvedValue([
+      listRow,
+      { ...listRow, id: '00000000-0000-4000-8000-000000000004', triggerId: 'other-trigger' },
+    ]);
+    mockGetWorkerTriggerExecutionUsers.mockRejectedValue(new Error('fetch failed'));
+
+    const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
+
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+    expect(rows[1]).toMatchObject({ canEdit: true, canEditReason: null });
   });
 });

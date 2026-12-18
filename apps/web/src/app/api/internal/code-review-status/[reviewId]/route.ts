@@ -593,6 +593,7 @@ async function shouldSkipAutoRetryForFailedSessionUsage(params: {
   failedAttemptId: string;
   failedCliSessionId?: string | null;
   reviewCreatedAt: string;
+  terminalReason?: CodeReviewTerminalReason;
   failure?: CloudAgentSafeFailure;
 }): Promise<FailedSessionUsageGate> {
   if (!params.failedCliSessionId) {
@@ -705,7 +706,14 @@ async function shouldSkipAutoRetryForFailedSessionUsage(params: {
   }
 
   const failedSessionTokens = failedSessionTokenCount(usage);
-  if (canRetryFailedSessionUsage(usage)) {
+  // A wrapper failure stops a live, low-cost session whose cached context can
+  // push the raw token count past the bound. The billed cost cap still bounds
+  // this retry; every other terminal reason keeps the token bound.
+  const wrapperFailedUnderCostCap =
+    params.terminalReason === 'wrapper_failed' &&
+    usage.totalCostMusd > 0 &&
+    usage.totalCostMusd < MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY;
+  if (canRetryFailedSessionUsage(usage) || wrapperFailedUnderCostCap) {
     return { skip: false, retryReason: 'infra_failure' };
   }
 
@@ -2153,6 +2161,7 @@ export async function POST(
           failedAttemptId: attempt.id,
           failedCliSessionId,
           reviewCreatedAt: review.created_at,
+          terminalReason,
           failure,
         });
 

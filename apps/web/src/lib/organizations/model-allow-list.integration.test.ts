@@ -428,6 +428,32 @@ describe('reconcileModelAllowLists', () => {
     expect((await settingsOf(unrestricted.id)).model_allow_list).toBeUndefined();
   });
 
+  test('uses the last available chunk for repairs before lower-id cleanup rows', async () => {
+    const snapshotId = await storeSnapshot();
+    const ids = await insertEnterpriseOrgs(MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE + 2);
+    const cleanupIds = ids.slice(0, -2);
+    const [stale, missing] = ids.slice(-2);
+    await db
+      .update(organizations)
+      .set({ settings: { model_allow_list: fullList } })
+      .where(inArray(organizations.id, cleanupIds));
+    await db
+      .update(organizations)
+      .set({ settings: { model_allow_list: ['openai/gpt-4o'] } })
+      .where(eq(organizations.id, stale));
+
+    expect(await reconcile(snapshotId, { deadline: 0 })).toEqual({
+      updatedCount: 2,
+      status: 'budget_exhausted',
+    });
+    expect(await settingsOf(stale)).toEqual({});
+    expect((await settingsOf(missing)).model_allow_list).toEqual(fullList);
+    expect(await reconcile(snapshotId)).toEqual({
+      updatedCount: cleanupIds.length,
+      status: 'complete',
+    });
+  });
+
   test('stops after the time budget and leaves the rest to the next run', async () => {
     const snapshotId = await storeSnapshot();
     const orgs = await Promise.all(

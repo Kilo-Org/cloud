@@ -375,7 +375,7 @@ export type ReconcileModelAllowListsResult = {
  * it this cycle. The provider sync runs it every cycle after it applied its catalog change, so the
  * deny list already holds the models the cycle disabled with an audit row.
  *
- * It selects candidates in batches of `batchSize` organizations ordered by id, then writes each
+ * It selects repairs first, then optional cleanup, ordered by id within each group. It writes each
  * batch in chunks of at most `MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE` organizations, one
  * transaction per chunk, each with an `UPDATE` that computes the lists in SQL and only writes rows
  * that still differ. Under READ COMMITTED, a row that changed after the chunk was selected is
@@ -422,38 +422,39 @@ export async function reconcileModelAllowLists(params: {
       return { updatedCount, status: 'superseded' };
     }
 
-    const cleanup = batch === 0;
-    const { rows: candidates }: { rows: Array<{ id: string }> } = await db.execute(sql`
+    const includeCleanup = batch === 0;
+    const { rows: candidates }: { rows: Array<{ id: string; repair: boolean }> } =
+      await db.execute(sql`
       WITH ${paramsCte}
-      SELECT ${organizations.id} AS id
+      SELECT ${organizations.id} AS id, ${includeCleanup ? scan.needsWrite(false) : sql`true`} AS repair
       FROM ${organizations}
       CROSS JOIN params
       CROSS JOIN LATERAL (
         SELECT ${organizations.settings} || '{}'::jsonb AS settings OFFSET 0
       ) AS detoasted
       WHERE ${scan.owned}
-        AND ${scan.needsWrite(cleanup)}
+        AND ${scan.needsWrite(includeCleanup)}
         ${afterId === null ? sql`` : sql`AND ${organizations.id} > ${afterId}`}
-      ORDER BY ${organizations.id}
+      ORDER BY repair DESC, ${organizations.id}
       LIMIT ${batchSize}
     `);
     if (candidates.length === 0) return { updatedCount, status: 'complete' };
-    afterId = candidates[candidates.length - 1].id;
-
+    // Never share a transaction with optional cleanup: a locked copy must not roll back
+    // a repair, even when the deadline leaves us only one chunk.
+    const repairCount = candidates.filter(candidate => candidate.repair).length;
     const candidateIds = candidates.map(candidate => candidate.id);
     let timeoutStatus: 'lock_timeout' | 'statement_timeout' | null = null;
-    for (
-      let offset = 0;
-      offset < candidateIds.length;
-      offset += MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
-    ) {
+    for (let offset = 0; offset < candidateIds.length;) {
       if ((batch > 0 || offset > 0) && Date.now() >= deadline) {
         return { updatedCount, status: 'budget_exhausted' };
       }
-      const chunkIds = candidateIds.slice(
-        offset,
-        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE
+      const cleanup = offset >= repairCount;
+      const end = Math.min(
+        offset + MODEL_ALLOW_LIST_RECONCILE_WRITE_CHUNK_SIZE,
+        cleanup ? candidateIds.length : repairCount
       );
+      const chunkIds = candidateIds.slice(offset, end);
+      offset = end;
       try {
         const result = await updateModelAllowListChunk({
           chunkIds,
@@ -479,7 +480,9 @@ export async function reconcileModelAllowLists(params: {
       }
     }
     if (timeoutStatus !== null) return { updatedCount, status: timeoutStatus };
-    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
+    // Seeing even one cleanup row means there are no further repairs to page through.
+    if (repairCount < batchSize) return { updatedCount, status: 'complete' };
+    afterId = candidates[candidates.length - 1].id;
   }
 }
 

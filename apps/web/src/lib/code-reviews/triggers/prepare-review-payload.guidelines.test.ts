@@ -4,6 +4,9 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   agent_configs,
   cloud_agent_code_reviews,
+  github_app_installations,
+  github_review_repository_assignments,
+  organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -21,6 +24,28 @@ const BACKEND_TREE = '2'.repeat(40);
 const API_BLOB = '3'.repeat(40);
 const SYMLINK_BLOB = '4'.repeat(40);
 const ENV_BLOB = '5'.repeat(40);
+
+const DELEGATED_INSTALLATION_ID = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+const DELEGATED_REPOSITORY_ID = 424242;
+const SCOPED_REVIEW_TOKEN = 'synthetic-review-scoped-token';
+
+function file(content: string) {
+  return { type: 'file', encoding: 'base64', content: Buffer.from(content).toString('base64') };
+}
+
+function requestPath(input: string | URL | Request): string {
+  return new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    .pathname;
+}
+
+function requestOrigin(input: string | URL | Request): string {
+  return new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    .origin;
+}
+
+function requestAuthorization(init?: RequestInit): string | null {
+  return new Headers(init?.headers).get('authorization');
+}
 
 it('prepares the real prompt and persists import metadata with only GitHub HTTP faked', async () => {
   const originalAppId = process.env.GITHUB_APP_ID;
@@ -256,6 +281,184 @@ it('prepares the real prompt and persists import metadata with only GitHub HTTP 
       'invalid',
     ]);
     expect(requests.filter(url => url.pathname === '/repos/acme/guidelines')).toHaveLength(1);
+  } finally {
+    http.mockRestore();
+    if (originalAppId === undefined) delete process.env.GITHUB_APP_ID;
+    else process.env.GITHUB_APP_ID = originalAppId;
+    if (originalPrivateKey === undefined) delete process.env.GITHUB_APP_PRIVATE_KEY;
+    else process.env.GITHUB_APP_PRIVATE_KEY = originalPrivateKey;
+  }
+});
+
+it('keeps a delegated review on its repository-scoped token and skips an import it cannot read', async () => {
+  const originalAppId = process.env.GITHUB_APP_ID;
+  const originalPrivateKey = process.env.GITHUB_APP_PRIVATE_KEY;
+  process.env.GITHUB_APP_ID = '123456';
+  process.env.GITHUB_APP_PRIVATE_KEY = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  }).privateKey;
+
+  const tokenRequests: Array<{ repository_ids?: number[] }> = [];
+  const http = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    if (requestOrigin(input) !== 'https://api.github.com')
+      throw new Error('Unexpected non-GitHub HTTP request');
+    const respond = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    const path = requestPath(input);
+    switch (path) {
+      case `/app/installations/${DELEGATED_INSTALLATION_ID}/access_tokens`: {
+        tokenRequests.push(JSON.parse(String(init?.body ?? '{}')) as { repository_ids?: number[] });
+        return respond(
+          {
+            token: SCOPED_REVIEW_TOKEN,
+            expires_at: '2099-01-01T00:00:00.000Z',
+            permissions: { contents: 'read', pull_requests: 'write' },
+            repository_selection: 'selected',
+          },
+          201
+        );
+      }
+      case '/repos/acme/app':
+        return respond({ size: 1024 });
+      case '/repos/acme/app/contents/REVIEW.md':
+        expect(requestAuthorization(init)).toBe(`token ${SCOPED_REVIEW_TOKEN}`);
+        return respond(
+          file('---\nextends:\n  - acme/guidelines:frontend.md\n---\nRepository-specific rules.')
+        );
+      case '/repos/acme/guidelines':
+        // The review token is restricted to the reviewed repository, so another
+        // repository of the installation refuses the read.
+        expect(requestAuthorization(init)).toBe(`token ${SCOPED_REVIEW_TOKEN}`);
+        return respond({ message: 'Resource not accessible by integration' }, 403);
+      default:
+        throw new Error(`Unexpected GitHub HTTP path: ${path}`);
+    }
+  });
+
+  try {
+    const user = await insertTestUser();
+    const [reviewOrganization] = await db
+      .insert(organizations)
+      .values({ name: 'Guideline review organization', created_by_kilo_user_id: user.id })
+      .returning();
+    const [holderOrganization] = await db
+      .insert(organizations)
+      .values({
+        name: 'Guideline workflow holder',
+        parent_organization_id: reviewOrganization.id,
+        created_by_kilo_user_id: user.id,
+      })
+      .returning();
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: DELEGATED_INSTALLATION_ID,
+        account_login: 'acme',
+        account_type: 'Organization',
+        lifecycle_state: 'active',
+        sharing_mode: 'web_cloud_agent',
+      })
+      .returning();
+    // The holder keeps the installation's workflow role and defines the review
+    // organization's family. Its association is suspended, so the review-state lookups
+    // fail before minting and the review's own token is the only mint.
+    await db.insert(platform_integrations).values({
+      owned_by_organization_id: holderOrganization.id,
+      platform: 'github',
+      integration_type: 'app',
+      platform_installation_id: DELEGATED_INSTALLATION_ID,
+      platform_account_id: '765432',
+      platform_account_login: 'acme',
+      repository_access: 'all',
+      integration_status: 'suspended',
+      suspended_at: new Date().toISOString(),
+      suspended_by: user.id,
+      github_app_type: 'standard',
+      github_installation_id: installation.id,
+      github_connection_role: 'workflow',
+    });
+    const [sharedIntegration] = await db
+      .insert(platform_integrations)
+      .values({
+        owned_by_organization_id: reviewOrganization.id,
+        platform: 'github',
+        integration_type: 'app',
+        platform_installation_id: DELEGATED_INSTALLATION_ID,
+        platform_account_id: '765432',
+        platform_account_login: 'acme',
+        repository_access: 'selected',
+        integration_status: 'active',
+        github_app_type: 'standard',
+        github_installation_id: installation.id,
+        github_connection_role: 'agent_only',
+      })
+      .returning();
+    await db.insert(github_review_repository_assignments).values({
+      github_installation_id: installation.id,
+      repository_id: DELEGATED_REPOSITORY_ID,
+      organization_id: reviewOrganization.id,
+      created_by: user.id,
+    });
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values({
+        owned_by_organization_id: reviewOrganization.id,
+        platform_integration_id: sharedIntegration.id,
+        repo_full_name: 'acme/app',
+        provider_repository_id: String(DELEGATED_REPOSITORY_ID),
+        pr_number: 42,
+        pr_url: 'https://github.com/acme/app/pull/42',
+        pr_title: 'Synthetic delegated guideline import test',
+        pr_author: 'synthetic-author',
+        base_ref: 'release',
+        head_ref: 'feature',
+        head_sha: HEAD_SHA,
+        platform: 'github',
+        status: 'pending',
+      })
+      .returning();
+    const config = {
+      review_style: 'balanced',
+      focus_areas: [],
+      model_slug: 'test-model',
+      disable_review_md: false,
+      review_guideline_source_repositories: ['acme/guidelines'],
+    } satisfies CodeReviewAgentConfig;
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: reviewOrganization.id, userId: user.id },
+      agentConfig: { config },
+    });
+
+    // The review mints exactly one token and it is restricted to the reviewed repository.
+    expect(tokenRequests).toHaveLength(1);
+    expect(tokenRequests[0].repository_ids).toEqual([DELEGATED_REPOSITORY_ID]);
+    expect(payload.sessionInput).toMatchObject({
+      githubToken: SCOPED_REVIEW_TOKEN,
+      githubIntegrationId: sharedIntegration.id,
+      githubAccessPurpose: 'agent',
+      githubRepositoryId: DELEGATED_REPOSITORY_ID,
+    });
+    // The root instructions are kept; the guideline repository is skipped as inaccessible.
+    expect(payload.sessionInput.prompt).toContain('Repository-specific rules.');
+    expect(payload.sessionInput.prompt).not.toContain('Shared frontend rules.');
+    const [saved] = await db
+      .select()
+      .from(cloud_agent_code_reviews)
+      .where(eq(cloud_agent_code_reviews.id, review.id));
+    expect(saved).toMatchObject({
+      repository_review_instructions_used: true,
+      repository_review_instructions_imports: [
+        { source: 'acme/guidelines:frontend.md', sha: null, status: 'not_accessible' },
+      ],
+    });
   } finally {
     http.mockRestore();
     if (originalAppId === undefined) delete process.env.GITHUB_APP_ID;

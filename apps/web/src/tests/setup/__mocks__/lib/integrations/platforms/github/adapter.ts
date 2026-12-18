@@ -14,6 +14,13 @@ export async function generateGitHubInstallationToken(
   return { token: `mock-token-${_installationId}`, expires_at: '2099-01-01T00:00:00.000Z' };
 }
 
+export async function generateGitHubReviewInstallationToken(
+  _installationId: string,
+  _repositoryId: number
+): Promise<{ token: string; expires_at: string }> {
+  return { token: `mock-review-token-${_repositoryId}`, expires_at: '2099-01-01T00:00:00.000Z' };
+}
+
 export async function deleteGitHubInstallation(_installationId: string): Promise<void> {
   // Mock implementation - no-op
   return;

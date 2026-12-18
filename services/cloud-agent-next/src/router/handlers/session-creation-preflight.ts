@@ -70,6 +70,7 @@ import {
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
+import { CODE_REVIEW_PLATFORM, isTrustedCodeReviewCaller } from '../../session-identity.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 
@@ -685,6 +686,7 @@ type SessionCreationContext = Pick<
   | 'cloudAgentAuthority'
   | 'executionCtx'
   | 'internalServiceWorkload'
+  | 'internalCredentialMethod'
   | 'hostedTenant'
 > &
   Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
@@ -772,6 +774,34 @@ export async function preflightSessionCreation(
   let inheritedConfiguration: WorkspaceSpawnConfiguration | undefined;
   let workspaceEgress: InheritedEgressPolicy | undefined;
   let workspaceSetup: CloudAgentAuthority['environmentSetup'];
+  // The review worker's origin is worker-owned: only the authenticated review
+  // service may claim it, so a client-supplied `createdOnPlatform` cannot widen
+  // what a later credential retry is allowed to do. The local development stack
+  // sends the review worker's legacy shared key, so a verified legacy admission
+  // may claim the origin there for prepareSession only. The exception confers no
+  // review workload and never reaches the deployed e2e environment, which is not
+  // `development`.
+  const codeReviewCaller = isTrustedCodeReviewCaller({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
+  const developmentLegacyCodeReviewCaller =
+    procedure === 'prepareSession' &&
+    ctx.env.ENVIRONMENT === 'development' &&
+    ctx.internalCredentialMethod === 'legacy_shared_secret';
+  const codeReviewOriginAllowed = codeReviewCaller || developmentLegacyCodeReviewCaller;
+  if (request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM && !codeReviewOriginAllowed) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+  }
+  // The assignment check runs for both the trusted caller and the local legacy
+  // exception; it reads no workload from the admission.
+  const delegatedCodeReview =
+    codeReviewOriginAllowed && request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM;
   if (ctx.cloudAgentAuthority) {
     const authority = ctx.cloudAgentAuthority;
     if (
@@ -886,6 +916,7 @@ export async function preflightSessionCreation(
       orgId: organizationId,
       createdOnPlatform: request.options?.createdOnPlatform,
       repository: request.repository,
+      ...(delegatedCodeReview ? { delegatedCodeReview: true, db: db ?? getPgDb(ctx.env) } : {}),
     });
   }
 

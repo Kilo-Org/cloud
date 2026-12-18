@@ -45,10 +45,7 @@ import type { SessionCreateRequest } from '../../session/session-requests.js';
 import { preflightSessionCreation } from './session-creation-preflight.js';
 import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { authorizeBotExecution } from './session-execution.js';
-import {
-  CODE_REVIEW_PLATFORM,
-  isTrustedCodeReviewAllocationOrigin,
-} from '../../session-identity.js';
+import { CODE_REVIEW_PLATFORM, isTrustedCodeReviewCaller } from '../../session-identity.js';
 
 type SessionPrepareHandlers = {
   prepareSession: typeof prepareSessionHandler;
@@ -376,7 +373,7 @@ const prepareSessionHandler = internalApiProtectedProcedure
       if (
         request.runtime?.sandboxAllocation !== undefined &&
         request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM &&
-        !isTrustedCodeReviewAllocationOrigin({
+        !isTrustedCodeReviewCaller({
           ...(ctx.internalServiceWorkload === undefined
             ? {}
             : { internalServiceWorkload: ctx.internalServiceWorkload }),

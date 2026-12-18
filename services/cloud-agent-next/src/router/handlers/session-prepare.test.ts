@@ -208,6 +208,7 @@ const router = t.router({
 function createContext(overrides?: {
   userId?: string;
   organizationMembership?: boolean;
+  internalServiceWorkload?: string;
 }): TRPCContext {
   const headers = new Headers();
   headers.set('x-internal-api-key', 'test-internal-api-secret');
@@ -219,6 +220,9 @@ function createContext(overrides?: {
   return {
     userId: overrides?.userId ?? 'test-user-123',
     authToken: 'test-auth-token',
+    ...(overrides?.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: overrides.internalServiceWorkload }),
     request: { headers } as Request,
     env: {
       INTERNAL_API_SECRET: 'test-internal-api-secret',
@@ -1254,7 +1258,13 @@ describe('prepareSession operation-ledger admission gate', () => {
   it.each(['cloud-agent-web', 'discord', 'slack', 'code-review', undefined])(
     'retains missing custom-agent rejection for %s',
     async createdOnPlatform => {
-      const caller = router.createCaller(createContext());
+      const caller = router.createCaller(
+        createContext(
+          createdOnPlatform === 'code-review'
+            ? { internalServiceWorkload: 'kilo-code-review-worker' }
+            : {}
+        )
+      );
       await expect(
         caller.prepareSession({
           prompt: 'Use foreman',

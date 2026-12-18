@@ -15,12 +15,14 @@ export const CODE_REVIEW_PLATFORM = 'code-review';
 
 /**
  * The STS workload of `services/code-review-infra`. Only this caller (or a
- * `code-review` bot work grant) may combine a sandbox allocation with the
- * code-review origin; a public request keeps the rejection.
+ * `code-review` bot work grant) may claim the code-review origin, and only it
+ * may combine that origin with a sandbox allocation; a public request keeps the
+ * rejection.
  */
 export const CODE_REVIEW_WORKLOAD = 'kilo-code-review-worker';
 
-export function isTrustedCodeReviewAllocationOrigin(input: {
+/** Whether the authenticated caller is the Code Reviewer service or its work grant. */
+export function isTrustedCodeReviewCaller(input: {
   internalServiceWorkload?: string;
   botGrantPlatform?: string;
 }): boolean {

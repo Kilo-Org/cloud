@@ -42,6 +42,7 @@ const DENIED: Record<ScmPlatform, ReadonlySet<string>> = {
     ...GITHUB_REPOSITORY_ACCESS_DENIAL_REASONS,
     'invalid_org_id',
     GITHUB_IP_ALLOW_LIST,
+    'review_repository_not_assigned',
   ]),
   gitlab: new Set([
     'no_integration_found',

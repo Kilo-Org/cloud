@@ -18,6 +18,7 @@ jest.mock('../../github/runtime-authorization', () => ({
 import { getGitHubAppCredentials } from './app-selector';
 import {
   generateGitHubInstallationToken,
+  generateGitHubReviewInstallationToken,
   getCollaboratorPermissionLevel,
   GitHubCredentialRejectionError,
   GitHubRateLimitError,
@@ -63,6 +64,32 @@ describe('GitHub installation authorization', () => {
       'agent',
       undefined
     );
+  });
+
+  it('authorizes a delegated review with the same repository it mints the token for', async () => {
+    await expect(
+      generateGitHubReviewInstallationToken('installation-1', 4242, 'pi_1')
+    ).resolves.toEqual({
+      token: 'installation-token',
+      expires_at: '2099-01-01T00:00:00.000Z',
+    });
+    expect(mockAuthorize).toHaveBeenCalledWith(
+      'installation-1',
+      'standard',
+      'pi_1',
+      'code_review',
+      4242
+    );
+    expect(mockAuth).toHaveBeenCalledWith({ type: 'installation', repositoryIds: [4242] });
+  });
+
+  it('does not mint a delegated review token when the assignment check refuses', async () => {
+    mockAuthorize.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError('sharing_not_allowed'));
+
+    await expect(
+      generateGitHubReviewInstallationToken('installation-1', 4242, 'pi_1')
+    ).rejects.toBeInstanceOf(GitHubRuntimeAuthorizationError);
+    expect(mockAuth).not.toHaveBeenCalled();
   });
 
   it('denies a locally disconnected installation before token minting', async () => {

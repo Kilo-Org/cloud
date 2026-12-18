@@ -3,7 +3,7 @@ import {
   CODE_REVIEW_WORKLOAD,
   generateSessionId,
   isControlSession,
-  isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewCaller,
   requiredProviderCapability,
   sessionDoName,
   sessionIdFromDoName,
@@ -67,6 +67,6 @@ describe('session identity', () => {
     ['another bot grant', { botGrantPlatform: 'github' }, false],
     ['no trusted caller', {}, false],
   ] as const)('trusts an allocation with code-review origin from %s', (_name, input, trusted) => {
-    expect(isTrustedCodeReviewAllocationOrigin(input)).toBe(trusted);
+    expect(isTrustedCodeReviewCaller(input)).toBe(trusted);
   });
 });

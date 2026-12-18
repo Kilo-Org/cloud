@@ -123,6 +123,7 @@ export type CloudAgentPrepareSessionInput = {
   githubExpectedHeadSha?: string;
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
+  githubRepositoryId?: number;
   gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;

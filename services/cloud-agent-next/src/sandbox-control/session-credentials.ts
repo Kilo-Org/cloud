@@ -1,4 +1,10 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
+import { getPgDb } from '../db/pg.js';
+import {
+  assertDelegatedReviewRepositoryAssigned,
+  DelegatedReviewRepositoryUnavailableError,
+  REVIEW_REPOSITORY_NOT_ASSIGNED,
+} from '../session/review-repository-assignment.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -276,6 +282,13 @@ const sessionCredentialGrantShape = z
     orgId: organizationIdSchema.optional(),
     provider: agentSandboxProviderSchema,
     outboundContainerId: z.string().min(1).optional(),
+    /**
+     * Server-owned marker: this grant serves a delegated Code Review on a shared
+     * (`agent_only`) GitHub association. Written only from the authenticated review
+     * origin at preparation, so the runtime resolver and every renewal can re-check the
+     * review repository assignment from the persisted grant.
+     */
+    delegatedCodeReview: z.literal(true).optional(),
     members: z.array(memberSchema).min(1),
     repository: repositorySchema.optional(),
     additionalRepositories: z.array(additionalScmRepositorySchema).min(1).optional(),
@@ -315,6 +328,16 @@ function refinePersistedSessionCredentialGrant(
     (grant.containmentEnabled !== false &&
       providerUsesOutboundCredentialProxy(grant.provider) &&
       !grant.outboundContainerId)
+  ) {
+    reject();
+  }
+  if (
+    grant.delegatedCodeReview === true &&
+    (grant.orgId === undefined ||
+      grant.repository?.type !== 'github' ||
+      grant.repository.accessPurpose !== 'agent' ||
+      grant.repository.expectedIntegrationId === undefined ||
+      grant.repository.githubRepositoryId === undefined)
   ) {
     reject();
   }
@@ -996,19 +1019,57 @@ export function unanimousWorkspaceGitSigning(
 }
 
 /**
+ * A delegated Code Review that runs on a shared (`agent_only`) association is
+ * authorized by a current review repository assignment, not by the association
+ * alone. The check runs before a cached capability is reused, so an assignment
+ * removed or moved after the input was saved still stops the credential here.
+ */
+async function assertDelegatedReviewCapabilityInput(
+  env: Partial<Pick<Env, 'HYPERDRIVE'>>,
+  grant: { orgId?: string },
+  repository: Extract<CredentialRepository, { type: 'github' }>,
+  diagnostic: GrantDiagnostic | undefined
+): Promise<void> {
+  const refuse = (): ScmCapabilityIssueError => {
+    diagnostic?.record({
+      grantPhase: 'validation',
+      grantFailureReason: REVIEW_REPOSITORY_NOT_ASSIGNED,
+    });
+    return new ScmCapabilityIssueError('github', REVIEW_REPOSITORY_NOT_ASSIGNED);
+  };
+  const hyperdrive = env.HYPERDRIVE;
+  if (hyperdrive === undefined) throw refuse();
+  try {
+    await assertDelegatedReviewRepositoryAssigned(getPgDb({ HYPERDRIVE: hyperdrive }), {
+      organizationId: grant.orgId,
+      expectedIntegrationId: repository.expectedIntegrationId,
+      repositoryId: repository.githubRepositoryId,
+    });
+  } catch (error) {
+    if (!(error instanceof DelegatedReviewRepositoryUnavailableError)) throw error;
+    throw refuse();
+  }
+}
+
+/**
  * Returns `existingScm` unchanged while its cached capability is current for this container
  * (a GitHub grant must also record its app type).
  * Otherwise issues a new capability and keeps the existing alias and pinned SCM identity.
  * To force a renewal, pass the grant without its capability (`withoutCachedScmCapability`).
  */
 export async function refreshScmCapability(
-  env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
+  env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE' | 'HYPERDRIVE'>>,
   grant: {
     userId: string;
     orgId?: string;
     sandboxId: string;
     /** The sandbox provider decides whether a personal signing grant may be kept. */
     provider?: AgentSandboxProvider;
+    /**
+     * Persisted marker of a delegated Code Review. It comes from the grant, never from a
+     * request, so the runtime resolver re-reads the assignment on every redemption.
+     */
+    delegatedCodeReview?: true;
   },
   repository: CredentialRepository,
   outboundContainerId: string,
@@ -1039,6 +1100,13 @@ export async function refreshScmCapability(
       diagnostic?.record(brokerGrantFailure('broker_authorization', authorized.error.reason));
       throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
+  }
+  if (
+    grant.delegatedCodeReview === true &&
+    repository.type === 'github' &&
+    repository.accessPurpose === 'agent'
+  ) {
+    await assertDelegatedReviewCapabilityInput(env, grant, repository, diagnostic);
   }
   if (
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
@@ -1637,6 +1705,12 @@ export async function prepareCredentialGrant(
     invalidCredentials();
   }
   const kiloToken = token.data;
+  // The grant remembers the delegated-review identity the authenticated origin established, so
+  // the runtime resolver and every renewal can re-check the assignment from server-owned state.
+  const delegatedCodeReview =
+    source.billingOrigin === 'code-review' &&
+    repository?.type === 'github' &&
+    repository.accessPurpose === 'agent';
   let grant: SessionCredentialGrant = {
     version: 1,
     scopeId: scopeId.data,
@@ -1646,6 +1720,7 @@ export async function prepareCredentialGrant(
     ...(source.orgId === undefined ? {} : { orgId: source.orgId }),
     provider,
     ...(input.outboundContainerId ? { outboundContainerId: input.outboundContainerId } : {}),
+    ...(delegatedCodeReview ? { delegatedCodeReview: true as const } : {}),
     members: members.some(current => current.sessionId === member.data.sessionId)
       ? [...members]
       : [...members, member.data],

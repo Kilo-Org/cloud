@@ -1,9 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionRepositoryRequest } from './session-requests.js';
 import {
   assertEnvironmentRepositoriesAccess,
   assertRepositoryAccessBeforeSessionCreation,
 } from './validate-repository-access.js';
+import type * as ReviewRepositoryAssignment from './review-repository-assignment.js';
+import { DelegatedReviewRepositoryUnavailableError } from './review-repository-assignment.js';
+
+const assignmentCheck = vi.hoisted(() => vi.fn());
+vi.mock('./review-repository-assignment.js', async importOriginal => ({
+  ...(await importOriginal<typeof ReviewRepositoryAssignment>()),
+  assertDelegatedReviewRepositoryAssigned: assignmentCheck,
+}));
 
 const repository = {
   type: 'bitbucket' as const,
@@ -146,6 +154,98 @@ describe('GitHub session creation preflight', () => {
     ).rejects.toMatchObject({
       code: 'BAD_REQUEST',
       message: 'GitHub repository authorization failed (integration_mismatch)',
+    });
+  });
+
+  describe('delegated Code Review', () => {
+    const orgId = '123e4567-e89b-12d3-a456-426614174030';
+    const expectedIntegrationId = '123e4567-e89b-12d3-a456-426614174022';
+    const repository = {
+      type: 'github' as const,
+      repo: 'acme/repo',
+      githubIntegrationId: expectedIntegrationId,
+      githubAccessPurpose: 'agent' as const,
+      githubRepositoryId: 4242,
+    };
+    beforeEach(() => {
+      assignmentCheck.mockReset();
+    });
+
+    it('authorizes a review session whose repository assignment holds', async () => {
+      const authorizeCloudAgentGitHubRepo = vi.fn().mockResolvedValue({ success: true });
+      assignmentCheck.mockResolvedValueOnce(undefined);
+      const db = {};
+
+      await expect(
+        assertRepositoryAccessBeforeSessionCreation({
+          env: { GIT_TOKEN_SERVICE: { authorizeCloudAgentGitHubRepo } } as never,
+          userId: 'user-1',
+          orgId,
+          delegatedCodeReview: true,
+          db: db as never,
+          repository,
+        })
+      ).resolves.toBeUndefined();
+      expect(assignmentCheck).toHaveBeenCalledWith(db, {
+        organizationId: orgId,
+        expectedIntegrationId,
+        repositoryId: 4242,
+      });
+    });
+
+    it('refuses a review session whose repository assignment is gone', async () => {
+      const authorizeCloudAgentGitHubRepo = vi.fn().mockResolvedValue({ success: true });
+      assignmentCheck.mockRejectedValueOnce(
+        new DelegatedReviewRepositoryUnavailableError('assignment_missing')
+      );
+
+      await expect(
+        assertRepositoryAccessBeforeSessionCreation({
+          env: { GIT_TOKEN_SERVICE: { authorizeCloudAgentGitHubRepo } } as never,
+          userId: 'user-1',
+          orgId,
+          delegatedCodeReview: true,
+          db: {} as never,
+          repository,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'GitHub repository authorization failed (review_repository_not_assigned)',
+      });
+    });
+
+    it('leaves an agent session outside the review service unchanged', async () => {
+      const authorizeCloudAgentGitHubRepo = vi.fn().mockResolvedValue({ success: true });
+
+      await expect(
+        assertRepositoryAccessBeforeSessionCreation({
+          env: { GIT_TOKEN_SERVICE: { authorizeCloudAgentGitHubRepo } } as never,
+          userId: 'user-1',
+          orgId,
+          repository,
+        })
+      ).resolves.toBeUndefined();
+      expect(assignmentCheck).not.toHaveBeenCalled();
+    });
+
+    it('leaves a workflow review unchanged', async () => {
+      const authorizeCloudAgentGitHubRepo = vi.fn().mockResolvedValue({ success: true });
+
+      await expect(
+        assertRepositoryAccessBeforeSessionCreation({
+          env: { GIT_TOKEN_SERVICE: { authorizeCloudAgentGitHubRepo } } as never,
+          userId: 'user-1',
+          orgId,
+          delegatedCodeReview: true,
+          db: {} as never,
+          repository: {
+            type: 'github',
+            repo: 'acme/repo',
+            githubIntegrationId: expectedIntegrationId,
+          },
+        })
+      ).resolves.toBeUndefined();
+      expect(assignmentCheck).not.toHaveBeenCalled();
     });
   });
 });

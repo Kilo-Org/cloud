@@ -16,7 +16,7 @@ import { renderRecentActivity } from '../../callbacks/recent-activity.js';
 import { logger } from '../../logger.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { projectTerminalClientError } from '../../session/terminal-error-projector.js';
-import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
+import type { TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
@@ -32,6 +32,8 @@ export const QUESTION_CALLBACK_MAX_PER_SESSION = 20;
 export const QUESTION_CALLBACK_MAX_ID_LENGTH = 128;
 /** Auxiliary state; deliberately outside the outbox prefix so repair never drains it. */
 export const QUESTION_CALLBACK_STATE_KEY = 'callback_question_state';
+export const CALLBACK_OUTBOX_CACHE_MAX_ENTRIES = 64;
+export const CALLBACK_OUTBOX_CACHE_TTL_MS = 5_000;
 
 const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
 
@@ -87,16 +89,11 @@ export type MessageCallbacksDependencies = {
   getCallbackQueue: () => CallbackQueue | undefined;
   getWebhookCallbackSenderAuth?: () => string | undefined;
   computeAccountLimitCodeEnabled?: () => boolean;
-  getAssistantAnswerForUserMessage: (
+  getTurnAssistantAnswersForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
     parentMessageId: string
-  ) => AssistantAnswer | null;
-  getRecentAssistantAnswersForUserMessage: (
-    sessionId: string,
-    kiloSessionId: string,
-    parentMessageId: string
-  ) => AssistantAnswer[];
+  ) => TurnAssistantAnswers;
 };
 
 export type MessageCallbacks = {
@@ -110,6 +107,7 @@ export type MessageCallbacks = {
   pendingCallbackCount(): number;
   nextCallbackDueAt(): number | undefined;
   repair(now?: number): Promise<void>;
+  invalidate(): void;
 };
 
 const callbackTargetSchema = {
@@ -223,21 +221,76 @@ export function lastSeenBranch(metadata: SessionMetadata): string | undefined {
   );
 }
 
+type OutboxEntry = [string, PendingCallbackJob | undefined];
+
+type OutboxCache = {
+  entries: OutboxEntry[];
+  loadedAt: number;
+  generation: number;
+};
+
 export function createMessageCallbacks(
   dependencies: MessageCallbacksDependencies
 ): MessageCallbacks {
-  const {
-    storage,
-    getMetadata,
-    getCallbackQueue,
-    getAssistantAnswerForUserMessage,
-    getRecentAssistantAnswersForUserMessage,
-  } = dependencies;
+  const { storage, getMetadata, getCallbackQueue, getTurnAssistantAnswersForUserMessage } =
+    dependencies;
   let repairInFlight: Promise<void> | undefined;
+  let outboxCache: OutboxCache | undefined;
+  let outboxGeneration = 0;
+
+  function loadOutboxEntries(): OutboxEntry[] {
+    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX }))
+      .filter(([key]) => key.startsWith(CALLBACK_OUTBOX_PREFIX))
+      .map(([key, value]) => [key, parsePendingCallbackJob(value)]);
+  }
+
+  function readOutboxEntries(): OutboxEntry[] {
+    const now = Date.now();
+    if (
+      outboxCache !== undefined &&
+      outboxCache.generation === outboxGeneration &&
+      now >= outboxCache.loadedAt &&
+      now - outboxCache.loadedAt < CALLBACK_OUTBOX_CACHE_TTL_MS
+    ) {
+      return outboxCache.entries;
+    }
+    const entries = loadOutboxEntries();
+    if (entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES) {
+      outboxCache = undefined;
+    } else {
+      outboxCache = { entries, loadedAt: now, generation: outboxGeneration };
+    }
+    return entries;
+  }
+
+  function cachePut(key: string, value: PendingCallbackJob, generation = outboxGeneration): void {
+    if (outboxCache === undefined || outboxCache.generation !== generation) return;
+    const entries = outboxCache.entries.slice();
+    const index = entries.findIndex(([entryKey]) => entryKey === key);
+    if (index === -1) entries.push([key, value]);
+    else entries[index] = [key, value];
+    if (entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES) {
+      outboxCache = undefined;
+      return;
+    }
+    outboxCache = { ...outboxCache, entries };
+  }
+
+  function cacheDelete(key: string, generation = outboxGeneration): void {
+    if (outboxCache === undefined || outboxCache.generation !== generation) return;
+    const entries = outboxCache.entries.filter(([entryKey]) => entryKey !== key);
+    if (entries.length === outboxCache.entries.length) return;
+    outboxCache = { ...outboxCache, entries };
+  }
+
+  function invalidate(): void {
+    outboxCache = undefined;
+    outboxGeneration++;
+  }
 
   function pendingQuestionCount(): number {
     let count = 0;
-    for (const [key] of storage.kv.list({ prefix: QUESTION_CALLBACK_OUTBOX_PREFIX })) {
+    for (const [key] of readOutboxEntries()) {
       if (key.startsWith(QUESTION_CALLBACK_OUTBOX_PREFIX)) count++;
     }
     return count;
@@ -307,7 +360,9 @@ export function createMessageCallbacks(
         .warn('Child question callback was not queued');
       return false;
     }
-    storage.kv.put<PendingCallbackJob>(key, { job, attempts: 0, dueAt: now });
+    const pending: PendingCallbackJob = { job, attempts: 0, dueAt: now };
+    storage.kv.put<PendingCallbackJob>(key, pending);
+    cachePut(key, pending);
     storage.kv.put<QuestionCallbackState>(QUESTION_CALLBACK_STATE_KEY, {
       total: state.total + 1,
       timestamps: [...activeTimestamps, now],
@@ -330,27 +385,28 @@ export function createMessageCallbacks(
     let lastAssistantMessageText: string | undefined;
     let recentActivity: string | undefined;
     if (status === 'completed' && kiloSessionId) {
+      let turnAnswers: TurnAssistantAnswers | undefined;
       try {
-        const answer = getAssistantAnswerForUserMessage(
+        turnAnswers = getTurnAssistantAnswersForUserMessage(
           sessionId,
           kiloSessionId,
           message.messageId
         );
-        lastAssistantMessageText = answer?.text.trim() || undefined;
+        lastAssistantMessageText = turnAnswers.finalAnswer?.text.trim() || undefined;
       } catch {
         lastAssistantMessageText = undefined;
         logger
           .withFields({ sessionId, messageId: message.messageId })
           .warn('Unable to include the assistant answer in the callback snapshot');
       }
-      try {
-        recentActivity = renderRecentActivity(
-          getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, message.messageId)
-        );
-      } catch {
-        logger
-          .withFields({ sessionId, messageId: message.messageId })
-          .warn('Unable to include recent activity in the callback snapshot');
+      if (turnAnswers !== undefined) {
+        try {
+          recentActivity = renderRecentActivity(turnAnswers.recentAnswers);
+        } catch {
+          logger
+            .withFields({ sessionId, messageId: message.messageId })
+            .warn('Unable to include recent activity in the callback snapshot');
+        }
       }
     }
     // The classification is derived from the message alone; settlement facts
@@ -442,11 +498,13 @@ export function createMessageCallbacks(
       return false;
     }
     if (fittedJob.status !== 'ready') return false;
-    storage.kv.put<PendingCallbackJob>(key, {
+    const pending: PendingCallbackJob = {
       job: structuredClone(fittedJob.job),
       attempts: 0,
       dueAt: Date.now(),
-    });
+    };
+    storage.kv.put<PendingCallbackJob>(key, pending);
+    cachePut(key, pending);
     return true;
   }
 
@@ -474,10 +532,8 @@ export function createMessageCallbacks(
     return persistTerminalCallback(representative, metadata, representativeFacts);
   }
 
-  function pendingEntries(): Array<[string, PendingCallbackJob | undefined]> {
-    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX }))
-      .filter(([key]) => key.startsWith(CALLBACK_OUTBOX_PREFIX))
-      .map(([key, value]) => [key, parsePendingCallbackJob(value)]);
+  function pendingEntries(): OutboxEntry[] {
+    return readOutboxEntries();
   }
 
   function pendingCallbackCount(): number {
@@ -511,17 +567,25 @@ export function createMessageCallbacks(
   }
 
   async function runRepair(now: number): Promise<void> {
-    for (const [key, parsed] of pendingEntries()) {
+    const generation = outboxGeneration;
+    const entries = loadOutboxEntries();
+    outboxCache =
+      entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES
+        ? undefined
+        : { entries, loadedAt: Date.now(), generation };
+    for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
           .withFields({ keyPrefix: CALLBACK_OUTBOX_PREFIX })
           .error('Invalid callback outbox job');
         storage.kv.delete(key);
+        cacheDelete(key, generation);
         continue;
       }
       if (parsed.attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
         logEnqueueFailure(parsed.job, parsed.attempts, true);
         storage.kv.delete(key);
+        cacheDelete(key, generation);
         continue;
       }
       if (parsed.dueAt > now) continue;
@@ -533,12 +597,14 @@ export function createMessageCallbacks(
         dueAt: now + CALLBACK_ENQUEUE_RETRY_MS,
       };
       storage.kv.put(key, reserved);
+      cachePut(key, reserved, generation);
 
       const queue = getCallbackQueue();
       if (!queue) {
         if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
           logEnqueueFailure(parsed.job, attempts, true);
           storage.kv.delete(key);
+          cacheDelete(key, generation);
         } else {
           logEnqueueFailure(parsed.job, attempts, false);
         }
@@ -548,10 +614,12 @@ export function createMessageCallbacks(
       try {
         await queue.send(parsed.job);
         storage.kv.delete(key);
+        cacheDelete(key, generation);
       } catch {
         if (attempts >= CALLBACK_ENQUEUE_MAX_ATTEMPTS) {
           logEnqueueFailure(parsed.job, attempts, true);
           storage.kv.delete(key);
+          cacheDelete(key, generation);
         } else {
           logEnqueueFailure(parsed.job, attempts, false);
         }
@@ -574,6 +642,7 @@ export function createMessageCallbacks(
     pendingCallbackCount,
     nextCallbackDueAt,
     repair,
+    invalidate,
   };
 }
 

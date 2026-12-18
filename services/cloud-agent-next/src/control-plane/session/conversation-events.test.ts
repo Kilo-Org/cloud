@@ -641,6 +641,74 @@ it('fills recent activity past removed messages from legacy history', async () =
   ).toEqual(['1', '2', '3', '4', '5'].map(text => ({ text, tools: [] })));
 });
 
+it('keeps removed final answers and reads recent activity in one indexed query', async () => {
+  const { queries, publish, sqlite, statements } = await fixture();
+  for (let index = 1; index <= 7; index++) {
+    const messageID = `msg_turn_${index}`;
+    publish({
+      type: 'message.updated',
+      timestamp: new Date(2).toISOString(),
+      properties: {
+        info: {
+          id: messageID,
+          role: 'assistant',
+          sessionID: kiloSessionId,
+          parentID: userMessageId,
+          time: { created: 1 },
+        },
+      },
+    });
+    publish({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          id: `prt_turn_${index}`,
+          messageID,
+          sessionID: kiloSessionId,
+          type: 'text',
+          text: `${index}`,
+        },
+      },
+    });
+  }
+  queries.insert({
+    sessionId,
+    executionId: '',
+    streamEventType: 'kilocode',
+    payload: JSON.stringify({
+      event: 'message.removed',
+      properties: { sessionID: kiloSessionId, messageID: 'msg_turn_7' },
+    }),
+    timestamp: 2,
+  });
+
+  const expectedFinalAnswer = queries.getAssistantAnswerForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  statements.length = 0;
+  const snapshot = queries.getTurnAssistantAnswersForUserMessage(
+    sessionId,
+    kiloSessionId,
+    userMessageId
+  );
+  expect(snapshot.finalAnswer).toEqual({ text: '7', tools: [] });
+  expect(snapshot.finalAnswer).toEqual(expectedFinalAnswer);
+  expect(snapshot.recentAnswers).toEqual(
+    ['2', '3', '4', '5', '6'].map(text => ({ text, tools: [] }))
+  );
+
+  const selects = statements.filter(statement => /^\s*SELECT/i.test(statement.sql));
+  expect(selects.length).toBeLessThanOrEqual(3);
+  for (const statement of selects) {
+    const plan = sqlite.prepare(`EXPLAIN QUERY PLAN ${statement.sql}`).all(...statement.params);
+    expect(plan.map(row => String(row.detail)).some(detail => detail.includes('SCAN events'))).toBe(
+      false
+    );
+  }
+});
+
 it('reconstructs v1 answers through indexed batched queries without N+1 part lookups', async () => {
   const { queries, publish, sqlite, statements } = await fixture();
   for (let index = 1; index <= 5; index++) {

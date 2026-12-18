@@ -28,6 +28,7 @@ import {
   readKilo2Answer,
   readV1Answer,
   type AssistantAnswer,
+  type TurnAssistantAnswers,
 } from '../../callbacks/assistant-answer.js';
 import { kilo2ConversationMessageSchema } from '../../shared/kilo2-conversation.js';
 
@@ -282,11 +283,11 @@ function readV1AssistantPartsByMessageIds(
 }
 
 /** Reconstructs callback answers, fetching v1 parts for the whole batch once. */
-function readAssistantAnswers(
+function readAssistantAnswerRows(
   sessionId: string,
   rawSql: SqlStorage,
   messageRows: readonly StoredEvent[]
-): AssistantAnswer[] {
+): Array<AssistantAnswer | null> {
   const parsedRows: Array<{ answer: AssistantAnswer } | { messageId: string } | null> = [];
   const messageIds: string[] = [];
   const seenMessageIds = new Set<string>();
@@ -316,12 +317,22 @@ function readAssistantAnswers(
       ? new Map<string, AssistantMessagePart[]>()
       : readV1AssistantPartsByMessageIds(sessionId, rawSql, messageIds);
 
-  return parsedRows.flatMap(parsedRow => {
-    if (parsedRow === null) return [];
-    if ('answer' in parsedRow) return [parsedRow.answer];
+  return parsedRows.map(parsedRow => {
+    if (parsedRow === null) return null;
+    if ('answer' in parsedRow) return parsedRow.answer;
     const parts = partsByMessageId.get(parsedRow.messageId);
-    return parts ? [readV1Answer(parts)] : [];
+    return parts ? readV1Answer(parts) : null;
   });
+}
+
+function readAssistantAnswers(
+  sessionId: string,
+  rawSql: SqlStorage,
+  messageRows: readonly StoredEvent[]
+): AssistantAnswer[] {
+  return readAssistantAnswerRows(sessionId, rawSql, messageRows).filter(
+    (answer): answer is AssistantAnswer => answer !== null
+  );
 }
 
 /** Reads a callback answer from the native message, without a display projection. */
@@ -421,6 +432,30 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       .orderBy(desc(events.entity_id))
       .limit(1)
       .get();
+  }
+
+  function turnMessageRemovals(sessionId: string, kiloSessionId: string) {
+    const removedMessageId = sql<
+      string | null
+    >`json_extract(${events.payload}, '$.properties.messageID')`;
+    return db
+      .select({
+        messageId: removedMessageId.as('message_id'),
+        timestamp: max(events.timestamp).as('removed_at'),
+      })
+      .from(events)
+      .where(
+        and(
+          eq(events.session_id, sessionId),
+          // Literal SQL lets SQLite match the partial idx_events_kilocode_removals index.
+          sql`${events.stream_event_type} = 'kilocode'`,
+          sql`json_valid(${events.payload})`,
+          sql`json_extract(${events.payload}, '$.event') = 'message.removed'`,
+          eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)
+        )
+      )
+      .groupBy(removedMessageId)
+      .as('message_removals');
   }
 
   return {
@@ -614,28 +649,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       kiloSessionId: string,
       promptMessageId: string
     ): AssistantAnswer[] {
-      const removedMessageId = sql<string>`json_extract(${events.payload}, '$.properties.messageID')`;
-      const removals = db
-        .select({
-          messageId: removedMessageId.as('message_id'),
-          timestamp: max(events.timestamp).as('removed_at'),
-        })
-        .from(events)
-        .where(
-          and(
-            eq(events.session_id, sessionId),
-            // Literal SQL lets SQLite match the partial idx_events_kilocode_removals index.
-            sql`${events.stream_event_type} = 'kilocode'`,
-            sql`json_valid(${events.payload})`,
-            sql`json_extract(${events.payload}, '$.event') = 'message.removed'`,
-            eq(
-              sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`,
-              kiloSessionId
-            )
-          )
-        )
-        .groupBy(removedMessageId)
-        .as('message_removals');
+      const removals = turnMessageRemovals(sessionId, kiloSessionId);
       const rows = db
         .select(getTableColumns(events))
         .from(events)
@@ -660,6 +674,69 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
         .limit(CALLBACK_ACTIVITY_MESSAGE_LIMIT)
         .all();
       return readAssistantAnswers(sessionId, rawSql, rows.reverse());
+    },
+
+    /**
+     * Reads the final turn answer (even when removed) and the recent
+     * non-removed answers in one turn-answer query.
+     */
+    getTurnAssistantAnswersForUserMessage(
+      sessionId: string,
+      kiloSessionId: string,
+      promptMessageId: string
+    ): TurnAssistantAnswers {
+      const removals = turnMessageRemovals(sessionId, kiloSessionId);
+      const turnRows = turnAssistantRows(sessionId, kiloSessionId, promptMessageId);
+      const finalEntityId = db
+        .select({ entityId: events.entity_id })
+        .from(events)
+        .where(turnRows)
+        .orderBy(desc(events.entity_id))
+        .limit(1);
+      const rows = db
+        .select({
+          ...getTableColumns(events),
+          removedMessageId: removals.messageId,
+        })
+        .from(events)
+        .leftJoin(
+          removals,
+          and(
+            eq(
+              removals.messageId,
+              sql<string>`json_extract(${events.payload}, '$.properties.info.id')`
+            ),
+            // Upserts preserve row IDs, so ambiguous timestamp ties favor removal.
+            gte(removals.timestamp, events.timestamp)
+          )
+        )
+        .where(
+          and(turnRows, or(isNull(removals.messageId), inArray(events.entity_id, finalEntityId)))
+        )
+        .orderBy(desc(events.entity_id))
+        .limit(CALLBACK_ACTIVITY_MESSAGE_LIMIT + 1)
+        .all();
+      const finalRow = rows.at(0);
+      const recentRows = rows
+        .filter(row => row.removedMessageId === null)
+        .slice(0, CALLBACK_ACTIVITY_MESSAGE_LIMIT)
+        .reverse();
+      const readRows: typeof rows = [];
+      if (finalRow !== undefined) readRows.push(finalRow);
+      for (const row of recentRows) {
+        if (row.id !== finalRow?.id) readRows.push(row);
+      }
+      const answers = readAssistantAnswerRows(sessionId, rawSql, readRows);
+      const answerByRowId = new Map<number, AssistantAnswer | null>();
+      for (const [index, row] of readRows.entries()) {
+        answerByRowId.set(row.id, answers[index] ?? null);
+      }
+      return {
+        finalAnswer: finalRow === undefined ? null : (answerByRowId.get(finalRow.id) ?? null),
+        recentAnswers: recentRows
+          .map(row => answerByRowId.get(row.id))
+          .filter((answer): answer is AssistantAnswer => answer !== null && answer !== undefined),
+      };
     },
 
     // Uses toSQL() + raw exec() for true lazy cursor-based iteration.

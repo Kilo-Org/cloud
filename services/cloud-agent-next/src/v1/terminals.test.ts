@@ -1,10 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+const mocks = vi.hoisted(() => ({
+  assertWorkspaceEntitled: vi.fn(),
+  requireSandbox: vi.fn(),
+  requireRunning: vi.fn(),
+  getSandboxControlStub: vi.fn(),
+}));
+
 vi.mock('../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
+vi.mock('./admission.js', () => ({ assertWorkspaceEntitled: mocks.assertWorkspaceEntitled }));
+vi.mock('./workspaces.js', () => ({
+  requireSandbox: mocks.requireSandbox,
+  requireRunning: mocks.requireRunning,
+}));
+vi.mock('../sandbox-control/stub.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../sandbox-control/stub.js')>()),
+  getSandboxControlStub: mocks.getSandboxControlStub,
+}));
 
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
-import { relayAuthorized } from './terminals.js';
+import { V1Failure } from './errors.js';
+import { rememberAuth } from './http.js';
+import { relayAuthorized, terminalHandlers } from './terminals.js';
 
 type Listener = (event: unknown) => void;
 
@@ -45,6 +63,10 @@ const auth = (revalidate: V1Auth['revalidate'], exp?: number) =>
 describe('relayAuthorized', () => {
   beforeEach(() => {
     vi.mocked(logControlDiagnostic).mockClear();
+    mocks.assertWorkspaceEntitled.mockReset();
+    mocks.requireSandbox.mockReset();
+    mocks.requireRunning.mockReset();
+    mocks.getSandboxControlStub.mockReset();
   });
 
   it('waits for one pending revalidation in both directions and closes with 4001 when revoked', async () => {
@@ -293,6 +315,176 @@ describe('relayAuthorized', () => {
       expect(client.closes).toEqual([{ code: 4001, reason: 'Credential expired' }]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      status: 403,
+      code: 1008,
+      reason: 'Workspace compute entitlement revoked',
+      logReason: 'entitlement_revoked',
+    },
+    {
+      status: 503,
+      code: 1013,
+      reason: 'Entitlement check unavailable',
+      logReason: 'entitlement_unavailable',
+    },
+  ])(
+    'rechecks entitlement once for concurrent frames and closes $code on $status',
+    async ({ status, code, reason, logReason }) => {
+      vi.useFakeTimers();
+      try {
+        const client = new FakeSocket();
+        const upstream = new FakeSocket();
+        const entitlement = Promise.withResolvers<void>();
+        const checkEntitlement = vi.fn(() => entitlement.promise);
+        const revalidate = vi.fn(async () => true);
+        const now = Date.now();
+        relayAuthorized(
+          client as unknown as WebSocket,
+          upstream as unknown as WebSocket,
+          auth(revalidate),
+          checkEntitlement
+        );
+        vi.setSystemTime(now + 60_000);
+        client.emit('message', { data: 'from client' });
+        upstream.emit('message', { data: 'from wrapper' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(revalidate).toHaveBeenCalledTimes(1);
+        expect(checkEntitlement).toHaveBeenCalledTimes(1);
+        expect(upstream.sent).toEqual([]);
+        expect(client.sent).toEqual([]);
+
+        entitlement.reject(new V1Failure(status, 'entitlement_denied', 'Denied'));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.closes).toEqual([{ code, reason }]);
+        expect(upstream.closes).toEqual([{ code, reason }]);
+        expect(upstream.sent).toEqual([]);
+        expect(client.sent).toEqual([]);
+        expect(logControlDiagnostic).toHaveBeenCalledWith(
+          'cloud_agent_sandbox_v1_stream_terminated',
+          { route: 'terminal', reason: logReason },
+          'warn'
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
+
+  it('runs the credential check before entitlement and advances lastCheck only after both allow', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new FakeSocket();
+      const upstream = new FakeSocket();
+      const revalidate = vi.fn(async () => true);
+      const checkEntitlement = vi.fn(async () => undefined);
+      relayAuthorized(
+        client as unknown as WebSocket,
+        upstream as unknown as WebSocket,
+        auth(revalidate),
+        checkEntitlement
+      );
+      client.emit('message', { data: 'first' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstream.sent).toEqual(['first']);
+      expect(checkEntitlement).toHaveBeenCalledTimes(1);
+
+      client.emit('message', { data: 'second' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(upstream.sent).toEqual(['first', 'second']);
+      expect(revalidate).toHaveBeenCalledTimes(1);
+      expect(checkEntitlement).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(Date.now() + 60_000);
+      client.emit('message', { data: 'third' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(revalidate).toHaveBeenCalledTimes(2);
+      expect(checkEntitlement).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes an open connect terminal with 1008 when workspace entitlement is revoked', async () => {
+    const created: Array<[FakeSocket, FakeSocket]> = [];
+    const terminalId = '00000000-0000-4000-8000-000000000001';
+    const wsGlobal = globalThis as unknown as Record<string, unknown>;
+    const originalPair = wsGlobal.WebSocketPair;
+    const originalResponse = globalThis.Response;
+    wsGlobal.WebSocketPair = class {
+      0: FakeSocket;
+      1: FakeSocket;
+      constructor() {
+        this[0] = new FakeSocket();
+        this[1] = new FakeSocket();
+        created.push([this[0], this[1]]);
+      }
+    } as unknown as typeof WebSocketPair;
+    globalThis.Response = class {
+      readonly status: number;
+      constructor(
+        readonly body: unknown,
+        init?: { status?: number; webSocket?: unknown }
+      ) {
+        this.status = init?.status ?? 200;
+      }
+    } as unknown as typeof Response;
+    try {
+      const request = new Request(
+        `https://example.test/v1/sandboxes/sb/terminals/${terminalId}/connect`,
+        { headers: { Upgrade: 'websocket' } }
+      );
+      const connectAuth = {
+        principal: { userId: 'user-1', orgId: null },
+        previewCredential: { exp: Math.floor(Date.now() / 1000) + 3600 },
+        revalidate: async () => true,
+      } as V1Auth;
+      rememberAuth(request, connectAuth);
+      const context = {
+        env: {},
+        req: {
+          raw: request,
+          param: (name: string) => (name === 'id' ? 'sb' : terminalId),
+          header: (name: string) => (name.toLowerCase() === 'upgrade' ? 'websocket' : undefined),
+        },
+      };
+      const handle = {
+        status: 'running',
+        sandboxId: 'sandbox-1',
+        runtime: { workspace: { spec: {} } },
+      };
+      mocks.requireSandbox.mockResolvedValue(handle);
+      mocks.assertWorkspaceEntitled
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new V1Failure(403, 'byoc_or_paid_compute_required', 'Revoked'));
+      const upstream = new FakeSocket();
+      mocks.getSandboxControlStub.mockReturnValue({
+        fetch: vi.fn(async () => ({ status: 101, webSocket: upstream })),
+      });
+
+      const response = await terminalHandlers['GET /v1/sandboxes/:id/terminals/:tid/connect'](
+        context as never
+      );
+      expect(response.status).toBe(101);
+      expect(mocks.assertWorkspaceEntitled).toHaveBeenCalledTimes(1);
+      const [, server] = created[0]!;
+      server.emit('message', { data: 'ls' });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(mocks.assertWorkspaceEntitled).toHaveBeenCalledTimes(2);
+      expect(server.closes).toEqual([
+        { code: 1008, reason: 'Workspace compute entitlement revoked' },
+      ]);
+      expect(upstream.closes).toEqual([
+        { code: 1008, reason: 'Workspace compute entitlement revoked' },
+      ]);
+      expect(upstream.sent).toEqual([]);
+    } finally {
+      wsGlobal.WebSocketPair = originalPair;
+      globalThis.Response = originalResponse;
     }
   });
 

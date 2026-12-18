@@ -87,12 +87,15 @@ export async function connectRefusal(upstream: Response): Promise<Response> {
 /**
  * Keeps the client socket only while its credential stays valid: closes at the credential's
  * expiry and when a periodic recheck finds it revoked. Both close with 4001, which tells the
- * client to reconnect with a new credential; the terminal itself keeps running.
+ * client to reconnect with a new credential; the terminal itself keeps running. When the
+ * caller supplies an entitlement recheck, a definitive denial closes with 1008 and any other
+ * failure fails closed with the retryable 1013.
  */
 export function relayAuthorized(
   client: WebSocket,
   upstream: WebSocket,
-  auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>
+  auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
+  checkEntitlement?: () => Promise<void>
 ): void {
   let lastCheck = 0;
   type GateResult = { action: 'allow' } | { action: 'close'; closeCode: number; reason: string };
@@ -138,6 +141,34 @@ export function relayAuthorized(
             };
           }
           if (valid) {
+            if (checkEntitlement !== undefined) {
+              try {
+                await checkEntitlement();
+              } catch (error) {
+                if (error instanceof V1Failure && error.status === 403) {
+                  logControlDiagnostic(
+                    'cloud_agent_sandbox_v1_stream_terminated',
+                    { route: 'terminal', reason: 'entitlement_revoked' },
+                    'warn'
+                  );
+                  return {
+                    action: 'close' as const,
+                    closeCode: 1008,
+                    reason: 'Workspace compute entitlement revoked',
+                  };
+                }
+                logControlDiagnostic(
+                  'cloud_agent_sandbox_v1_stream_terminated',
+                  { route: 'terminal', reason: 'entitlement_unavailable' },
+                  'warn'
+                );
+                return {
+                  action: 'close' as const,
+                  closeCode: 1013,
+                  reason: 'Entitlement check unavailable',
+                };
+              }
+            }
             lastCheck = Date.now();
             return { action: 'allow' as const };
           }
@@ -223,7 +254,9 @@ export const terminalHandlers: Readonly<Record<TerminalRouteId, V1Handler>> = {
     const upstreamSocket = upstream.webSocket;
     if (upstream.status !== 101 || upstreamSocket === null) return connectRefusal(upstream);
     const pair = new WebSocketPair();
-    relayAuthorized(pair[1], upstreamSocket, auth);
+    relayAuthorized(pair[1], upstreamSocket, auth, () =>
+      assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null)
+    );
     return new Response(null, { status: 101, webSocket: pair[0] });
   },
 

@@ -8,8 +8,10 @@ import {
 } from '../../../src/shared/control-diagnostics.js';
 import type { HarnessTerminal, HarnessTerminals } from './harness.js';
 import { Kilo2HttpError, type Kilo2Api } from './kilo2-api.js';
+import { mapWithConcurrency } from '../utils.js';
 
 const MAX_SESSION_TERMINALS = 64;
+export const TERMINAL_CLEANUP_CONCURRENCY = 4;
 type TrackedTerminal = Pick<HarnessTerminal, 'cwd' | 'status'>;
 
 /** The size-prefixed input frames of OpenCode's persistent PTY protocol. */
@@ -125,14 +127,21 @@ export function createKilo2Terminals(options: {
       reportFailure('cleanup_limit_exceeded');
       throw new Error('Kilo v2 terminal cleanup exceeded its bounded window');
     }
-    for (const terminal of terminals) {
-      if (terminal.sessionID !== sessionId) {
-        reportFailure('cleanup_owner_mismatch');
-        throw new Error('Kilo v2 terminal belongs to another session');
-      }
-      await diagnose('cleanup_delete_failed', () => remove(persistentPtyPath(terminal.id), signal));
-      created.delete(terminal.id);
+    if (terminals.some(terminal => terminal.sessionID !== sessionId)) {
+      reportFailure('cleanup_owner_mismatch');
+      throw new Error('Kilo v2 terminal belongs to another session');
     }
+    await mapWithConcurrency(
+      terminals,
+      TERMINAL_CLEANUP_CONCURRENCY,
+      async terminal => {
+        await diagnose('cleanup_delete_failed', () =>
+          remove(persistentPtyPath(terminal.id), signal)
+        );
+        created.delete(terminal.id);
+      },
+      signal
+    );
   }
 
   const terminals: HarnessTerminals = {
@@ -221,18 +230,18 @@ export function createKilo2Terminals(options: {
       const sessionIds = await diagnose('cleanup_list_failed', () =>
         options.listSessionIds(directory)
       );
-      for (const sessionId of sessionIds) {
+      await mapWithConcurrency(sessionIds, TERMINAL_CLEANUP_CONCURRENCY, async sessionId => {
         try {
           await removeSessionTerminals(sessionId);
         } catch {
-          continue;
+          // Keep one failed session from skipping cleanup of the others.
         }
-      }
-      for (const [id, pty] of created) {
-        if (pty.cwd !== directory) continue;
+      });
+      const tracked = [...created].filter(([, pty]) => pty.cwd === directory);
+      await mapWithConcurrency(tracked, TERMINAL_CLEANUP_CONCURRENCY, async ([id]) => {
         await diagnose('cleanup_delete_failed', () => remove(persistentPtyPath(id)));
         created.delete(id);
-      }
+      });
     },
   };
 }

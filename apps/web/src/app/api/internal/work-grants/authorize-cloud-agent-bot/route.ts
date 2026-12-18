@@ -1,4 +1,4 @@
-import { validateBotGrant } from '@/lib/bot-grants';
+import { validateBotGrantPayer } from '@/lib/bot-grants';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
 import { cloudAgentSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -6,7 +6,6 @@ import { STS_WEB_CLOUD_AGENT_BOT_AUTHORIZE } from '@kilocode/sts-contracts';
 import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { z } from 'zod';
 import { TRPCError } from '@trpc/server';
@@ -40,6 +39,11 @@ function outcome(status: 204 | 402 | 403 | 503): Response {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
 }
 
+function settled<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 export async function POST(request: Request): Promise<Response> {
   try {
     const deployment = await webStsDeployment();
@@ -65,52 +69,47 @@ export async function POST(request: Request): Promise<Response> {
       modelId,
     } = parsed.data;
     const platform = platformByPurpose[purpose];
-    if (
-      !(await validateBotGrant({
+    const [grantResult, sessionResult, modelResult, eligibilityResult] = await Promise.allSettled([
+      validateBotGrantPayer({
         platform,
         integrationId: target.slice('installation:'.length),
         subject,
         organizationId,
         grantId,
-      }))
-    ) {
-      return outcome(403);
-    }
+      }),
+      phase !== 'prepare'
+        ? queryAccessibleCloudAgentSession(db, {
+            kiloUserId: subject,
+            cloudAgentSessionId,
+            expectedOrganizationId: organizationId,
+          })
+        : Promise.resolve(true),
+      modelId !== undefined
+        ? isGatewayModelAvailable({
+            fromDb: db,
+            modelId,
+            countryCode: null,
+            payer: { kiloUserId: subject, organizationId },
+            requireCustomRouterLookup: true,
+          })
+        : Promise.resolve(true),
+      modelId !== undefined
+        ? computeCloudAgentNextBalanceCheckEligibility({
+            fromDb: db,
+            user: { id: subject },
+            modelId,
+            organizationId: organizationId ?? undefined,
+            includeSharedServicesConnection: organizationId !== null && platform === 'discord',
+          })
+        : Promise.resolve(null),
+    ]);
 
-    if (
-      phase !== 'prepare' &&
-      !(await queryAccessibleCloudAgentSession(db, {
-        kiloUserId: subject,
-        cloudAgentSessionId,
-        expectedOrganizationId: organizationId,
-      }))
-    ) {
-      return outcome(403);
-    }
-
-    if (
-      modelId !== undefined &&
-      !(await isGatewayModelAvailable({
-        fromDb: db,
-        modelId,
-        countryCode: null,
-        payer: { kiloUserId: subject, organizationId },
-        requireCustomRouterLookup: true,
-      }))
-    ) {
-      return outcome(403);
-    }
-
-    const payer = await findUserById(subject);
+    const payer = settled(grantResult);
     if (!payer) return outcome(403);
-    if (modelId !== undefined) {
-      const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
-        fromDb: db,
-        user: payer,
-        modelId,
-        organizationId: organizationId ?? undefined,
-        includeSharedServicesConnection: organizationId !== null && platform === 'discord',
-      });
+    if (!settled(sessionResult)) return outcome(403);
+    if (!settled(modelResult)) return outcome(403);
+    const eligibility = settled(eligibilityResult);
+    if (eligibility) {
       if (eligibility.reconnectRequired) return outcome(403);
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);
     }

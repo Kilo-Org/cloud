@@ -290,5 +290,15 @@ describe('conversation virtual row measurement', () => {
       '240px'
     );
     expect(rowHeightReads).toBe(readsBeforeResize);
+
+    // Unmounting must release every row from the shared observer even though
+    // there is no explicit per-row disconnect anymore.
+    act(() => {
+      view.unmount();
+    });
+
+    for (const row of rows) {
+      expect(observerRecords.filter(record => record.observed.has(row))).toHaveLength(0);
+    }
   });
 });

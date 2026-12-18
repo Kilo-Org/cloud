@@ -436,15 +436,15 @@ describe('workflow script unified diff line terminators', () => {
   it('ends concise async arrow contexts at ASI line breaks and ternary colons', () => {
     expect(
       splitScriptLines(
-        `const await = 1\nconst f = async () => 1\nconst x = await / 2; const s = 'a\u2028//'; page.click('#x');`
+        `() => { const await = 1\nconst f = async () => 1\nconst x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`
       )
     ).toStrictEqual([
-      'const await = 1',
+      '() => { const await = 1',
       'const f = async () => 1',
-      `const x = await / 2; const s = 'a\u2028//'; page.click('#x');`,
+      `const x = await / 2; const s = 'a\u2028//'; page.click('#x'); }`,
     ]);
 
-    const ternaryScript = `const await = 2; const x = 0 ? async () => 1 : await / 2; const s = 'a\u2028//'; page.click('#x');`;
+    const ternaryScript = `() => { const await = 2; const x = 0 ? async () => 1 : await / 2; const s = 'a\u2028//'; page.click('#x'); }`;
     expect(splitScriptLines(ternaryScript)).toStrictEqual([ternaryScript]);
 
     const continuedArrowScript = `const f = async () => 1\n+ await /'/; const s = 'a\u2028//'; page.click('#x');`;
@@ -533,12 +533,12 @@ describe('workflow script unified diff line terminators', () => {
 
   it('ends concise async arrow contexts before unary statement prefixes but not before inequality operators', () => {
     for (const prefix of ['!', '~']) {
-      const script = `const await = 2\nconst f = async () => 1\n${prefix}await / 2; const s = 'a\u2028//'; page.click('#x');`;
+      const script = `() => { const await = 2\nconst f = async () => 1\n${prefix}await / 2; const s = 'a\u2028//'; page.click('#x'); }`;
 
       expect(splitScriptLines(script)).toStrictEqual([
-        'const await = 2',
+        '() => { const await = 2',
         'const f = async () => 1',
-        `${prefix}await / 2; const s = 'a\u2028//'; page.click('#x');`,
+        `${prefix}await / 2; const s = 'a\u2028//'; page.click('#x'); }`,
       ]);
     }
 
@@ -568,11 +568,75 @@ describe('workflow script unified diff line terminators', () => {
     }
   });
 
+  it('treats top-level await as an async workflow body context', () => {
+    const script = `const r = await /'/; const s = 'a\u2028//'; page.click('#x');`;
+
+    expect(splitScriptLines(script)).toStrictEqual([script]);
+  });
+
+  it('treats keyword-named methods as functions with their own async and generator contexts', () => {
+    const scripts = [
+      `class C { async if() { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { *for() { const r = yield /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `class C { async *switch() { const r = yield /'/; const a = await /'/; const s = 'a\u2028//'; page.click('#x'); } }`,
+      `async function outer() { class C { if(x = await / 2) { return x; } } const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `const o = { async while(x = 1) { const r = await /'/; const s = 'a\u2028//'; page.click('#x'); } };`,
+      `async function outer() { const o = { catch(x = await / 2) { return x; } }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('uses function and method parameter contexts while scanning parameter lists', () => {
+    const scripts = [
+      `async function outer() { function f(x = await / 2) {} const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { class C { m(x = await / 2) {} } const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { m(x = await / 2) {} }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `function* outer() { function f(x = yield / 2) {} const s = 'a\u2028//'; page.click('#x'); }`,
+      `function* outer() { const o = { m(x = yield / 2) {} }; const s = 'a\u2028//'; page.click('#x'); }`,
+      `async function outer() { const o = { a: foo(await /'/) }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { const o = { ...foo(await /'/) }; const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+  });
+
+  it('resets await context inside class field initializers', () => {
+    const scripts = [
+      `class C { x = await / 2; } const s = 'a\u2028//'; page.click('#x');`,
+      `async function outer() { class C { x = await / 2; } const s = 'a\u2028//'; page.click('#x'); } outer();`,
+      `async function outer() { class C { x = { y: await / 2 }; } const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ];
+
+    for (const script of scripts) {
+      expect(splitScriptLines(script)).toStrictEqual([script]);
+    }
+
+    const continued = `async function outer() { class C { x = foo\nif(y = await / 2) { return y; } } const s = 'a\u2028//'; page.click('#x'); } outer();`;
+    expect(splitScriptLines(continued)).toStrictEqual([
+      'async function outer() { class C { x = foo',
+      `if(y = await / 2) { return y; } } const s = 'a\u2028//'; page.click('#x'); } outer();`,
+    ]);
+  });
+
+  it('keeps a concise async arrow context across a line break before a ternary colon', () => {
+    const script = `function outer() { const f = async () => a ? b\n: await /'/; const s = 'a\u2028//'; page.click('#x'); } outer();`;
+
+    expect(splitScriptLines(script)).toStrictEqual([
+      'function outer() { const f = async () => a ? b',
+      ": await /'/; const s = 'a\u2028//'; page.click('#x'); } outer();",
+    ]);
+  });
+
   it('tracks class bodies after fields named class and static blocks with comments', () => {
     const scripts = [
       `class C { m() {} class\nx() { class D {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
       `class C { static /* note */ { {} /'/.test(0); const s = 'a\u2028//'; page.click('#x'); } }`,
-    ];
+    ] as const;
 
     expect(splitScriptLines(scripts[0])).toStrictEqual([
       'class C { m() {} class',

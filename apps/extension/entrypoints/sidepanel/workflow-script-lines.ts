@@ -39,9 +39,13 @@ interface MethodModifiers {
   generator: boolean;
 }
 
-interface FunctionContext {
+interface FunctionFlags {
   async: boolean;
   generator: boolean;
+}
+
+interface FunctionContext extends FunctionFlags {
+  order: number;
 }
 
 interface ConciseFunctionContext extends FunctionContext {
@@ -59,6 +63,7 @@ interface ParenFrame {
   isAsyncMethod: boolean;
   isGeneratorMethod: boolean;
   kind: ParenKind;
+  parameterContext?: FunctionContext | undefined;
   precededByAsync: boolean;
 }
 
@@ -67,6 +72,10 @@ interface BraceFrame {
   functionContext?: FunctionContext;
   isClassBody?: boolean;
   kind: 'block' | 'object' | 'switch' | 'body';
+  memberBracketDepth?: number;
+  memberInValue?: boolean;
+  memberParenDepth?: number;
+  memberValueContext?: FunctionContext | undefined;
 }
 
 interface PendingClassBody {
@@ -384,8 +393,10 @@ export const splitScriptLines = (script: string): string[] => {
   let pendingClosedParenAsync = false;
   let pendingClosedParenGenerator = false;
   let pendingClosedParenPrecededByAsync = false;
-  let pendingConciseBody: FunctionContext | undefined = undefined;
+  let pendingConciseBody: FunctionFlags | undefined = undefined;
+  let nextFunctionContextOrder = 1;
   const pendingClassBodies: PendingClassBody[] = [];
+  const pendingMemberValueFrames: BraceFrame[] = [];
   const pendingCaseClauses: PendingCaseClause[] = [];
   const conciseFunctionContexts: ConciseFunctionContext[] = [];
   let nextBraceIsBlock = true;
@@ -420,6 +431,40 @@ export const splitScriptLines = (script: string): string[] => {
     const header = activeForHeader(splitContext);
     if (header !== undefined) {
       header.seenSemicolon = true;
+    }
+  };
+  const activeMemberFrame = (): BraceFrame | undefined => {
+    const frame = braceStack.at(-1);
+    if (
+      frame === undefined ||
+      (frame.isClassBody !== true && frame.kind !== 'object') ||
+      frame.memberParenDepth !== parenStack.length ||
+      frame.memberBracketDepth !== bracketDepth
+    ) {
+      return undefined;
+    }
+    return frame;
+  };
+  const updateMemberValueState = (character: string): void => {
+    const memberFrame = activeMemberFrame();
+    if (memberFrame === undefined) {
+      return;
+    }
+    if (character === '=') {
+      if (memberFrame.isClassBody === true && memberFrame.memberInValue !== true) {
+        memberFrame.memberValueContext = {
+          async: false,
+          generator: false,
+          order: nextFunctionContextOrder,
+        };
+        nextFunctionContextOrder += 1;
+      }
+      memberFrame.memberInValue = true;
+      return;
+    }
+    if (character === ';' || character === ',') {
+      memberFrame.memberInValue = false;
+      memberFrame.memberValueContext = undefined;
     }
   };
   const nextSignificantCharacter = (from: number): string | undefined => {
@@ -468,6 +513,7 @@ export const splitScriptLines = (script: string): string[] => {
       character === '(' ||
       character === '[' ||
       character === '`' ||
+      character === ':' ||
       character === '?' ||
       character === '+' ||
       character === '-' ||
@@ -632,25 +678,36 @@ export const splitScriptLines = (script: string): string[] => {
       }
     }
   };
-  const activeFunctionContext = (): FunctionContext | undefined => {
-    let braceContext: FunctionContext | undefined = undefined;
-    let braceContextIndex = -1;
+  const activeFunctionContext = (): FunctionContext => {
+    let selected: FunctionContext = {
+      async: true,
+      generator: false,
+      order: 0,
+    };
     for (let cursor = braceStack.length - 1; cursor >= 0; cursor -= 1) {
-      const context = braceStack[cursor]?.functionContext;
-      if (context !== undefined) {
-        braceContext = context;
-        braceContextIndex = cursor;
+      const frame = braceStack[cursor];
+      const braceContext = frame?.memberValueContext ?? frame?.functionContext;
+      if (braceContext !== undefined) {
+        if (braceContext.order > selected.order) {
+          selected = braceContext;
+        }
         break;
       }
     }
     const concise = conciseFunctionContexts.at(-1);
-    if (
-      concise !== undefined &&
-      (braceContextIndex === -1 || braceContextIndex < concise.braceDepth)
-    ) {
-      return { async: concise.async, generator: concise.generator };
+    if (concise !== undefined && concise.order > selected.order) {
+      selected = concise;
     }
-    return braceContext;
+    for (let cursor = parenStack.length - 1; cursor >= 0; cursor -= 1) {
+      const parameterContext = parenStack[cursor]?.parameterContext;
+      if (parameterContext !== undefined) {
+        if (parameterContext.order > selected.order) {
+          selected = parameterContext;
+        }
+        break;
+      }
+    }
+    return selected;
   };
   const popTernaryDepth = (): void => {
     if (ternaryDepths.length > 1) {
@@ -680,6 +737,14 @@ export const splitScriptLines = (script: string): string[] => {
     }
     if (restrictedStatementEnd || statementMayEnd) {
       conciseEndPending = true;
+    }
+    const memberFrame = activeMemberFrame();
+    if (
+      memberFrame?.memberInValue === true &&
+      (restrictedStatementEnd || statementMayEnd)
+    ) {
+      pendingMemberValueFrames.length = 0;
+      pendingMemberValueFrames.push(memberFrame);
     }
     index += terminatorLength;
     lineStart = index;
@@ -855,6 +920,23 @@ export const splitScriptLines = (script: string): string[] => {
       continue;
     }
 
+    if (
+      pendingMemberValueFrames.length > 0 &&
+      terminatorLength === 0 &&
+      !isWhitespace(character)
+    ) {
+      const [frame] = pendingMemberValueFrames;
+      pendingMemberValueFrames.length = 0;
+      if (
+        frame !== undefined &&
+        braceStack.at(-1) === frame &&
+        !startsExpressionContinuation()
+      ) {
+        frame.memberInValue = false;
+        frame.memberValueContext = undefined;
+      }
+    }
+
     if (conciseEndPending && terminatorLength === 0 && !isWhitespace(character)) {
       if (!startsExpressionContinuation()) {
         endConciseFunctionContextsAtCurrentScope(context);
@@ -935,9 +1017,11 @@ export const splitScriptLines = (script: string): string[] => {
         bracketDepth,
         context,
         generator: followsConciseBody.generator,
+        order: nextFunctionContextOrder,
         parenDepth: parenStack.length,
         ternaryTop: ternaryDepths.at(-1) ?? 0,
       });
+      nextFunctionContextOrder += 1;
     }
     if (
       terminatorLength === 0 &&
@@ -1000,6 +1084,22 @@ export const splitScriptLines = (script: string): string[] => {
       const isFunctionKind = kind === 'functionDeclaration' || kind === 'functionExpression';
       const hasMethodModifiers =
         followsMethodComputedDepth === undefined && followsMethodNameComplete;
+      const isAsyncMethod =
+        !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.async ?? false);
+      const isGeneratorMethod =
+        !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.generator ?? false);
+      const memberFrame = activeMemberFrame();
+      const isMethodParams =
+        !isFunctionKind && memberFrame !== undefined && memberFrame.memberInValue !== true;
+      let parameterContext: FunctionContext | undefined = undefined;
+      if (isFunctionKind || isMethodParams) {
+        parameterContext = {
+          async: isFunctionKind ? pendingFunctionAsync : isAsyncMethod,
+          generator: isFunctionKind ? pendingFunctionGenerator : isGeneratorMethod,
+          order: nextFunctionContextOrder,
+        };
+        nextFunctionContextOrder += 1;
+      }
       parenStack.push({
         forHeader:
           kind === 'for'
@@ -1013,11 +1113,10 @@ export const splitScriptLines = (script: string): string[] => {
             : undefined,
         functionAsync: isFunctionKind ? pendingFunctionAsync : false,
         functionGenerator: isFunctionKind ? pendingFunctionGenerator : false,
-        isAsyncMethod:
-          !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.async ?? false),
-        isGeneratorMethod:
-          !isFunctionKind && hasMethodModifiers && (followsMethodModifiers?.generator ?? false),
+        isAsyncMethod,
+        isGeneratorMethod,
         kind,
+        parameterContext,
         precededByAsync: !isFunctionKind && followsAsyncPrefix,
       });
       pendingControlParen = false;
@@ -1135,16 +1234,32 @@ export const splitScriptLines = (script: string): string[] => {
       if (followsBodyBrace) {
         frame = {
           ...frame,
-          functionContext: { async: followsBodyAsync, generator: followsBodyGenerator },
+          functionContext: {
+            async: followsBodyAsync,
+            generator: followsBodyGenerator,
+            order: nextFunctionContextOrder,
+          },
         };
+        nextFunctionContextOrder += 1;
       } else if (isMethodBody) {
         frame = {
           ...frame,
           functionContext: {
             async: followsClosedParenAsync,
             generator: followsClosedParenGenerator,
+            order: nextFunctionContextOrder,
           },
         };
+        nextFunctionContextOrder += 1;
+        if (topFrame !== undefined) {
+          topFrame.memberInValue = false;
+          topFrame.memberValueContext = undefined;
+        }
+      }
+      if (frame.isClassBody === true || frame.kind === 'object') {
+        frame.memberInValue = false;
+        frame.memberParenDepth = parenStack.length;
+        frame.memberBracketDepth = bracketDepth;
       }
       braceStack.push(frame);
       context.braceDepth += 1;
@@ -1201,6 +1316,10 @@ export const splitScriptLines = (script: string): string[] => {
       pendingControlKind = undefined;
     } else if (character === ':') {
       regexAllowed = true;
+      const memberFrame = activeMemberFrame();
+      if (memberFrame !== undefined) {
+        memberFrame.memberInValue = true;
+      }
       const depth = ternaryDepths.length;
       const topTernary = ternaryDepths[depth - 1] ?? 0;
       if (topTernary > 0) {
@@ -1266,6 +1385,7 @@ export const splitScriptLines = (script: string): string[] => {
         if (character === '*') {
           noteAsterisk(followsAsyncPrefix, insideComputedName);
         }
+        updateMemberValueState(character);
         if (character === ';' || character === ',') {
           endConciseFunctionContextsAtCurrentScope(context);
         }
@@ -1321,6 +1441,9 @@ export const splitScriptLines = (script: string): string[] => {
         continue;
       }
       const wasAtStatementStart = nextBraceIsBlock;
+      const enclosingBraceFrame = braceStack.at(-1);
+      const inClassOrObjectBody =
+        enclosingBraceFrame?.isClassBody === true || enclosingBraceFrame?.kind === 'object';
       const isForAwait = word === 'await' && followsForAwait;
       const functionContext =
         word === 'await' || word === 'yield' ? activeFunctionContext() : undefined;
@@ -1328,7 +1451,7 @@ export const splitScriptLines = (script: string): string[] => {
         isForAwait ||
         (word === 'await' && functionContext?.async === true) ||
         (word === 'yield' && functionContext?.generator === true);
-      const isControlKeyword = CONTROL_KEYWORD.test(word);
+      const isControlKeyword = CONTROL_KEYWORD.test(word) && !inClassOrObjectBody;
       const forHeader = activeForHeader(context);
       const nextCharacter = nextSignificantCharacter(end);
       const isForOfSeparator =
@@ -1361,7 +1484,7 @@ export const splitScriptLines = (script: string): string[] => {
         pendingControlParen = false;
         pendingControlKind = undefined;
       }
-      pendingForAwait = word === 'for';
+      pendingForAwait = word === 'for' && !inClassOrObjectBody;
       if (wasAtStatementStart) {
         pendingLabel = true;
       }
@@ -1431,8 +1554,8 @@ export const splitScriptLines = (script: string): string[] => {
       } else if (
         word !== '' &&
         (REGEX_PRECEDING_KEYWORD.test(word) ||
-          CONTROL_KEYWORD.test(word) ||
-          BLOCK_KEYWORD.test(word) ||
+          (!inClassOrObjectBody && CONTROL_KEYWORD.test(word)) ||
+          (!inClassOrObjectBody && BLOCK_KEYWORD.test(word)) ||
           isContextualKeyword ||
           isStaticBlock ||
           word === 'function' ||
@@ -1474,6 +1597,10 @@ export const splitScriptLines = (script: string): string[] => {
         afterPropertyAccess = false;
         statementMayEnd = false;
         lastTokenKind = 'other';
+        const memberFrame = activeMemberFrame();
+        if (memberFrame !== undefined) {
+          memberFrame.memberInValue = true;
+        }
         index += 3;
       } else if (character === '.') {
         afterPropertyAccess = true;

@@ -27,14 +27,18 @@ let otherPair: CryptoKeyPair;
 let pem: string;
 
 async function generate(): Promise<CryptoKeyPair> {
-  return await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+  const generated = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
     'sign',
     'verify',
   ]);
+  if (!('publicKey' in generated)) throw new Error('expected ECDSA key pair');
+  return generated;
 }
 
 async function toPem(key: CryptoKey): Promise<string> {
-  const spki = new Uint8Array(await crypto.subtle.exportKey('spki', key));
+  const exported = await crypto.subtle.exportKey('spki', key);
+  if (!(exported instanceof ArrayBuffer)) throw new Error('expected spki ArrayBuffer');
+  const spki = new Uint8Array(exported);
   const body = btoa(String.fromCharCode(...spki)).replace(/(.{64})/g, '$1\n');
   return `-----BEGIN PUBLIC KEY-----\n${body}\n-----END PUBLIC KEY-----\n`;
 }

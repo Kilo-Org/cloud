@@ -136,7 +136,8 @@ export async function githubPublicKey(
 function readInteger(der: Uint8Array, at: number): { value: Uint8Array; next: number } | null {
   if (der[at] !== 0x02) return null;
   const length = der[at + 1];
-  if (length === undefined || length < 1 || length > 33 || at + 2 + length > der.length) return null;
+  if (length === undefined || length < 1 || length > 33 || at + 2 + length > der.length)
+    return null;
   let bytes = der.subarray(at + 2, at + 2 + length);
   if (bytes[0] === 0 && bytes.length > 1) bytes = bytes.subarray(1);
   if (bytes.length > 32) return null;

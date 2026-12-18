@@ -110,10 +110,7 @@ export async function revokeLeak(
       .where(and(eq(pats.tokenHash, hash), eq(pats.status, 'active')))
       .returning({ id: pats.id, accountId: pats.accountId, orgId: pats.orgId });
     if (revoked) return await recordRevocation(tx, environment, leak, revoked);
-    const [existing] = await tx
-      .select({ id: pats.id })
-      .from(pats)
-      .where(eq(pats.tokenHash, hash));
+    const [existing] = await tx.select({ id: pats.id }).from(pats).where(eq(pats.tokenHash, hash));
     return existing
       ? {
           status: 'already_revoked',

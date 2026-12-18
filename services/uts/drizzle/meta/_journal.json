@@ -792,6 +792,13 @@
       "when": 1797550223120,
       "tag": "0112_authorization_details_access",
       "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797555105806,
+      "tag": "0113_credential_leaked_notice",
+      "breakpoints": true
     }
   ]
 }

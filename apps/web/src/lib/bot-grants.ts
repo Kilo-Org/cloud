@@ -25,6 +25,7 @@ import {
   platform_bot_grants,
   platform_integrations,
   user_auth_provider,
+  type User,
 } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, exists, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
@@ -102,6 +103,46 @@ function currentInstallation(input: Installation) {
   );
 }
 
+function activeGrantWhere(
+  input: Installation & ({ grantId: string } | { providerAccountId: string }),
+  environment: string
+) {
+  return and(
+    currentInstallation(input),
+    eq(platform_bot_grants.platform, input.platform),
+    input.platform === 'discord'
+      ? sql`${platform_bot_grants.provider_installation_id} = coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id})`
+      : eq(
+          platform_bot_grants.provider_installation_id,
+          platform_integrations.platform_installation_id
+        ),
+    eq(platform_bot_grants.environment, environment),
+    eq(platform_bot_grants.kilo_user_id, input.subject),
+    organizationMatches(platform_bot_grants.organization_id, input.organizationId),
+    isNull(platform_bot_grants.revoked_at),
+    'grantId' in input
+      ? eq(platform_bot_grants.grant_id, input.grantId)
+      : eq(platform_bot_grants.provider_account_id, input.providerAccountId),
+    isNull(kilocode_users.blocked_at),
+    or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
+    sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`,
+    input.platform === 'discord'
+      ? exists(
+          db
+            .select({ id: user_auth_provider.kilo_user_id })
+            .from(user_auth_provider)
+            .where(
+              and(
+                eq(user_auth_provider.provider, 'discord'),
+                eq(user_auth_provider.provider_account_id, platform_bot_grants.provider_account_id),
+                eq(user_auth_provider.kilo_user_id, input.subject)
+              )
+            )
+        )
+      : undefined
+  );
+}
+
 async function activeGrant(
   input: Installation & ({ grantId: string } | { providerAccountId: string })
 ) {
@@ -115,45 +156,7 @@ async function activeGrant(
       eq(platform_bot_grants.platform_integration_id, platform_integrations.id)
     )
     .innerJoin(kilocode_users, eq(platform_bot_grants.kilo_user_id, kilocode_users.id))
-    .where(
-      and(
-        currentInstallation(input),
-        eq(platform_bot_grants.platform, input.platform),
-        input.platform === 'discord'
-          ? sql`${platform_bot_grants.provider_installation_id} = coalesce(${platform_integrations.platform_installation_id}, ${platform_integrations.platform_account_id})`
-          : eq(
-              platform_bot_grants.provider_installation_id,
-              platform_integrations.platform_installation_id
-            ),
-        eq(platform_bot_grants.environment, environment),
-        eq(platform_bot_grants.kilo_user_id, input.subject),
-        organizationMatches(platform_bot_grants.organization_id, input.organizationId),
-        isNull(platform_bot_grants.revoked_at),
-        'grantId' in input
-          ? eq(platform_bot_grants.grant_id, input.grantId)
-          : eq(platform_bot_grants.provider_account_id, input.providerAccountId),
-        isNull(kilocode_users.blocked_at),
-        or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')),
-        sql`${kilocode_users.personal_account_disabled} IS NOT TRUE`,
-        input.platform === 'discord'
-          ? exists(
-              db
-                .select({ id: user_auth_provider.kilo_user_id })
-                .from(user_auth_provider)
-                .where(
-                  and(
-                    eq(user_auth_provider.provider, 'discord'),
-                    eq(
-                      user_auth_provider.provider_account_id,
-                      platform_bot_grants.provider_account_id
-                    ),
-                    eq(user_auth_provider.kilo_user_id, input.subject)
-                  )
-                )
-            )
-          : undefined
-      )
-    )
+    .where(activeGrantWhere(input, environment))
     .limit(1);
   return row?.id ?? null;
 }
@@ -365,6 +368,24 @@ export async function validateBotGrant(
   input: Installation & { grantId: string }
 ): Promise<boolean> {
   return (await activeGrant(input)) !== null;
+}
+
+export async function validateBotGrantPayer(
+  input: Installation & { grantId: string }
+): Promise<User | null> {
+  const environment = utsBrowserSessionServingEnvironment();
+  if (!environment) return null;
+  const [row] = await db
+    .select({ user: kilocode_users })
+    .from(platform_bot_grants)
+    .innerJoin(
+      platform_integrations,
+      eq(platform_bot_grants.platform_integration_id, platform_integrations.id)
+    )
+    .innerJoin(kilocode_users, eq(platform_bot_grants.kilo_user_id, kilocode_users.id))
+    .where(activeGrantWhere(input, environment))
+    .limit(1);
+  return row?.user ?? null;
 }
 
 export async function retireInstallationBotGrants(

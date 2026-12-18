@@ -13,6 +13,7 @@ import {
   retireInstallationBotGrants,
   revokeBotGrant,
   validateBotGrant,
+  validateBotGrantPayer,
 } from './bot-grants';
 
 const organizationId = randomUUID();
@@ -97,6 +98,26 @@ it('confines each linked actor to its own grant, subject, installation, and tena
     { ...ownerProof, platform: 'github' as const },
   ])
     await expect(validateBotGrant(proof)).resolves.toBe(false);
+});
+
+it('returns the joined payer for a live grant and rejects the same mismatches', async () => {
+  const payer = await validateBotGrantPayer(memberProof);
+  expect(payer?.id).toBe(member);
+  expect(payer?.google_user_email).toBe(`${member}@example.test`);
+  await expect(validateBotGrantPayer({ ...memberProof, subject: owner })).resolves.toBeNull();
+  await expect(
+    validateBotGrantPayer({ ...memberProof, grantId: randomUUID() })
+  ).resolves.toBeNull();
+
+  await db
+    .update(kilocode_users)
+    .set({ blocked_at: new Date().toISOString() })
+    .where(eq(kilocode_users.id, member));
+  try {
+    await expect(validateBotGrantPayer(memberProof)).resolves.toBeNull();
+  } finally {
+    await db.update(kilocode_users).set({ blocked_at: null }).where(eq(kilocode_users.id, member));
+  }
 });
 
 it('rejects a superseded grant and does not revive retired consent after unsuspension', async () => {

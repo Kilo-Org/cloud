@@ -34,7 +34,7 @@ import { createLoopbackDial } from './loopback-transport';
 import type { LoopbackSocketConnect } from './loopback-transport';
 import { createNativeDial } from './native-transport';
 import type { NativeMessagingRuntime } from './native-transport';
-import { isBrokenPairingUrl, parsePairingUrl } from './pairing';
+import { PAIRING_PATH, isBrokenPairingUrl, parsePairingUrl } from './pairing';
 import { savePairingNotice } from './pairing-notice';
 import { redeemPairingKey } from './redeem';
 import type { LocalAgentFetch } from './redeem';
@@ -947,14 +947,27 @@ export const startLocalAgentsHost = (
       return;
     }
 
-    // Only a committed navigation counts; a tab carrying an older fragment does not pair.
-    const url = changeInfo.url ?? '';
-    const endpoint = parsePairingUrl(url);
+    // Only a committed navigation to a pairing page can pair; skip everything else before parsing.
+    const { url } = changeInfo;
+
+    if (url === undefined || url === '') {
+      return;
+    }
 
     // A page can open this URL itself; the CLI opens a fresh tab without an opener.
     if (tab.openerTabId !== undefined) {
       return;
     }
+
+    if (settingsLoaded && !enabled) {
+      return;
+    }
+
+    if (!url.includes(PAIRING_PATH) || !url.includes('#')) {
+      return;
+    }
+
+    const endpoint = parsePairingUrl(url);
 
     if (endpoint === null) {
       if (isBrokenPairingUrl(url)) {
@@ -976,10 +989,6 @@ export const startLocalAgentsHost = (
         pendingPairings.push({ endpoint, tabId });
       }
 
-      return;
-    }
-
-    if (!enabled) {
       return;
     }
 

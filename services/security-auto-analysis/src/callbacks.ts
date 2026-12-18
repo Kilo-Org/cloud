@@ -4,6 +4,7 @@ import {
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { resolveRuntimeEnvironment } from '@kilocode/worker-utils/runtime-authorization-contract';
+import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import {
   getActiveAnalysisAttemptToken,
@@ -13,12 +14,14 @@ import {
 } from './db/queries.js';
 import { transitionAnalysisCallbackLifecycle } from './analysis-start-lifecycle.js';
 import { analysisAttemptState } from './callback-attempt.js';
+import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { generateTriageToken } from './token.js';
 import { extractSandboxAnalysis as runSandboxExtraction } from './extraction.js';
 import {
   fetchLatestAssistantText as fetchSessionAssistantText,
   fetchAnalysisResult,
+  UpstreamResponseValidationError,
   type AnalysisResultRead,
 } from './session-result.js';
 import { maybeAutoDismissCompletedAnalysis } from './auto-dismiss.js';
@@ -154,6 +157,229 @@ export function mapAnalysisCallbackFailure(params: {
     classifyAnalysisFailureText(params.errorMessage) ??
     'START_CALL_AMBIGUOUS';
   return { errorMessage: errorMessage ?? 'Analysis failed', failureCode };
+}
+
+export type AnalysisCallbackStage = 'attempt_verification' | 'callback_finalization';
+
+export type AnalysisCallbackFailureReason =
+  | 'missing_triggered_by_user'
+  | 'analysis_actor_unavailable'
+  | 'secret_unavailable'
+  | 'validation_failed'
+  | 'database_rejected'
+  | 'database_transient'
+  | 'database_error'
+  | 'timeout'
+  | 'upstream_permanent'
+  | 'upstream_transient'
+  | 'configuration_error'
+  | 'audit_invariant_violation'
+  | 'network_error'
+  | 'unknown';
+
+/** A deterministic callback failure that retrying cannot resolve. */
+export class AnalysisCallbackFailureError extends Error {
+  readonly reason: 'missing_triggered_by_user' | 'analysis_actor_unavailable';
+  readonly retryable = false;
+
+  constructor(reason: 'missing_triggered_by_user' | 'analysis_actor_unavailable', message: string) {
+    super(message);
+    this.name = 'AnalysisCallbackFailureError';
+    this.reason = reason;
+  }
+}
+
+export type AnalysisCallbackErrorClassification = {
+  stage: AnalysisCallbackStage;
+  reason: AnalysisCallbackFailureReason;
+  retryable: boolean;
+  exceptionName: string;
+  errorCode?: string;
+  httpStatus?: number;
+};
+
+const SECRET_UNAVAILABLE_REASONS = new Set(['missing', 'not_granted', 'denied', 'unavailable']);
+const SQLSTATE_PATTERN = /^[0-9A-Z]{5}$/;
+const BOUNDED_ERROR_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,31}$/;
+const DETERMINISTIC_SQLSTATE_PATTERN = /^(?:22|23|42)/;
+const TRANSIENT_SQLSTATE_PATTERN = /^(?:08|40|53|57|58|XX)/;
+const CONFIGURATION_ERROR_MESSAGES = new Set([
+  'ENVIRONMENT must be "production" or "development"',
+  'production requires the STS service binding',
+  'database_not_configured',
+  'Cannot read secrets: the STS service binding is missing',
+  'INTERNAL_API_SECRET is only served by the development Secrets Store profile',
+  'workerSecretsFor called with mismatched broker proof options for one binding',
+  'broker proof caller is not a workload name',
+  'broker proof environment is not an STS environment',
+  'STS_BROKER_CALLER_HMAC_KEY is missing',
+  'STS_BROKER_CALLER_HMAC_KEY is malformed',
+]);
+const CONFIGURATION_ERROR_MESSAGE_PATTERNS = [
+  /^(?:NEXTAUTH_SECRET|CALLBACK_TOKEN_SECRET|INTERNAL_API_SECRET) is not configured$/,
+];
+const AUDIT_INVARIANT_MESSAGES = new Set([
+  'Security analysis finding has no audit owner',
+  'Terminal Security Finding analysis has no completion time',
+  'Security remediation finding has no audit owner',
+  'Human remediation request requires an authoritative actor',
+]);
+
+function boundedErrorCode(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (SECRET_UNAVAILABLE_REASONS.has(value)) return value;
+  if (SQLSTATE_PATTERN.test(value) || BOUNDED_ERROR_CODE_PATTERN.test(value)) return value;
+  return undefined;
+}
+
+function errorChain(error: unknown): Array<Record<string, unknown>> {
+  const chain: Array<Record<string, unknown>> = [];
+  let current: unknown = error;
+  for (let depth = 0; depth < 5; depth += 1) {
+    if (current === null || typeof current !== 'object') break;
+    const record = current as Record<string, unknown>;
+    chain.push(record);
+    current = record.cause;
+  }
+  return chain;
+}
+
+function firstBoundedErrorCode(chain: Array<Record<string, unknown>>): string | undefined {
+  for (const entry of chain) {
+    const code = boundedErrorCode(entry.code);
+    if (code) return code;
+  }
+  return undefined;
+}
+
+function sqlstateCandidate(chain: Array<Record<string, unknown>>): string | undefined {
+  for (const entry of chain) {
+    if (typeof entry.code !== 'string') continue;
+    // SQLSTATE classes start with a digit or with "XX"; this excludes POSIX codes like EPERM.
+    if (SQLSTATE_PATTERN.test(entry.code) && /^(?:[0-9]|XX)/.test(entry.code)) return entry.code;
+  }
+  return undefined;
+}
+
+function httpStatusFromEntry(entry: Record<string, unknown>): number | undefined {
+  const candidates = [entry.httpStatus, entry.status, entry.statusCode];
+  const response = entry.response;
+  if (response && typeof response === 'object') {
+    candidates.push((response as Record<string, unknown>).status);
+  }
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === 'number' &&
+      Number.isInteger(candidate) &&
+      candidate >= 400 &&
+      candidate <= 599
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function isConfigurationErrorMessage(message: unknown): boolean {
+  return (
+    typeof message === 'string' &&
+    (CONFIGURATION_ERROR_MESSAGES.has(message) ||
+      CONFIGURATION_ERROR_MESSAGE_PATTERNS.some(pattern => pattern.test(message)))
+  );
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+function isAuditInvariantMessage(message: unknown): boolean {
+  return typeof message === 'string' && AUDIT_INVARIANT_MESSAGES.has(message);
+}
+
+export function classifyAnalysisCallbackError(
+  error: unknown,
+  stage: AnalysisCallbackStage
+): AnalysisCallbackErrorClassification {
+  const exceptionName = sanitizedExceptionName(error);
+  const chain = errorChain(error);
+  const errorCode = firstBoundedErrorCode(chain);
+  const classified = {
+    stage,
+    exceptionName,
+    ...(errorCode ? { errorCode } : {}),
+  };
+
+  for (const entry of chain) {
+    if (entry instanceof AnalysisCallbackFailureError) {
+      return { ...classified, reason: entry.reason, retryable: entry.retryable };
+    }
+    if (entry instanceof SecretUnavailableError) {
+      return {
+        ...classified,
+        reason: 'secret_unavailable',
+        retryable: entry.retryable,
+        errorCode: SECRET_UNAVAILABLE_REASONS.has(entry.reason) ? entry.reason : errorCode,
+      };
+    }
+    if (
+      entry instanceof UpstreamResponseValidationError ||
+      entry.name === 'UpstreamResponseValidationError'
+    ) {
+      return { ...classified, reason: 'upstream_transient', retryable: true };
+    }
+    if (entry instanceof z.ZodError || entry.name === 'ZodError') {
+      return { ...classified, reason: 'validation_failed', retryable: false };
+    }
+    if (entry.name === 'RetryableGitHubRepositoryError') {
+      return { ...classified, reason: 'upstream_transient', retryable: true };
+    }
+    if (entry.name === 'TimeoutError' || entry.name === 'AbortError') {
+      return { ...classified, reason: 'timeout', retryable: true };
+    }
+  }
+
+  const sqlstate = sqlstateCandidate(chain);
+  if (sqlstate) {
+    const withCode = { ...classified, errorCode: sqlstate };
+    if (sqlstate === '57014') return { ...withCode, reason: 'timeout', retryable: true };
+    if (DETERMINISTIC_SQLSTATE_PATTERN.test(sqlstate)) {
+      return { ...withCode, reason: 'database_rejected', retryable: false };
+    }
+    if (TRANSIENT_SQLSTATE_PATTERN.test(sqlstate)) {
+      return { ...withCode, reason: 'database_transient', retryable: true };
+    }
+    return { ...withCode, reason: 'database_error', retryable: true };
+  }
+
+  if (errorCode === 'ETIMEDOUT') {
+    return { ...classified, reason: 'timeout', retryable: true };
+  }
+
+  let httpStatus: number | undefined;
+  for (const entry of chain) {
+    httpStatus ??= httpStatusFromEntry(entry);
+  }
+  if (httpStatus !== undefined) {
+    const withStatus = { ...classified, httpStatus };
+    return isRetryableHttpStatus(httpStatus)
+      ? { ...withStatus, reason: 'upstream_transient', retryable: true }
+      : { ...withStatus, reason: 'upstream_permanent', retryable: false };
+  }
+
+  for (const entry of chain) {
+    if (isConfigurationErrorMessage(entry.message)) {
+      return { ...classified, reason: 'configuration_error', retryable: false };
+    }
+    if (isAuditInvariantMessage(entry.message)) {
+      return { ...classified, reason: 'audit_invariant_violation', retryable: false };
+    }
+  }
+
+  if (exceptionName === 'TypeError' || /^E[A-Z0-9_]+$/.test(errorCode ?? '')) {
+    return { ...classified, reason: 'network_error', retryable: true };
+  }
+
+  return { ...classified, reason: 'unknown', retryable: true };
 }
 
 type ExtractSandboxAnalysis = (params: {
@@ -536,11 +762,17 @@ export async function finalizeCompletedAnalysisCallbackFromEnv(params: {
     extractSandboxAnalysis: async ({ finding, rawMarkdown }) => {
       const triggeredByUserId = finding.analysis?.triggeredByUserId;
       if (!triggeredByUserId) {
-        throw new Error('Cannot extract completed security analysis without triggeredByUserId');
+        throw new AnalysisCallbackFailureError(
+          'missing_triggered_by_user',
+          'Cannot extract completed security analysis without triggeredByUserId'
+        );
       }
       const actor = await getAnalysisActorById(db, triggeredByUserId);
       if (!actor) {
-        throw new Error(`Analysis actor ${triggeredByUserId} is unavailable`);
+        throw new AnalysisCallbackFailureError(
+          'analysis_actor_unavailable',
+          'Analysis actor is unavailable'
+        );
       }
       const [nextAuthSecret] = await Promise.all([
         readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
@@ -628,6 +860,56 @@ export async function finalizeAnalysisCallbackFromEnv(params: {
     : finalizeFailedAnalysisCallbackFromEnv(params);
 }
 
+function callbackFailureCode(reason: AnalysisCallbackFailureReason): AutoAnalysisFailureCode {
+  switch (reason) {
+    case 'missing_triggered_by_user':
+      return 'MISSING_OWNERSHIP';
+    case 'analysis_actor_unavailable':
+      return 'ACTOR_RESOLUTION_FAILED';
+    case 'secret_unavailable':
+    case 'configuration_error':
+      return 'INVALID_CONFIG';
+    case 'upstream_permanent':
+      return 'PERMISSION_DENIED_PERMANENT';
+    default:
+      return 'STATE_GUARD_REJECTED';
+  }
+}
+
+async function settleDeterministicCallbackFailure(params: {
+  env: CloudflareEnv;
+  findingId: string;
+  attemptToken?: string;
+  classification: AnalysisCallbackErrorClassification;
+  ctx?: ExecutionContext;
+}): Promise<'settled' | 'no-active-attempt'> {
+  const connectionString = params.env.HYPERDRIVE?.connectionString;
+  if (!connectionString) throw new Error('database_not_configured');
+  const db = getWorkerDb(connectionString, { statement_timeout: 30_000 });
+  const attemptToken =
+    params.attemptToken ?? (await getActiveAnalysisAttemptToken(db, params.findingId)) ?? undefined;
+  if (!attemptToken) return 'no-active-attempt';
+  const transition = await transitionAnalysisCallbackLifecycle(db, {
+    findingId: params.findingId,
+    attemptToken,
+    outcome: {
+      type: 'failed',
+      errorMessage: `Security analysis callback failed: ${params.classification.reason}`,
+      failureCode: callbackFailureCode(params.classification.reason),
+    },
+  });
+  if (transition.status === 'failed') {
+    await dispatchSecurityLifecycleEventForFinding({
+      env: params.env,
+      db,
+      findingId: params.findingId,
+      event: 'analysis_failed',
+      ctx: params.ctx,
+    });
+  }
+  return transition.status === 'stale-attempt' ? 'no-active-attempt' : 'settled';
+}
+
 export async function consumeAnalysisCallbackBatch(
   batch: MessageBatch<unknown>,
   env: CloudflareEnv,
@@ -640,6 +922,7 @@ export async function consumeAnalysisCallbackBatch(
       message.ack();
       continue;
     }
+    let stage: AnalysisCallbackStage = 'attempt_verification';
     try {
       if (parsed.data.requireRunning) {
         const state = parsed.data.attemptToken
@@ -654,6 +937,7 @@ export async function consumeAnalysisCallbackBatch(
           continue;
         }
       }
+      stage = 'callback_finalization';
       await finalizeCallback({
         env,
         findingId: parsed.data.findingId,
@@ -663,15 +947,40 @@ export async function consumeAnalysisCallbackBatch(
       });
       message.ack();
     } catch (error) {
-      console.error('Security analysis callback finalization failed', {
+      const classification = classifyAnalysisCallbackError(error, stage);
+      let action: 'retry' | 'ack' = classification.retryable ? 'retry' : 'ack';
+      let settlement: 'settled' | 'no-active-attempt' | undefined;
+      if (!classification.retryable && stage === 'callback_finalization') {
+        try {
+          settlement = await settleDeterministicCallbackFailure({
+            env,
+            findingId: parsed.data.findingId,
+            attemptToken: parsed.data.attemptToken,
+            classification,
+            ctx,
+          });
+        } catch (settlementError) {
+          const settlementClassification = classifyAnalysisCallbackError(settlementError, stage);
+          const settlementAction = settlementClassification.retryable ? 'retry' : 'ack';
+          logger.error('Security analysis callback failure settlement failed', {
+            findingId: parsed.data.findingId,
+            ...settlementClassification,
+            action: settlementAction,
+          });
+          action = settlementAction;
+        }
+      }
+      logger.error('Security analysis callback failed', {
         findingId: parsed.data.findingId,
-        error: parsed.data.requireRunning
-          ? 'binding_callback_failed'
-          : error instanceof Error
-            ? error.message
-            : String(error),
+        ...classification,
+        action,
+        ...(settlement ? { settlement } : {}),
       });
-      message.retry();
+      if (action === 'retry') {
+        message.retry();
+      } else {
+        message.ack();
+      }
     }
   }
 }

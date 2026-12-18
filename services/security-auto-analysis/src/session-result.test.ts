@@ -107,9 +107,11 @@ it('fails a scoped read on a redirect without requesting its target', async () =
       headers: { Location: 'https://elsewhere.test/security-result' },
     })
   );
-  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow(
-    'Session ingest result read failed with 307'
-  );
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toMatchObject({
+    name: 'SessionIngestHttpError',
+    httpStatus: 307,
+    message: 'Session ingest result read failed with 307',
+  });
   expect(fetchStub).toHaveBeenCalledTimes(1);
   expect(fetchStub).toHaveBeenCalledWith(
     `${SESSION_INGEST_PRODUCTION_ORIGIN}/internal/security-analysis/result`,
@@ -143,7 +145,19 @@ it('ends a scoped read after a broker denial without calling the receiver', asyn
 
 it('leaves temporary receiver failures retryable without changing credential family', async () => {
   const { env, readLegacy } = fixture(new Response(null, { status: 503 }));
-  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toThrow('503');
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toMatchObject({
+    name: 'SessionIngestHttpError',
+    httpStatus: 503,
+  });
+  expect(readLegacy).not.toHaveBeenCalled();
+});
+
+it('rejects a malformed scoped result response as retryable upstream validation', async () => {
+  const { env, readLegacy } = fixture(Response.json({ text: 123 }));
+  await expect(fetchAnalysisResult(env, target, true, readLegacy)).rejects.toMatchObject({
+    name: 'UpstreamResponseValidationError',
+    retryable: true,
+  });
   expect(readLegacy).not.toHaveBeenCalled();
 });
 

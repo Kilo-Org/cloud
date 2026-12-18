@@ -3,7 +3,7 @@ import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
-import type { User } from '@kilocode/db/schema';
+import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
@@ -793,13 +793,82 @@ describe('webhook trigger variant inputs', () => {
     expect(mockDbUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['owner', { promptTemplate: 'Changed prompt' }],
+    ['admin', { promptTemplate: 'Changed prompt' }],
+    ['owner', { isActive: true }],
+    ['admin', { isActive: true }],
+    ['owner', { webhookAuth: { secret: creatorSecret } }],
+    ['admin', { cronExpression: '0 9 * * *' }],
+  ] as const)(
+    'rejects an organization %s changing configuration on another members creator-run trigger: %j',
+    async (role, patch) => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+      await expect(
+        createCaller({ user }).update({
+          triggerId: 'trigger-id',
+          organizationId: '00000000-0000-4000-8000-000000000001',
+          ...patch,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockDbInsert).not.toHaveBeenCalled();
+    }
+  );
+
   it.each(['owner', 'admin'] as const)(
-    'allows an organization %s to edit another members creator-run trigger',
+    'allows an organization %s to deactivate another members creator-run trigger with an audit log',
     async role => {
       mockEnsureOrganizationAccess.mockResolvedValue(role);
       mockGetWorkerTrigger.mockResolvedValue({
         found: true,
         config: { ...triggerConfig, executionUserId: 'another-user' },
+      });
+      await createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        isActive: false,
+      });
+      expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+        undefined,
+        '00000000-0000-4000-8000-000000000001',
+        'trigger-id',
+        expect.objectContaining({ isActive: false })
+      );
+      expect(mockDbUpdate).toHaveBeenCalledTimes(1);
+      expect(mockDbInsert).toHaveBeenCalledWith(organization_audit_logs);
+    }
+  );
+
+  it('rejects a member deactivating another members creator-run trigger', async () => {
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: 'another-user' },
+    });
+    await expect(
+      createCaller({ user }).update({
+        triggerId: 'trigger-id',
+        organizationId: '00000000-0000-4000-8000-000000000001',
+        isActive: false,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['owner', 'admin', 'member'] as const)(
+    'allows an organization %s to edit a bot-run trigger',
+    async role => {
+      mockEnsureOrganizationAccess.mockResolvedValue(role);
+      mockGetWorkerTrigger.mockResolvedValue({
+        found: true,
+        config: { ...triggerConfig, executionUserId: null },
       });
       await createCaller({ user }).update({
         triggerId: 'trigger-id',
@@ -812,15 +881,14 @@ describe('webhook trigger variant inputs', () => {
         'trigger-id',
         expect.objectContaining({ promptTemplate: 'Changed prompt' })
       );
-      expect(mockDbInsert).toHaveBeenCalledTimes(1);
     }
   );
 
   it.each([
     ['member', 'another-user', false, 'creator_run', false],
     ['billing_manager', 'another-user', false, 'creator_run', false],
-    ['admin', 'another-user', true, null, false],
-    ['owner', 'another-user', true, null, false],
+    ['admin', 'another-user', false, 'creator_run', false],
+    ['owner', 'another-user', false, 'creator_run', false],
     ['member', user.id, true, null, true],
     ['billing_manager', null, false, 'role', false],
   ] as const)(
@@ -2347,7 +2415,7 @@ describe('webhook trigger list editability', () => {
     ]);
   });
 
-  it('allows the creator, an owner, and an admin to write a run-as-creator trigger', async () => {
+  it('refuses owners and admins writing another members run-as-creator trigger', async () => {
     mockGetWorkerTrigger.mockResolvedValue({
       found: true,
       config: { ...triggerConfig, executionUserId: 'another-user' },
@@ -2355,9 +2423,11 @@ describe('webhook trigger list editability', () => {
     for (const role of ['owner', 'admin'] as const) {
       mockEnsureOrganizationAccess.mockResolvedValueOnce(role);
       const rows = await createCaller({ user }).list({ organizationId, withEditability: true });
-      expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
+      expect(rows[0]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
     }
+  });
 
+  it('allows the creator to write their run-as-creator trigger', async () => {
     mockEnsureOrganizationAccess.mockResolvedValueOnce('member');
     mockGetWorkerTrigger.mockResolvedValueOnce({
       found: true,

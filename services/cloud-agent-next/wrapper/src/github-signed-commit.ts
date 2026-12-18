@@ -66,6 +66,8 @@ export type GitHubRepository = { owner: string; repo: string };
 
 export type GitHubSignedCommitOptions = {
   workspacePath: string;
+  /** The resolved clone URL of the repository to publish to. Defaults to the configured origin remote. */
+  remoteUrl?: string;
   branch: string;
   trackingUpstream: boolean;
   env?: NodeJS.ProcessEnv;
@@ -669,10 +671,14 @@ export async function publishSignedCommit(
   let kiloOrg = false;
 
   try {
-    const remoteUrl = await run(['remote', 'get-url', 'origin'], GITHUB_LOCAL_TIMEOUT_MS);
-    if (remoteUrl.exitCode !== 0 || remoteUrl.terminationReason !== undefined)
-      return { kind: 'not_required' };
-    const repository = parseGitHubRepository(remoteUrl.stdout);
+    let remoteUrl = options.remoteUrl;
+    if (remoteUrl === undefined) {
+      const origin = await run(['remote', 'get-url', 'origin'], GITHUB_LOCAL_TIMEOUT_MS);
+      if (origin.exitCode !== 0 || origin.terminationReason !== undefined)
+        return { kind: 'not_required' };
+      remoteUrl = origin.stdout.trim();
+    }
+    const repository = parseGitHubRepository(remoteUrl);
     // Signed commits are required only in Kilo-Org; every other repository keeps
     // the local commit and the Git push without touching the API.
     if (repository === null || repository.owner.toLowerCase() !== 'kilo-org')
@@ -696,7 +702,7 @@ export async function publishSignedCommit(
     if (parent === undefined) return unavailable('the commit has no parent to append to');
 
     const lsRemote = await run(
-      ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`],
+      ['ls-remote', '--heads', remoteUrl, `refs/heads/${branch}`],
       GITHUB_NETWORK_TIMEOUT_MS
     );
     if (lsRemote.exitCode !== 0 || lsRemote.terminationReason !== undefined)
@@ -733,7 +739,7 @@ export async function publishSignedCommit(
       baseCommit = remoteTip;
       if (remoteTip !== parent) {
         const fetched = await run(
-          ['fetch', '--no-tags', 'origin', branch],
+          ['fetch', '--no-tags', remoteUrl, `+refs/heads/${branch}:refs/remotes/origin/${branch}`],
           GITHUB_NETWORK_TIMEOUT_MS
         );
         if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined)
@@ -747,6 +753,7 @@ export async function publishSignedCommit(
           const localSync = await syncLocal({
             run,
             log,
+            remoteUrl,
             branch,
             trackingUpstream,
             commitOid: baseCommit,
@@ -760,6 +767,7 @@ export async function publishSignedCommit(
           const localSync = await syncLocal({
             run,
             log,
+            remoteUrl,
             branch,
             trackingUpstream,
             commitOid: baseCommit,
@@ -880,6 +888,7 @@ export async function publishSignedCommit(
     const localSync = await syncLocal({
       run,
       log,
+      remoteUrl,
       branch,
       trackingUpstream,
       commitOid: oid,
@@ -916,13 +925,19 @@ function parseRemoteHead(stdout: string, branch: string): string | undefined {
 async function syncLocal(input: {
   run: (args: string[], timeoutMs: number) => Promise<ExecResult>;
   log: (message: string) => void;
+  remoteUrl: string;
   branch: string;
   trackingUpstream: boolean;
   commitOid: string;
   localHead: string;
 }): Promise<'synced' | 'deferred'> {
   const fetched = await input.run(
-    ['fetch', '--no-tags', 'origin', input.branch],
+    [
+      'fetch',
+      '--no-tags',
+      input.remoteUrl,
+      `+refs/heads/${input.branch}:refs/remotes/origin/${input.branch}`,
+    ],
     GITHUB_NETWORK_TIMEOUT_MS
   );
   if (fetched.exitCode !== 0 || fetched.terminationReason !== undefined) {

@@ -843,7 +843,7 @@ async function readMailboxProofQuarantine(
   };
 }
 
-type MailboxStanding = { quarantined: boolean; verified: boolean };
+export type MailboxStanding = { quarantined: boolean; verified: boolean };
 
 async function mailboxProofStanding(
   executor: typeof db | DrizzleTransaction,
@@ -864,12 +864,32 @@ async function mailboxProofStanding(
   return { quarantined: false, verified };
 }
 
+/**
+ * Reads the account's mailbox-proof standing through `executor`. A linking transaction passes its
+ * executor to evaluate the standing under the account-row lock.
+ */
+export async function accountMailboxProofStanding(
+  executor: typeof db | DrizzleTransaction,
+  user: Pick<User, 'id' | 'google_user_email'>
+): Promise<MailboxStanding> {
+  const providers = await executor
+    .select({
+      provider: user_auth_provider.provider,
+      email: user_auth_provider.email,
+      hosted_domain: user_auth_provider.hosted_domain,
+      provider_account_id: user_auth_provider.provider_account_id,
+      uts_import_proof: user_auth_provider.uts_import_proof,
+    })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, user.id));
+  return mailboxProofStanding(executor, user, providers);
+}
+
 /** The D3 rule: an account with no provider rows also counts as verified when not quarantined. */
 export async function accountHasVerifiedPrimaryAddress(userId: string): Promise<boolean> {
   const user = await findUserById(userId);
   if (!user) return false;
-  const providers = await getUserAuthProviders(userId);
-  return (await mailboxProofStanding(db, user, providers)).verified;
+  return (await accountMailboxProofStanding(db, user)).verified;
 }
 
 /** The settled state of a verified WorkOS identity on an existing account. */

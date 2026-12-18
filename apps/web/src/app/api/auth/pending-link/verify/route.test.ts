@@ -118,6 +118,7 @@ describe('POST /api/auth/pending-link/verify', () => {
       await db
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, userId));
+      await db.delete(auth_audit_logs).where(eq(auth_audit_logs.user_id, userId));
     }
   });
 

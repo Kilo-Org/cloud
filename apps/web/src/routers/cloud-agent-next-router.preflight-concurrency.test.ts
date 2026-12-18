@@ -145,7 +145,9 @@ beforeEach(() => {
 describe('cloudAgentNextRouter preflight concurrency', () => {
   it('mints the control token while session ownership is still pending', async () => {
     const pendingOwnership = deferred<{ kiloSessionId: string }>();
+    const pendingToken = deferred<string>();
     mockVerifyOwnership.mockReturnValueOnce(pendingOwnership.promise);
+    mockCreateCloudAgentControlToken.mockReturnValueOnce(pendingToken.promise);
 
     const result = settle(
       createCaller({ user, headersList: new Headers() }).getWorktreeChanges({
@@ -154,10 +156,15 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
     );
     await flush();
 
+    expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
 
     pendingOwnership.resolve(ownership);
+    await flush();
+    expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
+
+    pendingToken.resolve('cloud-agent-token');
     await expect(result).resolves.toEqual({ ok: true, value: { snapshot: null } });
     expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('cloud-agent-token');
   });
@@ -180,6 +187,7 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
     );
     await flush();
 
+    expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
     expect(mockComputeBalance).toHaveBeenCalledWith(
       expect.objectContaining({ modelId: 'kilo/paid-model' })
@@ -215,6 +223,7 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
       })
     );
     await flush();
+    expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
     expect(mockComputeBalance).toHaveBeenCalledTimes(1);
 
@@ -247,6 +256,7 @@ describe('cloudAgentNextRouter preflight concurrency', () => {
     );
     await flush();
 
+    expect(mockVerifyOwnership).toHaveBeenCalledTimes(1);
     expect(mockCreateCloudAgentControlToken).toHaveBeenCalledTimes(1);
     expect(mockGetSession).not.toHaveBeenCalled();
     expect(mockComputeBalance).not.toHaveBeenCalled();

@@ -2396,8 +2396,9 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             runGit: runSandboxGit,
             handover: async () => {
               try {
-                await handOverWorkspace(workload, input.directory);
-              } catch {
+                await handOverWorkspace(workload, input.directory, signal);
+              } catch (error) {
+                if (signal.aborted) throw error;
                 throw sandboxIsolationError();
               }
             },

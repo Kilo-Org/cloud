@@ -193,12 +193,43 @@ export function ensureWorkloadHome(identity: WorkloadIdentity): void {
  * wrapper's user, so without this handover a workload command could not write
  * the checkout it was asked to run in.
  */
-export async function handOverWorkspace(identity: WorkloadIdentity, root: string): Promise<void> {
+export async function handOverWorkspace(
+  identity: WorkloadIdentity,
+  root: string,
+  signal?: AbortSignal
+): Promise<void> {
   const stat = await fsp.lstat(root);
   if (!stat.isDirectory()) throw new Error('The workspace is not a directory');
   if (stat.uid === identity.uid && stat.gid === identity.gid) return;
-  const owned = run(['chown', '-hR', '--', `${identity.uid}:${identity.gid}`, root]);
-  if (!owned) throw new Error('The workspace could not be handed to the workload identity');
+  signal?.throwIfAborted();
+  let child: ReturnType<typeof Bun.spawn>;
+  try {
+    child = Bun.spawn({
+      cmd: ['chown', '-hR', '--', `${identity.uid}:${identity.gid}`, root],
+      env: process.env,
+      stdin: 'ignore',
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+  } catch {
+    throw new Error('The workspace could not be handed to the workload identity');
+  }
+  const kill = () => child.kill();
+  signal?.addEventListener('abort', kill, { once: true });
+  let exitCode: number | undefined;
+  try {
+    exitCode = await child.exited;
+  } catch (error) {
+    if (!signal?.aborted) {
+      throw new Error('The workspace could not be handed to the workload identity', {
+        cause: error,
+      });
+    }
+  } finally {
+    signal?.removeEventListener('abort', kill);
+  }
+  signal?.throwIfAborted();
+  if (exitCode !== 0) throw new Error('The workspace could not be handed to the workload identity');
 }
 
 /**

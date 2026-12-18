@@ -1827,16 +1827,108 @@ describe('script calls', () => {
 
 /* eslint-disable vitest/no-conditional-in-test -- the concurrent-probe fake branches on CDP ownership probes to measure overlap */
 describe('preflight work deduplication', () => {
-  it('reads the frame tree once when the caller supplies no reader', async () => {
+  it('reads the frame tree once for a call that does not classify a sensitive step', async () => {
     const session = createSession();
     const result = await run({
-      args: { target: 'e5' },
       session,
-      toolName: 'browser_click',
+      toolName: 'browser_snapshot',
     });
 
     expect(result.ok).toBe(true);
     expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toHaveLength(1);
+  });
+
+  it('re-reads the frame tree before classifying an act call when the default read went stale', async () => {
+    const base = createSession();
+    let frameReads = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Page.getFrameTree') {
+          frameReads += 1;
+
+          if (frameReads > 1) {
+            return {
+              frameTree: {
+                frame: {
+                  id: 'main',
+                  securityOrigin: 'https://accounts.google.com',
+                  url: 'https://accounts.google.com/o/oauth2/v2/auth',
+                },
+              },
+            };
+          }
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: [
+        ...grants,
+        { class: 'act', origin: 'https://accounts.google.com' },
+        { class: 'read', origin: 'https://accounts.google.com' },
+      ],
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.oauthConsent);
+    expect(frameReads).toBe(2);
+  });
+
+  it('does not judge a frame target by the top page when the default read before the action lost its frame', async () => {
+    const base = createSession({
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 12,
+          securityOrigin: 'https://pay.example.com',
+          url: 'https://pay.example.com/login/oauth/authorize',
+        },
+      ],
+      targetNodeName: 'IFRAME',
+    });
+    let frameReads = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        if (method === 'Page.getFrameTree') {
+          frameReads += 1;
+
+          if (frameReads > 1) {
+            return {
+              frameTree: {
+                frame: {
+                  id: 'main',
+                  securityOrigin: 'https://app.example.com',
+                  url: MAIN_URL,
+                },
+              },
+            };
+          }
+        }
+
+        return base.send(method, params, sessionId);
+      },
+    };
+    const result = await run({
+      args: { target: 'e12' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(sensitiveReasonOf(result)).toBe(SENSITIVE_REASON.frameUnverified);
+    expect(frameReads).toBe(2);
   });
 
   it('reuses the main-world node handle for sensitive classification without resolving it twice', async () => {
@@ -1853,6 +1945,58 @@ describe('preflight work deduplication', () => {
         entry => entry.method === 'DOM.resolveNode' && entry.params?.['backendNodeId'] === 5
       )
     ).toHaveLength(1);
+    expect(session.sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-5' } },
+    ]);
+  });
+
+  it('releases every child-frame probe handle when attributing a ref', async () => {
+    const session = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+    });
+    const result = await run({
+      args: { target: 'e5' },
+      authorized: grants.filter(grant => grant.origin === 'https://app.example.com'),
+      session,
+      toolName: 'browser_click',
+    });
+    const probedHandles = session.sends
+      .filter(
+        entry =>
+          entry.method === 'Runtime.callFunctionOn' &&
+          String(entry.params?.['functionDeclaration']).includes('ownerDocument')
+      )
+      .map(entry => String(entry.params?.['objectId']));
+    const releasedHandles = session.sends
+      .filter(entry => entry.method === 'Runtime.releaseObject')
+      .map(entry => String(entry.params?.['objectId']));
+
+    expect(failureOf(result)).toStrictEqual({
+      items: [{ class: 'act', frame: true, origin: 'https://pay.example.com' }],
+      kind: 'needs_permission',
+    });
+    expect(probedHandles).toHaveLength(4);
+    expect(releasedHandles.toSorted()).toStrictEqual(probedHandles.toSorted());
   });
 
   it('probes child frames concurrently while attributing a target', async () => {

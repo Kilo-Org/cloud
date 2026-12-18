@@ -14,6 +14,7 @@ import {
 } from './browser-agent-checks';
 import type {
   BrowserGrant,
+  BrowserGrantClass,
   BrowserNeedsPermission,
   BrowserOriginChanged,
   BrowserPermissionItem,
@@ -22,10 +23,10 @@ import type {
   StepTokenTake,
 } from './browser-agent-checks';
 import {
-  createAgentFrameReader,
   frameWithOwnerNode,
   mainFrameOf,
   readAgentFrameTree,
+  readAgentFrames,
   readFrameOwners,
 } from './browser-agent-frames';
 import type { AgentFrameInventory, BrowserAgentFrame } from './browser-agent-frames';
@@ -217,6 +218,23 @@ interface PreflightMemo {
   readonly targetFrames: Map<string, Promise<TargetFrame | undefined>>;
 }
 
+/** Releases a remote handle after its last use; cleanup failures never change the outcome. */
+const releaseRemoteObject = async (session: GateSession, objectId: string): Promise<void> => {
+  try {
+    await session.send('Runtime.releaseObject', { objectId });
+  } catch {
+    // A destroyed context or closed tab has nothing left to release.
+  }
+};
+
+/** Releases every main-frame node handle this preflight kept for classification. */
+const releaseMainNodeHandles = async (session: GateSession, memo: PreflightMemo): Promise<void> => {
+  const objectIds = [...memo.mainNodeObjectIds.values()];
+
+  memo.mainNodeObjectIds.clear();
+  await Promise.all(objectIds.map(objectId => releaseRemoteObject(session, objectId)));
+};
+
 /** The node handle this frame's isolated world resolved for the node when it holds its document. */
 const frameNodeHandle = async (
   session: GateSession,
@@ -229,8 +247,11 @@ const frameNodeHandle = async (
     return undefined;
   }
 
+  let objectId: string | undefined = undefined;
+  let ownedHandle: { readonly objectId: string } | undefined = undefined;
+
   try {
-    const objectId = objectIdOf(
+    objectId = objectIdOf(
       await session.send('DOM.resolveNode', { backendNodeId, executionContextId })
     );
 
@@ -246,10 +267,19 @@ const frameNodeHandle = async (
       })
     );
 
-    return owned === true ? { objectId } : undefined;
+    if (owned === true) {
+      ownedHandle = { objectId };
+      objectId = undefined;
+    }
   } catch {
-    return undefined;
+    // Fall through to release a handle resolved before the failed probe.
   }
+
+  if (objectId !== undefined) {
+    await releaseRemoteObject(session, objectId);
+  }
+
+  return ownedHandle;
 };
 
 /**
@@ -283,7 +313,11 @@ const frameOwningNode = (
     const mainHandle = await frameNodeHandle(session, main.id, backendNodeId);
 
     if (mainHandle !== undefined) {
-      memo?.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
+      if (memo === undefined) {
+        await releaseRemoteObject(session, mainHandle.objectId);
+      } else {
+        memo.mainNodeObjectIds.set(backendNodeId, mainHandle.objectId);
+      }
 
       return main;
     }
@@ -298,8 +332,16 @@ const frameOwningNode = (
         handle: await frameNodeHandle(session, frame.id, backendNodeId),
       }))
     );
+    const owner = probed.find(({ handle }) => handle !== undefined)?.frame;
 
-    return probed.find(({ handle }) => handle !== undefined)?.frame;
+    // Child handles are not reused for classification; release every probe left over.
+    await Promise.all(
+      probed.flatMap(({ handle }) =>
+        handle === undefined ? [] : [releaseRemoteObject(session, handle.objectId)]
+      )
+    );
+
+    return owner;
   })();
 
   memo?.nodeOwners.set(backendNodeId, pending);
@@ -711,7 +753,7 @@ export interface AgentPreflightInput {
  */
 export const preflightAgentCall = async (input: AgentPreflightInput): Promise<AgentPreflight> => {
   const grantClass = toolGrantClass(input.toolName);
-  const readFrames = input.readFrames ?? createAgentFrameReader(input.session);
+  const readFrames = input.readFrames ?? (() => readAgentFrames(input.session));
   const { childSessions, frames } = await readFrames();
   const mainOrigin = mainFrameOf(frames)?.origin ?? OPAQUE_ORIGIN;
   let frameOwnersPromise: Promise<ReadonlyMap<string, number>> | undefined = undefined;
@@ -794,6 +836,44 @@ export const preflightAgentCall = async (input: AgentPreflightInput): Promise<Ag
     };
   }
 
+  return runResolvedPreflight(input, {
+    childSessions,
+    destination,
+    frames,
+    grantClass,
+    mainOrigin,
+    memo,
+    readFrames,
+  });
+};
+
+interface ResolvedPreflightContext {
+  readonly childSessions: ReadonlyMap<string, string>;
+  readonly destination: NavigationDestination | undefined;
+  readonly frames: readonly BrowserAgentFrame[];
+  readonly grantClass: BrowserGrantClass;
+  readonly mainOrigin: string;
+  readonly memo: PreflightMemo;
+  readonly readFrames: () => Promise<AgentFrameInventory>;
+}
+
+/** Runs the target and sensitive-step checks, releasing kept node handles on every outcome. */
+const runResolvedPreflight = async (
+  input: AgentPreflightInput,
+  context: ResolvedPreflightContext
+): Promise<AgentPreflight> => {
+  try {
+    return await evaluateResolvedPreflight(input, context);
+  } finally {
+    await releaseMainNodeHandles(input.session, context.memo);
+  }
+};
+
+const evaluateResolvedPreflight = async (
+  input: AgentPreflightInput,
+  context: ResolvedPreflightContext
+): Promise<AgentPreflight> => {
+  const { childSessions, destination, frames, grantClass, mainOrigin, memo, readFrames } = context;
   const targetTexts = grantClass === 'navigate' ? [] : targetTextsOf(input.args);
   const resolvedTargets = new Map<string, Promise<BrowserToolResolvedTarget | undefined>>();
   const resolveTarget: TargetResolver = text => {

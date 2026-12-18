@@ -1,3 +1,4 @@
+import { fstatSync, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { ControlPlaneRouteSpec } from '../../../src/shared/control-plane-protocol.js';
@@ -20,6 +21,16 @@ import {
   type RuntimeSkillInstallOptions,
 } from '../runtime-skills.js';
 import { writeRuntimeInstructions } from '../runtime-instructions.js';
+import {
+  closePinnedDescriptor,
+  ensureTrustedChildDirectory,
+  openTrustedChildDirectory,
+  openTrustedFileAt,
+  pinTrustedHome,
+  verifyTrustedHome,
+  writeTrustedFileAt,
+  type TrustedDirectoryPin,
+} from './sandbox-files.js';
 
 type RuntimeProfile = Pick<
   ControlPlaneRouteSpec,
@@ -253,24 +264,235 @@ export async function materializeRuntimeProfile(
   }
 }
 
+type DirectoryIdentity = { dev: number; ino: number };
+
+type StagingPin = {
+  path: string;
+  fd: number;
+  identity: DirectoryIdentity;
+};
+
+function profilePathError(message: string): NodeJS.ErrnoException {
+  return Object.assign(new Error(message), { code: 'EACCES' });
+}
+
+function ensureTrustedSubdirectories(
+  parentFd: number,
+  parentPath: string,
+  segments: readonly string[]
+): number | null {
+  let currentFd = parentFd;
+  let owns = false;
+  let currentPath = parentPath;
+  try {
+    for (const segment of segments) {
+      const next = ensureTrustedChildDirectory(currentFd, segment, { lexicalParent: currentPath });
+      if (owns) closePinnedDescriptor(currentFd);
+      currentFd = next;
+      owns = true;
+      currentPath = path.join(currentPath, segment);
+    }
+    if (!owns) return null;
+    owns = false;
+    return currentFd;
+  } finally {
+    if (owns) closePinnedDescriptor(currentFd);
+  }
+}
+
+function openTrustedSubdirectory(
+  parentFd: number,
+  parentPath: string,
+  segments: readonly string[]
+): number | null {
+  let currentFd = parentFd;
+  let owns = false;
+  let currentPath = parentPath;
+  try {
+    for (const segment of segments) {
+      const next = openTrustedChildDirectory(currentFd, segment, { lexicalParent: currentPath });
+      if (next === null) return null;
+      if (owns) closePinnedDescriptor(currentFd);
+      currentFd = next;
+      owns = true;
+      currentPath = path.join(currentPath, segment);
+    }
+    if (!owns) return null;
+    owns = false;
+    return currentFd;
+  } finally {
+    if (owns) closePinnedDescriptor(currentFd);
+  }
+}
+
+function verifyHomeIdentity(homePin: TrustedDirectoryPin): void {
+  const info = fstatSync(homePin.fd);
+  if (!info.isDirectory() || info.dev !== homePin.dev || info.ino !== homePin.ino) {
+    throw profilePathError(`Refusing replaced home ${homePin.path}`);
+  }
+  verifyTrustedHome(homePin.path, homePin);
+}
+
+function assertPrivateStaging(info: Stats, label: string): void {
+  const euid = typeof process.geteuid === 'function' ? process.geteuid() : 0;
+  if (!info.isDirectory() || info.uid !== euid || (info.mode & 0o777) !== 0o700) {
+    throw profilePathError(`Refusing untrusted staging directory ${label}`);
+  }
+}
+
+function verifyStaging(homePin: TrustedDirectoryPin, staging: StagingPin): void {
+  verifyHomeIdentity(homePin);
+  const pinnedInfo = fstatSync(staging.fd);
+  assertPrivateStaging(pinnedInfo, staging.path);
+  if (pinnedInfo.dev !== staging.identity.dev || pinnedInfo.ino !== staging.identity.ino) {
+    throw profilePathError(`Refusing replaced staging directory ${staging.path}`);
+  }
+  const childFd = openTrustedChildDirectory(homePin.fd, path.basename(staging.path), {
+    lexicalParent: homePin.path,
+  });
+  if (childFd === null) {
+    throw profilePathError(`Missing staging directory ${staging.path}`);
+  }
+  try {
+    const childInfo = fstatSync(childFd);
+    if (
+      childInfo.dev !== staging.identity.dev ||
+      childInfo.ino !== staging.identity.ino ||
+      !childInfo.isDirectory() ||
+      childInfo.uid !== pinnedInfo.uid ||
+      (childInfo.mode & 0o777) !== 0o700
+    ) {
+      throw profilePathError(`Refusing replaced staging directory ${staging.path}`);
+    }
+  } finally {
+    closePinnedDescriptor(childFd);
+  }
+}
+
+function ensureTrustedPnpmCache(
+  homePin: TrustedDirectoryPin,
+  options: RuntimeSkillInstallOptions | undefined
+): string {
+  const raw = options?.pnpmCacheDir ?? runtimeSkillsPnpmCacheDir(homePin.path);
+  if (raw.length === 0 || raw.includes('\0')) {
+    throw profilePathError('Invalid pnpm cache path');
+  }
+  // Resolve only after rejecting traversal, so a symlink followed by ".." cannot
+  // validate one lexical path while the OS resolves another.
+  if (raw.split(/[\\/]/).some(segment => segment === '..')) {
+    throw profilePathError('Refusing traversal in pnpm cache path');
+  }
+  const cacheDir = path.resolve(raw);
+  const relative = path.relative(homePin.path, cacheDir);
+  if (relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+    const segments = relative.split(path.sep).filter(segment => segment.length > 0);
+    if (segments.length === 0) return cacheDir;
+    const fd = ensureTrustedSubdirectories(homePin.fd, homePin.path, segments);
+    if (fd !== null) closePinnedDescriptor(fd);
+    return cacheDir;
+  }
+  const pin = pinTrustedHome(cacheDir);
+  closePinnedDescriptor(pin.fd);
+  return cacheDir;
+}
+
+function assertTrustedStagedSkills(staging: StagingPin): void {
+  const fd = openTrustedSubdirectory(staging.fd, staging.path, ['.kilocode', 'skills']);
+  if (fd === null) throw profilePathError('Missing staged skills directory');
+  closePinnedDescriptor(fd);
+}
+
+function assertTrustedHomeSkillsIfPresent(homePin: TrustedDirectoryPin): void {
+  const kilocodeFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.kilocode']);
+  if (kilocodeFd === null) return;
+  try {
+    const skillsFd = openTrustedChildDirectory(kilocodeFd, 'skills', {
+      lexicalParent: path.join(homePin.path, '.kilocode'),
+    });
+    if (skillsFd !== null) closePinnedDescriptor(skillsFd);
+  } finally {
+    closePinnedDescriptor(kilocodeFd);
+  }
+}
+
+function assertTrustedStagedConfig(staging: StagingPin): void {
+  const configFd = openTrustedSubdirectory(staging.fd, staging.path, ['.config', 'kilo']);
+  if (configFd === null) {
+    throw profilePathError('Missing staged profile config directory');
+  }
+  try {
+    const fileFd = openTrustedFileAt(configFd, 'profile.json', {
+      mode: 'read',
+      lexicalParent: path.join(staging.path, '.config', 'kilo'),
+    });
+    try {
+      if (!fstatSync(fileFd).isFile()) {
+        throw profilePathError('Refusing non-file staged profile config');
+      }
+    } finally {
+      closePinnedDescriptor(fileFd);
+    }
+  } finally {
+    closePinnedDescriptor(configFd);
+  }
+}
+
 async function stageRuntimeProfile(
   home: string,
   profile: RuntimeProfile,
   options?: RuntimeSkillInstallOptions
 ): Promise<void> {
   options?.signal?.throwIfAborted();
-  await fs.mkdir(home, { recursive: true });
-  const staging = await fs.mkdtemp(path.join(home, '.profile-'));
+  const homePin = pinTrustedHome(home);
+  let stagingPath = '';
+  let stagingFd: number | null = null;
+  let staging: StagingPin | null = null;
   let preserveBackup = false;
+  let completed = false;
   try {
-    await writeRuntimeSkills(staging, profile.runtimeSkills, options);
-    const stagedSkills = path.join(staging, '.kilocode', 'skills');
-    await fs.mkdir(stagedSkills, { recursive: true });
+    const hasRemoteSkills =
+      profile.runtimeSkills?.some(skill => skill.source !== undefined) ?? false;
+    let skillOptions = options;
+    if (hasRemoteSkills) {
+      const pnpmCacheDir = ensureTrustedPnpmCache(homePin, options);
+      skillOptions = { ...(options ?? {}), pnpmCacheDir };
+    }
+    verifyHomeIdentity(homePin);
+    stagingPath = await fs.mkdtemp(path.join(homePin.path, '.profile-'));
+    const openedStagingFd = openTrustedChildDirectory(homePin.fd, path.basename(stagingPath), {
+      lexicalParent: homePin.path,
+    });
+    if (openedStagingFd === null) {
+      throw profilePathError(`Missing staging directory ${stagingPath}`);
+    }
+    stagingFd = openedStagingFd;
+    const stagingInfo = fstatSync(stagingFd);
+    assertPrivateStaging(stagingInfo, stagingPath);
+    staging = {
+      path: stagingPath,
+      fd: stagingFd,
+      identity: { dev: stagingInfo.dev, ino: stagingInfo.ino },
+    };
+    verifyStaging(homePin, staging);
+
+    await writeRuntimeSkills(staging.path, profile.runtimeSkills, skillOptions);
+    verifyStaging(homePin, staging);
+
+    const stagedSkillsFd = ensureTrustedSubdirectories(staging.fd, staging.path, [
+      '.kilocode',
+      'skills',
+    ]);
+    if (stagedSkillsFd !== null) closePinnedDescriptor(stagedSkillsFd);
     const hasConfig = await writeRuntimeProfileConfig(staging, profile);
-    const stagedConfig = profileConfigPath(staging);
-    const skills = path.join(home, '.kilocode', 'skills');
-    const backup = path.join(staging, 'previous-skills');
-    await fs.mkdir(path.dirname(skills), { recursive: true });
+    verifyStaging(homePin, staging);
+    const stagedSkills = path.join(staging.path, '.kilocode', 'skills');
+    const stagedConfig = profileConfigPath(staging.path);
+    const skills = path.join(homePin.path, '.kilocode', 'skills');
+    const backup = path.join(staging.path, 'previous-skills');
+    const kilocodeFd = ensureTrustedSubdirectories(homePin.fd, homePin.path, ['.kilocode']);
+    if (kilocodeFd !== null) closePinnedDescriptor(kilocodeFd);
+    assertTrustedHomeSkillsIfPresent(homePin);
+    verifyStaging(homePin, staging);
     options?.signal?.throwIfAborted();
     let hadSkills = false;
     let copiedSkills = false;
@@ -281,6 +503,8 @@ async function stageRuntimeProfile(
       if (!(error instanceof Error && 'code' in error)) throw error;
       if (error.code === 'EXDEV') {
         // A directory restored into a container image layer can refuse rename.
+        verifyStaging(homePin, staging);
+        assertTrustedHomeSkillsIfPresent(homePin);
         await fs.cp(skills, backup, { recursive: true, verbatimSymlinks: true });
         hadSkills = true;
         copiedSkills = true;
@@ -289,14 +513,34 @@ async function stageRuntimeProfile(
       }
     }
     try {
-      if (copiedSkills) await fs.rm(skills, { recursive: true, force: true });
+      if (copiedSkills) {
+        verifyStaging(homePin, staging);
+        assertTrustedHomeSkillsIfPresent(homePin);
+        await fs.rm(skills, { recursive: true, force: true });
+      }
+      verifyStaging(homePin, staging);
+      assertTrustedHomeSkillsIfPresent(homePin);
+      assertTrustedStagedSkills(staging);
       await fs.rename(stagedSkills, skills);
       options?.signal?.throwIfAborted();
-      await commitRuntimeProfileConfig(stagedConfig, hasConfig, home);
+      await commitRuntimeProfileConfig(stagedConfig, hasConfig, homePin, staging);
     } catch (error) {
       try {
+        verifyStaging(homePin, staging);
+        assertTrustedHomeSkillsIfPresent(homePin);
         await fs.rm(skills, { recursive: true, force: true });
-        if (hadSkills) await fs.rename(backup, skills);
+        if (hadSkills) {
+          verifyStaging(homePin, staging);
+          assertTrustedHomeSkillsIfPresent(homePin);
+          const backupFd = openTrustedChildDirectory(staging.fd, 'previous-skills', {
+            lexicalParent: staging.path,
+          });
+          if (backupFd === null) {
+            throw profilePathError('Missing previous skills backup');
+          }
+          closePinnedDescriptor(backupFd);
+          await fs.rename(backup, skills);
+        }
       } catch (rollbackError) {
         preserveBackup = true;
         throw new AggregateError(
@@ -308,26 +552,84 @@ async function stageRuntimeProfile(
       }
       throw error;
     }
+    completed = true;
   } finally {
-    if (!preserveBackup) await fs.rm(staging, { recursive: true, force: true });
+    try {
+      if (staging !== null && !preserveBackup) {
+        try {
+          verifyStaging(homePin, staging);
+          await fs.rm(staging.path, { recursive: true, force: true });
+        } catch (cleanupError) {
+          // A replaced HOME or staging directory must not mask the failure that
+          // is already propagating from the body.
+          if (completed) throw cleanupError;
+        }
+      }
+    } finally {
+      if (stagingFd !== null) closePinnedDescriptor(stagingFd);
+      closePinnedDescriptor(homePin.fd);
+    }
   }
 }
 
 async function commitRuntimeProfileConfig(
   stagedConfig: string,
   hasConfig: boolean,
-  home: string
+  homePin: TrustedDirectoryPin,
+  staging: StagingPin
 ): Promise<void> {
-  const file = profileConfigPath(home);
+  verifyStaging(homePin, staging);
+  const file = profileConfigPath(homePin.path);
   if (!hasConfig) {
+    const configFd = openTrustedSubdirectory(homePin.fd, homePin.path, ['.config', 'kilo']);
+    if (configFd !== null) {
+      try {
+        const existingFd = openTrustedFileAt(configFd, 'profile.json', {
+          mode: 'read',
+          lexicalParent: path.join(homePin.path, '.config', 'kilo'),
+        });
+        closePinnedDescriptor(existingFd);
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      } finally {
+        closePinnedDescriptor(configFd);
+      }
+    }
+    verifyStaging(homePin, staging);
     await fs.rm(file, { force: true });
     return;
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
+  const configFd = ensureTrustedSubdirectories(homePin.fd, homePin.path, ['.config', 'kilo']);
+  if (configFd !== null) {
+    try {
+      try {
+        const existingFd = openTrustedFileAt(configFd, 'profile.json', {
+          mode: 'read',
+          lexicalParent: path.join(homePin.path, '.config', 'kilo'),
+        });
+        try {
+          if (!fstatSync(existingFd).isFile()) {
+            throw profilePathError('Refusing non-file profile config');
+          }
+        } finally {
+          closePinnedDescriptor(existingFd);
+        }
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+    } finally {
+      closePinnedDescriptor(configFd);
+    }
+  }
+  assertTrustedStagedConfig(staging);
+  verifyStaging(homePin, staging);
   await fs.rename(stagedConfig, file);
 }
 
-async function writeRuntimeProfileConfig(home: string, profile: RuntimeProfile): Promise<boolean> {
+async function writeRuntimeProfileConfig(
+  staging: StagingPin,
+  profile: RuntimeProfile
+): Promise<boolean> {
   // A profile agent's permission map applies together with the session policy,
   // so write the reconciled map against the permission map this route runs with.
   // A retained workspace configuration and a stored older route both read
@@ -347,12 +649,34 @@ async function writeRuntimeProfileConfig(home: string, profile: RuntimeProfile):
       ? { command: buildKiloCommandsConfiguration(profile.kiloCommands) }
       : {}),
   };
-  const file = profileConfigPath(home);
   if (Object.keys(config).length === 0) {
-    await fs.rm(file, { force: true });
+    const configFd = openTrustedSubdirectory(staging.fd, staging.path, ['.config', 'kilo']);
+    if (configFd === null) return false;
+    try {
+      try {
+        const existingFd = openTrustedFileAt(configFd, 'profile.json', {
+          mode: 'read',
+          lexicalParent: path.join(staging.path, '.config', 'kilo'),
+        });
+        closePinnedDescriptor(existingFd);
+      } catch (error) {
+        if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      }
+    } finally {
+      closePinnedDescriptor(configFd);
+    }
+    await fs.rm(profileConfigPath(staging.path), { force: true });
     return false;
   }
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  await fs.writeFile(file, JSON.stringify(config), { mode: 0o600 });
+  const configFd = ensureTrustedSubdirectories(staging.fd, staging.path, ['.config', 'kilo']);
+  if (configFd === null) throw profilePathError('Missing staged config directory');
+  try {
+    writeTrustedFileAt(configFd, 'profile.json', JSON.stringify(config), {
+      createMode: 0o600,
+      lexicalParent: path.join(staging.path, '.config', 'kilo'),
+    });
+  } finally {
+    closePinnedDescriptor(configFd);
+  }
   return true;
 }

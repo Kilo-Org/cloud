@@ -7934,6 +7934,77 @@ describe('the download hold on a real call', () => {
     expect([created.length, created[0]?.['url']]).toStrictEqual([1, 'about:blank']);
   });
 
+  it('reports a download the hold decided during a read as the earlier call’s step', async () => {
+    const downloads = createFakeDownloads();
+    const { hold: real } = holdOver(downloads);
+    const step = {
+      argumentHash: hashBrowserToolArguments({ target: '#pay' }),
+      description: "click on '#pay'",
+      noun: 'click',
+      origin: MAIN_ORIGIN,
+      session: 'session-1',
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    } satisfies NonNullable<DownloadHoldReport['step']>;
+    let readInFlight = false;
+    const hold: DownloadHold = {
+      ...real,
+      drain: session => {
+        const reports = real.drain(session);
+
+        if (!readInFlight) {
+          return reports;
+        }
+
+        readInFlight = false;
+
+        return [
+          ...reports,
+          {
+            filename: 'report.txt',
+            kept: false,
+            since: Date.now() + 1,
+            step,
+            tabId: TAB_ID,
+            url: `${MAIN_ORIGIN}/report.txt`,
+          },
+        ];
+      },
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadHold: hold,
+      downloadsApi: downloads.api,
+    });
+
+    cdp.setHandlers({ 'Input.dispatchMouseEvent': () => ({}) });
+
+    const clicked = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: { target: '#pay' },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_click',
+    });
+
+    expect(clicked.kind).toBe('result');
+
+    readInFlight = true;
+
+    const reported = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant] },
+      arguments: {},
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_snapshot',
+    });
+
+    expect(reported).toMatchObject({ afterAction: true, kind: 'needs_permission' });
+    expect(
+      reported.kind === 'needs_permission' && !reported.result.ok ? reported.result.error : ''
+    ).toContain("The click on '#pay' started a download of report.txt");
+    expectStepToken(reported);
+  });
+
   it('arms the approval before the tool runs, so its file lands and the second file is refused and reported', async () => {
     const downloads = createFakeDownloads();
     const { hold } = holdOver(downloads);

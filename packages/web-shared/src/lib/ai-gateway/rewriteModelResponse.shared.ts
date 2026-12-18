@@ -24,7 +24,7 @@ import {
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
 import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
-import type { createParser } from 'eventsource-parser';
+import { createParser, type EventSourceMessage } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
 /**
@@ -180,45 +180,11 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
   delete value.generationId;
 }
 
-export type ResponseReadError = {
+type ResponseReadError = {
   errorType: 'timeout' | 'upstream_disconnect';
   /** Already carries the request id suffix when one is available. */
   message: string;
 };
-
-const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
-
-export function createStreamProgressLogger() {
-  let eventCount = 0;
-  const interval = setInterval(() => {
-    logExceptInTest('[rewriteModelResponse] stream progress', {
-      eventCount,
-    });
-  }, STREAM_PROGRESS_LOG_INTERVAL_MS);
-
-  return {
-    eventProcessed() {
-      eventCount += 1;
-    },
-    stop() {
-      clearInterval(interval);
-    },
-  };
-}
-
-export function logTerminalStreamEvent(
-  kind: GatewayRequest['kind'],
-  eventType: string,
-  generationId: string | undefined,
-  vercelRequestId: string | null | undefined
-) {
-  logExceptInTest('[rewriteModelResponse] received terminal stream event', {
-    kind,
-    eventType,
-    generationId: generationId ?? '<none>',
-    vercelRequestId: vercelRequestId ?? '<none>',
-  });
-}
 
 function getResponseReadError(
   error: unknown,
@@ -400,16 +366,13 @@ export async function forwardErrorResponse(
   });
 }
 
-export function partialCapturedBody(capturedChunks: string[] | null): string | undefined {
-  return capturedChunks && capturedChunks.length > 0 ? capturedChunks.join('') : undefined;
-}
-
 /** The comment the gateway sends for upstream keep-alives. SSE parsers ignore comment lines. */
 export const KEEP_ALIVE_COMMENT = ': KILO PROCESSING\n\n';
 
 export const FIRST_BYTE_KEEP_ALIVE_INTERVAL_MS = 2_000;
+const STREAM_PROGRESS_LOG_INTERVAL_MS = 30_000;
 
-export type FirstByteKeepAlive = {
+type FirstByteKeepAlive = {
   /** The rewrite writes its output here; the first write ends the keep-alive. */
   output: ReadableStreamDefaultController<string>;
   stop(): void;
@@ -459,86 +422,158 @@ export function startFirstByteKeepAlive(
   return { output, stop };
 }
 
-export async function rewriteSseStream(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  parser: ReturnType<typeof createParser>,
-  controller: ReadableStreamDefaultController<string>,
-  doneReceived: () => boolean,
-  terminalEventReceived: () => boolean,
-  serializeError: (error: ResponseReadError) => string,
-  onFinally: () => void,
-  vercelRequestId: string | null | undefined,
-  capture: RequestLogCapture | null,
-  capturedChunks: string[] | null,
-  reasoningEffort: string | null,
-  /** Stopped when the stream ends for any reason. */
-  keepAlive: FirstByteKeepAlive | null,
-  streamObserver?: StreamObserver
-) {
-  const decoder = new TextDecoder();
-  const settleReadError = (error: unknown) =>
-    capture?.setReadError(error, partialCapturedBody(capturedChunks));
-  const settleBody = () => {
-    if (capturedChunks) {
-      capturedChunks.push(decoder.decode());
-      capture?.setBody(capturedChunks.join(''));
-    }
-  };
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        // Flush any event left buffered when the stream ends without a
-        // trailing blank line, so its data isn't silently dropped.
-        parser.reset({ consume: true });
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        controller.close();
-        settleBody();
-        return;
-      }
-      const chunk = decoder.decode(value, { stream: true });
-      capturedChunks?.push(chunk);
-      parser.feed(chunk);
-      if (terminalEventReceived()) {
-        if (doneReceived()) {
-          controller.enqueue('data: [DONE]\n\n');
-        }
-        const cancellation = reader.cancel();
-        controller.close();
-        settleBody();
-        try {
-          await cancellation;
-        } catch (error) {
-          errorExceptInTest(
-            '[rewriteModelResponse] failed to cancel terminal upstream stream',
-            error
-          );
-        }
-        return;
-      }
-    }
-  } catch (error) {
-    streamObserver?.onReadError();
-    const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
-    if (!responseReadError) {
-      settleReadError(error);
-      throw error;
-    }
+type SseEventWriter = {
+  send: (data: unknown, eventName?: string) => void;
+  captureGenerationId: (id: string | undefined) => void;
+};
 
-    errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
-      ...responseReadError,
-      vercelRequestId: vercelRequestId ?? '<none>',
-    });
-    settleReadError(error);
-    controller.enqueue(serializeError(responseReadError));
-    controller.close();
-  } finally {
-    keepAlive?.stop();
-    onFinally();
-    reader.releaseLock();
-  }
+export function rewriteSseStream({
+  responseParams: {
+    response,
+    vercelRequestId,
+    capture,
+    reasoningEffort,
+    keepAliveUntilFirstByte,
+    streamObserver,
+  },
+  headers,
+  kind,
+  acceptsDone,
+  onEvent,
+  makeReadError,
+  readErrorEventName,
+}: {
+  responseParams: RewriteResponseParams;
+  headers: Headers;
+  kind: GatewayRequest['kind'];
+  acceptsDone: boolean;
+  /** Writes the event and returns its type if it ends the stream. */
+  onEvent: (event: EventSourceMessage, writer: SseEventWriter) => string | undefined;
+  makeReadError: (error: ResponseReadError, generationId: string | undefined) => object;
+  readErrorEventName?: string;
+}): NextResponse {
+  // Capture raw upstream chunks during the rewrite, including on client cancellation.
+  const capturedChunks: string[] | null = capture ? [] : null;
+  const settleReadError = (error: unknown) => {
+    capture?.setReadError(error, capturedChunks?.length ? capturedChunks.join('') : undefined);
+  };
+  let keepAlive: FirstByteKeepAlive | null = null;
+  const stream = new ReadableStream<string>({
+    async start(streamController) {
+      const reader = response.body?.getReader();
+      if (!reader) {
+        streamController.close();
+        capture?.setBody('');
+        return;
+      }
+      keepAlive = startFirstByteKeepAlive(streamController, {
+        enabled: keepAliveUntilFirstByte,
+        response,
+      });
+      const controller = keepAlive?.output ?? streamController;
+      let terminalEvent: string | undefined;
+      let generationId: string | undefined;
+      let eventCount = 0;
+      const progressInterval = setInterval(() => {
+        logExceptInTest('[rewriteModelResponse] stream progress', { eventCount });
+      }, STREAM_PROGRESS_LOG_INTERVAL_MS);
+      const writer: SseEventWriter = {
+        send(data, eventName) {
+          const eventLine = eventName ? `event: ${eventName}\n` : '';
+          controller.enqueue(`${eventLine}data: ${JSON.stringify(data)}\n\n`);
+        },
+        captureGenerationId(id) {
+          if (generationId !== undefined || !id) return;
+          generationId = id;
+          capture?.setGenerationId(id);
+          logExceptInTest('[rewriteModelResponse] received generation ID', { kind, generationId });
+        },
+      };
+      const parser = createParser({
+        onEvent(event) {
+          if (terminalEvent !== undefined) return;
+          eventCount += 1;
+          terminalEvent =
+            acceptsDone && event.data === '[DONE]' ? '[DONE]' : onEvent(event, writer);
+          if (terminalEvent !== undefined) {
+            logExceptInTest('[rewriteModelResponse] received terminal stream event', {
+              kind,
+              eventType: terminalEvent,
+              generationId: generationId ?? '<none>',
+              vercelRequestId: vercelRequestId ?? '<none>',
+            });
+          }
+        },
+        onComment() {
+          if (terminalEvent === undefined) controller.enqueue(KEEP_ALIVE_COMMENT);
+        },
+      });
+      const decoder = new TextDecoder();
+
+      try {
+        let reachedEof = false;
+        while (terminalEvent === undefined) {
+          const { done, value } = await reader.read();
+          if (done) {
+            reachedEof = true;
+            parser.reset({ consume: true });
+            break;
+          }
+          const chunk = decoder.decode(value, { stream: true });
+          capturedChunks?.push(chunk);
+          parser.feed(chunk);
+        }
+        if (terminalEvent === '[DONE]') controller.enqueue('data: [DONE]\n\n');
+        const cancellation = reachedEof ? undefined : reader.cancel();
+        // Close the client stream before awaiting cancellation of a potentially teed body.
+        controller.close();
+        if (capturedChunks) {
+          capturedChunks.push(decoder.decode());
+          capture?.setBody(capturedChunks.join(''));
+        }
+        if (cancellation) {
+          try {
+            await cancellation;
+          } catch (error) {
+            errorExceptInTest(
+              '[rewriteModelResponse] failed to cancel terminal upstream stream',
+              error
+            );
+          }
+        }
+      } catch (error) {
+        streamObserver?.onReadError();
+        const responseReadError = getResponseReadError(error, vercelRequestId, reasoningEffort);
+        if (!responseReadError) {
+          settleReadError(error);
+          throw error;
+        }
+
+        errorExceptInTest('[rewriteModelResponse] emitting stream error event', {
+          ...responseReadError,
+          vercelRequestId: vercelRequestId ?? '<none>',
+        });
+        settleReadError(error);
+        writer.send(makeReadError(responseReadError, generationId), readErrorEventName);
+        controller.close();
+      } finally {
+        keepAlive?.stop();
+        clearInterval(progressInterval);
+        reader.releaseLock();
+      }
+    },
+    cancel() {
+      streamObserver?.onCancel();
+      keepAlive?.stop();
+      settleReadError(new Error('response stream was cancelled'));
+    },
+  });
+
+  return new NextResponse(stream, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
 }
 
 /**

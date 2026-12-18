@@ -475,49 +475,45 @@ const fallbackCases = [
 }[];
 
 for (const scenario of fallbackCases) {
-  it(
-    `falls back to a full fetch when the checkout has ${scenario.name}`,
-    async () => {
-      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-fallback-'));
-      try {
-        const fixture = await createFetchFixture(root, 6, scenario.shallow === true);
-        await scenario.mutate(fixture.checkout);
-        const newRevision = await advanceFetchFixture(fixture);
-        const allObjects = (
-          await gitOutput(fixture.source, ['rev-list', '--objects', newRevision], fixture.env)
-        )
-          .split('\n')
-          .filter(Boolean).length;
-        let bare: string | undefined;
-        let fetchedObjects: number | undefined;
-        const input = isolatedFetchInput(
-          fixture,
-          async (args, options, result) => {
-            if (result.exitCode !== 0) return;
-            if (args.includes('fetch')) bare = options.cwd;
-            if (args.includes('fetch') && bare !== undefined) {
-              const counted = await git(['count-objects', '-v'], {
-                cwd: bare,
-                inheritEnv: false,
-                env: fixture.env,
-              });
-              if (counted.exitCode !== 0) throw new Error(counted.stderr);
-              fetchedObjects = objectCount(counted.stdout);
-            }
-          },
-          []
-        );
-        expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
-        expect(fetchedObjects).toBe(allObjects);
-        expect(
-          await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
-        ).toBe(newRevision);
-      } finally {
-        await fs.rm(root, { recursive: true, force: true });
-      }
-    },
-    20_000
-  );
+  it(`falls back to a full fetch when the checkout has ${scenario.name}`, async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-fallback-'));
+    try {
+      const fixture = await createFetchFixture(root, 6, scenario.shallow === true);
+      await scenario.mutate(fixture.checkout);
+      const newRevision = await advanceFetchFixture(fixture);
+      const allObjects = (
+        await gitOutput(fixture.source, ['rev-list', '--objects', newRevision], fixture.env)
+      )
+        .split('\n')
+        .filter(Boolean).length;
+      let bare: string | undefined;
+      let fetchedObjects: number | undefined;
+      const input = isolatedFetchInput(
+        fixture,
+        async (args, options, result) => {
+          if (result.exitCode !== 0) return;
+          if (args.includes('fetch')) bare = options.cwd;
+          if (args.includes('fetch') && bare !== undefined) {
+            const counted = await git(['count-objects', '-v'], {
+              cwd: bare,
+              inheritEnv: false,
+              env: fixture.env,
+            });
+            if (counted.exitCode !== 0) throw new Error(counted.stderr);
+            fetchedObjects = objectCount(counted.stdout);
+          }
+        },
+        []
+      );
+      expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+      expect(fetchedObjects).toBe(allObjects);
+      expect(
+        await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+      ).toBe(newRevision);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 }
 
 it('delivers missing partial-clone objects on the fallback fetch', async () => {

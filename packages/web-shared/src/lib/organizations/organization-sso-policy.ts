@@ -1,7 +1,12 @@
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  organization_memberships,
+  organization_sso_domains,
+  organizations,
+} from '@kilocode/db/schema';
 import { TRPCError } from '@trpc/server';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
-import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
+import { and, eq, inArray, isNull, or, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import {
@@ -332,4 +337,127 @@ export async function assertOrganizationSso(
       message: 'This organization requires SSO sign-in',
     });
   }
+}
+
+export function formatOrganizationSsoDomainMismatchMessage(domains: readonly string[]): string {
+  const formatted = domains.map(domain => `@${domain}`).join(', ');
+  return `Only users with an email address on this organization's SSO domain (${formatted}) can be members of this organization`;
+}
+
+export class OrganizationSsoDomainMismatchError extends Error {
+  readonly domains: readonly string[];
+
+  constructor(domains: readonly string[]) {
+    super(formatOrganizationSsoDomainMismatchMessage(domains));
+    this.name = 'OrganizationSsoDomainMismatchError';
+    this.domains = domains;
+  }
+}
+
+function normalizedDomainFromEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const atIndex = email.lastIndexOf('@');
+  if (atIndex < 0) return null;
+  return normalizeSsoDomain(email.slice(atIndex + 1));
+}
+
+/**
+ * Enforces Model 1 domain-closed human membership for SSO-enforced organizations:
+ * a non-bot user may belong to an organization with required effective SSO only if
+ * their primary email domain is in the organization's effective SSO domains.
+ */
+export async function assertHumanEmailEligibleForOrganizationSso(
+  tx: DrizzleConnection,
+  input: {
+    organizationId: string;
+    email: string | null | undefined;
+    isBot: boolean;
+    policy?: EffectiveOrganizationSsoPolicy;
+  }
+): Promise<void> {
+  if (input.isBot) return;
+  const policy =
+    input.policy ?? (await resolveEffectiveOrganizationSsoPolicy(input.organizationId, tx as DrizzleTransaction));
+  if (policy.status === 'misconfigured') {
+    throw new Error('Organization SSO configuration is invalid. Contact support.');
+  }
+  if (policy.status !== 'required') return;
+  const emailDomain = normalizedDomainFromEmail(input.email);
+  if (emailDomain === null || !policy.domains.includes(emailDomain)) {
+    throw new OrganizationSsoDomainMismatchError(policy.domains);
+  }
+}
+
+export type IneligibleHumanMembersSummary = {
+  count: number;
+  sampleEmails: string[];
+};
+
+/**
+ * Lists non-bot human members of `organizationId` (and optionally its live direct
+ * children) whose primary email domain is outside `allowedDomains`.
+ */
+export async function findIneligibleHumanMembersForSsoDomains(
+  tx: DrizzleConnection,
+  input: {
+    organizationId: string;
+    allowedDomains: readonly string[];
+    includeDirectChildren?: boolean;
+  }
+): Promise<IneligibleHumanMembersSummary> {
+  const allowed = new Set(
+    input.allowedDomains.map(d => normalizeSsoDomain(d)).filter((d): d is string => d !== null)
+  );
+  const includeChildren = input.includeDirectChildren ?? true;
+
+  const rows = await tx
+    .select({
+      userId: kilocode_users.id,
+      emailDomain: kilocode_users.email_domain,
+      normalizedEmail: kilocode_users.normalized_email,
+      googleEmail: kilocode_users.google_user_email,
+    })
+    .from(organization_memberships)
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .where(
+      and(
+        isNull(organizations.deleted_at),
+        eq(kilocode_users.is_bot, false),
+        includeChildren
+          ? or(
+              eq(organizations.id, input.organizationId),
+              eq(organizations.parent_organization_id, input.organizationId)
+            )
+          : eq(organizations.id, input.organizationId)
+      )
+    );
+
+  const ineligibleByUserId = new Map<string, string>();
+  for (const row of rows) {
+    if (ineligibleByUserId.has(row.userId)) continue;
+    const email = row.normalizedEmail ?? row.googleEmail;
+    const domain =
+      (row.emailDomain ? normalizeSsoDomain(row.emailDomain) : null) ??
+      normalizedDomainFromEmail(email);
+    if (domain === null || !allowed.has(domain)) {
+      ineligibleByUserId.set(row.userId, email ?? row.userId);
+    }
+  }
+
+  const emails = [...ineligibleByUserId.values()].sort();
+  return {
+    count: emails.length,
+    sampleEmails: emails.slice(0, 5),
+  };
+}
+
+export function formatIneligibleHumanMembersMessage(
+  summary: IneligibleHumanMembersSummary,
+  allowedDomains: readonly string[]
+): string {
+  const domainsText = allowedDomains.map(domain => `@${domain}`).join(', ');
+  const sample = summary.sampleEmails.join(', ');
+  const more = summary.count > summary.sampleEmails.length ? `, +${summary.count - summary.sampleEmails.length} more` : '';
+  return `Cannot apply SSO domain policy (${domainsText}) while ${summary.count} non-bot member(s) have emails outside those domains (${sample}${more}). Add their domain to SSO or remove those members first.`;
 }

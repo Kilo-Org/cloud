@@ -16,6 +16,7 @@ Active.
 - Amended 2026-12-02 for multiple SSO domains per organization.
 - Amended 2026-12-02 to describe inherited parent-organization roles in Isolation.
 - Amended 2026-12-10 for directory group binding by sub-organization name.
+- Amended 2026-12-18 to require domain-closed human memberships for SSO-enforced organizations (external human invitations and cross-domain memberships disallowed).
 
 ## Definitions
 
@@ -58,7 +59,7 @@ Active.
 
 ### Invitations
 
-1. An External user MAY receive and accept an ordinary organization invitation.
+1. An External user MUST NOT receive or accept an invitation to a Direct SSO organization or SSO child organization.
 2. A Same-domain user MUST NOT receive or accept an ordinary invitation to a Direct SSO organization or SSO child organization.
 3. An authorized organization owner or other actor with permission to invite members MAY explicitly invite a Same-domain user to join or restore membership in the target Direct SSO organization or SSO child organization. This invitation MUST require WorkOS authentication and be bound to the Effective SSO policy's authority; it is not an ordinary invitation.
 4. Invitation creation and acceptance MUST resolve the current Effective SSO policy on the server. Acceptance of a WorkOS-required invitation MUST require a matching invitee email and authentication through the currently effective WorkOS authority. If the policy is no longer required, its authority has changed, or its domain no longer matches, acceptance MUST fail closed.
@@ -76,6 +77,7 @@ Active.
 4. Ordinary SSO JIT provisioning MUST NOT restore a membership when a Removal tombstone exists. Directory sync is the sole exception, under Directory Sync rule 5.
 5. A platform administrator MAY restore or add a Same-domain user through an explicit audited action after verifying a matching WorkOS identity. An authorized invitation MAY instead add or restore that user under the WorkOS-required invitation rules above.
 6. Bot users are exempt from human SSO requirements and MUST be admitted only through explicit bot/service-account paths.
+7. Human membership admission into a Direct SSO organization or SSO child organization MUST require the user's normalized primary email domain to match one of the Effective SSO policy domains.
 
 ### Directory Sync
 
@@ -114,5 +116,6 @@ Active.
 
 1. Enabling SSO or attaching a child to an SSO authority MUST NOT eagerly invalidate affected Same-domain users' existing browser sessions or API tokens solely through credential-pepper rotation; SSO requirements MUST instead be enforced at authentication and authorization boundaries.
 2. Pending authentication artifacts that could mint credentials after the transition SHOULD be expired.
-3. Existing Same-domain ordinary invitations MUST NOT remain usable after the transition.
-4. Policy transitions, configuration failures, denied membership admissions, and administrative overrides MUST be audited without recording tokens, cookies, credentials, or authentication headers.
+3. Existing ordinary invitations MUST NOT remain usable after the transition to required SSO.
+4. Enabling SSO on an organization, narrowing an organization's SSO domains while SSO remains required, or attaching a child organization under an SSO-enforced parent MUST be rejected while existing non-bot human members of the organization or its direct children have primary email domains outside the resulting Effective SSO policy domains. Adding an additional SSO domain to an already-enforced organization MUST remain permitted because it only widens the allowed domain set.
+5. Policy transitions, configuration failures, denied membership admissions, and administrative overrides MUST be audited without recording tokens, cookies, credentials, or authentication headers.

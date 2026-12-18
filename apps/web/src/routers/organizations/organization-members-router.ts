@@ -32,6 +32,7 @@ import {
   ORGANIZATION_MISSING_MESSAGE,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import { OrganizationSsoDomainMismatchError } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { updateOrganizationUserLimit } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
   organization_memberships,
@@ -958,6 +959,12 @@ export const organizationsMembersRouter = createTRPCRouter({
 
             return { ...result, emailStatus: 'pending' as const };
           } catch (error) {
+            if (error instanceof OrganizationSsoDomainMismatchError) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: error.message,
+              });
+            }
             if (error instanceof Error) {
               if (error.message === 'User already has a pending invitation') {
                 throw new TRPCError({

@@ -54,7 +54,11 @@ import {
   normalizeEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
-import { resolveEffectiveOrganizationSsoPolicy } from './organization-sso-policy';
+import {
+  assertHumanEmailEligibleForOrganizationSso,
+  OrganizationSsoDomainMismatchError,
+  resolveEffectiveOrganizationSsoPolicy,
+} from './organization-sso-policy';
 import { loadEffectiveMembershipRows } from './effective-membership';
 import { lockSsoDomainAuthorities } from './sso-domain-authority-lock';
 import {
@@ -514,6 +518,23 @@ async function insertOrganizationMembership(
     invitedBy?: string | null;
   }
 ): Promise<boolean> {
+  const [targetUser] = await tx
+    .select({
+      isBot: kilocode_users.is_bot,
+      normalizedEmail: kilocode_users.normalized_email,
+      googleEmail: kilocode_users.google_user_email,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, membership.userId))
+    .limit(1);
+  if (targetUser) {
+    await assertHumanEmailEligibleForOrganizationSso(tx, {
+      organizationId: membership.organizationId,
+      email: targetUser.normalizedEmail ?? targetUser.googleEmail,
+      isBot: targetUser.isBot,
+    });
+  }
+
   const result = await tx
     .insert(organization_memberships)
     .values({
@@ -1264,11 +1285,10 @@ export async function inviteUserToOrganization(
     let authenticationRequirement: 'default' | 'workos' = 'default';
     let ssoSourceOrganizationId: string | null = null;
     const emailDomain = getLowerDomainFromEmail(email);
-    if (
-      policy.status === 'required' &&
-      emailDomain !== null &&
-      policy.domains.includes(emailDomain)
-    ) {
+    if (policy.status === 'required') {
+      if (emailDomain === null || !policy.domains.includes(emailDomain)) {
+        throw new OrganizationSsoDomainMismatchError(policy.domains);
+      }
       authenticationRequirement = 'workos';
       ssoSourceOrganizationId = policy.sourceOrganizationId;
     }
@@ -1589,14 +1609,10 @@ export async function acceptOrganizationInvite(
           }
           return failureResult(ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED);
         }
-      } else if (
-        ssoPolicy.status === 'required' &&
-        acceptingUserDomain !== null &&
-        ssoPolicy.domains.includes(acceptingUserDomain)
-      ) {
-        // The invitation predates the required policy, so it names no source
-        // organization and no session can satisfy it. Expire it so the address is
-        // free for a fresh SSO invitation.
+      } else if (ssoPolicy.status === 'required') {
+        // Ordinary invitations are never valid once an organization requires SSO
+        // (for either same-domain or external addresses). Expire it so the address
+        // is free for a fresh SSO invitation when eligible.
         await expireOrganizationInvitation(tx, invitation);
         return failureResult('Invitation is no longer valid');
       }

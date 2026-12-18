@@ -46,6 +46,13 @@ import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import {
+  SSO_CONFIG_CACHE_MAX_ENTRIES,
+  SSO_CONFIG_CACHE_TTL_MS,
+  clearOrganizationSsoConfigCache,
+  invalidateOrganizationSsoConfigCache,
+  readOrganizationSsoConfigSnapshot,
+} from '@/routers/organizations/organization-sso-router';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
@@ -94,6 +101,10 @@ describe('organization SSO router', () => {
   });
 
   const createdOrganizationIds: string[] = [];
+
+  beforeEach(() => {
+    clearOrganizationSsoConfigCache();
+  });
 
   async function createSsoOrganization(name: string, ssoDomain: string | null) {
     const created = await createOrganization(name, admin.id);
@@ -407,6 +418,339 @@ describe('organization SSO router', () => {
         hasConnection: true,
         domain: 'read-sso.test',
       });
+    });
+
+    test('passes limit: 1 and serves cached config across roles with per-role projection', async () => {
+      const memberCaller = await createCallerWithRole('member');
+      const ownerCaller = await createCallerWithRole('owner');
+
+      const memberResult = await memberCaller.organizations.sso.getConfig({
+        organizationId: organization.id,
+      });
+      const ownerResult = await ownerCaller.organizations.sso.getConfig({
+        organizationId: organization.id,
+      });
+
+      expect(memberResult).toEqual({
+        kind: 'status',
+        isDomainVerified: true,
+        hasConnection: true,
+        domain: 'read-sso.test',
+      });
+      expect(JSON.stringify(memberResult)).not.toContain('workos_org_read');
+      expect(ownerResult).toEqual({
+        kind: 'configuration',
+        isDomainVerified: true,
+        hasConnection: true,
+        domain: 'read-sso.test',
+        workosOrganization: {
+          id: 'workos_org_read',
+          name: 'Read SSO Organization',
+          domains: [{ domain: 'read-sso.test', state: 'verified' }],
+        },
+      });
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledWith({
+        organizationId: 'workos_org_read',
+        limit: 1,
+      });
+    });
+
+    test('caches a missing WorkOS configuration', async () => {
+      const caller = await createCallerWithRole('member');
+      getOrganizationByExternalId.mockResolvedValue(null);
+
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: organization.id })
+      ).resolves.toBe(false);
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: organization.id })
+      ).resolves.toBe(false);
+
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).not.toHaveBeenCalled();
+    });
+
+    test('expires a cached config after the TTL', async () => {
+      const caller = await createCallerWithRole('member');
+      const nowSpy = jest.spyOn(Date, 'now');
+      const start = 1_700_000_000_000;
+      try {
+        nowSpy.mockReturnValue(start);
+        await caller.organizations.sso.getConfig({ organizationId: organization.id });
+        await caller.organizations.sso.getConfig({ organizationId: organization.id });
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+        nowSpy.mockReturnValue(start + SSO_CONFIG_CACHE_TTL_MS);
+        await caller.organizations.sso.getConfig({ organizationId: organization.id });
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    test('does not cache transient WorkOS errors', async () => {
+      const caller = await createCallerWithRole('member');
+      getOrganizationByExternalId.mockRejectedValueOnce(new Error('WorkOS unavailable'));
+
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: organization.id })
+      ).rejects.toThrow('WorkOS unavailable');
+
+      await expect(
+        caller.organizations.sso.getConfig({ organizationId: organization.id })
+      ).resolves.toMatchObject({ kind: 'status', hasConnection: true });
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    });
+
+    test('bounds the cache and evicts the least recently used snapshot', async () => {
+      getOrganizationByExternalId.mockImplementation(async (externalId: string) => ({
+        id: `workos_${externalId}`,
+        name: 'LRU Organization',
+        domains: [],
+      }));
+      listConnections.mockResolvedValue({ data: [] });
+      const ids = Array.from(
+        { length: SSO_CONFIG_CACHE_MAX_ENTRIES },
+        (_, index) => `lru-org-${index}`
+      );
+
+      for (const id of ids) {
+        await readOrganizationSsoConfigSnapshot(id);
+      }
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(SSO_CONFIG_CACHE_MAX_ENTRIES);
+
+      await readOrganizationSsoConfigSnapshot(ids[0]);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(SSO_CONFIG_CACHE_MAX_ENTRIES);
+
+      await readOrganizationSsoConfigSnapshot('lru-org-new');
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(SSO_CONFIG_CACHE_MAX_ENTRIES + 1);
+
+      await readOrganizationSsoConfigSnapshot(ids[0]);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(SSO_CONFIG_CACHE_MAX_ENTRIES + 1);
+
+      await readOrganizationSsoConfigSnapshot(ids[1]);
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(SSO_CONFIG_CACHE_MAX_ENTRIES + 2);
+    });
+
+    test('coalesces concurrent in-flight reads for the same organization', async () => {
+      let resolveOrganization!: (value: unknown) => void;
+      const organizationPromise = new Promise(resolve => {
+        resolveOrganization = resolve;
+      });
+      getOrganizationByExternalId.mockReturnValue(organizationPromise);
+      listConnections.mockResolvedValue({ data: [{ id: 'connection_coalesced' }] });
+
+      const first = readOrganizationSsoConfigSnapshot('coalesced-org');
+      const second = readOrganizationSsoConfigSnapshot('coalesced-org');
+      resolveOrganization({
+        id: 'workos_coalesced',
+        name: 'Coalesced Organization',
+        domains: [{ domain: 'coalesced.test', state: 'verified' }],
+      });
+
+      const [firstSnapshot, secondSnapshot] = await Promise.all([first, second]);
+      expect(firstSnapshot).toEqual(secondSnapshot);
+      expect(firstSnapshot?.workosOrganization.id).toBe('workos_coalesced');
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+      expect(listConnections).toHaveBeenCalledTimes(1);
+    });
+
+    test('does not cache a read invalidated while in flight', async () => {
+      let resolveOrganization!: (value: unknown) => void;
+      const organizationPromise = new Promise(resolve => {
+        resolveOrganization = resolve;
+      });
+      getOrganizationByExternalId.mockReturnValue(organizationPromise);
+      listConnections.mockResolvedValue({ data: [] });
+
+      const pending = readOrganizationSsoConfigSnapshot('invalidated-inflight-org');
+      invalidateOrganizationSsoConfigCache('invalidated-inflight-org');
+      resolveOrganization({
+        id: 'workos_stale',
+        name: 'Stale Organization',
+        domains: [],
+      });
+      await expect(pending).resolves.toMatchObject({
+        workosOrganization: { id: 'workos_stale' },
+      });
+
+      getOrganizationByExternalId.mockResolvedValue({
+        id: 'workos_fresh',
+        name: 'Fresh Organization',
+        domains: [],
+      });
+      await expect(
+        readOrganizationSsoConfigSnapshot('invalidated-inflight-org')
+      ).resolves.toMatchObject({
+        workosOrganization: { id: 'workos_fresh' },
+      });
+      expect(getOrganizationByExternalId).toHaveBeenCalledTimes(2);
+    });
+
+    test('invalidates the cached config when createConfig creates a WorkOS organization', async () => {
+      const target = await createSsoOrganization('Cache Create Organization', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      try {
+        getOrganizationByExternalId.mockResolvedValue(null);
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toBe(false);
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+        createWorkOSOrganization.mockReset();
+        createWorkOSOrganization.mockResolvedValue({
+          object: 'organization',
+          id: 'workos_created_cache',
+          name: 'Cache Create Organization',
+          allowProfilesOutsideOrganization: false,
+          domains: [],
+          externalId: target.id,
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        });
+        await caller.organizations.sso.createConfig({ organizationId: target.id });
+
+        getOrganizationByExternalId.mockResolvedValue({
+          object: 'organization',
+          id: 'workos_created_cache',
+          name: 'Cache Create Organization',
+          domains: [],
+          externalId: target.id,
+          metadata: {},
+        });
+        listConnections.mockResolvedValue({ data: [] });
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toEqual({
+          kind: 'configuration',
+          isDomainVerified: false,
+          hasConnection: false,
+          domain: null,
+          workosOrganization: {
+            id: 'workos_created_cache',
+            name: 'Cache Create Organization',
+            domains: [],
+          },
+        });
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(3);
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, target.id),
+              eq(organization_memberships.kilo_user_id, admin.id)
+            )
+          );
+      }
+    });
+
+    test('invalidates the cached config when deleteConfig deletes the WorkOS organization', async () => {
+      const target = await createSsoOrganization('Cache Delete Organization', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      const workOsOrganization = {
+        object: 'organization',
+        id: 'workos_delete_cache',
+        name: 'Cache Delete Organization',
+        domains: [],
+        externalId: target.id,
+        metadata: {},
+      };
+      try {
+        getOrganizationByExternalId.mockResolvedValue(workOsOrganization);
+        listConnections.mockResolvedValue({ data: [] });
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toMatchObject({ kind: 'configuration' });
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(1);
+
+        deleteOrganization.mockReset();
+        deleteOrganization.mockResolvedValue({});
+        // A read racing the transaction can repopulate the cache after the WorkOS
+        // deletion; the post-transaction invalidation must drop that entry again.
+        const originalTransaction = db.transaction.bind(db) as unknown as (
+          ...args: unknown[]
+        ) => Promise<unknown>;
+        const transactionSpy = jest.spyOn(db, 'transaction').mockImplementationOnce((async (
+          ...args: unknown[]
+        ) => {
+          await expect(
+            caller.organizations.sso.getConfig({ organizationId: target.id })
+          ).resolves.toMatchObject({ kind: 'configuration' });
+          return originalTransaction(...args);
+        }) as unknown as typeof db.transaction);
+        try {
+          await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+        } finally {
+          transactionSpy.mockRestore();
+        }
+        expect(deleteOrganization).toHaveBeenCalledWith('workos_delete_cache');
+
+        getOrganizationByExternalId.mockResolvedValue(null);
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toBe(false);
+        expect(getOrganizationByExternalId).toHaveBeenCalledTimes(4);
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, target.id),
+              eq(organization_memberships.kilo_user_id, admin.id)
+            )
+          );
+      }
+    });
+
+    test('invalidates cached config immediately after WorkOS deletion even when the transaction fails', async () => {
+      const target = await createSsoOrganization('Cache Delete Failure Organization', null);
+      const caller = await createSessionCallerForUser(admin.id);
+      const workOsOrganization = {
+        object: 'organization',
+        id: 'workos_delete_failure_cache',
+        name: 'Cache Delete Failure Organization',
+        domains: [],
+        externalId: target.id,
+        metadata: {},
+      };
+      try {
+        getOrganizationByExternalId.mockResolvedValue(workOsOrganization);
+        listConnections.mockResolvedValue({ data: [] });
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toMatchObject({ kind: 'configuration' });
+
+        deleteOrganization.mockReset();
+        deleteOrganization.mockResolvedValue({});
+        const transaction = jest
+          .spyOn(db, 'transaction')
+          .mockRejectedValueOnce(new Error('database unavailable'));
+        try {
+          await expect(
+            caller.organizations.sso.deleteConfig({ organizationId: target.id })
+          ).rejects.toThrow('database unavailable');
+        } finally {
+          transaction.mockRestore();
+        }
+
+        getOrganizationByExternalId.mockResolvedValue(null);
+        await expect(
+          caller.organizations.sso.getConfig({ organizationId: target.id })
+        ).resolves.toBe(false);
+      } finally {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, target.id),
+              eq(organization_memberships.kilo_user_id, admin.id)
+            )
+          );
+      }
     });
   });
 

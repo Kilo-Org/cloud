@@ -98,8 +98,144 @@ async function hasWorkOsConnections(organizationId: string) {
   const workos = await getWorkOsClient();
   const connections = await workos.sso.listConnections({
     organizationId,
+    limit: 1,
   });
   return connections.data.length > 0;
+}
+
+export const SSO_CONFIG_CACHE_MAX_ENTRIES = 500;
+export const SSO_CONFIG_CACHE_TTL_MS = 60_000;
+
+export type OrganizationSsoConfigSnapshot = {
+  isDomainVerified: boolean;
+  hasConnection: boolean;
+  domain: string | null;
+  workosOrganization: {
+    id: string;
+    name: string;
+    domains: { domain: string; state: string }[];
+  };
+};
+
+type SsoConfigCacheEntry = {
+  value: OrganizationSsoConfigSnapshot | null;
+  expiresAt: number;
+};
+
+type SsoConfigInFlight = {
+  promise: Promise<OrganizationSsoConfigSnapshot | null>;
+  cancelled: boolean;
+};
+
+const ssoConfigCache = new Map<string, SsoConfigCacheEntry>();
+const ssoConfigInFlight = new Map<string, SsoConfigInFlight>();
+
+/** Clears every cached SSO config snapshot and cancels pending cache fills. */
+export function clearOrganizationSsoConfigCache() {
+  ssoConfigCache.clear();
+  for (const pending of ssoConfigInFlight.values()) {
+    pending.cancelled = true;
+  }
+  ssoConfigInFlight.clear();
+}
+
+/** Drops an organization's cached SSO config and prevents a stale in-flight read from caching. */
+export function invalidateOrganizationSsoConfigCache(organizationId: string) {
+  ssoConfigCache.delete(organizationId);
+  const pending = ssoConfigInFlight.get(organizationId);
+  if (pending) {
+    pending.cancelled = true;
+    ssoConfigInFlight.delete(organizationId);
+  }
+}
+
+function setCachedOrganizationSsoConfig(
+  organizationId: string,
+  value: OrganizationSsoConfigSnapshot | null
+) {
+  ssoConfigCache.delete(organizationId);
+  ssoConfigCache.set(organizationId, { value, expiresAt: Date.now() + SSO_CONFIG_CACHE_TTL_MS });
+  while (ssoConfigCache.size > SSO_CONFIG_CACHE_MAX_ENTRIES) {
+    const oldest = ssoConfigCache.keys().next().value;
+    if (oldest === undefined) break;
+    ssoConfigCache.delete(oldest);
+  }
+}
+
+async function fetchOrganizationSsoConfig(
+  organizationId: string
+): Promise<OrganizationSsoConfigSnapshot | null> {
+  const result = await getWorkOsOrganizationByExternalId(organizationId);
+  if (!result) {
+    return null;
+  }
+
+  // Check domain verification status
+  const isDomainVerified =
+    result.domains?.some(domain => domain.state === OrganizationDomainState.Verified) || false;
+
+  // Check if organization has SSO connections
+  const hasConnection = await hasWorkOsConnections(result.id);
+
+  // The summary names the domain its verification state describes: the verified
+  // one when the organization holds one, otherwise the first configured domain.
+  const primaryDomain =
+    result.domains?.find(domain => domain.state === OrganizationDomainState.Verified) ??
+    result.domains?.[0];
+
+  return {
+    isDomainVerified,
+    hasConnection,
+    domain: primaryDomain?.domain ?? null,
+    workosOrganization: {
+      id: result.id,
+      name: result.name,
+      domains: (result.domains ?? []).map(domain => ({
+        domain: domain.domain,
+        state: domain.state,
+      })),
+    },
+  };
+}
+
+/** Reads the sanitized, role-independent SSO snapshot, caching and coalescing WorkOS reads. */
+export async function readOrganizationSsoConfigSnapshot(
+  organizationId: string
+): Promise<OrganizationSsoConfigSnapshot | null> {
+  const cached = ssoConfigCache.get(organizationId);
+  if (cached) {
+    if (cached.expiresAt > Date.now()) {
+      ssoConfigCache.delete(organizationId);
+      ssoConfigCache.set(organizationId, cached);
+      return cached.value;
+    }
+    ssoConfigCache.delete(organizationId);
+  }
+
+  const pending = ssoConfigInFlight.get(organizationId);
+  if (pending) {
+    return pending.promise;
+  }
+
+  const entry: SsoConfigInFlight = { cancelled: false, promise: Promise.resolve(null) };
+  const promise = fetchOrganizationSsoConfig(organizationId).then(
+    value => {
+      if (ssoConfigInFlight.get(organizationId) === entry && !entry.cancelled) {
+        ssoConfigInFlight.delete(organizationId);
+        setCachedOrganizationSsoConfig(organizationId, value);
+      }
+      return value;
+    },
+    error => {
+      if (ssoConfigInFlight.get(organizationId) === entry) {
+        ssoConfigInFlight.delete(organizationId);
+      }
+      throw error;
+    }
+  );
+  entry.promise = promise;
+  ssoConfigInFlight.set(organizationId, entry);
+  return promise;
 }
 
 async function readSsoDomains(tx: DrizzleTransaction, organizationId: string): Promise<string[]> {
@@ -233,6 +369,7 @@ export const organizationSsoRouter = createTRPCRouter({
         return created;
       };
       const createdOrg = await createProvider();
+      invalidateOrganizationSsoConfigCache(organizationId);
       // Only the identifier, never the WorkOS object. Its timestamps are `Date`
       // instances, which plain tRPC JSON carries as ISO strings, so returning it
       // would hand the client a type the wire does not match. The caller
@@ -241,28 +378,15 @@ export const organizationSsoRouter = createTRPCRouter({
     }),
   getConfig: organizationMemberProcedure.input(OrgIdSchema).query(async opts => {
     const { organizationId } = opts.input;
-    const result = await getWorkOsOrganizationByExternalId(organizationId);
+    const result = await readOrganizationSsoConfigSnapshot(organizationId);
     if (!result) {
       return false;
     }
 
-    // Check domain verification status
-    const isDomainVerified =
-      result.domains?.some(domain => domain.state === OrganizationDomainState.Verified) || false;
-
-    // Check if organization has SSO connections
-    const hasConnection = await hasWorkOsConnections(result.id);
-
-    // The summary names the domain its verification state describes: the verified
-    // one when the organization holds one, otherwise the first configured domain.
-    const primaryDomain =
-      result.domains?.find(domain => domain.state === OrganizationDomainState.Verified) ??
-      result.domains?.[0];
-
     const status: OrganizationSsoStatusView = {
-      isDomainVerified,
-      hasConnection,
-      domain: primaryDomain?.domain ?? null,
+      isDomainVerified: result.isDomainVerified,
+      hasConnection: result.hasConnection,
+      domain: result.domain,
     };
 
     // Every member reads the status above. The provider organization, its
@@ -278,9 +402,9 @@ export const organizationSsoRouter = createTRPCRouter({
       kind: 'configuration',
       ...status,
       workosOrganization: {
-        id: result.id,
-        name: result.name,
-        domains: (result.domains ?? []).map(domain => ({
+        id: result.workosOrganization.id,
+        name: result.workosOrganization.name,
+        domains: result.workosOrganization.domains.map(domain => ({
           domain: domain.domain,
           state: domain.state,
         })),
@@ -332,6 +456,7 @@ export const organizationSsoRouter = createTRPCRouter({
           metadata: { workosOrganizationId: workOSOrg.id },
         });
         addAdminAuditMetadata({ workosOrganizationId: workOSOrg.id, externalDeleted: true });
+        invalidateOrganizationSsoConfigCache(organizationId);
       };
       const recordLocalDeletion = () =>
         recordAdminAction(opts.ctx, {
@@ -384,6 +509,7 @@ export const organizationSsoRouter = createTRPCRouter({
       });
 
       if (!workOSOrg) await recordLocalDeletion();
+      invalidateOrganizationSsoConfigCache(organizationId);
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -424,6 +550,7 @@ export const organizationSsoRouter = createTRPCRouter({
         message: `Generated WorkOS admin portal link (${linkType})`,
         metadata: { workosOrganizationId: workOSOrg.id, linkType },
       });
+      invalidateOrganizationSsoConfigCache(organizationId);
       return { link: link.link };
     }),
   addSsoDomain: adminProcedure
@@ -565,6 +692,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoConfigCache(organizationId);
 
       return successResult({ message: 'SSO domain added successfully' });
     }),
@@ -617,6 +745,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateOrganizationSsoConfigCache(organizationId);
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

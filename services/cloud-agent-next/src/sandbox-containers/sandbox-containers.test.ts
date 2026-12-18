@@ -35,6 +35,7 @@ import {
 import type { Env } from '../types.js';
 import type { ContainersOutboundProps } from './containers-outbound.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { builderSandboxId } from '../environment-build/builder-identity.js';
 
 // The fake proves coordinator ordering only. It does not prove that exec behaves as assumed, and it
 // fails any attempt to snapshot the container so a stop that snapshots cannot pass silently.
@@ -55,6 +56,7 @@ type StoredRecord = {
   wrapperAttempt?: string;
   repositoryStartFailures?: { snapshotId: string; attempts: number };
   egressPolicy?: { allocationRef: string; allowlist?: string[]; egressAudit?: boolean };
+  credentialTarget?: 'sandbox' | 'environment-build';
 };
 
 const idleRecord: StoredRecord = {
@@ -2594,6 +2596,98 @@ describe('SandboxContainers observe', () => {
       expect(container.execCalls).toHaveLength(0);
       expect(container.destroyCalls).toBe(0);
     }
+  });
+});
+
+describe('SandboxContainers outbound credential target', () => {
+  const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+  const SANDBOX_ID = 'sbx-0123456789abcdef0123456789abcdef0123456789abcdef';
+  const allocationRef = (sandboxId: string, containment: boolean) =>
+    encodeCloudflareProviderRef({
+      sandboxId,
+      containment,
+      instanceId: 'allocation-1',
+    });
+
+  it('prefers the recorded target without probing the container', async () => {
+    const recorded = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, true),
+        credentialTarget: 'environment-build',
+      },
+    });
+    recorded.container.mainProcess = 'supervisor';
+    await expect(recorded.instance.outboundCredentialTarget()).resolves.toBe('environment-build');
+    expect(recorded.container.execCalls).toHaveLength(0);
+  });
+
+  it('classifies legacy records by main process identity, not containment or egress policy', async () => {
+    const builderId = await builderSandboxId(ENVIRONMENT_ID);
+    const legacyBuilder = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(builderId, false),
+      },
+    });
+    legacyBuilder.container.mainProcess = 'environment-builder';
+    await expect(legacyBuilder.instance.outboundCredentialTarget()).resolves.toBe(
+      'environment-build'
+    );
+    expect(legacyBuilder.readRecord().credentialTarget).toBe('environment-build');
+
+    const legacyAuditedBuilder = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(builderId, false),
+        egressPolicy: { allocationRef: 'allocation-1', allowlist: ['example.com'] },
+      },
+    });
+    legacyAuditedBuilder.container.mainProcess = 'environment-builder';
+    await expect(legacyAuditedBuilder.instance.outboundCredentialTarget()).resolves.toBe(
+      'environment-build'
+    );
+
+    const legacySandbox = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, false),
+      },
+    });
+    legacySandbox.container.mainProcess = 'supervisor';
+    await expect(legacySandbox.instance.outboundCredentialTarget()).resolves.toBe('sandbox');
+    expect(legacySandbox.readRecord().credentialTarget).toBe('sandbox');
+
+    const legacySleepingSandbox = setup({
+      running: true,
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: allocationRef(SANDBOX_ID, false),
+      },
+    });
+    legacySleepingSandbox.container.mainProcess = 'sleep';
+    await expect(legacySleepingSandbox.instance.outboundCredentialTarget()).resolves.toBe(
+      'sandbox'
+    );
+  });
+
+  it('fails closed when a legacy container main process identity is ambiguous', async () => {
+    const state = setup({
+      running: true,
+      record: { ...idleRecord, state: 'running', allocationRef: allocationRef(SANDBOX_ID, false) },
+    });
+    state.container.mainProcess = 'ambiguous';
+    await expect(state.instance.outboundCredentialTarget()).resolves.toBeNull();
+    expect(state.readRecord().credentialTarget).toBeUndefined();
   });
 });
 

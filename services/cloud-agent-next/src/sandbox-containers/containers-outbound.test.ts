@@ -14,6 +14,8 @@ vi.mock('../sandbox-outbound.js', () => ({
 
 import { handleManagedScmOutbound } from '../sandbox-outbound.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { builderSandboxId } from '../environment-build/builder-identity.js';
 import { logger } from '../logger.js';
 import {
   ContainersOutbound,
@@ -60,6 +62,7 @@ function auditFixture() {
     allocationRef: 'allocation-1',
     egressAllowlist: ['example.com'],
     egressAudit: true,
+    credentialTarget: 'sandbox' as const,
   };
   return { worker: outbound(props, env), props, env, recordEgressRequest, get, idFromString };
 }
@@ -129,6 +132,213 @@ describe('ContainersOutbound egress enforcement', () => {
       expect(upstream).toHaveBeenCalledTimes(available ? 1 : 0);
     }
   );
+  it('forwards the sandbox target when resolving a network secret alias', async () => {
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-audit' ? 'container-1' : id),
+        }),
+      },
+      SANDBOX_CONTROL: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential('ses-audit', 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'sandbox',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith('ses-audit');
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('forwards the environment-build target when resolving a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const upstreamSecret = 'synthetic-upstream-value';
+    const resolveCredential = vi.fn(async () => ({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: upstreamSecret,
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    }));
+    const getByName = vi.fn(() => ({ resolveCredential }));
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+      ENVIRONMENT_BUILD: { getByName },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    let forwardedAuthorization: string | null = null;
+    const upstream = vi.fn(async (request: Request) => {
+      forwardedAuthorization = request.headers.get('authorization');
+      return new Response('forwarded');
+    });
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('forwarded');
+    expect(forwardedAuthorization).toBe(`Bearer ${upstreamSecret}`);
+    expect(getByName).toHaveBeenCalledExactlyOnceWith(environmentId);
+    expect(resolveCredential).toHaveBeenCalledExactlyOnceWith({
+      credential: alias,
+      outboundContainerId: 'container-1',
+      url: 'https://api.example.com/resource',
+      method: 'GET',
+    });
+    expect(upstream).toHaveBeenCalledOnce();
+  });
+
+  it('reports a missing builder namespace as unavailable for a builder secret alias', async () => {
+    const environmentId = '11111111-1111-4111-8111-111111111111';
+    const physicalBuilderId = await builderSandboxId(environmentId);
+    const env = {
+      SANDBOX_CONTAINERS: {
+        idFromName: (id: string) => ({
+          toString: () => (id === physicalBuilderId ? 'container-1' : id),
+        }),
+      },
+    } as unknown as ContainersOutboundEnv;
+    const alias = createControlPlaneCredential(builderCredentialScope(environmentId), 'secret');
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+
+    const response = await outbound(
+      {
+        containerId: 'container-1',
+        egressAllowlist: ['api.example.com'],
+        credentialTarget: 'environment-build',
+      },
+      env
+    ).fetch(
+      new Request('https://api.example.com/resource', {
+        headers: { authorization: `Bearer ${alias}` },
+      })
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'network_secret_unavailable',
+      retryable: false,
+    });
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      label: 'sandbox alias on environment-build',
+      sandboxId: 'ses-audit',
+      environmentId: undefined,
+      credentialTarget: 'environment-build',
+      error: 'network_secret_unknown',
+    },
+    {
+      label: 'builder alias on sandbox',
+      sandboxId: undefined,
+      environmentId: '11111111-1111-4111-8111-111111111111',
+      credentialTarget: 'sandbox',
+      error: 'network_secret_build_scope_denied',
+    },
+  ] as const)(
+    'denies a network secret alias for $label',
+    async ({ sandboxId, environmentId, credentialTarget, error }) => {
+      const resolveCredential = vi.fn();
+      const sandboxGetByName = vi.fn(() => ({ resolveCredential }));
+      const buildGetByName = vi.fn(() => ({ resolveCredential }));
+      const physicalBuilderId =
+        environmentId === undefined ? undefined : await builderSandboxId(environmentId);
+      const containerLogicalId = physicalBuilderId ?? sandboxId ?? 'ses-audit';
+      const env = {
+        SANDBOX_CONTAINERS: {
+          idFromName: (id: string) => ({
+            toString: () => (id === containerLogicalId ? 'container-1' : id),
+          }),
+          idFromString: (id: string) => id,
+          get: () => ({ outboundCredentialTarget: async () => 'sandbox' }),
+        },
+        SANDBOX_CONTROL: { getByName: sandboxGetByName },
+        ENVIRONMENT_BUILD: { getByName: buildGetByName },
+      } as unknown as ContainersOutboundEnv;
+      const alias = createControlPlaneCredential(
+        environmentId === undefined
+          ? (sandboxId ?? 'ses-audit')
+          : builderCredentialScope(environmentId),
+        'secret'
+      );
+      const upstream = vi.fn();
+      vi.stubGlobal('fetch', upstream);
+
+      const response = await outbound(
+        {
+          containerId: 'container-1',
+          egressAllowlist: ['api.example.com'],
+          credentialTarget,
+        },
+        env
+      ).fetch(
+        new Request('https://api.example.com/resource', {
+          headers: { authorization: `Bearer ${alias}` },
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error });
+      expect(sandboxGetByName).not.toHaveBeenCalled();
+      expect(buildGetByName).not.toHaveBeenCalled();
+      expect(resolveCredential).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    }
+  );
+
   it.each([undefined, false])(
     'does not write audit records when opted out: %s',
     async egressAudit => {
@@ -215,6 +425,7 @@ describe('ContainersOutbound egress enforcement', () => {
     expect(JSON.stringify(recordEgressRequest.mock.calls)).not.toMatch(/secret|private|token/);
     expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
       containerId: 'container-1',
+      credentialTarget: 'sandbox',
       executionCtx: expect.objectContaining({ props: expect.anything() }),
     });
     const forwarded = vi.mocked(handleManagedScmOutbound).mock.calls[0]?.[0];

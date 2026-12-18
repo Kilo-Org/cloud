@@ -90,6 +90,7 @@ describe('network secrets in Workers', () => {
           allocationRef: 'synthetic-allocation',
           egressAudit: true,
           egressAllowlist: ['api.example.com', 'other.example.com'],
+          credentialTarget: 'sandbox',
         },
       }),
       workerEnv

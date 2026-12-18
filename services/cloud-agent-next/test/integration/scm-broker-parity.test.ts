@@ -211,7 +211,11 @@ async function harness(
   });
   const native = new ContainersOutbound(
     Object.assign(createExecutionContext(), {
-      props: { containerId: binding, ...(egressAllowlist ? { egressAllowlist } : {}) },
+      props: {
+        containerId: binding,
+        credentialTarget: 'sandbox',
+        ...(egressAllowlist ? { egressAllowlist } : {}),
+      },
     }),
     env
   );

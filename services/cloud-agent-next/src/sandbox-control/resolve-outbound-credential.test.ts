@@ -1,26 +1,39 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveOutboundCredential } from './resolve-outbound-credential.js';
+import {
+  resolveOutboundCredential,
+  type OutboundCredentialTarget,
+} from './resolve-outbound-credential.js';
 import { createControlPlaneCredential } from './managed-credential.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { builderSandboxId } from '../environment-build/builder-identity.js';
 
 const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+const OTHER_ENVIRONMENT_ID = '22222222-2222-4222-8222-222222222222';
 const SANDBOX_ID = 'sbx-victim';
 const SENDER_ID = 'sbx-sender';
 
-function containersNamespace(containerIdFor: (logicalId: string) => string) {
+function containersNamespace(
+  containerIdFor: (logicalId: string) => string,
+  containerTarget: OutboundCredentialTarget | null
+) {
   const idFromName = vi.fn((logicalId: string) => ({
     toString: () => containerIdFor(logicalId),
   }));
-  return { idFromName };
+  const outboundCredentialTarget = vi.fn(async () => containerTarget);
+  const idFromString = vi.fn((id: string) => id);
+  const get = vi.fn(() => ({ outboundCredentialTarget }));
+  return { idFromName, idFromString, get, outboundCredentialTarget };
 }
 
-function fixture(containerIdFor: (logicalId: string) => string = id => `container:${id}`) {
+function fixture(
+  containerIdFor: (logicalId: string) => string = id => `container:${id}`,
+  containerTarget: OutboundCredentialTarget | null = null
+) {
   const resolveCredential = vi.fn(async () => ({ credential: 'resolved' }));
   const sandboxGetByName = vi.fn(() => ({ resolveCredential }));
   const buildResolveCredential = vi.fn(async () => ({ credential: 'resolved' }));
   const buildGetByName = vi.fn(() => ({ resolveCredential: buildResolveCredential }));
-  const containers = containersNamespace(containerIdFor);
+  const containers = containersNamespace(containerIdFor, containerTarget);
   const env = {
     SANDBOX_CONTAINERS: containers,
     SANDBOX_CONTROL: { getByName: sandboxGetByName },
@@ -52,7 +65,10 @@ describe('resolveOutboundCredential routing authentication', () => {
     const senderContainerId = `container:${SENDER_ID}`;
 
     await expect(
-      resolveOutboundCredential(f.env, requestFor(credential, senderContainerId))
+      resolveOutboundCredential(f.env, {
+        ...requestFor(credential, senderContainerId),
+        credentialTarget: 'sandbox',
+      })
     ).resolves.toBeNull();
     expect(f.sandboxGetByName).not.toHaveBeenCalled();
     expect(f.resolveCredential).not.toHaveBeenCalled();
@@ -64,9 +80,13 @@ describe('resolveOutboundCredential routing authentication', () => {
       builderCredentialScope(ENVIRONMENT_ID),
       'github'
     );
+    const otherBuilderContainerId = `container:${await builderSandboxId(OTHER_ENVIRONMENT_ID)}`;
 
     await expect(
-      resolveOutboundCredential(f.env, requestFor(credential, 'container:another-builder'))
+      resolveOutboundCredential(f.env, {
+        ...requestFor(credential, otherBuilderContainerId),
+        credentialTarget: 'environment-build',
+      })
     ).resolves.toBeNull();
     expect(f.buildGetByName).not.toHaveBeenCalled();
     expect(f.buildResolveCredential).not.toHaveBeenCalled();
@@ -87,6 +107,43 @@ describe('resolveOutboundCredential routing authentication', () => {
     expect(f.sandboxGetByName).not.toHaveBeenCalled();
   });
 
+  it('resolves a sandbox alias for a legacy container recorded as sandbox', async () => {
+    const f = fixture(undefined, 'sandbox');
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
+    ).resolves.toEqual({ credential: 'resolved' });
+    expect(f.sandboxGetByName).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID);
+    expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a sandbox-shaped alias on a legacy builder container', async () => {
+    const f = fixture(undefined, 'environment-build');
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const credential = createControlPlaneCredential(physicalBuilderId, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${physicalBuilderId}`))
+    ).resolves.toBeNull();
+    expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('rejects a legacy sandbox alias outside the container scope before looking up the record', async () => {
+    const f = fixture(undefined, 'sandbox');
+    const credential = createControlPlaneCredential(SENDER_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
+    ).resolves.toBeNull();
+    expect(f.containers.get).not.toHaveBeenCalled();
+    expect(f.containers.outboundCredentialTarget).not.toHaveBeenCalled();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
   it('rejects a sandbox targeting environment build', async () => {
     const f = fixture();
     const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
@@ -102,6 +159,19 @@ describe('resolveOutboundCredential routing authentication', () => {
       })
     ).resolves.toBeNull();
     expect(f.buildGetByName).not.toHaveBeenCalled();
+  });
+
+  it('rejects a builder using a sandbox-shaped alias with its own physical container ID on legacy props', async () => {
+    const f = fixture(undefined, 'environment-build');
+    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
+    const credential = createControlPlaneCredential(physicalBuilderId, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${physicalBuilderId}`))
+    ).resolves.toBeNull();
+    expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.resolveCredential).not.toHaveBeenCalled();
   });
 
   it('resolves a legitimate sandbox alias and forwards only the DO RPC contract fields', async () => {
@@ -148,7 +218,7 @@ describe('resolveOutboundCredential routing authentication', () => {
     });
   });
 
-  it('fails closed for missing bindings, empty container IDs, and kilo aliases', async () => {
+  it('rejects empty container IDs and kilo aliases', async () => {
     const f = fixture(id => `container:${id}`);
     const sandboxCredential = createControlPlaneCredential(SANDBOX_ID, 'secret');
     const validContainerId = `container:${SANDBOX_ID}`;
@@ -156,18 +226,41 @@ describe('resolveOutboundCredential routing authentication', () => {
     await expect(
       resolveOutboundCredential(f.env, requestFor(sandboxCredential, ''))
     ).resolves.toBeNull();
+
+    const kilo = createControlPlaneCredential(SANDBOX_ID, 'kilo');
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(kilo, validContainerId))
+    ).resolves.toBeNull();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.buildGetByName).not.toHaveBeenCalled();
+  });
+
+  it('reports missing bindings as unavailable rather than an unknown alias', async () => {
+    const f = fixture(id => `container:${id}`);
+    const sandboxCredential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+    const validContainerId = `container:${SANDBOX_ID}`;
+
     await expect(
       resolveOutboundCredential(
         { ...f.env, SANDBOX_CONTAINERS: undefined } as unknown as Cloudflare.Env,
         requestFor(sandboxCredential, validContainerId)
       )
-    ).resolves.toBeNull();
+    ).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: false,
+    });
     await expect(
       resolveOutboundCredential(
         { ...f.env, SANDBOX_CONTROL: undefined } as unknown as Cloudflare.Env,
-        requestFor(sandboxCredential, validContainerId)
+        {
+          ...requestFor(sandboxCredential, validContainerId),
+          credentialTarget: 'sandbox',
+        }
       )
-    ).resolves.toBeNull();
+    ).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: false,
+    });
 
     const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
     const builderCredential = createControlPlaneCredential(
@@ -179,13 +272,9 @@ describe('resolveOutboundCredential routing authentication', () => {
         { ...f.env, ENVIRONMENT_BUILD: undefined } as unknown as Cloudflare.Env,
         requestFor(builderCredential, `container:${physicalBuilderId}`)
       )
-    ).resolves.toBeNull();
-
-    const kilo = createControlPlaneCredential(SANDBOX_ID, 'kilo');
-    await expect(
-      resolveOutboundCredential(f.env, requestFor(kilo, validContainerId))
-    ).resolves.toBeNull();
-    expect(f.sandboxGetByName).not.toHaveBeenCalled();
-    expect(f.buildGetByName).not.toHaveBeenCalled();
+    ).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: false,
+    });
   });
 });

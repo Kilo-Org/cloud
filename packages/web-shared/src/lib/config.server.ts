@@ -37,8 +37,6 @@ function gatewaySecretEnvFallback(name: (typeof GATEWAY_PRODUCTION_SECRET_NAMES)
 }
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
-export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
-  getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
 export const WORKOS_CLIENT_ID = getEnvVariable('WORKOS_CLIENT_ID');
@@ -87,11 +85,6 @@ export const IMPACT_ADVOCATE_API_BASE_URL =
 export const IMPACT_ADVOCATE_DEBUG_LOGGING =
   getEnvVariable('IMPACT_ADVOCATE_DEBUG_LOGGING') === 'true';
 
-// Gates the Coding Plans UI on the /subscriptions route. Hidden by default so
-// the feature can ship dark; set CODING_PLANS_PURCHASE_ENABLED=true to reveal it.
-export const CODING_PLANS_PURCHASE_ENABLED =
-  getEnvVariable('CODING_PLANS_PURCHASE_ENABLED') === 'true';
-
 export function isLocalCodeReviewDevelopmentEnabled(): boolean {
   return (
     !!getEnvVariable('DEBUG_SHOW_DEV_UI') &&
@@ -122,9 +115,6 @@ export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
   return getEnvVariable('AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
 }
 
-export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
-export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
-
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
 
@@ -139,8 +129,7 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
   'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS'
 );
 
-// Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+// Kilo organization id whose members may store a personal GitHub commit signing key.
 export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty

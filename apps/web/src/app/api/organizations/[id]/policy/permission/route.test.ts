@@ -747,10 +747,6 @@ test('fails closed without an ETag for a directly seeded attached v1 policy', as
 });
 
 test('resolves organization locks from v2 client configuration records', async () => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    KILO_ORG_LOCK_ENABLED: 'true',
-  });
   await setAllowlist();
   const lock = await seed(
     'client_configuration',
@@ -773,10 +769,6 @@ test('resolves organization locks from v2 client configuration records', async (
 });
 
 test('preserves directly seeded v1 organization locks and ignores malformed non-lock rows', async () => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    KILO_ORG_LOCK_ENABLED: 'true',
-  });
   await setAllowlist();
   const lock = await seedLegacy(
     'client_configuration',
@@ -934,7 +926,6 @@ test('does not classify Enterprise organizations as unmanaged when enrollment ca
 });
 
 test('locks only affected members of allowlisted organizations without changing the policy document', async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   await setAllowlist();
   const unlisted = await createOrganization();
   await addMember(member, unlisted);
@@ -1041,7 +1032,6 @@ test('locks only affected members of allowlisted organizations without changing 
 });
 
 test('blocks opted-in profiles on conflicting locks even when one is outside the auth organization', async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   const otherOrganization = await createOrganization();
   await addMember(owner, otherOrganization, 'owner');
   await addMember(member, otherOrganization);
@@ -1092,7 +1082,6 @@ test('blocks opted-in profiles on conflicting locks even when one is outside the
 });
 
 test('keeps a direct membership lock when the organization is omitted from the profile picker', async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   const child = await createOrganization();
   await db
     .update(organizations)
@@ -1135,16 +1124,11 @@ test('keeps a direct membership lock when the organization is omitted from the p
   });
 });
 
-test('lock rollout is default off and policy edits cannot erase a stored lock', async () => {
+test('policy edits preserve a stored lock until explicitly cleared', async () => {
   await setAllowlist();
   const token = await accountToken(member);
   const name = 'Legacy-compatible lock';
   const document = { disable_telemetry: true };
-  const env = jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: '' });
-  await expect(
-    seed('client_configuration', name, document, organizationId, true)
-  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   const policyId = await seed('client_configuration', name, document, organizationId, true);
   await link({ type: 'default' }, 'client_configuration', policyId);
   const [row] = await db
@@ -1163,16 +1147,6 @@ test('lock rollout is default off and policy edits cannot erase a stored lock', 
   expect(await (await requestProfile({ token })).json()).toMatchObject({
     clientContext: { lockedOrganizationId: organizationId },
   });
-  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: '' });
-  await expect(
-    updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
-      restrictToOrganization: false,
-    })
-  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-  expect(await (await requestProfile({ token })).json()).toMatchObject({
-    clientContext: { lockedOrganizationId: null },
-  });
-  env.replaceValue({ ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   await updateNamedOrganizationPolicy(adminAccess(organizationId), policyId, {
     restrictToOrganization: false,
   });
@@ -1182,7 +1156,6 @@ test('lock rollout is default off and policy edits cannot erase a stored lock', 
 });
 
 test('does not authorize client context when an attached lock policy document fails validation', async () => {
-  jest.replaceProperty(process, 'env', { ...process.env, KILO_ORG_LOCK_ENABLED: 'true' });
   await setAllowlist();
   const policyId = await seed('client_configuration', 'Attached lock', {}, organizationId, true);
   await link({ type: 'default' }, 'client_configuration', policyId);

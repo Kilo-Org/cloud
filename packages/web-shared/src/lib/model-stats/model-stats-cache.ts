@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { ENKRYPT_PUBLICATION_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { enkrypt_sync_state, modelStats, type ModelStats } from '@kilocode/db/schema';
 import { desc, eq, sql } from 'drizzle-orm';
@@ -56,13 +55,6 @@ export function isModelStatsSnapshotFresh(snapshot: ModelStatsCacheMetadata): bo
 }
 
 async function loadEntries(fromDb: ModelStatsLoadClient): Promise<ModelStatsCacheEntry[]> {
-  if (!ENKRYPT_PUBLICATION_ENABLED) {
-    const rows = await fromDb
-      .select({ stat: modelStats })
-      .from(modelStats)
-      .orderBy(desc(modelStats.codingIndex));
-    return rows.map(row => ({ ...row, verification: undefined }));
-  }
   return fromDb
     .select({
       stat: modelStats,

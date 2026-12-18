@@ -1,9 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-}));
-
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     select: jest.fn(() => ({ from: jest.fn(() => ({ where: mockRead })) })),
@@ -41,7 +35,6 @@ import { sendAdminSlackNotification } from '@kilocode/web-shared/lib/slack/admin
 import vercelConfig from '../../../../../vercel.json';
 import { GET, maxDuration } from './route';
 
-let mockEnabled = true;
 const mockRead = jest.fn<Promise<unknown[]>, []>();
 const mockHealth = jest.mocked(getEnkryptSyncHealth);
 const sensitive = 'sensitive-header-body-SQL-parameters';
@@ -112,7 +105,6 @@ describe('GET /api/cron/check-enkrypt-health', () => {
         jest.requireActual<typeof EnkryptStatus>('@/lib/model-stats/enkrypt-status')
           .getEnkryptSyncHealth
       );
-    mockEnabled = true;
     jest.replaceProperty(process, 'env', {
       NODE_ENV: 'test',
       VERCEL_ENV: 'production',
@@ -160,18 +152,6 @@ describe('GET /api/cron/check-enkrypt-health', () => {
     expect((await GET(request(`Bearer ${secret}`))).status).toBe(401);
     expect(mockHealth).not.toHaveBeenCalled();
     expect(createScheduledJobRun).not.toHaveBeenCalled();
-  });
-
-  it('returns disabled without reading state', async () => {
-    mockEnabled = false;
-    const response = await GET(request());
-    expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('no-store');
-    expect(await response.json()).toEqual({ ...unavailable, status: 'disabled', reason: null });
-    expect(db.select).not.toHaveBeenCalled();
-    expect(emitScheduledJobEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ outcome: 'succeeded', status: 'disabled', skipped: true })
-    );
   });
 
   it('reports a zero-change successful check as healthy using only explicit primary fields', async () => {

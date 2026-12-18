@@ -40,11 +40,10 @@ export async function GET(request: NextRequest) {
     };
   }
 
-  const healthy = health.status === 'healthy' || health.status === 'disabled';
+  const healthy = health.status === 'healthy';
   const metadata = {
     status: health.status,
     reason: health.reason ?? undefined,
-    skipped: health.status === 'disabled',
     last_attempt_at: health.lastAttemptAt ?? undefined,
     last_success_at: health.lastSuccessAt ?? undefined,
     baseline_matched_count: health.baselineMatchedCount ?? undefined,

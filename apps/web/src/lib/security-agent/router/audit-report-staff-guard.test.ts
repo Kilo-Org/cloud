@@ -23,8 +23,6 @@ import {
 } from '@/tests/helpers/admin-network.helper';
 import { SecurityAuditLogAction } from '@/lib/security-agent/core/enums';
 
-process.env.SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START = '2026-06-17T12:00:00.000Z';
-
 const REPORT_RANGE = { startDate: '2026-07-01', endDate: '2026-07-31' };
 
 let events: AdminAccessEvent[] = [];

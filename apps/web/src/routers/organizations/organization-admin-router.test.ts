@@ -718,9 +718,9 @@ describe('organization admin router', () => {
       expect(credit).toMatchObject({
         is_free: false,
         credit_source: 'admin',
-        paid_credit_policy: 'legacy',
-        expiry_date: null,
+        paid_credit_policy: 'one_year',
       });
+      expect(credit?.expiry_date).toEqual(expect.any(String));
     });
 
     it('should successfully grant positive credits', async () => {
@@ -898,7 +898,7 @@ describe('organization admin router', () => {
         creditKind: 'paid',
         expiry_date: pastDate,
       });
-      // Negative grants store no expiry at all.
+      // A negative grant retires the paid lot and inherits its captured expiry.
       await caller.organizations.admin.grantCredit({
         organizationId: testOrganization.id,
         amount_usd: -5,
@@ -911,8 +911,12 @@ describe('organization admin router', () => {
         .from(credit_transactions)
         .where(eq(credit_transactions.organization_id, testOrganization.id));
       expect(txns).toHaveLength(2);
+      const paid = txns.find(t => t.amount_microdollars > 0)!;
       const debit = txns.find(t => t.amount_microdollars < 0)!;
-      expect(debit.expiry_date).toBeNull();
+      expect(paid).toMatchObject({ paid_credit_policy: 'one_year' });
+      expect(paid.expiry_date).not.toBeNull();
+      expect(new Date(paid.expiry_date!).getTime()).toBeGreaterThan(Date.now());
+      expect(debit.expiry_date).toBe(paid.expiry_date);
     });
 
     it('should store expiry from expiry_hours', async () => {

@@ -60,23 +60,17 @@ function scrollSelectedTabIntoView(element: HTMLButtonElement | null) {
   element?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-export function PersonalSubscriptions({ codingPlansEnabled }: { codingPlansEnabled: boolean }) {
+export function PersonalSubscriptions() {
   const [showTerminal, setShowTerminal] = useState(false);
   const selectedTab = useSyncExternalStore(
     subscribeToSubscriptionTabChange,
     getSubscriptionTabSnapshot,
     getSubscriptionTabServerSnapshot
   );
-  // Fall back to the Kilo Pass tab when Coding Plans is hidden so a stale
-  // #coding-plans hash never selects a tab that isn't rendered.
-  const activeTab =
-    selectedTab === 'coding-plans' && !codingPlansEnabled ? 'kilo-pass' : selectedTab;
   const trpc = useTRPC();
   const kiloPassQuery = useQuery(trpc.kiloPass.getState.queryOptions());
   const kiloClawQuery = useQuery(trpc.kiloclaw.listPersonalSubscriptions.queryOptions());
-  const codingPlansQuery = useQuery(
-    trpc.codingPlans.listSubscriptions.queryOptions(undefined, { enabled: codingPlansEnabled })
-  );
+  const codingPlansQuery = useQuery(trpc.codingPlans.listSubscriptions.queryOptions());
 
   const hasTerminalSubscriptions =
     (kiloPassQuery.data?.subscription != null &&
@@ -103,13 +97,13 @@ export function PersonalSubscriptions({ codingPlansEnabled }: { codingPlansEnabl
       }
     >
       <Tabs
-        value={activeTab}
+        value={selectedTab}
         onValueChange={value => replaceSubscriptionTabHash(getSubscriptionTabFromHash(`#${value}`))}
         className="space-y-6"
       >
         <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-xl p-1">
           <TabsTrigger
-            ref={activeTab === 'kilo-pass' ? scrollSelectedTabIntoView : undefined}
+            ref={selectedTab === 'kilo-pass' ? scrollSelectedTabIntoView : undefined}
             value="kilo-pass"
             className={subscriptionTabClassName}
           >
@@ -117,23 +111,21 @@ export function PersonalSubscriptions({ codingPlansEnabled }: { codingPlansEnabl
             Kilo Pass
           </TabsTrigger>
           <TabsTrigger
-            ref={activeTab === 'kiloclaw' ? scrollSelectedTabIntoView : undefined}
+            ref={selectedTab === 'kiloclaw' ? scrollSelectedTabIntoView : undefined}
             value="kiloclaw"
             className={subscriptionTabClassName}
           >
             <KiloCrabIcon className="size-4" />
             KiloClaw
           </TabsTrigger>
-          {codingPlansEnabled ? (
-            <TabsTrigger
-              ref={activeTab === 'coding-plans' ? scrollSelectedTabIntoView : undefined}
-              value="coding-plans"
-              className={subscriptionTabClassName}
-            >
-              <Code2 className="size-4" />
-              Coding Plans
-            </TabsTrigger>
-          ) : null}
+          <TabsTrigger
+            ref={selectedTab === 'coding-plans' ? scrollSelectedTabIntoView : undefined}
+            value="coding-plans"
+            className={subscriptionTabClassName}
+          >
+            <Code2 className="size-4" />
+            Coding Plans
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="kilo-pass" className="mt-0">
           <KiloPassGroup showTerminal={showTerminal} hideHeader />
@@ -141,11 +133,9 @@ export function PersonalSubscriptions({ codingPlansEnabled }: { codingPlansEnabl
         <TabsContent value="kiloclaw" className="mt-0">
           <KiloClawGroup showTerminal={showTerminal} hideHeader />
         </TabsContent>
-        {codingPlansEnabled ? (
-          <TabsContent value="coding-plans" className="mt-0">
-            <CodingPlansGroup showTerminal={showTerminal} hideHeader />
-          </TabsContent>
-        ) : null}
+        <TabsContent value="coding-plans" className="mt-0">
+          <CodingPlansGroup showTerminal={showTerminal} hideHeader />
+        </TabsContent>
       </Tabs>
     </PageLayout>
   );

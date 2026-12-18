@@ -4,6 +4,7 @@ import { useQuery, useQueryClient, useInfiniteQuery } from '@tanstack/react-quer
 import type { QueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
+import { z } from 'zod';
 import {
   AlertTriangle,
   Bot,
@@ -49,44 +50,57 @@ interface GraceWindow {
   readonly startedAt: number;
 }
 
+const stringSchema = z.string();
+const numberSchema = z.number();
+const booleanSchema = z.boolean();
+const recordSchema = z.record(z.string(), z.unknown());
+const errorEnvelopeSchema = z.looseObject({
+  data: z.unknown().optional(),
+  shape: z.unknown().optional(),
+});
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null;
+  recordSchema.safeParse(value).success;
+
+interface ErrorDetailsRecords {
+  readonly direct: Record<string, unknown> | undefined;
+  readonly nested: Record<string, unknown> | undefined;
+}
 
 /** Pick the tRPC error details carried directly or under `shape.data`. */
-const errorDataRecord = (error: unknown): Record<string, unknown> | undefined => {
-  if (!isRecord(error)) {
-    return undefined;
+const errorDetailsRecords = (error: unknown): ErrorDetailsRecords => {
+  const parsed = errorEnvelopeSchema.safeParse(error);
+  if (!parsed.success) {
+    return { direct: undefined, nested: undefined };
   }
-  if (isRecord(error['data'])) {
-    return error['data'];
-  }
-  if (isRecord(error['shape']) && isRecord(error['shape']['data'])) {
-    return error['shape']['data'];
-  }
-  return undefined;
+  const rawDirect = parsed.data.data;
+  const direct = isRecord(rawDirect) ? rawDirect : undefined;
+  const shape = isRecord(parsed.data.shape) ? parsed.data.shape : undefined;
+  const rawNested = shape?.['data'];
+  const nested = isRecord(rawNested) ? rawNested : undefined;
+  return { direct, nested };
 };
 
 /** HTTP status a tRPC client error carries, so the copy names the real cause. */
 export const queryErrorStatus = (error: unknown): number | undefined => {
-  if (!isRecord(error)) {
-    return undefined;
+  const { direct, nested } = errorDetailsRecords(error);
+  const directStatus = numberSchema.safeParse(direct?.['httpStatus']);
+  if (directStatus.success) {
+    return directStatus.data;
   }
-  const direct = isRecord(error['data']) ? error['data']['httpStatus'] : undefined;
-  if (typeof direct === 'number') {
-    return direct;
-  }
-  const nested =
-    isRecord(error['shape']) && isRecord(error['shape']['data'])
-      ? error['shape']['data']['httpStatus']
-      : undefined;
-  return typeof nested === 'number' ? nested : undefined;
+  const nestedStatus = numberSchema.safeParse(nested?.['httpStatus']);
+  return nestedStatus.success ? nestedStatus.data : undefined;
 };
 
-/** tRPC error code a client error carries, when present. */
+/** Error code a tRPC client error carries, when present. */
 export const queryErrorCode = (error: unknown): string | undefined => {
-  const data = errorDataRecord(error);
-  const code = data?.['code'];
-  return typeof code === 'string' ? code : undefined;
+  const { direct, nested } = errorDetailsRecords(error);
+  const directCode = stringSchema.safeParse(direct?.['code']);
+  if (directCode.success) {
+    return directCode.data;
+  }
+  const nestedCode = stringSchema.safeParse(nested?.['code']);
+  return nestedCode.success ? nestedCode.data : undefined;
 };
 
 /** Auth failures that will not recover by retrying the same request. */
@@ -132,14 +146,17 @@ const activeSessionsRetry = (
     return false;
   }
   const defaultRetry = queryClient.getDefaultOptions().queries?.retry;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- React Query's typed retry option is a boolean | number | callback union; narrow the configured callback variant.
   if (typeof defaultRetry === 'function') {
     return defaultRetry(failureCount, queryError);
   }
-  if (typeof defaultRetry === 'number') {
-    return failureCount < defaultRetry;
+  const retryCount = numberSchema.safeParse(defaultRetry);
+  if (retryCount.success) {
+    return failureCount < retryCount.data;
   }
-  if (typeof defaultRetry === 'boolean') {
-    return defaultRetry;
+  const retryEnabled = booleanSchema.safeParse(defaultRetry);
+  if (retryEnabled.success) {
+    return retryEnabled.data;
   }
   return failureCount < 3;
 };
@@ -181,15 +198,19 @@ const sessionRowAffectsActiveList = (
   if (row['parentSessionId'] !== null) {
     return false;
   }
-  const sessionId = typeof row['sessionId'] === 'string' ? row['sessionId'] : null;
-  if (sessionId !== null && scope.activeSessionIds.has(sessionId)) {
+  const sessionId = stringSchema.safeParse(row['sessionId']);
+  if (sessionId.success && scope.activeSessionIds.has(sessionId.data)) {
     return true;
   }
   const eventOrganizationId = row['organizationId'];
-  if (eventOrganizationId !== null && typeof eventOrganizationId !== 'string') {
-    return false;
+  if (eventOrganizationId === null) {
+    return organizationsMatch(scope.organizationId, null);
   }
-  return organizationsMatch(scope.organizationId, eventOrganizationId);
+  const parsedOrganizationId = stringSchema.safeParse(eventOrganizationId);
+  return (
+    parsedOrganizationId.success &&
+    organizationsMatch(scope.organizationId, parsedOrganizationId.data)
+  );
 };
 
 export const sessionEventAffectsActiveList = (
@@ -200,17 +221,18 @@ export const sessionEventAffectsActiveList = (
   if (!isRecord(data)) {
     return false;
   }
+  const { session } = data;
   if (eventName === 'session.created' || eventName === 'session.updated') {
-    return isRecord(data['session']) ? sessionRowAffectsActiveList(data['session'], scope) : false;
+    return isRecord(session) ? sessionRowAffectsActiveList(session, scope) : false;
   }
   if (eventName === 'session.deleted') {
     return sessionRowAffectsActiveList(data, scope);
   }
-  if (isRecord(data['session'])) {
-    return sessionRowAffectsActiveList(data['session'], scope);
+  if (isRecord(session)) {
+    return sessionRowAffectsActiveList(session, scope);
   }
-  const sessionId = typeof data['sessionId'] === 'string' ? data['sessionId'] : null;
-  return sessionId !== null && scope.activeSessionIds.has(sessionId);
+  const sessionId = stringSchema.safeParse(data['sessionId']);
+  return sessionId.success && scope.activeSessionIds.has(sessionId.data);
 };
 
 interface ActiveSessionRow {
@@ -334,7 +356,7 @@ const ActiveSessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { isActive = true, token, trpcClient, userWebConnection } = useExtensionAgents();
+  const { isActive, token, trpcClient, userWebConnection } = useExtensionAgents();
   const queryClient = useQueryClient();
   const [connected, setConnected] = useState(() => userWebConnection.isConnected());
   const [showOffline, setShowOffline] = useState(false);
@@ -397,7 +419,7 @@ const ActiveSessionsSection = ({
           pendingTrailingRef.current = true;
           return;
         }
-        void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+        void queryClient.invalidateQueries({ exact: true, queryKey }, { cancelRefetch: false });
       }, WS_INVALIDATE_COALESCE_MS);
     };
 
@@ -473,7 +495,7 @@ const ActiveSessionsSection = ({
     if (terminalAuthErrorRef.current) {
       return;
     }
-    void queryClient.invalidateQueries({ queryKey, exact: true }, { cancelRefetch: false });
+    void queryClient.invalidateQueries({ exact: true, queryKey }, { cancelRefetch: false });
   }, [isFetching, isActive, queryClient, organizationId, token]);
 
   const errorDescription = describeFetchError(error, queryErrorStatus(error));
@@ -609,7 +631,7 @@ const HistorySessionsSection = ({
   onOpenSession: (kiloSessionId: string) => void;
   organizationId: string | null;
 }): JSX.Element => {
-  const { isActive = true, token, trpcClient } = useExtensionAgents();
+  const { isActive, token, trpcClient } = useExtensionAgents();
   const queryClient = useQueryClient();
   const [inputValue, setInputValue] = useState('');
   const [searchQuery, setSearchQuery] = useState('');

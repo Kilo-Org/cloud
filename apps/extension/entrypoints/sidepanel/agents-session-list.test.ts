@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- the response-shape helpers and their failure-mode cases share one contract */
 import { describe, expect, it } from 'vitest';
 import {
   activeSessionsRefetchInterval,

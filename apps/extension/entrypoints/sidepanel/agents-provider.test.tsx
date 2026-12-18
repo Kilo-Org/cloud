@@ -1,4 +1,4 @@
-/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
+/* eslint-disable import/first, jest/max-expects, jest/no-hooks, jest/no-untyped-mock-factory, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { StrictMode } from 'react';
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   releaseConnection: vi.fn(),
   retainConnection: vi.fn(),
 }));
-mocks.retainConnection.mockImplementation(() => mocks.releaseConnection);
+mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
 
 vi.mock('@kilocode/cloud-agent-sdk', () => ({
   createBrowserLifecycleHooks: () => ({}),
@@ -47,13 +47,18 @@ const flushMicrotasks = async () => {
   });
 };
 
+const Consumer = ({ capture }: { capture: (value: ExtensionAgentsContextValue) => void }) => {
+  capture(useExtensionAgents());
+  return <div />;
+};
+
 describe('ExtensionAgentsProvider teardown', () => {
   beforeEach(() => {
     mocks.destroyManager.mockReset();
     mocks.destroyWebConnection.mockReset();
     mocks.releaseConnection.mockReset();
     mocks.retainConnection.mockReset();
-    mocks.retainConnection.mockImplementation(() => mocks.releaseConnection);
+    mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
   });
 
   it('destroys the manager before the web connection on unmount', async () => {
@@ -94,13 +99,12 @@ describe('ExtensionAgentsProvider teardown', () => {
 
   it('exposes reactive isActive without recreating provider resources', async () => {
     const captured: ExtensionAgentsContextValue[] = [];
-    const Consumer = () => {
-      captured.push(useExtensionAgents());
-      return <div />;
+    const capture = (value: ExtensionAgentsContextValue): void => {
+      captured.push(value);
     };
     const { rerender, unmount } = render(
       <ExtensionAgentsProvider credential={credential} isActive organizationId={null}>
-        <Consumer />
+        <Consumer capture={capture} />
       </ExtensionAgentsProvider>
     );
     await flushMicrotasks();
@@ -111,7 +115,7 @@ describe('ExtensionAgentsProvider teardown', () => {
 
     rerender(
       <ExtensionAgentsProvider credential={credential} isActive={false} organizationId={null}>
-        <Consumer />
+        <Consumer capture={capture} />
       </ExtensionAgentsProvider>
     );
     await flushMicrotasks();
@@ -126,7 +130,7 @@ describe('ExtensionAgentsProvider teardown', () => {
 
     rerender(
       <ExtensionAgentsProvider credential={credential} isActive organizationId={null}>
-        <Consumer />
+        <Consumer capture={capture} />
       </ExtensionAgentsProvider>
     );
     await flushMicrotasks();

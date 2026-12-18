@@ -1,4 +1,4 @@
-/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/prefer-import-in-mock -- module-state mocks drive the provider and websocket connection */
+/* eslint-disable id-length, import/first, jest/max-expects, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/no-hooks, vitest/prefer-called-times, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- module-state mocks drive the provider and websocket connection and each case asserts the request, subscription, and timer sequence together */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider, onlineManager } from '@tanstack/react-query';
@@ -103,7 +103,7 @@ const sessionListenerCount = (): number => {
 const emitSessionEvents = async (
   events: readonly (readonly [string, unknown])[]
 ): Promise<void> => {
-  await act(async () => {
+  act(() => {
     for (const [event, data] of events) {
       for (const listener of h.sessionListeners.get(event) ?? []) {
         listener(data);
@@ -177,8 +177,8 @@ describe('AgentsSessionList polling and event handling', () => {
     );
     await flush();
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
-    expect(h.state.history).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
+    expect(h.state.history).toHaveBeenCalledOnce();
     expect(sessionListenerCount()).toBe(4);
     expect(container.querySelector('[data-offline-grace-due-at]')).not.toBeNull();
 
@@ -192,7 +192,7 @@ describe('AgentsSessionList polling and event handling', () => {
     const { container, rerender } = renderList(queryClient);
     await flush(5000);
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
     expect(sessionListenerCount()).toBe(4);
     expect(container.textContent).toContain('Offline');
     expect(container.querySelector('[data-offline-grace-due-at]')).not.toBeNull();
@@ -237,13 +237,13 @@ describe('AgentsSessionList polling and event handling', () => {
     await flush();
     await flush();
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await emitSessionEvents([['session.updated', rootSessionEvent()]]);
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await flush(60_000);
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
   });
 
   it('keeps polling after retryable errors', async () => {
@@ -253,7 +253,7 @@ describe('AgentsSessionList polling and event handling', () => {
     await flush();
     await flush();
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await flush(30_000);
     await flush();
@@ -272,16 +272,16 @@ describe('AgentsSessionList polling and event handling', () => {
     await flush();
     await flush();
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
-    await act(async () => {
+    act(() => {
       onlineManager.setOnline(false);
       onlineManager.setOnline(true);
     });
     await flush();
     await flush();
     await flush();
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
   });
 
   it('still retries transient errors when default retries are enabled', async () => {
@@ -292,7 +292,8 @@ describe('AgentsSessionList polling and event handling', () => {
       },
     });
     renderList(queryClient);
-    for (let index = 0; index < 4; index++) {
+    for (let index = 0; index < 4; index += 1) {
+      // eslint-disable-next-line no-await-in-loop -- each retry delay settles before the next timer window
       await flush(100);
     }
 
@@ -306,7 +307,7 @@ describe('AgentsSessionList polling and event handling', () => {
     renderList(queryClient);
     await flush();
 
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await emitSessionEvents([
       [
@@ -320,7 +321,7 @@ describe('AgentsSessionList polling and event handling', () => {
         },
       ],
     ]);
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await emitSessionEvents([
       [
@@ -329,7 +330,7 @@ describe('AgentsSessionList polling and event handling', () => {
       ],
       ['session.status.updated', { sessionId: 'ses-hidden', status: 'running' }],
     ]);
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await emitSessionEvents([
       [
@@ -360,7 +361,8 @@ describe('AgentsSessionList polling and event handling', () => {
 
   it('never overlaps in-flight fetches and drains one trailing refresh', async () => {
     h.state.activeSessions.mockResolvedValueOnce({ sessions: [shownSession] });
-    let resolvePending: ((value: unknown) => void) | undefined;
+    let resolvePending: (value: unknown) => void = () => {};
+    // eslint-disable-next-line promise/avoid-new -- controlled fixture for pending resolution
     const pendingPromise = new Promise<unknown>(resolve => {
       resolvePending = resolve;
     });
@@ -369,7 +371,7 @@ describe('AgentsSessionList polling and event handling', () => {
     const queryClient = createQueryClient();
     renderList(queryClient);
     await flush();
-    expect(h.state.activeSessions).toHaveBeenCalledTimes(1);
+    expect(h.state.activeSessions).toHaveBeenCalledOnce();
 
     await emitSessionEvents([['session.updated', rootSessionEvent()]]);
     expect(h.state.activeSessions).toHaveBeenCalledTimes(2);
@@ -378,7 +380,7 @@ describe('AgentsSessionList polling and event handling', () => {
     expect(h.state.activeSessions).toHaveBeenCalledTimes(2);
 
     await act(async () => {
-      resolvePending?.({ sessions: [] });
+      resolvePending({ sessions: [] });
       await vi.advanceTimersByTimeAsync(0);
     });
     await flush();

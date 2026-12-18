@@ -6,7 +6,10 @@ import { assumeAwsKiloRole } from './aws-account-access.js';
 import { createAwsEc2RuntimeAccess } from './aws-ec2-runtime.js';
 import { createAwsRoleSessionCache } from './aws-runtime-access.js';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 describe('shared AWS account transport', () => {
   it('uses Kilo then customer role credentials', async () => {
     const env = {
@@ -312,6 +315,69 @@ describe('AWS BYOC configuration in the STS bundle', () => {
       retryable: true,
     });
   });
+
+  it('reads the bootstrap snapshot from the active per-call env', async () => {
+    const firstEnv = bundleEnv({
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
+    }).env;
+    const secondEnv = bundleEnv({
+      secrets: {
+        AWS_BYOC_CREDENTIALS: {
+          value: JSON.stringify({
+            accessKeyId: 'AKIABOOT1111111111',
+            secretAccessKey: 'rotated',
+          }),
+          version: 1,
+        },
+        AWS_BYOC_KILO_ROLE_ARN: roleArn,
+      },
+    }).env;
+    const { fetcher, assumptions } = assumeFetcher();
+    vi.stubGlobal('fetch', fetcher);
+    const runtime = createAwsEc2RuntimeAccess();
+
+    await runtime(EC2_TEST_CONFIG, { env: firstEnv as unknown as Env });
+    expect(assumptions()).toBe(2);
+
+    await runtime(EC2_TEST_CONFIG, { env: secondEnv as unknown as Env });
+    expect(assumptions()).toBe(4);
+  });
+
+  it('runs a cached bundle revalidation under the active per-call ctx', async () => {
+    let now = 1_700_000_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const bundle: Bundle = {
+      secrets: { AWS_BYOC_CREDENTIALS: bootstrap, AWS_BYOC_KILO_ROLE_ARN: roleArn },
+    };
+    const revalidation = Promise.withResolvers<void>();
+    let hang = false;
+    const env: CloudAgentNextSecretsEnv = {
+      ENVIRONMENT: 'production',
+      STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+      STS: {
+        getBundle: async () => {
+          if (hang) await revalidation.promise;
+          return bundleResponse(bundle);
+        },
+      },
+    };
+    const { fetcher } = assumeFetcher();
+    vi.stubGlobal('fetch', fetcher);
+    const runtime = createAwsEc2RuntimeAccess();
+    const firstCtx = { waitUntil: vi.fn() };
+    await runtime(EC2_TEST_CONFIG, { env: env as unknown as Env, ctx: firstCtx });
+    expect(firstCtx.waitUntil).not.toHaveBeenCalled();
+
+    now += 241_000;
+    hang = true;
+    const activeCtx = { waitUntil: vi.fn() };
+    await runtime(EC2_TEST_CONFIG, { env: env as unknown as Env, ctx: activeCtx });
+    expect(activeCtx.waitUntil).toHaveBeenCalledTimes(1);
+    expect(firstCtx.waitUntil).not.toHaveBeenCalled();
+    const kept = activeCtx.waitUntil.mock.calls[0]?.[0] as Promise<void>;
+    revalidation.resolve();
+    await kept;
+  });
 });
 
 describe('owner-local AWS role session cache', () => {
@@ -341,6 +407,25 @@ describe('owner-local AWS role session cache', () => {
     now = 3_000_000;
     await access({ role: 'two' });
     expect(resolve).toHaveBeenCalledTimes(3);
+  });
+  it('does not coalesce in-flight role assumptions when coalescing is disabled', async () => {
+    const gate = Promise.withResolvers<void>();
+    let sequence = 0;
+    const resolve = vi.fn(async (_config: { role: string }, key: string) => {
+      sequence++;
+      await gate.promise;
+      return { key, expiresAt: 3_600_000, sequence };
+    });
+    const access = createAwsRoleSessionCache(current, resolve, () => 0, {
+      coalesceInFlight: false,
+    });
+    const first = access({ role: 'one' });
+    const second = access({ role: 'one' });
+    gate.resolve();
+    await Promise.all([first, second]);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    await access({ role: 'one' });
+    expect(resolve).toHaveBeenCalledTimes(2);
   });
   it('does not retain failed role assumptions or share sessions across owners', async () => {
     const resolve = vi.fn(async (_config: { role: string }, key: string) => ({

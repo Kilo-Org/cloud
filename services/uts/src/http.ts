@@ -133,6 +133,7 @@ import {
 import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
 import { type CredentialNotices, credentialNotices } from './notices/credential';
+import { deliverClaimed } from './notices/dispatch';
 import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
@@ -887,7 +888,29 @@ async function handleMintRequest(
     return answerHead(request, await managerKeySet(env, config, ctx));
   }
   if (pathname === GITHUB_SECRET_SCANNING_PATH) {
-    return await handleGithubSecretScanning(request, secretScanningDeps(env, ctx, config));
+    const binding = identityStoreBinding(env);
+    const noticeSecrets = requestSecrets(env, config, ctx);
+    const deliverNotice =
+      binding.kind === 'unprovisioned'
+        ? null
+        : async (noticeId: string) => {
+            const email = noticeEmailTransport(
+              await mailSettingsFor(env, noticeSecrets, config),
+              platformFetch
+            );
+            if (email === null) return;
+            const deps = {
+              notices: noticesAccess(binding.connectionString, ctx),
+              transports: { push: null, email },
+              now: () => new Date(),
+            };
+            const claimed = await deps.notices(store => store.claimNotice(noticeId));
+            if (claimed !== null) await deliverClaimed(deps, claimed);
+          };
+    return await handleGithubSecretScanning(
+      request,
+      secretScanningDeps(env, ctx, config, deliverNotice)
+    );
   }
   if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.

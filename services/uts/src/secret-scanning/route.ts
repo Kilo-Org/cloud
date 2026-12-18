@@ -2,7 +2,7 @@ import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/ve
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { IdentityStoreError } from '../db/client';
+import { IdentityStoreError, type WaitUntil } from '../db/client';
 import { hashOfHex } from '../pat/format';
 import { BODY_DEADLINE_MS } from '../request-body';
 import { jsonResponse } from '../responses';
@@ -59,6 +59,12 @@ export type SecretScanningDeps = {
   store: { revoke: LeakRevocation; publish: FeedPublish } | null;
   /** This isolate's request windows per network. */
   windows: Map<string, Window>;
+  /**
+   * Push and email of one `credential_leaked` notice, after the answer; null where no notice
+   * provider is wired, and the minute cron settles the pending row.
+   */
+  deliverNotice: ((noticeId: string) => Promise<void>) | null;
+  context: WaitUntil;
 };
 
 const unauthorized = () => jsonResponse({ error: 'invalid_signature' }, 401);
@@ -169,6 +175,22 @@ export async function handleGithubSecretScanning(
     // A revocation that committed but reached no feed object is answered 503: GitHub's retry
     // finds it `already_revoked` and republishes its live entry.
     if ((await deps.store.publish(entries)) === 'unpublished') return unavailable();
+    const deliver = deps.deliverNotice;
+    if (deliver !== null) {
+      for (const { noticeId } of outcomes) {
+        if (noticeId === null) continue;
+        deps.context.waitUntil(
+          deliver(noticeId).catch((error: unknown) => {
+            console.error(
+              JSON.stringify({
+                event: 'uts.secret_scanning.notice_failed',
+                error: error instanceof Error ? error.name : 'unknown',
+              })
+            );
+          })
+        );
+      }
+    }
   }
 
   let next = 0;

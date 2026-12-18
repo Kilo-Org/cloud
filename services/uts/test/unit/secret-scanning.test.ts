@@ -134,6 +134,8 @@ type Harness = {
   deps: SecretScanningDeps;
   revoked: Leak[][];
   published: FeedEntry[][];
+  delivered: string[];
+  background: Promise<unknown>[];
 };
 
 function feedEntry(kind: 'pat' | 'bot_key', id: string): FeedEntry {
@@ -146,20 +148,32 @@ function harness(
     revoke?: () => Promise<LeakOutcome[]>;
     publish?: 'published' | 'unpublished';
     key?: 'known' | 'unknown' | 'unavailable';
+    deliver?: (noticeId: string) => Promise<void>;
   } = {}
 ): Harness {
   const revoked: Leak[][] = [];
   const published: FeedEntry[][] = [];
+  const delivered: string[] = [];
+  const background: Promise<unknown>[] = [];
   const outcome =
     options.outcome ??
     ((leak: Leak): LeakOutcome => ({
       status: 'revoked',
       feedEntries: [feedEntry(leak.kind, crypto.randomUUID())],
+      noticeId: crypto.randomUUID(),
     }));
   return {
     revoked,
     published,
+    delivered,
+    background,
     deps: {
+      deliverNotice:
+        options.deliver ??
+        (async noticeId => {
+          delivered.push(noticeId);
+        }),
+      context: { waitUntil: promise => background.push(promise) },
       environment: 'production',
       publicKey: async identifier => {
         if (options.key === 'unavailable') return { status: 'unavailable' };
@@ -217,7 +231,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
   it('revokes leaked PATs and bot keys, publishes their feed entries, and labels them true_positive', async () => {
     const pat = createPatString();
     const bot = createBotKeyString();
-    const { deps, revoked, published } = harness();
+    const { deps, revoked, published, delivered, background } = harness();
     const body = JSON.stringify([alert(pat), alert(bot, 'kilo_org_bot_key')]);
     const response = await handleGithubSecretScanning(await signedRequest(body), deps);
     expect(response.status).toBe(200);
@@ -236,12 +250,30 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect(revoked[0]?.[0]?.source).toBe('content');
     expect(published).toHaveLength(1);
     expect(published[0]?.map(entry => entry.kind)).toEqual(['pat', 'bot_key']);
+    // Each owner's credential_leaked notice goes out after the answer.
+    await Promise.all(background);
+    expect(delivered).toHaveLength(2);
+  });
+
+  it('answers 200 when the notice delivery fails after the revocation', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { deps, background } = harness({
+      deliver: async () => {
+        throw new Error('mail down');
+      },
+    });
+    const response = await handleGithubSecretScanning(
+      await signedRequest(JSON.stringify([alert(createPatString())])),
+      deps
+    );
+    expect(response.status).toBe(200);
+    await expect(Promise.all(background)).resolves.toBeDefined();
   });
 
   it('labels an already revoked credential true_positive and republishes its live entry', async () => {
     const entry = feedEntry('pat', crypto.randomUUID());
-    const { deps, published } = harness({
-      outcome: () => ({ status: 'already_revoked', feedEntries: [entry] }),
+    const { deps, published, delivered, background } = harness({
+      outcome: () => ({ status: 'already_revoked', feedEntries: [entry], noticeId: null }),
     });
     const pat = createPatString();
     const response = await handleGithubSecretScanning(
@@ -252,10 +284,15 @@ describe('POST /webhooks/github/secret-scanning', () => {
       expect.objectContaining({ token_hash: await hashSecret(pat), label: 'true_positive' }),
     ]);
     expect(published).toEqual([[entry]]);
+    await Promise.all(background);
+    // A repeat alert notifies nobody twice.
+    expect(delivered).toEqual([]);
   });
 
   it('labels a valid-format credential with no stored hash false_positive', async () => {
-    const { deps } = harness({ outcome: () => ({ status: 'not_found', feedEntries: [] }) });
+    const { deps } = harness({
+      outcome: () => ({ status: 'not_found', feedEntries: [], noticeId: null }),
+    });
     const response = await handleGithubSecretScanning(
       await signedRequest(JSON.stringify([alert(createBotKeyString())])),
       deps
@@ -365,6 +402,7 @@ describe('POST /webhooks/github/secret-scanning', () => {
     expect((await handleGithubSecretScanning(await signedRequest(body), unpublished.deps)).status).toBe(
       503
     );
+    expect(unpublished.background).toEqual([]);
     const failing = harness({
       revoke: async () => {
         throw new IdentityStoreError('retryable', {

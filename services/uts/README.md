@@ -1558,7 +1558,7 @@ email in `recipient_email` when the row is written; an email change puts the rep
 
 | Kind | Channels, in order |
 |---|---|
-| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged` | push, then email |
+| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged`, `credential_leaked` | push, then email |
 | `sign_in_code_stopped` | push (sign-in emails are what the stop is about) |
 
 Email always follows push: a device that receives push may be one a thief signed in, while the

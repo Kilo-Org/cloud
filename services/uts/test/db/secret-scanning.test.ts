@@ -72,6 +72,15 @@ async function auditEvents(type: string, idField: string, id: string) {
   return rows.map(row => JSON.stringify(row.event));
 }
 
+async function leakNotices(idField: string, id: string) {
+  const { rows } = await owner.query<{ id: string; account_id: string; details: unknown }>(
+    `SELECT id, account_id, details FROM uts.notices
+     WHERE kind = 'credential_leaked' AND details ->> $1 = $2`,
+    [idField, id]
+  );
+  return rows;
+}
+
 describe('the secret scanning revocation', () => {
   it('revokes a leaked PAT with its feed entry and audit row, then repeats idempotently', async () => {
     const secret = createSecret('pat');
@@ -100,11 +109,18 @@ describe('the secret scanning revocation', () => {
       },
     });
     expect(events[0]).not.toContain(secret);
+    const notices = await leakNotices('patId', patId);
+    expect(notices).toEqual([
+      { id: first.noticeId, account_id: expect.any(String), details: { credential: 'pat', patId } },
+    ]);
+    expect(JSON.stringify(notices)).not.toContain(secret);
 
     const again = await revoke(leak);
     expect(again.status).toBe('already_revoked');
     expect(again.feedEntries).toEqual(first.feedEntries);
+    expect(again.noticeId).toBeNull();
     expect(await auditEvents('ai.kilo.uts.pat.revoked', 'patId', patId)).toHaveLength(1);
+    expect(await leakNotices('patId', patId)).toHaveLength(1);
   });
 
   it('revokes a leaked org bot key with its feed entry and audit row, then repeats idempotently', async () => {
@@ -126,18 +142,27 @@ describe('the secret scanning revocation', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toContain(leak.reference);
     expect(events[0]).not.toContain(secret);
+    const notices = await leakNotices('botKeyId', keyId);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      id: first.noticeId,
+      details: { credential: 'bot_key', botKeyId: keyId },
+    });
 
     expect((await revoke(leak)).status).toBe('already_revoked');
+    expect(await leakNotices('botKeyId', keyId)).toHaveLength(1);
   });
 
   it('finds nothing for a valid-format credential that was never stored', async () => {
     expect(await revoke(await leakOf('pat', createSecret('pat')))).toEqual({
       status: 'not_found',
       feedEntries: [],
+      noticeId: null,
     });
     expect(await revoke(await leakOf('bot_key', createSecret('bot_key')))).toEqual({
       status: 'not_found',
       feedEntries: [],
+      noticeId: null,
     });
   });
 });

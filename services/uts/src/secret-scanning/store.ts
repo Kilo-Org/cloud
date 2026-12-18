@@ -3,7 +3,7 @@ import { and, eq, ne, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import { notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
 import { type FeedEntry, StatementFeedEntriesSchema } from '../revocation/entries';
@@ -28,6 +28,8 @@ export type LeakOutcome = {
   status: 'revoked' | 'already_revoked' | 'not_found';
   /** The entries the feed must hold: new for `revoked`, still live for `already_revoked`. */
   feedEntries: FeedEntry[];
+  /** The owner's `credential_leaked` notice this revocation wrote; null unless `revoked`. */
+  noticeId: string | null;
 };
 
 /** Revokes every leak in one transaction; throws `IdentityStoreError` and commits nothing. */
@@ -40,14 +42,16 @@ const REASON = 'github_secret_scanning';
 /**
  * The feed entry and audit event the credential lifecycle trigger requires of a revocation in the
  * same transaction (migration 0079): the event names the credential id, its reference and the
- * leak's source, never the value.
+ * leak's source, never the value. The owner (the PAT's account, the bot key's creator) gets a
+ * `credential_leaked` notice tied to that event; the security page always shows it, and push and
+ * email follow best-effort.
  */
 async function recordRevocation(
   tx: UtsDb,
   environment: UtsEnvironment,
   leak: Leak,
   row: { id: string; accountId: string; orgId: string | null }
-): Promise<FeedEntry[]> {
+): Promise<LeakOutcome> {
   const { rows } = await tx.execute(sql`
     insert into ${revocations} (kind, subject_id, feed_expires_at)
     values (${leak.kind}, ${row.id}, now() + interval '15 minutes')
@@ -56,7 +60,7 @@ async function recordRevocation(
       floor(extract(epoch from revoked_at) * 1000)::float8 as revoked_at,
       floor(extract(epoch from feed_expires_at) * 1000)::float8 as expires_at
   `);
-  await writeAuditEvent(tx, {
+  const eventId = await writeAuditEvent(tx, {
     environment,
     type: `ai.kilo.uts.${leak.kind}.revoked`,
     classUid: 6003,
@@ -75,7 +79,20 @@ async function recordRevocation(
             source: leak.source,
           },
   });
-  return StatementFeedEntriesSchema.parse(rows);
+  const details =
+    leak.kind === 'pat'
+      ? { credential: 'pat', patId: row.id }
+      : { credential: 'bot_key', botKeyId: row.id, org: row.orgId };
+  const { rows: noticeRows } = await tx.execute<{ id: string }>(sql`
+    insert into ${notices} (account_id, kind, audit_event_id, details)
+    values (${row.accountId}, 'credential_leaked', ${eventId}, ${JSON.stringify(details)}::jsonb)
+    returning id
+  `);
+  return {
+    status: 'revoked',
+    feedEntries: StatementFeedEntriesSchema.parse(rows),
+    noticeId: noticeRows[0]?.id ?? null,
+  };
 }
 
 /** Revokes the credential stored under `leak.hash`, if any; repeating it changes nothing. */
@@ -92,19 +109,18 @@ export async function revokeLeak(
       .set({ status: 'revoked', revokedAt: now, revokeReason: 'admin_revoke' })
       .where(and(eq(pats.tokenHash, hash), eq(pats.status, 'active')))
       .returning({ id: pats.id, accountId: pats.accountId, orgId: pats.orgId });
-    if (revoked) {
-      return {
-        status: 'revoked',
-        feedEntries: await recordRevocation(tx, environment, leak, revoked),
-      };
-    }
+    if (revoked) return await recordRevocation(tx, environment, leak, revoked);
     const [existing] = await tx
       .select({ id: pats.id })
       .from(pats)
       .where(eq(pats.tokenHash, hash));
     return existing
-      ? { status: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'pat', existing.id) }
-      : { status: 'not_found', feedEntries: [] };
+      ? {
+          status: 'already_revoked',
+          feedEntries: await liveFeedEntries(tx, 'pat', existing.id),
+          noticeId: null,
+        }
+      : { status: 'not_found', feedEntries: [], noticeId: null };
   }
   const keys = orgBotKeys;
   const [revoked] = await tx
@@ -112,16 +128,15 @@ export async function revokeLeak(
     .set({ status: 'revoked', revokedAt: now, revokedBy: null })
     .where(and(eq(keys.tokenHash, hash), ne(keys.status, 'revoked')))
     .returning({ id: keys.id, accountId: keys.createdBy, orgId: keys.orgId });
-  if (revoked) {
-    return {
-      status: 'revoked',
-      feedEntries: await recordRevocation(tx, environment, leak, revoked),
-    };
-  }
+  if (revoked) return await recordRevocation(tx, environment, leak, revoked);
   const [existing] = await tx.select({ id: keys.id }).from(keys).where(eq(keys.tokenHash, hash));
   return existing
-    ? { status: 'already_revoked', feedEntries: await liveFeedEntries(tx, 'bot_key', existing.id) }
-    : { status: 'not_found', feedEntries: [] };
+    ? {
+        status: 'already_revoked',
+        feedEntries: await liveFeedEntries(tx, 'bot_key', existing.id),
+        noticeId: null,
+      }
+    : { status: 'not_found', feedEntries: [], noticeId: null };
 }
 
 /** This isolate's GitHub key set and per-network request windows: plain data, never a Promise. */
@@ -132,7 +147,8 @@ const windows = new Map<string, Window>();
 export function secretScanningDeps(
   env: Env,
   context: WaitUntil,
-  config: UtsConfig
+  config: UtsConfig,
+  deliverNotice: SecretScanningDeps['deliverNotice']
 ): SecretScanningDeps {
   const binding = identityStoreBinding(env);
   return {
@@ -151,6 +167,8 @@ export function secretScanningDeps(
             publish: feedPublisher(env, config, context),
           },
     windows,
+    deliverNotice,
+    context,
   };
 }
 

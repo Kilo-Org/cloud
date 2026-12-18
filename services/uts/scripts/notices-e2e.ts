@@ -259,6 +259,7 @@ async function main() {
     ['suspicious_sign_in', { country: 'FR' }],
     ['sign_in_code_stopped', {}],
     ['bot_key_flagged', { flaggedKeys: 2 }],
+    ['credential_leaked', { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' }],
   ];
   for (const [kind, details] of produced) {
     const row = await admin.query<{ id: string }>(

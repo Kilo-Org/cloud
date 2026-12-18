@@ -22,7 +22,10 @@ import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-u
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  assertSignedOrganizationScope,
+  ensureOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import {
   getEnvironment,
   normalizeRepoFullName,
@@ -686,6 +689,7 @@ export const webhookTriggersRouter = createTRPCRouter({
   listChatTargets: baseProcedure
     .input(z.object({ organizationId: z.string().uuid().optional() }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) await ensureOrganizationAccess(ctx, input.organizationId);
       const userId = ctx.user.id;
       const chatScope = input.organizationId
@@ -731,6 +735,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (!input.organizationId) {
         return { canSetSandboxAllocation: false, sandboxSelection: undefined };
       }
@@ -797,6 +802,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
@@ -901,6 +907,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       let actorRole: OrganizationRole | undefined;
@@ -973,6 +980,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerCreateInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       assertSkipIfRunningTarget(input.targetType, input.skipIfRunning);
       const userId = ctx.user.id;
 
@@ -1196,6 +1204,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerUpdateInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       let actorRole: OrganizationRole | undefined;
@@ -1394,6 +1403,7 @@ export const webhookTriggersRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.webhooksWrite })
     .input(WebhookTriggerInvokeInput)
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       if (input.organizationId) {
@@ -1461,6 +1471,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided
@@ -1512,6 +1523,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         .strict()
     )
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -1559,6 +1571,7 @@ export const webhookTriggersRouter = createTRPCRouter({
       })
     )
     .query(async ({ ctx, input }): Promise<EnrichedCapturedRequest[]> => {
+      assertSignedOrganizationScope(ctx, input.organizationId);
       const userId = ctx.user.id;
 
       // Verify org membership if organizationId provided

@@ -5,7 +5,7 @@ import * as z from 'zod';
 import type { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { organization_audit_logs, type User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
-import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type * as OrganizationsUtilsModule from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
 import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
@@ -34,7 +34,8 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 
-const mockEnsureOrganizationAccess = jest.fn<typeof ensureOrganizationAccess>();
+const mockEnsureOrganizationAccess =
+  jest.fn<typeof OrganizationsUtilsModule.ensureOrganizationAccess>();
 const mockGetWebhookRequestLogs = jest.fn<typeof getWebhookRequestLogs>();
 jest.mock('@/lib/webhook-request-logs', () => ({
   getWebhookRequestLogs: mockGetWebhookRequestLogs,
@@ -156,15 +157,22 @@ jest.mock('@/lib/webhook-agent/webhook-agent-client', () => ({
   listWorkerRequests: mockListWorkerRequests,
 }));
 
-jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: mockEnsureOrganizationAccess,
-}));
+jest.mock('@kilocode/web-shared/routers/organizations/utils', () => {
+  const actual = jest.requireActual<typeof OrganizationsUtilsModule>(
+    '@kilocode/web-shared/routers/organizations/utils'
+  );
+  return {
+    ...actual,
+    ensureOrganizationAccess: mockEnsureOrganizationAccess,
+  };
+});
 
 let createCaller: ReturnType<
   typeof createCallerFactory<typeof webhookTriggersRouterType._def.record>
 >;
 let WebhookTriggerCreateInput: typeof WebhookTriggerCreateInputType;
 let WebhookTriggerUpdateInput: typeof WebhookTriggerUpdateInputType;
+let webhookTriggersRouter: typeof webhookTriggersRouterType;
 let createAdminCaller: ReturnType<
   typeof createCallerFactory<typeof AdminWebhookTriggersRouter._def.record>
 >;
@@ -201,6 +209,7 @@ beforeAll(async () => {
   // the current row through the mocked database rather than the real one.
   const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
   const router = await import('./webhook-triggers-router');
+  webhookTriggersRouter = router.webhookTriggersRouter;
   createCaller = createCallerFactory(router.webhookTriggersRouter);
   WebhookTriggerCreateInput = router.WebhookTriggerCreateInput;
   WebhookTriggerUpdateInput = router.WebhookTriggerUpdateInput;
@@ -2687,5 +2696,140 @@ describe('webhook trigger list editability', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ canEdit: true, canEditReason: null });
     expect(rows[1]).toMatchObject({ canEdit: false, canEditReason: 'creator_run' });
+  });
+});
+
+describe('webhookTriggersRouter signed organization scope', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const otherOrganizationId = '00000000-0000-4000-8000-000000000004';
+  const requestId = '00000000-0000-4000-8000-000000000005';
+
+  type CredentialScope = {
+    signedOrganizationId?: string;
+    utsSignedOrganizationId?: string;
+    utsPersonalScopeOnly?: true;
+  };
+
+  const cases: Array<{
+    name: keyof typeof webhookTriggersRouterType._def.procedures;
+    input: object;
+    organizationInput: object;
+  }> = [
+    { name: 'listChatTargets', input: {}, organizationInput: { organizationId } },
+    { name: 'capabilities', input: {}, organizationInput: { organizationId } },
+    { name: 'list', input: {}, organizationInput: { organizationId } },
+    {
+      name: 'get',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'create',
+      input: createInput,
+      organizationInput: { ...createInput, organizationId },
+    },
+    {
+      name: 'update',
+      input: { triggerId: 'trigger-id', model: 'other-model' },
+      organizationInput: { triggerId: 'trigger-id', model: 'other-model', organizationId },
+    },
+    {
+      name: 'invoke',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'delete',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+    {
+      name: 'getRequestLogs',
+      input: { triggerId: 'trigger-id', requestId },
+      organizationInput: { triggerId: 'trigger-id', requestId, organizationId },
+    },
+    {
+      name: 'listRequests',
+      input: { triggerId: 'trigger-id' },
+      organizationInput: { triggerId: 'trigger-id', organizationId },
+    },
+  ];
+
+  function callerFor(scope: CredentialScope) {
+    return createCaller({ user, ...scope });
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([]);
+    mockEnsureOrganizationAccess.mockResolvedValue('member');
+  });
+
+  it('covers every procedure', () => {
+    expect(Object.keys(webhookTriggersRouter._def.procedures).sort()).toEqual(
+      cases.map(entry => entry.name).sort()
+    );
+  });
+
+  it('refuses personal namespace access for organization-scoped credentials', async () => {
+    for (const entry of cases) {
+      for (const scope of [
+        { signedOrganizationId: organizationId },
+        { utsSignedOrganizationId: organizationId },
+      ]) {
+        await expect(
+          (callerFor(scope) as unknown as Record<string, (input: object) => Promise<unknown>>)[
+            entry.name
+          ](entry.input)
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      }
+    }
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    expect(mockInvokeWorkerScheduledTrigger).not.toHaveBeenCalled();
+    expect(mockListWorkerRequests).not.toHaveBeenCalled();
+    expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockDbUpdate).not.toHaveBeenCalled();
+    expect(mockDbDelete).not.toHaveBeenCalled();
+  });
+
+  it('refuses mismatched organizations and organization targets on personal-only credentials', async () => {
+    for (const entry of cases) {
+      await expect(
+        (
+          callerFor({ signedOrganizationId: organizationId }) as unknown as Record<
+            string,
+            (input: object) => Promise<unknown>
+          >
+        )[entry.name]({ ...entry.organizationInput, organizationId: otherOrganizationId })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+      await expect(
+        (
+          callerFor({ utsPersonalScopeOnly: true }) as unknown as Record<
+            string,
+            (input: object) => Promise<unknown>
+          >
+        )[entry.name](entry.organizationInput)
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(mockEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockSelectWhere).not.toHaveBeenCalled();
+  });
+
+  it('keeps matching organization and personal-only unscoped access', async () => {
+    await expect(
+      callerFor({ signedOrganizationId: organizationId }).list({ organizationId })
+    ).resolves.toEqual([]);
+    await expect(callerFor({ utsPersonalScopeOnly: true }).list({})).resolves.toEqual([]);
+    expect(mockEnsureOrganizationAccess).toHaveBeenCalledWith(expect.anything(), organizationId, [
+      'owner',
+      'admin',
+      'member',
+    ]);
   });
 });

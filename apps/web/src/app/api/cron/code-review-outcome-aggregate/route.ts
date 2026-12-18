@@ -9,8 +9,10 @@ export async function GET(request: Request) {
   const refusal = await cronAuthorizationRefusal(request);
   if (refusal) return refusal;
 
-  const outcomeStatus = await collectCodeReviewOutcome();
-  const openStockStatus = await collectCodeReviewOpenStock();
+  const [outcomeStatus, openStockStatus] = await Promise.all([
+    collectCodeReviewOutcome(),
+    collectCodeReviewOpenStock(),
+  ]);
 
   return NextResponse.json({
     collectionStatus:

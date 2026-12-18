@@ -6,8 +6,8 @@ import {
   IdentityStoreError,
   type UtsDb,
   type WaitUntil,
+  createIdentityStoreSession,
   statementFailure,
-  withIdentityStore,
 } from '../db/client';
 import { accounts, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
 import type { Env, UtsConfig } from '../env';
@@ -239,48 +239,38 @@ export function identityStoreLeakRevocation(
 ): LeakRevocation {
   return async leaks => {
     if (leaks.length === 0) return [];
-    const outcomes: LeakOutcome[] = [];
-    try {
-      await withIdentityStore(connectionString, context, async store => {
-        for (let start = 0; start < leaks.length; start += LEAK_CHUNK_SIZE) {
-          const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
-          try {
-            outcomes.push(
-              ...(await store.transaction(async tx => {
-                const chunkOutcomes: LeakOutcome[] = [];
-                for (const leak of chunk) {
-                  chunkOutcomes.push(await isolatedLeak(tx, environment, leak));
-                }
-                return chunkOutcomes;
-              }))
-            );
-          } catch (error) {
-            if (!(error instanceof IdentityStoreError)) throw error;
-            console.error(
-              JSON.stringify({
-                event: 'uts.secret_scanning.chunk_failed',
-                leaks: chunk.length,
-                failure: error.failure,
-                sqlState: error.sqlState,
-              })
-            );
-            outcomes.push(...chunk.map(() => FAILED));
-            if (error.failure === 'retryable') break;
-          }
+    const session = createIdentityStoreSession(connectionString, context);
+    return await session.scope(async () => {
+      const outcomes: LeakOutcome[] = [];
+      for (let start = 0; start < leaks.length; start += LEAK_CHUNK_SIZE) {
+        const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
+        try {
+          const chunkOutcomes = await session.access(store =>
+            store.transaction(async tx => {
+              const committed: LeakOutcome[] = [];
+              for (const leak of chunk) {
+                committed.push(await isolatedLeak(tx, environment, leak));
+              }
+              return committed;
+            })
+          );
+          outcomes.push(...chunkOutcomes);
+        } catch (error) {
+          if (!(error instanceof IdentityStoreError)) throw error;
+          console.error(
+            JSON.stringify({
+              event: 'uts.secret_scanning.chunk_failed',
+              leaks: chunk.length,
+              failure: error.failure,
+              sqlState: error.sqlState,
+            })
+          );
+          outcomes.push(...chunk.map(() => FAILED));
+          if (error.failure === 'retryable') break;
         }
-      });
-    } catch (error) {
-      if (!(error instanceof IdentityStoreError)) throw error;
-      console.error(
-        JSON.stringify({
-          event: 'uts.secret_scanning.chunk_failed',
-          leaks: leaks.length - outcomes.length,
-          failure: error.failure,
-          sqlState: error.sqlState,
-        })
-      );
-    }
-    while (outcomes.length < leaks.length) outcomes.push(FAILED);
-    return outcomes;
+      }
+      while (outcomes.length < leaks.length) outcomes.push(FAILED);
+      return outcomes;
+    });
   };
 }

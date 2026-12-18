@@ -106,6 +106,8 @@ function kilo2ToolContentFiles(
     return [];
   const files: { fileIndex: number; file: Kilo2ToolFile }[] = [];
   for (const [fileIndex, content] of (part.state.content ?? []).entries()) {
+    if (typeof content !== 'object' || content === null || Reflect.get(content, 'type') !== 'file')
+      continue;
     const file = kilo2FileContentSchema.safeParse(content);
     if (!file.success) continue;
     files.push({

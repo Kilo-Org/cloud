@@ -1,4 +1,5 @@
 import type { Part } from '@kilocode/app-shared/opencode';
+import { toolDetailMarkerSchema } from '../tool-detail-marker';
 import type { MessageInfo, ReadonlyPart } from '../types';
 import {
   EMPTY_PARTS,
@@ -623,6 +624,43 @@ describe('tool part lifecycle ordering', () => {
     expect(accepted).not.toBe(arr);
     expect(payloadReads).toBe(1);
     expect(JSON.stringify(accepted.find(part => part.id === 'p-2'))).toContain('xxxxxxxxxx');
+  });
+
+  test('non-tool and markerless upserts skip the preview check', () => {
+    const parse = jest.spyOn(toolDetailMarkerSchema, 'safeParse');
+    const stringify = jest.spyOn(JSON, 'stringify');
+    try {
+      const arr = upsert([], makePart('p-1', 'first'), 100);
+      const next = upsert(arr, makePart('p-1', 'second'), 200);
+      expect(next).not.toBe(arr);
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+
+      const textArr = upsert([], makePart('p-3', 'complete'), 100);
+      const markerCarrier = {
+        ...makePart('p-3', 'preview'),
+        cloudDetail: {
+          version: 1,
+          revision: 1,
+          omitted: ['text'],
+          omittedCount: 1,
+          omittedBytes: 16,
+        },
+      } as unknown as Part;
+      const textNext = upsert(textArr, markerCarrier, 200);
+      expect(textNext).not.toBe(textArr);
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+
+      const toolArr = upsert([], makeToolPart('p-2', 'running', { start: 1 }), 100);
+      const toolNext = upsert(toolArr, makeToolPart('p-2', 'completed', { start: 1, end: 2 }), 200);
+      expect(toolNext).not.toBe(toolArr);
+      expect(parse).not.toHaveBeenCalled();
+      expect(stringify).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+      stringify.mockRestore();
+    }
   });
 
   test('drops a terminal update that carries no ordering evidence over a live running task', () => {

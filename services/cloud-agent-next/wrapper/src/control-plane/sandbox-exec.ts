@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -115,8 +116,10 @@ type ProcessState = {
   outputGaps: SandboxOutputGap[];
   rootIdentity: ProcStat | null;
   token: string;
+  markerPath: string | null;
   cgroup: SandboxProcessCgroup | null;
-  cgroupCleanupTimer: ReturnType<typeof setTimeout> | null;
+  /** True once the root process is confirmed to be inside `cgroup`. */
+  cgroupPlaced: boolean;
 };
 
 type ProcStat = {
@@ -135,9 +138,30 @@ type SandboxProcessCgroup = {
   kill: string;
 };
 
+type ProcSnapshot = {
+  entries: Map<number, ProcStat>;
+  tokens: Map<string, number[]>;
+  markers: Map<string, number[]>;
+};
+
+type CgroupCleanup = {
+  directory: string;
+  state: ProcessState | null;
+  attemptsLeft: number;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
 const SANDBOX_PROCESS_TOKEN_ENV = 'KILO_SANDBOX_PROCESS_TOKEN';
 const PROC_ROOT = '/proc';
 const CGROUP_ROOT = '/sys/fs/cgroup';
+const CGROUP_FS_MAGIC = 0x63677270;
+const CGROUP_REMOVAL_ATTEMPTS = 60;
+const CGROUP_REMOVAL_RETRY_MS = 50;
+// Keep the shell gate in sync with the gate used by the wrapper's other
+// containment paths: it waits for one line on stdin before replacing itself
+// with the workload command, so cgroup placement completes before any fork.
+const SPAWN_GATE_SCRIPT = 'IFS= read -r start && [ "$start" = start ] && exec "$@"';
+const SPAWN_GATE_START = 'start\n';
 
 const BASE_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TZ'] as const;
 
@@ -244,6 +268,46 @@ function isLiveProcState(state: string): boolean {
   return state !== 'Z' && state !== 'X' && state !== 'x';
 }
 
+function procDepth(pid: number, entries: Map<number, ProcStat>): number {
+  const seen = new Set<number>([pid]);
+  let depth = 0;
+  let parent = entries.get(pid)?.parent;
+  while (parent !== undefined && parent > 1 && parent !== process.pid && !seen.has(parent)) {
+    seen.add(parent);
+    const info = entries.get(parent);
+    if (info === undefined) break;
+    depth += 1;
+    parent = info.parent;
+  }
+  return depth;
+}
+
+/**
+ * Orders processes with each parent before its descendants. A shell waiting on
+ * a child resumes its script when the child dies, so signaling a child first
+ * can let a workload run one more command before its own signal arrives.
+ */
+function orderParentFirst<T>(
+  items: Iterable<T>,
+  pidOf: (item: T) => number,
+  entries: Map<number, ProcStat>
+): T[] {
+  const depths = new Map<number, number>();
+  const depth = (pid: number): number => {
+    let value = depths.get(pid);
+    if (value === undefined) {
+      value = procDepth(pid, entries);
+      depths.set(pid, value);
+    }
+    return value;
+  };
+  return [...items].sort((left, right) => {
+    const leftPid = pidOf(left);
+    const rightPid = pidOf(right);
+    return depth(leftPid) - depth(rightPid) || leftPid - rightPid;
+  });
+}
+
 function parseProcStat(pid: number, text: string): ProcStat | undefined {
   if (!text.startsWith(`${pid} (`)) return undefined;
   const close = text.lastIndexOf(')');
@@ -283,14 +347,12 @@ function readProcStat(pid: number): ProcStat | undefined {
   }
 }
 
-function processHasToken(pid: number, token: string): boolean {
-  if (process.platform !== 'linux') return false;
+async function readProcStatAsync(pid: number): Promise<ProcStat | undefined> {
+  if (process.platform !== 'linux') return undefined;
   try {
-    const wanted = `${SANDBOX_PROCESS_TOKEN_ENV}=${token}`;
-    const environ = fs.readFileSync(`${PROC_ROOT}/${pid}/environ`, 'latin1');
-    return environ.split('\0').includes(wanted);
+    return parseProcStat(pid, await fsp.readFile(`${PROC_ROOT}/${pid}/stat`, 'utf8'));
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -305,15 +367,27 @@ function parsePidList(value: string): number[] {
   return pids;
 }
 
-function processInCgroup(pid: number, relative: string): boolean {
+async function processInCgroupAsync(pid: number, relative: string): Promise<boolean> {
   try {
-    const membership = fs.readFileSync(`${PROC_ROOT}/${pid}/cgroup`, 'utf8');
+    const membership = await fsp.readFile(`${PROC_ROOT}/${pid}/cgroup`, 'utf8');
     return membership
       .split('\n')
       .some(line => line.startsWith('0::') && line.slice(3) === relative);
   } catch {
     return false;
   }
+}
+
+function isErofs(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EROFS';
+}
+
+function isEnoent(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT';
+}
+
+function remountCgroupWritable(target: string): void {
+  spawnSync('mount', ['-o', 'remount,rw', target], { stdio: 'ignore' });
 }
 
 function createSandboxProcessCgroup(): SandboxProcessCgroup | undefined {
@@ -333,9 +407,16 @@ function createSandboxProcessCgroup(): SandboxProcessCgroup | undefined {
       return undefined;
     }
     const parent = path.join(CGROUP_ROOT, membership);
+    if (fs.statfsSync(parent).type !== CGROUP_FS_MAGIC) return undefined;
     const name = `kilo-sandbox-exec-${crypto.randomUUID()}`;
     directory = path.join(parent, name);
-    fs.mkdirSync(directory);
+    try {
+      fs.mkdirSync(directory);
+    } catch (error) {
+      if (!isErofs(error)) throw error;
+      remountCgroupWritable(parent);
+      fs.mkdirSync(directory);
+    }
     const procs = path.join(directory, 'cgroup.procs');
     if (!fs.existsSync(procs)) throw new Error('cgroup.procs unavailable');
     return {
@@ -356,6 +437,92 @@ function createSandboxProcessCgroup(): SandboxProcessCgroup | undefined {
   }
 }
 
+function programLookup(
+  program: string,
+  env: Record<string, string>,
+  cwd: string
+): 'found' | 'missing' | 'unknown' {
+  if (program === '') return 'missing';
+  if (program.includes('/')) {
+    const candidate = path.isAbsolute(program) ? program : path.resolve(cwd, program);
+    try {
+      fs.statSync(candidate);
+      return 'found';
+    } catch (error) {
+      return isEnoent(error) ? 'missing' : 'unknown';
+    }
+  }
+  let unknown = false;
+  for (const entry of (env.PATH ?? '').split(path.delimiter)) {
+    const candidate = path.resolve(cwd, entry === '' ? '.' : entry, program);
+    try {
+      fs.statSync(candidate);
+      return 'found';
+    } catch (error) {
+      if (!isEnoent(error)) unknown = true;
+    }
+  }
+  return unknown ? 'unknown' : 'missing';
+}
+
+type SpawnGateSink = {
+  write(chunk: string): unknown;
+  flush(): unknown;
+  end(): unknown;
+};
+
+function releaseSpawnGate(child: { stdin?: unknown }, input: string | undefined): void {
+  if (typeof child.stdin !== 'object' || child.stdin === null) return;
+  const sink = child.stdin as Partial<SpawnGateSink>;
+  if (
+    typeof sink.write !== 'function' ||
+    typeof sink.flush !== 'function' ||
+    typeof sink.end !== 'function'
+  ) {
+    return;
+  }
+  try {
+    sink.write(SPAWN_GATE_START);
+    if (input !== undefined && input.length > 0) sink.write(input);
+    sink.flush();
+    sink.end();
+  } catch {
+    try {
+      sink.end();
+    } catch {
+      // The gate already exited.
+    }
+  }
+}
+
+async function readProcessEnvironAsync(pid: number): Promise<string | null> {
+  if (process.platform !== 'linux') return null;
+  try {
+    return await fsp.readFile(`${PROC_ROOT}/${pid}/environ`, 'latin1');
+  } catch {
+    return null;
+  }
+}
+
+async function readProcessFdTargetsAsync(pid: number): Promise<string[] | null> {
+  if (process.platform !== 'linux') return null;
+  let names: string[];
+  try {
+    names = await fsp.readdir(`${PROC_ROOT}/${pid}/fd`);
+  } catch {
+    return null;
+  }
+  const targets: string[] = [];
+  for (const name of names) {
+    try {
+      targets.push(await fsp.readlink(`${PROC_ROOT}/${pid}/fd/${name}`));
+    } catch {
+      // The descriptor closed while its directory was being read.
+    }
+  }
+  return targets;
+}
+
 /**
  * Runs workspace commands as the wrapper's workload identity.
  *
@@ -366,6 +533,7 @@ function createSandboxProcessCgroup(): SandboxProcessCgroup | undefined {
  */
 export class SandboxExec {
   private readonly processes = new Map<string, ProcessState>();
+  private readonly cgroupCleanups = new Map<string, CgroupCleanup>();
   private readonly options: SandboxExecOptions;
   private ringRoot: string | null = null;
   private totalRingBytes = 0;
@@ -506,21 +674,84 @@ export class SandboxExec {
     let child: ReturnType<typeof Bun.spawn>;
     const token = crypto.randomUUID();
     const cgroup = createSandboxProcessCgroup();
+    let markerFile: string | null = null;
+    let markerPath: string | null = null;
+    let markerFd: number | undefined;
+    if (process.platform === 'linux') {
+      const rawMarkerPath = path.join(this.root(), `${encodeURIComponent(frame.processId)}.marker`);
+      try {
+        markerFd = fs.openSync(
+          rawMarkerPath,
+          fs.constants.O_CREAT | fs.constants.O_RDONLY,
+          0o600
+        );
+        markerFile = rawMarkerPath;
+        markerPath = fs.realpathSync(rawMarkerPath);
+      } catch {
+        if (markerFd !== undefined) {
+          try {
+            fs.closeSync(markerFd);
+          } catch {
+            // The descriptor never opened.
+          }
+        }
+        fs.closeSync(ringFd);
+        fs.rmSync(ringPath, { force: true });
+        resolved.close();
+        this.options.log?.('sandbox_exec_marker_unavailable');
+        return { ok: false, code: 'unavailable', message: 'The containment marker is unavailable' };
+      }
+    }
+    const gate = cgroup !== undefined && frame.argv.length > 0;
     try {
       const env = workloadEnvironment(frame.env, process.env, home);
       env[SANDBOX_PROCESS_TOKEN_ENV] = token;
-      child = Bun.spawn({
-        cmd: frame.argv,
-        cwd: resolved.cwd,
-        env,
-        stdin: frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
-        stdout: 'pipe',
-        stderr: 'pipe',
-        detached: true,
-        uid: identity.uid,
-        gid: identity.gid,
-      });
+      if (gate) {
+        const program = frame.argv[0];
+        if (program === undefined || programLookup(program, env, resolved.cwd) === 'missing') {
+          throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        }
+      }
+      const cmd = gate
+        ? ['/bin/sh', '-c', SPAWN_GATE_SCRIPT, 'kilo-sandbox-exec', ...frame.argv]
+        : frame.argv;
+      if (markerFd !== undefined) {
+        child = Bun.spawn({
+          cmd,
+          cwd: resolved.cwd,
+          env,
+          stdio: [
+            gate ? 'pipe' : frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
+            'pipe',
+            'pipe',
+            markerFd,
+          ],
+          detached: true,
+          uid: identity.uid,
+          gid: identity.gid,
+        });
+      } else {
+        child = Bun.spawn({
+          cmd,
+          cwd: resolved.cwd,
+          env,
+          stdin: gate ? 'pipe' : frame.stdin === undefined ? 'ignore' : new Blob([frame.stdin]),
+          stdout: 'pipe',
+          stderr: 'pipe',
+          detached: true,
+          uid: identity.uid,
+          gid: identity.gid,
+        });
+      }
     } catch (error) {
+      if (markerFd !== undefined) {
+        try {
+          fs.closeSync(markerFd);
+        } catch {
+          // The descriptor was already closed.
+        }
+      }
+      if (markerFile !== null) fs.rmSync(markerFile, { force: true });
       if (cgroup !== undefined) {
         try {
           fs.rmdirSync(cgroup.directory);
@@ -533,6 +764,13 @@ export class SandboxExec {
       this.options.log?.('sandbox_exec_spawn_failed');
       return spawnRefusal(error, frame.argv[0] ?? '');
     } finally {
+      if (markerFd !== undefined) {
+        try {
+          fs.closeSync(markerFd);
+        } catch {
+          // The descriptor was already closed.
+        }
+      }
       resolved.close();
     }
     const rootPid = typeof child.pid === 'number' ? child.pid : undefined;
@@ -562,16 +800,18 @@ export class SandboxExec {
       outputGaps: [],
       rootIdentity,
       token,
+      markerPath,
       cgroup: cgroup ?? null,
-      cgroupCleanupTimer: null,
+      cgroupPlaced: false,
     };
     this.processes.set(frame.processId, state);
     if (cgroup !== undefined) this.placeProcessInCgroup(state);
+    if (gate) releaseSpawnGate(child, frame.stdin);
     if (timeoutMs > 0) {
       state.timer = setTimeout(() => {
         if (state.reaped || state.exited) return;
         state.exit = { exitCode: null, signal: 'SIGTERM', timedOut: true };
-        this.terminate(state, 'TERM');
+        void this.terminate(state, 'TERM');
       }, timeoutMs);
     }
     state.pumps.push(
@@ -931,7 +1171,7 @@ export class SandboxExec {
     const state = this.processes.get(frame.processId);
     if (state === undefined) return { ok: false, message: 'The process does not exist' };
     if (state.exited) return { ok: true };
-    this.terminate(state, frame.signal);
+    void this.terminate(state, frame.signal);
     return { ok: true };
   }
 
@@ -955,66 +1195,228 @@ export class SandboxExec {
       if (!parsePidList(fs.readFileSync(cgroup.procs, 'utf8')).includes(pid)) {
         throw new Error('Cgroup placement unconfirmed');
       }
+      state.cgroupPlaced = true;
     } catch {
-      this.scheduleCgroupRemoval(state, 0);
+      state.cgroupPlaced = false;
+      this.queueCgroupRemoval(state);
     }
   }
 
-  private scheduleCgroupRemoval(state: ProcessState, attempts = 40): void {
+  private activeCgroup(state: ProcessState): SandboxProcessCgroup | null {
+    return state.cgroup !== null && state.cgroupPlaced ? state.cgroup : null;
+  }
+
+  private queueCgroupRemoval(state: ProcessState): void {
     const cgroup = state.cgroup;
     if (cgroup === null) return;
-    if (state.cgroupCleanupTimer !== null) {
-      clearTimeout(state.cgroupCleanupTimer);
-      state.cgroupCleanupTimer = null;
+    const directory = cgroup.directory;
+    let cleanup = this.cgroupCleanups.get(directory);
+    if (cleanup === undefined) {
+      cleanup = {
+        directory,
+        state,
+        attemptsLeft: CGROUP_REMOVAL_ATTEMPTS,
+        timer: null,
+      };
+      this.cgroupCleanups.set(directory, cleanup);
+    } else {
+      cleanup.state = state;
+      if (cleanup.timer !== null) {
+        clearTimeout(cleanup.timer);
+        cleanup.timer = null;
+      }
     }
+    this.attemptCgroupRemoval(directory);
+  }
+
+  private attemptCgroupRemoval(directory: string): void {
+    const cleanup = this.cgroupCleanups.get(directory);
+    if (cleanup === undefined) return;
+    cleanup.timer = null;
     try {
-      fs.rmdirSync(cgroup.directory);
-      state.cgroup = null;
+      fs.rmdirSync(directory);
+      this.finishCgroupRemoval(cleanup);
       return;
     } catch (error) {
       const code =
         typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
-      if (code === 'ENOENT' || (code !== 'ENOTEMPTY' && code !== 'EBUSY')) {
-        state.cgroup = null;
+      if (code === 'ENOENT') {
+        this.finishCgroupRemoval(cleanup);
         return;
       }
-      if (attempts <= 0) return;
-      state.cgroupCleanupTimer = setTimeout(() => {
-        state.cgroupCleanupTimer = null;
-        if (state.cgroup === cgroup) this.scheduleCgroupRemoval(state, attempts - 1);
-      }, 50);
-      state.cgroupCleanupTimer.unref?.();
+      if (code === 'EROFS') remountCgroupWritable(path.dirname(directory));
+    }
+    if (cleanup.attemptsLeft <= 0) {
+      this.cgroupCleanups.delete(directory);
+      this.options.log?.('sandbox_exec_cgroup_removal_failed');
+      return;
+    }
+    cleanup.attemptsLeft -= 1;
+    cleanup.timer = setTimeout(() => {
+      cleanup.timer = null;
+      this.attemptCgroupRemoval(directory);
+    }, CGROUP_REMOVAL_RETRY_MS);
+    cleanup.timer.unref?.();
+  }
+
+  private finishCgroupRemoval(cleanup: CgroupCleanup): void {
+    this.cgroupCleanups.delete(cleanup.directory);
+    if (cleanup.state?.cgroup?.directory === cleanup.directory) {
+      cleanup.state.cgroup = null;
+      cleanup.state.cgroupPlaced = false;
     }
   }
 
-  private cgroupMembers(state: ProcessState): number[] {
-    const cgroup = state.cgroup;
-    if (cgroup === null) return [];
+  private async cgroupMembers(state: ProcessState): Promise<Set<number>> {
+    const cgroup = this.activeCgroup(state);
+    if (cgroup === null) return new Set();
     try {
-      return parsePidList(fs.readFileSync(cgroup.procs, 'utf8')).filter(
-        pid => pid > 1 && pid !== process.pid
-      );
+      const pids = parsePidList(await fsp.readFile(cgroup.procs, 'utf8'));
+      return new Set(pids.filter(pid => pid > 1 && pid !== process.pid));
     } catch {
-      return [];
+      return new Set();
     }
   }
 
-  private signalCgroupMembers(
+  private async captureProcSnapshot(states: ProcessState[]): Promise<ProcSnapshot> {
+    const tokens = new Map<string, number[]>();
+    const markers = new Map<string, number[]>();
+    if (process.platform !== 'linux') return { entries: new Map(), tokens, markers };
+    let names: string[];
+    try {
+      names = await fsp.readdir(PROC_ROOT);
+    } catch {
+      return { entries: new Map(), tokens, markers };
+    }
+    const pids: number[] = [];
+    for (const name of names) {
+      if (!/^\d+$/.test(name)) continue;
+      const pid = Number(name);
+      if (pid <= 1 || pid === process.pid) continue;
+      pids.push(pid);
+    }
+    const entries = new Map<number, ProcStat>();
+    const stats = await Promise.all(
+      pids.map(async pid => [pid, await readProcStatAsync(pid)] as const)
+    );
+    for (const [pid, info] of stats) {
+      if (info !== undefined && isLiveProcState(info.state)) entries.set(pid, info);
+    }
+    const wantedTokens = new Set<string>();
+    const wantedMarkers = new Set<string>();
+    for (const state of states) {
+      if (this.activeCgroup(state) !== null) continue;
+      wantedTokens.add(state.token);
+      if (state.markerPath !== null) wantedMarkers.add(state.markerPath);
+    }
+    if (wantedTokens.size === 0 && wantedMarkers.size === 0) {
+      return { entries, tokens, markers };
+    }
+    const tokenPrefix = `${SANDBOX_PROCESS_TOKEN_ENV}=`;
+    await Promise.all(
+      [...entries.keys()].map(async pid => {
+        const [environ, targets] = await Promise.all([
+          wantedTokens.size > 0 ? readProcessEnvironAsync(pid) : Promise.resolve(null),
+          wantedMarkers.size > 0 ? readProcessFdTargetsAsync(pid) : Promise.resolve(null),
+        ]);
+        if (environ !== null) {
+          for (const field of environ.split('\0')) {
+            if (!field.startsWith(tokenPrefix)) continue;
+            const token = field.slice(tokenPrefix.length);
+            if (!wantedTokens.has(token)) continue;
+            const list = tokens.get(token);
+            if (list === undefined) tokens.set(token, [pid]);
+            else list.push(pid);
+          }
+        }
+        if (targets !== null) {
+          for (const target of targets) {
+            if (!wantedMarkers.has(target)) continue;
+            const list = markers.get(target);
+            if (list === undefined) markers.set(target, [pid]);
+            else list.push(pid);
+          }
+        }
+      })
+    );
+    return { entries, tokens, markers };
+  }
+
+  private ownedProcessesFromSnapshot(
+    state: ProcessState,
+    snapshot: ProcSnapshot,
+    cgroupPids: Set<number>
+  ): ProcStat[] {
+    const entries = snapshot.entries;
+    const owned = new Set<number>();
+    if (this.activeCgroup(state) !== null) {
+      for (const pid of cgroupPids) owned.add(pid);
+    } else {
+      for (const pid of snapshot.tokens.get(state.token) ?? []) owned.add(pid);
+      if (state.markerPath !== null) {
+        for (const pid of snapshot.markers.get(state.markerPath) ?? []) owned.add(pid);
+      }
+      const rootPid = typeof state.child.pid === 'number' ? state.child.pid : undefined;
+      const rootInfo = rootPid === undefined ? undefined : entries.get(rootPid);
+      const rootVerified =
+        !state.reaped &&
+        rootPid !== undefined &&
+        state.rootIdentity !== null &&
+        rootInfo !== undefined &&
+        rootInfo.identity === state.rootIdentity.identity &&
+        rootInfo.parent === process.pid;
+      if (rootVerified && rootPid !== undefined && rootInfo !== undefined) {
+        owned.add(rootPid);
+        // A root PID may only anchor group/session membership while its identity
+        // is verified live; after reap the numeric ID could belong elsewhere.
+        for (const info of entries.values()) {
+          if (rootInfo.group === rootPid && info.group === rootPid) owned.add(info.pid);
+          if (rootInfo.session === rootPid && info.session === rootPid) owned.add(info.pid);
+        }
+      }
+      const children = new Map<number, number[]>();
+      for (const info of entries.values()) {
+        const list = children.get(info.parent);
+        if (list === undefined) children.set(info.parent, [info.pid]);
+        else list.push(info.pid);
+      }
+      const queue = [...owned];
+      for (let index = 0; index < queue.length; index += 1) {
+        const parent = queue[index];
+        if (parent === undefined) continue;
+        for (const child of children.get(parent) ?? []) {
+          if (child === process.pid || owned.has(child)) continue;
+          owned.add(child);
+          queue.push(child);
+        }
+      }
+    }
+    const result: ProcStat[] = [];
+    for (const pid of owned) {
+      if (pid <= 1 || pid === process.pid) continue;
+      const info = entries.get(pid);
+      if (info !== undefined) result.push(info);
+    }
+    return result;
+  }
+
+  private async signalCgroupMembers(
     state: ProcessState,
     pids: number[],
     signal: NodeJS.Signals,
-    skip?: (pid: number) => boolean
-  ): Set<number> {
-    const cgroup = state.cgroup;
+    skip: ((pid: number) => boolean) | undefined,
+    entries: Map<number, ProcStat>
+  ): Promise<Set<number>> {
+    const cgroup = this.activeCgroup(state);
     const signaled = new Set<number>();
     if (cgroup === null) return signaled;
-    for (const pid of pids) {
+    for (const pid of orderParentFirst(pids, pid => pid, entries)) {
       if (pid <= 1 || pid === process.pid) continue;
       if (skip?.(pid) === true) continue;
-      const info = readProcStat(pid);
+      const info = entries.get(pid);
       if (info === undefined || !isLiveProcState(info.state)) continue;
-      if (!processInCgroup(pid, cgroup.relative)) continue;
-      const fresh = readProcStat(pid);
+      if (!(await processInCgroupAsync(pid, cgroup.relative))) continue;
+      const fresh = await readProcStatAsync(pid);
       if (fresh === undefined || fresh.identity !== info.identity) continue;
       try {
         process.kill(pid, signal);
@@ -1026,14 +1428,32 @@ export class SandboxExec {
     return signaled;
   }
 
-  private killCgroup(state: ProcessState, members: number[]): Set<number> {
-    const cgroup = state.cgroup;
+  private async killCgroup(
+    state: ProcessState,
+    members: number[],
+    entries: Map<number, ProcStat>
+  ): Promise<Set<number>> {
+    const cgroup = this.activeCgroup(state);
     if (cgroup === null) return new Set();
     try {
       fs.writeFileSync(cgroup.kill, '1');
       return new Set(members);
     } catch {
-      return this.signalCgroupMembers(state, members, 'SIGKILL');
+      return this.signalCgroupMembers(state, members, 'SIGKILL', undefined, entries);
+    }
+  }
+
+  private signalChildFallback(
+    state: ProcessState,
+    signal: NodeJS.Signals,
+    pid: number,
+    signaled: Set<number>
+  ): void {
+    try {
+      state.child.kill(signal);
+      signaled.add(pid);
+    } catch {
+      // The process has already exited.
     }
   }
 
@@ -1052,19 +1472,21 @@ export class SandboxExec {
         signaled.add(pid);
         return pid;
       } catch {
-        try {
-          state.child.kill(signal);
-          signaled.add(pid);
-        } catch {
-          // The process has already exited.
-        }
+        this.signalChildFallback(state, signal, pid, signaled);
         return null;
       }
     }
     const rootIdentity = state.rootIdentity;
-    if (rootIdentity === null) return null;
+    if (rootIdentity === null) {
+      this.signalChildFallback(state, signal, pid, signaled);
+      return null;
+    }
     const fresh = readProcStat(pid);
-    if (fresh === undefined || !isLiveProcState(fresh.state)) return null;
+    if (fresh === undefined) {
+      this.signalChildFallback(state, signal, pid, signaled);
+      return null;
+    }
+    if (!isLiveProcState(fresh.state)) return null;
     if (fresh.identity !== rootIdentity.identity || fresh.parent !== process.pid) return null;
     if (fresh.group === pid) {
       try {
@@ -1084,93 +1506,57 @@ export class SandboxExec {
     return null;
   }
 
-  private scanOwnedProcesses(state: ProcessState): ProcStat[] {
-    if (process.platform !== 'linux') return [];
-    let names: string[];
+  private signalOwnedNonLinux(state: ProcessState, signal: NodeJS.Signals): void {
+    const pid = typeof state.child.pid === 'number' ? state.child.pid : undefined;
+    if (pid === undefined) return;
     try {
-      names = fs.readdirSync(PROC_ROOT);
+      process.kill(-pid, signal);
+      return;
     } catch {
-      return [];
+      // The process group is already gone; fall through to the child handle.
     }
-    const entries = new Map<number, ProcStat>();
-    for (const name of names) {
-      if (!/^\d+$/.test(name)) continue;
-      const pid = Number(name);
-      if (pid <= 1 || pid === process.pid) continue;
-      const info = readProcStat(pid);
-      if (info !== undefined && isLiveProcState(info.state)) entries.set(pid, info);
-    }
-    const rootPid = typeof state.child.pid === 'number' ? state.child.pid : undefined;
-    const rootInfo = rootPid === undefined ? undefined : entries.get(rootPid);
-    const rootVerified =
-      !state.reaped &&
-      rootPid !== undefined &&
-      state.rootIdentity !== null &&
-      rootInfo !== undefined &&
-      rootInfo.identity === state.rootIdentity.identity &&
-      rootInfo.parent === process.pid;
-    const owned = new Set<number>();
-    if (rootVerified && rootPid !== undefined) owned.add(rootPid);
-    for (const info of entries.values()) {
-      if (processHasToken(info.pid, state.token)) owned.add(info.pid);
-    }
-    if (rootVerified && rootPid !== undefined && rootInfo !== undefined) {
-      // A root PID may only anchor group/session membership while its identity is
-      // verified live; after reap the numeric ID could belong to another process.
-      for (const info of entries.values()) {
-        if (rootInfo.group === rootPid && info.group === rootPid) owned.add(info.pid);
-        if (rootInfo.session === rootPid && info.session === rootPid) owned.add(info.pid);
-      }
-    }
-    const children = new Map<number, number[]>();
-    for (const info of entries.values()) {
-      const list = children.get(info.parent);
-      if (list === undefined) children.set(info.parent, [info.pid]);
-      else list.push(info.pid);
-    }
-    const queue = [...owned];
-    for (let index = 0; index < queue.length; index += 1) {
-      const parent = queue[index];
-      if (parent === undefined) continue;
-      for (const child of children.get(parent) ?? []) {
-        if (child === process.pid || owned.has(child)) continue;
-        owned.add(child);
-        queue.push(child);
-      }
-    }
-    const result: ProcStat[] = [];
-    for (const pid of owned) {
-      if (pid === process.pid) continue;
-      const info = entries.get(pid);
-      if (info !== undefined) result.push(info);
-    }
-    return result;
+    if (state.reaped) return;
+    this.signalChildFallback(state, signal, pid, new Set());
   }
 
-  private signalOwned(state: ProcessState, signal: NodeJS.Signals): void {
+  private async signalOwnedFromSnapshot(
+    state: ProcessState,
+    signal: NodeJS.Signals,
+    snapshot: ProcSnapshot,
+    cgroupPids: Set<number>
+  ): Promise<void> {
     const signaled = new Set<number>();
     const rootPid = typeof state.child.pid === 'number' ? state.child.pid : undefined;
-    const members = this.cgroupMembers(state);
-    if (state.cgroup !== null && signal === 'SIGKILL') {
-      for (const pid of this.killCgroup(state, members)) signaled.add(pid);
+    const cgroup = this.activeCgroup(state);
+    if (cgroup !== null && signal === 'SIGKILL') {
+      const killed = await this.killCgroup(state, [...cgroupPids], snapshot.entries);
+      for (const pid of killed) signaled.add(pid);
     }
     let rootGroup: number | null = null;
     if (!state.reaped && (rootPid === undefined || !signaled.has(rootPid))) {
       rootGroup = this.signalRoot(state, signal, signaled);
     }
-    if (state.cgroup !== null && signal !== 'SIGKILL') {
-      const cgroupSignaled = this.signalCgroupMembers(
+    if (cgroup !== null && signal !== 'SIGKILL') {
+      const cgroupSignaled = await this.signalCgroupMembers(
         state,
-        members,
+        [...cgroupPids],
         signal,
-        pid => rootGroup !== null && readProcStat(pid)?.group === rootGroup
+        pid =>
+          signaled.has(pid) ||
+          (rootGroup !== null && snapshot.entries.get(pid)?.group === rootGroup),
+        snapshot.entries
       );
       for (const pid of cgroupSignaled) signaled.add(pid);
     }
-    for (const info of this.scanOwnedProcesses(state)) {
+    const owned = orderParentFirst(
+      this.ownedProcessesFromSnapshot(state, snapshot, cgroupPids),
+      info => info.pid,
+      snapshot.entries
+    );
+    for (const info of owned) {
       if (signaled.has(info.pid)) continue;
       if (rootGroup !== null && info.group === rootGroup) continue;
-      const fresh = readProcStat(info.pid);
+      const fresh = await readProcStatAsync(info.pid);
       if (fresh === undefined || !isLiveProcState(fresh.state)) continue;
       if (fresh.identity !== info.identity) continue;
       try {
@@ -1182,39 +1568,40 @@ export class SandboxExec {
     }
   }
 
-  private hasLiveOwnedProcesses(state: ProcessState): boolean {
-    if (state.cgroup !== null) {
-      for (const pid of this.cgroupMembers(state)) {
-        const info = readProcStat(pid);
-        if (
-          info !== undefined &&
-          isLiveProcState(info.state) &&
-          processInCgroup(pid, state.cgroup.relative)
-        ) {
-          return true;
-        }
-      }
+  private async signalOwned(state: ProcessState, signal: NodeJS.Signals): Promise<void> {
+    if (process.platform !== 'linux') {
+      this.signalOwnedNonLinux(state, signal);
+      return;
     }
-    return this.scanOwnedProcesses(state).length > 0;
+    const snapshot = await this.captureProcSnapshot([state]);
+    const cgroupPids = await this.cgroupMembers(state);
+    await this.signalOwnedFromSnapshot(state, signal, snapshot, cgroupPids);
   }
 
   private async killOwnedUntilGone(state: ProcessState, timeoutMs: number): Promise<void> {
+    if (process.platform !== 'linux') {
+      this.signalOwnedNonLinux(state, 'SIGKILL');
+      return;
+    }
     const deadline = Date.now() + timeoutMs;
-    this.signalOwned(state, 'SIGKILL');
-    while (this.hasLiveOwnedProcesses(state) && Date.now() < deadline) {
+    for (;;) {
+      const snapshot = await this.captureProcSnapshot([state]);
+      const cgroupPids = await this.cgroupMembers(state);
+      const owned = this.ownedProcessesFromSnapshot(state, snapshot, cgroupPids);
+      await this.signalOwnedFromSnapshot(state, 'SIGKILL', snapshot, cgroupPids);
+      if (owned.length === 0 || Date.now() >= deadline) return;
       await new Promise(resolve => setTimeout(resolve, 10));
-      this.signalOwned(state, 'SIGKILL');
     }
   }
 
-  private terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): void {
+  private async terminate(state: ProcessState, signal: 'TERM' | 'KILL' | 'INT'): Promise<void> {
     const nodeSignal = signal === 'INT' ? 'SIGINT' : signal === 'KILL' ? 'SIGKILL' : 'SIGTERM';
-    this.signalOwned(state, nodeSignal);
+    await this.signalOwned(state, nodeSignal);
     if (nodeSignal === 'SIGKILL' || state.killTimer !== null || state.reaped) return;
     state.killTimer = setTimeout(() => {
       state.killTimer = null;
       if (state.exited) return;
-      this.signalOwned(state, 'SIGKILL');
+      void this.signalOwned(state, 'SIGKILL');
     }, SANDBOX_EXEC_KILL_GRACE_MS);
   }
 
@@ -1268,7 +1655,7 @@ export class SandboxExec {
     if (withheldBytes > 0) exit.withheldBytes = withheldBytes;
     this.options.sendExit(state.processId, exit);
     this.closeRing(state);
-    this.scheduleCgroupRemoval(state);
+    if (state.cgroup !== null) this.queueCgroupRemoval(state);
     const cleanup = setTimeout(() => this.forget(state.processId), 5 * 60_000);
     cleanup.unref?.();
   }
@@ -1332,46 +1719,65 @@ export class SandboxExec {
     } catch {
       // Already gone.
     }
-    if (state.cgroupCleanupTimer !== null) {
-      clearTimeout(state.cgroupCleanupTimer);
-      state.cgroupCleanupTimer = null;
+    if (state.markerPath !== null) {
+      try {
+        fs.unlinkSync(state.markerPath);
+      } catch {
+        // Already gone.
+      }
     }
-    this.scheduleCgroupRemoval(state, 0);
+    if (state.cgroup !== null) this.queueCgroupRemoval(state);
   }
 
   /** Terminates every process and removes the ring directory. */
   async abortAll(): Promise<void> {
-    for (const state of this.processes.values()) {
-      if (state.exited) continue;
-      this.terminate(state, 'KILL');
-    }
+    const states = [...this.processes.values()];
     const deadline = Date.now() + 2_000;
-    while (Date.now() < deadline) {
+    for (;;) {
+      let snapshot: ProcSnapshot | null = null;
+      let cgroupByState = new Map<ProcessState, Set<number>>();
+      if (process.platform === 'linux' && states.length > 0) {
+        snapshot = await this.captureProcSnapshot(states);
+        const pairs = await Promise.all(
+          states.map(async state => [state, await this.cgroupMembers(state)] as const)
+        );
+        cgroupByState = new Map(pairs);
+      }
       let pending = false;
-      for (const state of this.processes.values()) {
-        if (!state.exited) this.signalOwned(state, 'SIGKILL');
-        const live = this.hasLiveOwnedProcesses(state);
-        if (live && state.exited) this.signalOwned(state, 'SIGKILL');
+      for (const state of states) {
+        const cgroupPids = cgroupByState.get(state) ?? new Set<number>();
+        const owned =
+          process.platform === 'linux' && snapshot !== null
+            ? this.ownedProcessesFromSnapshot(state, snapshot, cgroupPids)
+            : [];
+        const live = owned.length > 0;
+        if (!state.exited || live) {
+          if (process.platform === 'linux' && snapshot !== null) {
+            await this.signalOwnedFromSnapshot(state, 'SIGKILL', snapshot, cgroupPids);
+          } else {
+            this.signalOwnedNonLinux(state, 'SIGKILL');
+          }
+        }
         if (live || !state.exited) pending = true;
       }
-      if (!pending) break;
+      if (!pending || Date.now() >= deadline) break;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     for (const state of this.processes.values()) {
-      if (state.cgroupCleanupTimer !== null) {
-        clearTimeout(state.cgroupCleanupTimer);
-        state.cgroupCleanupTimer = null;
-      }
+      if (state.timer !== null) clearTimeout(state.timer);
+      state.timer = null;
+      if (state.killTimer !== null) clearTimeout(state.killTimer);
+      state.killTimer = null;
       this.closeRing(state);
+    }
+    for (const state of this.processes.values()) {
+      if (state.cgroup !== null) this.queueCgroupRemoval(state);
     }
     const cgroupDeadline = Date.now() + 500;
     while (
       [...this.processes.values()].some(state => state.cgroup !== null) &&
       Date.now() < cgroupDeadline
     ) {
-      for (const state of this.processes.values()) {
-        if (state.cgroup !== null) this.scheduleCgroupRemoval(state, 0);
-      }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     this.processes.clear();

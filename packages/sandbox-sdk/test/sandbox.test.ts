@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createClient, SandboxError, sandboxScopes } from '../src/index.js';
 import {
+  api,
   chat,
   chatPath,
   fail,
@@ -432,4 +433,163 @@ void test('create sends branch overrides for an environment and refuses two repo
     code: 'invalid_option',
   });
   assert.equal(calls.length, 1);
+});
+
+void test('streaming UTF-8 decoding handles split code points, BOM and invalid bytes', async () => {
+  const raw = Uint8Array.from([
+    0xef, 0xbb, 0xbf, 0x68, 0xc3, 0xa9, 0xf0, 0x9f, 0x98, 0x80, 0xff, 0xe2, 0x82,
+  ]);
+  const cuts = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, raw.length];
+  const { client } = mock(call => {
+    if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          for (let index = 0; index < cuts.length - 1; index++) {
+            controller.enqueue(raw.slice(cuts[index], cuts[index + 1]));
+          }
+          controller.close();
+        },
+      })
+    );
+  });
+  const box = await client.sandboxes.get(sandboxId);
+  const expected = 'hé😀\uFFFD\uFFFD';
+  assert.equal(await new Response(raw).text(), expected);
+  assert.equal(await box.files.readText('file.txt'), expected);
+});
+
+void test('file uploads preserve sub-views, empty strings and UTF-8 byte limits', async () => {
+  const { client, calls } = mock(call =>
+    call.url.pathname === sandboxPath
+      ? Response.json(sandbox)
+      : Response.json({ path: 'file.txt', bytes: 0 })
+  );
+  const box = await client.sandboxes.get(sandboxId);
+  const backing = new TextEncoder().encode('xxhello');
+  await box.files.write('file.txt', backing.subarray(2));
+  assert.equal(calls.at(-1)?.body, 'hello');
+  assert.equal(calls.at(-1)?.headers.get('content-type'), 'application/octet-stream');
+
+  await box.files.write('file.txt', '');
+  assert.equal(calls.at(-1)?.body, '');
+  assert.equal(calls.at(-1)?.headers.get('content-type'), 'application/octet-stream');
+
+  const before = calls.length;
+  const tooLarge = '\u00e9'.repeat(5 * 1024 * 1024 + 1);
+  await assert.rejects(box.files.write('file.txt', tooLarge), {
+    code: 'payload_too_large',
+    retryable: false,
+  });
+  assert.equal(calls.length, before);
+});
+
+void test('an abort or deadline mid-stream cancels file reads and preserves its reason', async () => {
+  for (const format of ['bytes', 'text'] as const) {
+    const controller = new AbortController();
+    const reason = new Error(`abort-${format}`);
+    let pulls = 0;
+    let cancelled = 0;
+    const { client } = mock(call => {
+      if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+      return new Response(
+        new ReadableStream(
+          {
+            pull(stream) {
+              if (pulls++ === 0) stream.enqueue(new Uint8Array([0x61]));
+              else {
+                controller.abort(reason);
+                return new Promise<void>(() => undefined);
+              }
+            },
+            cancel() {
+              cancelled++;
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    });
+    const box = await client.sandboxes.get(sandboxId);
+    const action =
+      format === 'bytes'
+        ? box.files.read('file.txt', { signal: controller.signal })
+        : box.files.readText('file.txt', { signal: controller.signal });
+    await assert.rejects(action, error => error === reason);
+    assert.equal(cancelled, 1);
+
+    let timedOutCancelled = 0;
+    let timedOutPulls = 0;
+    const timedOut = mock(call => {
+      if (call.url.pathname === sandboxPath) return Response.json(sandbox);
+      return new Response(
+        new ReadableStream(
+          {
+            pull(stream) {
+              if (timedOutPulls++ === 0) stream.enqueue(new Uint8Array([0x61]));
+              else return new Promise<void>(() => undefined);
+            },
+            cancel() {
+              timedOutCancelled++;
+            },
+          },
+          { highWaterMark: 0 }
+        )
+      );
+    });
+    const timedOutBox = await timedOut.client.sandboxes.get(sandboxId);
+    const timedOutAction =
+      format === 'bytes'
+        ? timedOutBox.files.read('file.txt', { timeoutMs: 100 })
+        : timedOutBox.files.readText('file.txt', { timeoutMs: 100 });
+    await assert.rejects(timedOutAction, { code: 'deadline_exceeded' });
+    assert.equal(timedOutCancelled, 1);
+  }
+});
+
+void test('multi-chunk reads register one abort listener per stream', async () => {
+  const encoder = new TextEncoder();
+  const chunks = ['{"a":', '1', ',', '"b"', ':2}'];
+  for (const format of ['text', 'bytes'] as const) {
+    let added = 0;
+    const client = createClient({
+      url: api,
+      token: 'fixture-use',
+      fetch: async (input, init) => {
+        const signal = init?.signal;
+        if (signal) {
+          const original = signal.addEventListener;
+          Object.defineProperty(signal, 'addEventListener', {
+            configurable: true,
+            value: (
+              type: string,
+              listener: EventListenerOrEventListenerObject | null,
+              options?: AddEventListenerOptions | boolean
+            ) => {
+              if (type === 'abort') added++;
+              if (listener) original.call(signal, type, listener, options);
+            },
+          });
+        }
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        if (url.pathname === sandboxPath) return Response.json(sandbox);
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              for (const chunk of chunks) stream.enqueue(encoder.encode(chunk));
+              stream.close();
+            },
+          })
+        );
+      },
+    });
+    const box = await client.sandboxes.get(sandboxId);
+    added = 0;
+    if (format === 'text') {
+      assert.equal(await box.files.readText('file.txt'), chunks.join(''));
+    } else {
+      assert.equal(new TextDecoder().decode(await box.files.read('file.txt')), chunks.join(''));
+    }
+    assert.equal(added, 1);
+  }
 });

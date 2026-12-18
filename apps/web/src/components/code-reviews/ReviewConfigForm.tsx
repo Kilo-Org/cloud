@@ -83,6 +83,8 @@ import { repositoryIdKey, type RepositoryId } from '@/lib/code-reviews/core/repo
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
+import { resolveReviewCoverageState } from './review-coverage-state';
 import {
   Select,
   SelectContent,
@@ -173,6 +175,9 @@ export function ReviewConfigForm({
   const reviewMdGuideHref = organizationId
     ? `/organizations/${organizationId}/code-reviews/review-md`
     : '/code-reviews/review-md';
+  const integrationsPath = organizationId
+    ? `/organizations/${organizationId}/integrations/${platform}`
+    : `/integrations/${platform}`;
 
   const organizationConfigQuery = useQuery({
     ...trpc.organizations.reviewAgent.getReviewConfig.queryOptions({
@@ -354,6 +359,33 @@ export function ReviewConfigForm({
         configData?.manuallyAddedRepositories ?? []
       ),
     [configData?.manuallyAddedRepositories, repositoriesData?.repositories]
+  );
+
+  const effectiveSelectionMode = isGitLab ? 'selected' : repositorySelectionMode;
+  const coverageState = useMemo(
+    () =>
+      resolveReviewCoverageState({
+        integrationInstalled: Boolean(repositoriesData?.integrationInstalled),
+        isLoadingRepositories,
+        hasRepositoryError: Boolean(repositoriesError),
+        isEnabled,
+        repositorySelectionMode: effectiveSelectionMode,
+        accessibleRepositoryCount: selectableRepositories.length,
+        selectedRepositoryCount: selectedRepositoryIds.length,
+        platformLabel,
+        pullRequestLabel: prLabel,
+      }),
+    [
+      effectiveSelectionMode,
+      isEnabled,
+      isLoadingRepositories,
+      platformLabel,
+      prLabel,
+      repositoriesData?.integrationInstalled,
+      repositoriesError,
+      selectableRepositories.length,
+      selectedRepositoryIds.length,
+    ]
   );
 
   // Repos the conversion dialog may offer. Fetched integration repos ONLY (no manually-added
@@ -1282,7 +1314,7 @@ export function ReviewConfigForm({
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="animate-pulse space-y-4">
+          <div className="animate-pulse space-y-4 motion-reduce:animate-none">
             <div className="bg-muted h-20 rounded" />
             <div className="bg-muted h-32 rounded" />
             <div className="bg-muted h-20 rounded" />
@@ -1343,12 +1375,7 @@ export function ReviewConfigForm({
               <Label htmlFor="enable-agent" className="text-base font-semibold">
                 Enable AI Code Review
               </Label>
-              <p className="text-muted-foreground text-sm">
-                Automatically review {prLabel} when they are opened or updated
-                {!isEnabled
-                  ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
-                  : ''}
-              </p>
+              <p className="text-muted-foreground text-sm">{coverageState.enableDescription}</p>
             </div>
             <Switch
               id="enable-agent"
@@ -1413,10 +1440,17 @@ export function ReviewConfigForm({
                   Review scope
                 </h3>
                 <p className="text-muted-foreground text-sm">
-                  Choose which repositories get automatic reviews. A repository that leaves the
-                  scope keeps its per-repository settings below, and those settings apply again when
-                  it returns.
+                  Configure which repositories are targeted for automatic reviews. A repository that
+                  leaves the scope keeps its per-repository settings below, and those settings apply
+                  again when it returns.
                 </p>
+                <div
+                  data-testid="review-coverage-status"
+                  className="flex flex-wrap items-center gap-2 pt-1"
+                >
+                  <Badge variant={coverageState.badge.variant}>{coverageState.badge.label}</Badge>
+                  <p className="text-muted-foreground text-sm">{coverageState.coverageSummary}</p>
+                </div>
               </div>
 
               {!isGitLab && (
@@ -1431,8 +1465,8 @@ export function ReviewConfigForm({
                     <div className="space-y-1">
                       <Label htmlFor="review-scope-all">All repositories</Label>
                       <p className="text-muted-foreground text-sm">
-                        Review every repository the {platformLabel} integration can access,
-                        including repositories added later.
+                        Configure automatic reviews for every repository the {platformLabel}{' '}
+                        integration can access, including repositories added later.
                       </p>
                     </div>
                   </div>
@@ -1441,7 +1475,7 @@ export function ReviewConfigForm({
                     <div className="space-y-1">
                       <Label htmlFor="review-scope-selected">Only selected repositories</Label>
                       <p className="text-muted-foreground text-sm">
-                        Review only the repositories you choose below.
+                        Configure automatic reviews only for the repositories you choose below.
                       </p>
                     </div>
                   </div>
@@ -1449,13 +1483,11 @@ export function ReviewConfigForm({
               )}
 
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <div>
                     <Label>Repositories</Label>
                     <p className="text-muted-foreground text-sm">
-                      {repositorySelectionMode === 'selected'
-                        ? 'Turn off a repository to stop automatic reviews for it. Its per-repository settings stay below.'
-                        : 'Every repository the integration can access is reviewed automatically.'}
+                      {coverageState.repositoriesHelper}
                     </p>
                   </div>
                   {repositoriesData?.integrationInstalled && (
@@ -1471,40 +1503,77 @@ export function ReviewConfigForm({
                       <Button
                         variant="outline"
                         size="sm"
+                        aria-label={`Refresh ${platformLabel} repositories`}
+                        className="min-h-11 min-w-11"
                         onClick={refreshRepositories}
                         disabled={isRefreshingRepos || isLoadingRepositories || !canManage}
                       >
-                        <RefreshCw className={cn('h-4 w-4', isRefreshingRepos && 'animate-spin')} />
+                        <RefreshCw
+                          className={cn(
+                            'h-4 w-4',
+                            isRefreshingRepos && 'animate-spin motion-reduce:animate-none'
+                          )}
+                          aria-hidden="true"
+                        />
                       </Button>
                     </div>
                   )}
                 </div>
 
                 {isLoadingRepositories ? (
-                  <div className="rounded-md border border-gray-600 bg-gray-800/50 p-3">
-                    <p className="text-sm text-gray-400">Loading repositories...</p>
-                  </div>
+                  <Alert>
+                    <RefreshCw className="animate-spin motion-reduce:animate-none" />
+                    <AlertTitle>Loading repositories</AlertTitle>
+                    <AlertDescription>
+                      Checking which repositories your {platformLabel} integration can access.
+                    </AlertDescription>
+                  </Alert>
                 ) : repositoriesError ? (
-                  <div className="rounded-md border border-red-500/50 bg-red-500/10 p-3">
-                    <p className="text-sm text-red-200">
-                      Failed to load repositories. Please try refreshing the page.
-                    </p>
-                  </div>
+                  <Alert variant="destructive">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>Could not load repositories</AlertTitle>
+                    <AlertDescription>
+                      <p>
+                        We could not load repositories, so automatic review coverage could not be
+                        confirmed.
+                      </p>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={refreshRepositories}
+                        disabled={isRefreshingRepos || !canManage}
+                        className="mt-2 min-h-11"
+                      >
+                        Retry
+                      </Button>
+                    </AlertDescription>
+                  </Alert>
                 ) : !repositoriesData?.integrationInstalled ? (
-                  <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                    <p className="text-sm text-yellow-200">
-                      {repositoriesData?.errorMessage ||
-                        `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
-                    </p>
-                  </div>
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>Not connected to {platformLabel}</AlertTitle>
+                    <AlertDescription>
+                      <p>{repositoriesData?.errorMessage || coverageState.repositoriesHelper}</p>
+                      {canManage && (
+                        <Link
+                          href={integrationsPath}
+                          className="font-medium underline underline-offset-4 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          Open {platformLabel} integrations
+                        </Link>
+                      )}
+                    </AlertDescription>
+                  </Alert>
                 ) : selectableRepositories.length === 0 ? (
-                  <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                    <p className="text-sm text-yellow-200">
-                      No repositories found. Please ensure the {platformLabel}{' '}
-                      {isGitLab ? 'integration' : 'App'} has access to your repositories.
-                    </p>
-                  </div>
-                ) : repositorySelectionMode === 'selected' ? (
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" />
+                    <AlertTitle>No repositories found</AlertTitle>
+                    <AlertDescription>
+                      <p>{coverageState.repositoriesHelper}</p>
+                    </AlertDescription>
+                  </Alert>
+                ) : effectiveSelectionMode === 'selected' ? (
                   <RepositoryMultiSelect
                     repositories={selectableRepositories}
                     selectedIds={selectedRepositoryIds}
@@ -1694,7 +1763,8 @@ export function ReviewConfigForm({
                             <RefreshCw
                               className={cn(
                                 'mr-2 h-4 w-4',
-                                regenerateSecretMutation.isPending && 'animate-spin'
+                                regenerateSecretMutation.isPending &&
+                                  'animate-spin motion-reduce:animate-none'
                               )}
                             />
                             {regenerateSecretMutation.isPending

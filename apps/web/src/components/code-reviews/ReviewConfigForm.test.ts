@@ -21,6 +21,7 @@ const mockPatch = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockToggle = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockReconcile = jest.fn<(variables: unknown) => Promise<unknown>>();
 const mockRotate = jest.fn<(variables: unknown) => Promise<unknown>>();
+const mockRefresh = jest.fn();
 const mockToast = { success: jest.fn(), error: jest.fn(), warning: jest.fn() };
 
 const organizationConfig = {
@@ -167,7 +168,7 @@ jest.mock('date-fns', () => ({ formatDistanceToNow: () => 'just now' }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));
 
 jest.mock('@/hooks/useRefreshRepositories', () => ({
-  useRefreshRepositories: () => ({ refresh: jest.fn(), isRefreshing: false }),
+  useRefreshRepositories: () => ({ refresh: mockRefresh, isRefreshing: false }),
 }));
 
 jest.mock('@/components/cloud-agent/hooks/useOrganizationModels', () => ({
@@ -254,6 +255,10 @@ jest.mock('@/components/ui/alert', () => ({
   AlertTitle: ({ children, ...props }: MockElementProps) => mockElement('strong', props, children),
   AlertDescription: ({ children, ...props }: MockElementProps) =>
     mockElement('div', props, children),
+}));
+jest.mock('@/components/ui/badge', () => ({
+  Badge: ({ children, variant, ...props }: MockElementProps) =>
+    mockElement('span', { ...props, 'data-variant': variant }, children),
 }));
 
 type LinkedomModule = {
@@ -477,5 +482,185 @@ describe('ReviewConfigForm', () => {
     expect(mockPatch).toHaveBeenCalledTimes(1);
     const alert = container.querySelector('[data-variant="destructive"]');
     expect(alert?.textContent).toContain('You do not have permission to manage billing');
+  });
+
+  it('distinguishes a disconnected integration from configured all-repositories scope', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: true, repositorySelectionMode: 'all' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: { integrationInstalled: false, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('Not connected');
+    expect(status?.textContent).not.toContain('Active');
+    expect(container.textContent).not.toContain('reviewed automatically');
+    const integrationLink = container.querySelector<HTMLAnchorElement>(
+      'a[href="/organizations/org-1/integrations/github"]'
+    );
+    expect(integrationLink?.textContent).toContain('Open GitHub integrations');
+  });
+
+  it('keeps configuration editable and describes configured scope when connected but disabled', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: false, repositorySelectionMode: 'all' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('Off');
+    expect(status?.textContent).toContain('Configured scope: all 1 accessible repositories');
+    expect(container.textContent).not.toContain('reviewed automatically');
+    expect(buttonByText('Save Configuration').disabled).toBe(false);
+    const radioButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="radio"]')
+    );
+    expect(radioButtons.length).toBeGreaterThan(0);
+    expect(radioButtons.every(radio => !radio.disabled)).toBe(true);
+  });
+
+  it('reports active coverage with accessible count and accessible refresh control', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: true, repositorySelectionMode: 'all' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [
+          { id: 1, name: 'repo', fullName: 'acme/repo', private: false },
+          { id: 2, name: 'other', fullName: 'acme/other', private: false },
+        ],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('Active');
+    expect(status?.textContent).toContain(
+      'Automatic reviews cover all accessible repositories (2).'
+    );
+    const refreshButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Refresh GitHub repositories"]'
+    );
+    expect(refreshButton).not.toBeNull();
+    expect(refreshButton?.className).toContain('min-h-11');
+    expect(refreshButton?.className).toContain('min-w-11');
+  });
+
+  it('reports zero coverage when selected scope has no repositories chosen', async () => {
+    queryStates.config = {
+      data: {
+        ...organizationConfig,
+        isEnabled: true,
+        repositorySelectionMode: 'selected',
+        selectedRepositoryIds: [],
+      },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: {
+        integrationInstalled: true,
+        repositories: [{ id: 1, name: 'repo', fullName: 'acme/repo', private: false }],
+        syncedAt: null,
+      },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('No repositories selected');
+    expect(status?.textContent).toContain(
+      'Zero repositories are currently covered for automatic reviews'
+    );
+  });
+
+  it('shows loading and error repository states with an inline retry action', async () => {
+    queryStates.repos = { data: undefined, isLoading: true, error: null };
+    await renderForm({ platform: 'github' });
+    expect(container.textContent).toContain('Loading repositories');
+    expect(
+      container.querySelector('[data-testid="review-coverage-status"]')?.textContent
+    ).toContain('Loading');
+
+    act(() => root?.unmount());
+    cleanup?.();
+    queryStates.repos = { data: undefined, isLoading: false, error: new Error('boom') };
+    await renderForm({ platform: 'github' });
+
+    const retryButton = buttonByText('Retry');
+    expect(retryButton.disabled).toBe(false);
+    await act(async () => {
+      retryButton.dispatchEvent(new Event('click', { bubbles: true }));
+    });
+    await flush();
+    expect(mockRefresh).toHaveBeenCalledTimes(1);
+    expect(
+      Array.from(container.querySelectorAll('[data-variant="destructive"]')).some(element =>
+        element.textContent?.includes('Could not load repositories')
+      )
+    ).toBe(true);
+  });
+
+  it('shows an empty repositories warning alert when no accessible repositories exist', async () => {
+    queryStates.config = {
+      data: { ...organizationConfig, isEnabled: true, repositorySelectionMode: 'all' },
+      isLoading: false,
+      error: null,
+    };
+    queryStates.repos = {
+      data: { integrationInstalled: true, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github' });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('No repositories');
+    expect(container.textContent).toContain('No accessible repositories');
+  });
+
+  it('omits the integrations link for disconnected repositories when settings are read-only', async () => {
+    queryStates.repos = {
+      data: { integrationInstalled: false, repositories: [], syncedAt: null },
+      isLoading: false,
+      error: null,
+    };
+
+    await renderForm({ platform: 'github', canManage: false });
+
+    const status = container.querySelector('[data-testid="review-coverage-status"]');
+    expect(status?.textContent).toContain('Not connected');
+    expect(
+      container.querySelector('a[href="/organizations/org-1/integrations/github"]')
+    ).toBeNull();
   });
 });

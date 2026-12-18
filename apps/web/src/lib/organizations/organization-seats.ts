@@ -25,7 +25,6 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
   errorExceptInTest,
   logExceptInTest,
@@ -347,12 +346,7 @@ async function handleSubscriptionEventInternal(
       );
     } else if (!(await isOrganizationMember(db, meta.organizationId, meta.kiloUserId))) {
       const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(meta.organizationId);
-      const metadataUserDomain = getLowerDomainFromEmail(metadataUser.google_user_email);
-      const protectedHuman =
-        !metadataUser.is_bot &&
-        ssoPolicy.status === 'required' &&
-        metadataUserDomain !== null &&
-        ssoPolicy.domains.includes(metadataUserDomain);
+      const protectedHuman = !metadataUser.is_bot && ssoPolicy.status === 'required';
 
       if (ssoPolicy.status === 'misconfigured' || protectedHuman) {
         sentryError(

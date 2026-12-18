@@ -165,7 +165,7 @@ describe('SSO domain authority writer contract', () => {
   });
 
   async function seedOrganization(name: string, ssoDomain: string | null) {
-    const organization = await createOrganization(`${name} ${suffix}`, admin.id);
+    const organization = await createOrganization(`${name} ${suffix}`, admin.id, false);
     createdOrganizationIds.push(organization.id);
     if (ssoDomain !== null) {
       await db.insert(organization_sso_domains).values({

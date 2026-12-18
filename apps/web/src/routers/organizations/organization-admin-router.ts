@@ -66,7 +66,12 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getMostRecentSeatPurchase } from '@kilocode/web-shared/lib/organizations/organization-seat-purchases';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  findIneligibleHumanMembersForSsoDomains,
+  formatIneligibleHumanMembersMessage,
+  OrganizationSsoDomainMismatchError,
+  resolveEffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
@@ -468,6 +473,26 @@ export const organizationAdminRouter = createTRPCRouter({
           const parentAnthropicUserProfileId = input.parentOrganizationId
             ? await getParentAnthropicUserProfileId(tx, input.parentOrganizationId)
             : null;
+
+          if (input.parentOrganizationId) {
+            const parentPolicy = await resolveEffectiveOrganizationSsoPolicy(
+              input.parentOrganizationId,
+              tx
+            );
+            if (parentPolicy.status === 'required') {
+              const ineligible = await findIneligibleHumanMembersForSsoDomains(tx, {
+                organizationId: input.organizationId,
+                allowedDomains: parentPolicy.domains,
+                includeDirectChildren: false,
+              });
+              if (ineligible.count > 0) {
+                throw new TRPCError({
+                  code: 'PRECONDITION_FAILED',
+                  message: formatIneligibleHumanMembersMessage(ineligible, parentPolicy.domains),
+                });
+              }
+            }
+          }
 
           await tx
             .update(organizations)
@@ -1664,12 +1689,20 @@ export const organizationAdminRouter = createTRPCRouter({
         }
       }
 
-      const added = await withWebAuthorityWriter(async tx => {
-        await lockOrganizationMembershipMutation(tx, organizationId, userId);
-        const inserted = await addUserToOrganization(organizationId, userId, role, tx);
-        await clearOrganizationMembershipRemoval(tx, organizationId, userId);
-        return inserted;
-      });
+      let added: boolean;
+      try {
+        added = await withWebAuthorityWriter(async tx => {
+          await lockOrganizationMembershipMutation(tx, organizationId, userId);
+          const inserted = await addUserToOrganization(organizationId, userId, role, tx);
+          await clearOrganizationMembershipRemoval(tx, organizationId, userId);
+          return inserted;
+        });
+      } catch (error) {
+        if (error instanceof OrganizationSsoDomainMismatchError) {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
+        }
+        throw error;
+      }
       addAdminAuditMetadata({ userId, role, added });
 
       if (added) {

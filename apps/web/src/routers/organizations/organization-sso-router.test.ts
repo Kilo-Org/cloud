@@ -95,8 +95,8 @@ describe('organization SSO router', () => {
 
   const createdOrganizationIds: string[] = [];
 
-  async function createSsoOrganization(name: string, ssoDomain: string | null) {
-    const created = await createOrganization(name, admin.id);
+  async function createSsoOrganization(name: string, ssoDomain: string | null, addCreator = true) {
+    const created = await createOrganization(name, admin.id, addCreator);
     createdOrganizationIds.push(created.id);
     if (ssoDomain) {
       await db.insert(organization_sso_domains).values({
@@ -166,9 +166,10 @@ describe('organization SSO router', () => {
 
   test('does not eagerly rotate same-domain credentials when SSO is enabled', async () => {
     const caller = await createSessionCallerForUser(admin.id);
+    const target = await createSsoOrganization('Rotation Check Organization', null, false);
 
     await caller.organizations.sso.addSsoDomain({
-      organizationId: organization.id,
+      organizationId: target.id,
       domain: 'example.com',
     });
 
@@ -614,7 +615,7 @@ describe('organization SSO router', () => {
         externalId: released.id,
         domains: [],
       });
-      const claimant = await createSsoOrganization('Claiming Organization', null);
+      const claimant = await createSsoOrganization('Claiming Organization', null, false);
 
       await caller.organizations.sso.deleteConfig({ organizationId: released.id });
       await caller.organizations.sso.addSsoDomain({
@@ -834,7 +835,7 @@ describe('organization SSO router', () => {
         google_user_email: `sso-domain-staff-${crypto.randomUUID()}@admin.example.com`,
         is_admin: true,
       });
-      const target = await createSsoOrganization('Staff Domain Organization', null);
+      const target = await createSsoOrganization('Staff Domain Organization', null, false);
       const domain = `staff-${crypto.randomUUID()}.example.com`;
       try {
         const caller = await createSessionCallerForUser(staff.id);
@@ -882,7 +883,7 @@ describe('organization SSO router', () => {
         .update(organizations)
         .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, retired.id));
-      const claimant = await createSsoOrganization('Retired Domain Claimant', null);
+      const claimant = await createSsoOrganization('Retired Domain Claimant', null, false);
 
       await expect(
         caller.organizations.sso.addSsoDomain({ organizationId: claimant.id, domain })
@@ -913,7 +914,7 @@ describe('organization SSO router', () => {
 
   describe('addSsoDomain on a bound WorkOS organization', () => {
     async function bindWorkosDomain(domain: string, state: string) {
-      const target = await createSsoOrganization('Bound Domain Organization', null);
+      const target = await createSsoOrganization('Bound Domain Organization', null, false);
       const workosOrganizationId = `workos_org_${crypto.randomUUID()}`;
       await db
         .update(organizations)
@@ -989,7 +990,7 @@ describe('organization SSO router', () => {
   describe('removeSsoDomain', () => {
     test('advances the organization authority version on a domain add and again on remove', async () => {
       const caller = await createSessionCallerForUser(admin.id);
-      const target = await createSsoOrganization('Authority Version Organization', null);
+      const target = await createSsoOrganization('Authority Version Organization', null, false);
       await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeNull();
 
       await caller.organizations.sso.addSsoDomain({
@@ -1064,6 +1065,73 @@ describe('organization SSO router', () => {
           message: 'Removed SSO domain not a domain',
         },
       ]);
+    });
+
+    test('rejects enabling SSO when an existing non-bot member is outside the new domain, while allowing widening an already-enforced org', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Domain Closed SSO Org', null);
+      const externalUser = await insertTestUser({
+        google_user_email: 'contractor@external.test',
+        is_bot: false,
+      });
+      const botUser = await insertTestUser({
+        google_user_email: 'service@bot.internal',
+        is_bot: true,
+      });
+      await db.insert(organization_memberships).values([
+        { organization_id: target.id, kilo_user_id: externalUser.id, role: 'member' },
+        { organization_id: target.id, kilo_user_id: botUser.id, role: 'member' },
+      ]);
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({
+          organizationId: target.id,
+          domain: 'admin.example.com',
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining('contractor@external.test'),
+      });
+
+      // Removing the external human (while keeping the bot) allows enabling SSO.
+      await db
+        .delete(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, target.id),
+            eq(organization_memberships.kilo_user_id, externalUser.id)
+          )
+        );
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: 'admin.example.com',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual(['admin.example.com']);
+
+      // Re-inserting an existing mismatched row (simulating pre-backfill legacy state):
+      // adding a second SSO domain widens the allowed set and remains permitted.
+      await db
+        .insert(organization_memberships)
+        .values({ organization_id: target.id, kilo_user_id: externalUser.id, role: 'member' });
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: 'external.test',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([
+        'admin.example.com',
+        'external.test',
+      ]);
+
+      // Narrowing back to admin.example.com while contractor@external.test is still a member fails.
+      await expect(
+        caller.organizations.sso.removeSsoDomain({
+          organizationId: target.id,
+          domain: 'external.test',
+        })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: expect.stringContaining('contractor@external.test'),
+      });
     });
   });
 });

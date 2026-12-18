@@ -48,8 +48,16 @@ function lastRequestBody(): Record<string, unknown> {
 }
 
 async function childOfParent(facts: { ssoDomain?: string; freeTrialEndAt?: string }) {
-  const owner = await insertTestUser();
-  const member = await insertTestUser();
+  const owner = await insertTestUser(
+    facts.ssoDomain
+      ? { google_user_email: `owner-${crypto.randomUUID()}@${facts.ssoDomain}` }
+      : undefined
+  );
+  const member = await insertTestUser(
+    facts.ssoDomain
+      ? { google_user_email: `member-${crypto.randomUUID()}@${facts.ssoDomain}` }
+      : undefined
+  );
   const parent = await createTestOrganization('Parent Org', owner.id, 100_000);
   const child = await createTestOrganization('Child Org', owner.id, 5_000, undefined, false);
   if (facts.freeTrialEndAt) {

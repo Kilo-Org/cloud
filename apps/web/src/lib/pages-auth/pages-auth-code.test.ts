@@ -32,6 +32,15 @@ describe('pages-auth-code', () => {
     expect(await verifyPagesAuthCode(await createPagesAuthCode(bound))).toEqual(bound);
   });
 
+  test('a code carries optional browser session SSO provenance', async () => {
+    const bound = {
+      ...grant,
+      ssoSourceOrganizationId: 'org-source',
+      browserSessionSsoOrganization: 'workos-org',
+    };
+    expect(await verifyPagesAuthCode(await createPagesAuthCode(bound))).toEqual(bound);
+  });
+
   test('a code is good for a minute and no longer', async () => {
     const code = await createPagesAuthCode(grant);
 
@@ -75,6 +84,10 @@ describe('pages-auth-code', () => {
     { ...grant, challenge: 'short' },
     { ...grant, challenge: `${'C'.repeat(42)}/` },
     { ...grant, challenge: 7 },
+    { ...grant, ssoSourceOrganizationId: '' },
+    { ...grant, ssoSourceOrganizationId: 7 },
+    { ...grant, browserSessionSsoOrganization: '' },
+    { ...grant, browserSessionSsoOrganization: 7 },
   ])('a signed payload with an unusable field is refused: %j', async payload => {
     const code = await createSignedToken({ ...payload, purpose: 'pages-auth' });
 

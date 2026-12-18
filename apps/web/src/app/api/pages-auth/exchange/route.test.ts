@@ -23,7 +23,10 @@ import {
   type WebStsDeployment,
 } from '@/lib/internal-api-auth';
 import { createPagesAuthCode } from '@/lib/pages-auth/pages-auth-code';
-import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
+import {
+  isPagesMemberSearchProofFor,
+  verifyPagesMemberSearchProof,
+} from '@/lib/pages-auth/pages-member-search-proof';
 import { getUserAuthProviders } from '@/lib/user';
 import { POST } from './route';
 
@@ -292,6 +295,39 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(
         await isPagesMemberSearchProofFor(proof, { userId: 'user-1', audience: PAGES_DEV })
       ).toBe(true);
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: {},
+      });
+    });
+
+    test('embeds the browser session SSO provenance carried by the code into the proof', async () => {
+      delete process.env.PAGES_MEMBER_SEARCH_ENABLED;
+      const code = await createPagesAuthCode({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        state: STATE,
+        challenge: CHALLENGE,
+        ssoSourceOrganizationId: 'org-source',
+        browserSessionSsoOrganization: 'workos-org',
+      });
+
+      const response = await exchange({ code, audience: PAGES_DEV, state: STATE });
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: {
+          ssoOrganizationId: 'org-source',
+          workosOrganizationId: 'workos-org',
+        },
+      });
     });
   });
 
@@ -958,6 +994,66 @@ describe('POST /api/pages-auth/exchange', () => {
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe('60');
       expect(mockedFindUserById).not.toHaveBeenCalled();
+    });
+
+    test('embeds the UTS SSO provenance into the member search proof', async () => {
+      const token = await issuer.token(claims({ amr: ['sso'], sso_org: 'workos-org' }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: { workosOrganizationId: 'workos-org' },
+      });
+    });
+
+    test('leaves the member search proof without SSO provenance for a non-SSO UTS token', async () => {
+      const token = await issuer.token(claims({ amr: ['oauth'] }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: {},
+      });
+    });
+
+    test('ignores sso_org on a non-SSO UTS token', async () => {
+      const token = await issuer.token(claims({ amr: ['oauth'], sso_org: 'workos-org' }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: {},
+      });
+    });
+
+    test('carries the amr SSO fallback when a UTS token omits sso_org', async () => {
+      const token = await issuer.token(claims({ amr: ['sso'] }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: { amr: ['sso'] },
+      });
     });
   });
 });

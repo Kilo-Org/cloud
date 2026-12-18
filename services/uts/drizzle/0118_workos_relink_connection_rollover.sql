@@ -2,6 +2,7 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 -- A relink can retire the receipt's WorkOS subject on a superseded connection only if the
 -- same-transaction audit names both connections and the replacement remains on the same account.
+-- A claimed rollover must meet that proof even if its audit contradicts itself about retention.
 CREATE OR REPLACE FUNCTION uts.guard_authority_credential_delete() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -73,7 +74,8 @@ BEGIN
       AND CASE WHEN TG_TABLE_NAME = 'passkey_credentials'
         THEN coalesce(event.event #>> '{data,attributes,deletePasskeys}', 'false') = 'true'
         ELSE NOT (removed_workos IS NOT NULL
-          AND coalesce(event.event #>> '{data,attributes,workosKept}', 'true') = 'true'
+          AND (coalesce(event.event #>> '{data,attributes,workosKept}', 'true') = 'true'
+            OR event.event #> '{data,attributes,workosReplacedConnectionId}' IS NOT NULL)
           AND (receipt.credential_target_ref IS NULL OR receipt.credential_target_ref
             = sha256(convert_to('identity:workos:' || removed_workos, 'UTF8'))))
           OR (receipt.credential_target_ref = sha256(convert_to('identity:workos:' || removed_workos, 'UTF8'))

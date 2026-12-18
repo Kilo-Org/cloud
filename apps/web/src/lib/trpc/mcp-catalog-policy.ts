@@ -49,6 +49,7 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.settings.updateBrowserControl': true,
   // Only an org admin in the dashboard may re-enable uploads from members' devices.
   'organizations.settings.updateLocalSessionSync': true,
+  'organizations.settings.updateMemberSpendLimits': true,
   'activeSessions.widgetCredential': true,
   // Installed native builds still take the relay token and the app-shell hand-off here; both are
   // credential issuers a person's app calls, not MCP actions.

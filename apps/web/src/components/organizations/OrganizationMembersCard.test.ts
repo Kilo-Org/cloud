@@ -13,7 +13,7 @@ import { OrganizationContextProvider } from './OrganizationContext';
 import type { OrganizationAdminMembers as OrganizationAdminMembersComponent } from './OrganizationMembersCard';
 
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: mockOrganization, isLoading: false }),
+  useOrganizationWithMembers: () => ({ data: mockOrganizationData, isLoading: false }),
   useSetChildMemberships: () => ({ mutate: jest.fn(), isPending: false }),
   useDeleteOrganizationInvitation: () => ({ mutateAsync: jest.fn(), isPending: false }),
   useRemoveMember: () => ({ mutateAsync: jest.fn(), isPending: false }),
@@ -29,6 +29,7 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: {
       groups: { list: { queryOptions: () => ({}) } },
+      settings: { updateMemberSpendLimits: { mutationOptions: () => ({}) } },
       members: { resendInvite: { mutationOptions: () => ({}) } },
     },
   }),
@@ -129,6 +130,8 @@ const mockOrganization = {
   effectiveSsoPolicy: { required: false, source: null, domains: [], configurationError: false },
 } satisfies OrganizationWithMembersResponse;
 
+let mockOrganizationData: OrganizationWithMembersResponse = mockOrganization;
+
 type LinkedomModule = {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
 };
@@ -197,6 +200,38 @@ function installDom() {
     },
   };
 }
+
+describe('daily spending limits', () => {
+  afterEach(() => {
+    mockOrganizationData = mockOrganization;
+  });
+
+  it.each(['teams', 'enterprise'] as const)(
+    'shows the %s editor only when opted in and authorized',
+    plan => {
+      mockOrganizationData = { ...mockOrganization, plan, require_seats: true };
+      const edit = 'Edit daily spending limit for Parent member';
+      const disabled = renderToStaticMarkup(card('admin'));
+      expect(disabled).toContain('Daily spending limits');
+      expect(disabled).not.toContain(edit);
+
+      mockOrganizationData = { ...mockOrganizationData, settings: { enable_usage_limits: true } };
+      expect(renderToStaticMarkup(card('owner'))).toContain(edit);
+      expect(renderToStaticMarkup(card('admin'))).toContain(edit);
+      for (const role of ['member', 'billing_manager'] as const) {
+        const html = renderToStaticMarkup(card(role));
+        expect(html).not.toContain('Daily spending limits');
+        expect(html).not.toContain(edit);
+      }
+    }
+  );
+
+  it('allows non-seat limits without offering to pause enforcement', () => {
+    const html = renderToStaticMarkup(card('admin'));
+    expect(html).toContain('Edit daily spending limit for Parent member');
+    expect(html).not.toContain('Daily spending limits');
+  });
+});
 
 describe('OrganizationMembersCard child team roles', () => {
   let root: Root | undefined;

@@ -129,7 +129,7 @@ describe('R45 organization membership and allowance at admission', () => {
   });
 
   it('refuses once the member allowance is exhausted while the organization still has balance', async () => {
-    // Non-seat organizations honour per-member limits; a seat-based one ignores them by design.
+    // Non-seat organizations enforce daily limits regardless of the opt-in setting.
     await db
       .update(organizations)
       .set({ require_seats: false })

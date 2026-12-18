@@ -457,7 +457,7 @@ export async function resolveProviderAndPolicy(
       });
       if (creditsBlocked) {
         // A benchmark payer that cannot fund this call is a trusted pre-provider refusal: the
-        // Worker may detach it and try the next payer. Ordinary requests keep the generic 402.
+        // Worker may detach it and try the next payer.
         if (input.markPayerRefusal) return input.markPayerRefusal('payment_refused');
         return await creditsBlocked();
       }

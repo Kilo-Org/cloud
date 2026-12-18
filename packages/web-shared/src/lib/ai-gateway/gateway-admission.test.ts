@@ -245,22 +245,35 @@ describe('paidUsageRejection', () => {
     ).toBeNull();
   });
 
-  it('blocks a spent balance with the credits response', async () => {
-    const creditsBlocked = paidUsageRejection({
-      user,
-      organizationId: 'org-1',
-      account: { balance: 0, balanceLimitedByUserAllowance: true },
-      exempt: false,
-    });
+  it.each([false, true])(
+    'explains an exhausted member limit without selling credits (bot=%s)',
+    async is_bot => {
+      const creditsBlocked = paidUsageRejection({
+        user: { ...user, is_bot },
+        organizationId: 'org-1',
+        account: { balance: 0, balanceLimitedByUserAllowance: true },
+        exempt: false,
+      });
 
-    expect(creditsBlocked).not.toBeNull();
-    const response = await creditsBlocked?.();
-    expect(response?.status).toBe(402);
-    await expect(response?.json()).resolves.toMatchObject({
-      error: { balance: 0 },
-      error_type: ProxyErrorType.usage_limit_exceeded,
-    });
-  });
+      expect(creditsBlocked).not.toBeNull();
+      const response = await creditsBlocked?.();
+      expect(response?.status).toBe(402);
+      const body = await response?.json();
+      expect(body).toMatchObject({
+        error: { balance: 0 },
+        error_type: ProxyErrorType.usage_limit_exceeded,
+      });
+      expect(body.error).not.toHaveProperty('buyCreditsUrl');
+      expect(body.error.message).not.toMatch(/add credits/i);
+      if (is_bot) {
+        expect(body.error.message).toMatch(/spending limit/i);
+        expect(body.error.message).not.toMatch(/daily|midnight/i);
+      } else {
+        expect(body.error.message).toMatch(/daily spending limit/i);
+        expect(body.error.message).toMatch(/midnight UTC/);
+      }
+    }
+  );
 });
 
 describe('organizationProviderPreferences', () => {

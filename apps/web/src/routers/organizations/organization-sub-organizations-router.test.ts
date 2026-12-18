@@ -872,13 +872,13 @@ describe('organization sub-organizations router', () => {
             kiloUserId: childMember.id,
             limitMicrodollars: 1_500_000,
             enforcedForRole: true,
-            enforcedForSeatMode: false,
+            enforcedForSeatMode: true,
           }),
           expect.objectContaining({
             kiloUserId: childBillingManager.id,
             limitMicrodollars: 2_500_000,
             enforcedForRole: false,
-            enforcedForSeatMode: false,
+            enforcedForSeatMode: true,
           }),
         ])
       );

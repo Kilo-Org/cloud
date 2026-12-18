@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { memberSpendLimitsEnabled } from '@kilocode/app-shared/organizations';
 import {
   blacklisted_domains,
   credit_transactions,
@@ -371,25 +372,27 @@ export type OrganizationMemberBalance = {
   limitedByUserAllowance: boolean;
 };
 
-// Seat-based organizations ignore member limits for human members, but enforce daily and monthly
-// caps for bot users (service accounts). Otherwise a caller spends the smallest of any active
-// remaining allowances and the organization balance; values can be negative.
+// Seat-based organizations opt into human daily limits. Other organizations always enforce them.
+// Bots always use both daily and monthly limits. Remaining allowances can be negative.
 export function organizationMemberBalance(
   row: Pick<
     OrganizationMemberBalanceRow,
     | 'microdollar_limit'
     | 'microdollar_usage'
+    | 'monthly_microdollar_limit'
+    | 'monthly_microdollar_usage'
+    | 'is_bot'
     | 'require_seats'
+    | 'settings'
     | 'total_microdollars_acquired'
     | 'microdollars_used'
-  > & {
-    monthly_microdollar_limit?: number | null;
-    monthly_microdollar_usage?: number | null;
-    is_bot?: boolean;
-  }
+  >
 ): OrganizationMemberBalance {
   const organizationBalance = accountBalanceMicrodollars(row);
-  if (row.require_seats && !row.is_bot) {
+  if (
+    !row.is_bot &&
+    !memberSpendLimitsEnabled(row.require_seats, row.settings?.enable_usage_limits)
+  ) {
     return { balanceMicrodollars: organizationBalance, limitedByUserAllowance: false };
   }
   const activeAllowances: number[] = [];

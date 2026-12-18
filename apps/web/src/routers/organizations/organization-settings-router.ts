@@ -1549,6 +1549,42 @@ export const organizationsSettingsRouter = createTRPCRouter({
       };
     }),
 
+  updateMemberSpendLimits: organizationAdminMutationProcedure
+    .input(OrganizationIdInputSchema.extend({ enabled: z.boolean() }))
+    .mutation(async ({ input: { organizationId, enabled }, ctx }) => {
+      await db.transaction(async tx => {
+        await mutateOrganizationSettings(
+          organizationId,
+          async organization => {
+            if (organization.deleted_at) {
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+            }
+            if (!organization.require_seats) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'This organization always enforces configured member limits.',
+              });
+            }
+            if ((organization.settings.enable_usage_limits ?? false) === enabled) {
+              return organization.settings;
+            }
+            await createAuditLog({
+              action: 'organization.settings.change',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              message: `Daily member spending limits: ${enabled ? 'enabled' : 'disabled'}`,
+              organization_id: organizationId,
+              tx,
+            });
+            return { ...organization.settings, enable_usage_limits: enabled };
+          },
+          tx
+        );
+      });
+      return { enabled };
+    }),
+
   updateLocalSessionSync: organizationAdminMutationProcedure
     .input(
       OrganizationIdInputSchema.extend({ localSessionSync: OrganizationLocalSessionSyncSchema })

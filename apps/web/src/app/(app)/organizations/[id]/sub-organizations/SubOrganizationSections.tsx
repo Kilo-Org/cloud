@@ -994,7 +994,7 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                             const reason = !limit.enforcedForRole
                               ? 'billing role'
                               : !limit.enforcedForSeatMode
-                                ? 'seat mode'
+                                ? 'limits paused'
                                 : null;
                             return `${limit.name}: ${formatMicrodollars(limit.limitMicrodollars)} (${active ? 'active' : `inactive: ${reason}`})`;
                           })

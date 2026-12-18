@@ -188,15 +188,7 @@ export async function getBalanceForOrganizationUser(
     return { balance: 0, settings: {}, balanceLimitedByUserAllowance: false };
   }
 
-  const {
-    microdollar_limit,
-    microdollar_usage,
-    settings,
-    require_seats,
-    plan,
-    auto_top_up_enabled,
-    next_credit_expiration_at,
-  } = row;
+  const { settings, plan, auto_top_up_enabled, next_credit_expiration_at } = row;
 
   // Lazy credit expiry check (mirrors user pattern in getBalanceForUser)
   const expireBefore = subHours(now, expiryJitterHours);
@@ -206,19 +198,13 @@ export async function getBalanceForOrganizationUser(
     expireBefore
   );
 
-  const withinDailyAllowance =
-    microdollar_limit == null || microdollar_limit > (microdollar_usage || 0);
-  const withinMonthlyAllowance =
-    !row.is_bot ||
-    row.monthly_microdollar_limit == null ||
-    row.monthly_microdollar_limit > (row.monthly_microdollar_usage || 0);
-  if (
-    funding === 'usage' &&
-    auto_top_up_enabled &&
-    ((require_seats && !row.is_bot) ||
-      ignoreUserAllowance ||
-      (withinDailyAllowance && withinMonthlyAllowance))
-  ) {
+  // Organization bot keys spend from the organization alone. A top-up cannot restore an
+  // exhausted member allowance, even when the organization is also out of credits.
+  const currentRow = { ...row, total_microdollars_acquired, microdollars_used };
+  const { balanceMicrodollars, limitedByUserAllowance } = ignoreUserAllowance
+    ? { balanceMicrodollars: accountBalanceMicrodollars(currentRow), limitedByUserAllowance: false }
+    : organizationMemberBalance(currentRow);
+  if (funding === 'usage' && auto_top_up_enabled && !limitedByUserAllowance) {
     after(() =>
       maybePerformOrganizationAutoTopUp({
         id: organizationId,
@@ -247,34 +233,18 @@ export async function getBalanceForOrganizationUser(
     },
   };
 
-  const organization_balance = accountBalanceMicrodollars({
-    total_microdollars_acquired,
-    microdollars_used,
-  });
-  const { balanceMicrodollars, limitedByUserAllowance } = organizationMemberBalance({
-    ...row,
-    total_microdollars_acquired,
-    microdollars_used,
-  });
-
   const endTime = performance.now();
   const duration = endTime - startTime;
-  const detail = require_seats
-    ? 'require_seats: ignoring limits'
-    : microdollar_limit == null
-      ? 'no limits'
-      : `allowance: ${fromMicrodollars(microdollar_limit - (microdollar_usage ?? 0))}, org balance: ${fromMicrodollars(organization_balance)}`;
+  const balance = fromMicrodollars(balanceMicrodollars);
   logExceptInTest(
-    `[getBalanceForOrganizationUser] Completed balance check for user ${userId} in org ${organizationId} in ${duration.toFixed(2)}ms - balance: ${fromMicrodollars(balanceMicrodollars)} (${detail})`
+    `[getBalanceForOrganizationUser] Completed balance check for user ${userId} in org ${organizationId} in ${duration.toFixed(2)}ms - balance: ${balance}, allowance exhausted: ${limitedByUserAllowance}`
   );
 
   return {
-    // An organization bot key pays from the organization balance: the account balance, not the
-    // member allowance, and the allowance flag stays false so no retry rule reads it.
-    balance: fromMicrodollars(ignoreUserAllowance ? organization_balance : balanceMicrodollars),
+    balance,
     settings,
     plan,
-    balanceLimitedByUserAllowance: ignoreUserAllowance ? false : limitedByUserAllowance,
+    balanceLimitedByUserAllowance: limitedByUserAllowance,
     payer,
   };
 }

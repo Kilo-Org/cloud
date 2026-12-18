@@ -85,16 +85,32 @@ export async function creditsBlockedResponse(params: {
   /** An organization bot key never reads or resumes a member's own payments or top-up. */
   organizationBot?: boolean;
 }) {
+  if (params.balanceLimitedByUserAllowance && !params.organizationBot) {
+    // A bot can also be blocked by a monthly limit. Only human limits are always daily.
+    const { is_bot } = params.user;
+    return NextResponse.json(
+      {
+        error: {
+          title: is_bot ? 'Spending Limit Reached' : 'Daily Spending Limit Reached',
+          message: is_bot
+            ? 'This bot has reached its spending limit for this organization. Contact an organization admin to change the limit.'
+            : 'You have reached your daily spending limit for this organization. Daily usage resets at midnight UTC. Contact an organization admin to change your limit.',
+          balance: params.balance,
+        },
+        error_type: ProxyErrorType.usage_limit_exceeded,
+      },
+      { status: 402 }
+    );
+  }
   // An organization bot key still reports the organization's own in-flight top-up as retryable;
   // only the member's personal lock is irrelevant to it.
   const inFlight = params.organizationBot
     ? params.organizationId !== undefined &&
       (await isAutoTopUpInFlight({ organizationId: params.organizationId }))
-    : !params.balanceLimitedByUserAllowance &&
-      (await isAutoTopUpInFlight({
+    : await isAutoTopUpInFlight({
         userId: params.user.id,
         organizationId: params.organizationId,
-      }));
+      });
   if (inFlight) {
     return topUpInProgressResponse();
   }

@@ -7,18 +7,9 @@ import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { getInitialsFromName } from '@/lib/utils';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Switch } from '@/components/ui/switch';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import {
-  Plus,
-  Copy,
-  Users,
-  Gauge,
-  Infinity as InfinityIcon,
-  UserPen,
-  ChevronRight,
-  UserCog,
-  Loader2,
-} from 'lucide-react';
+import { Plus, Copy, Users, Gauge, UserPen, ChevronRight, UserCog, Loader2 } from 'lucide-react';
 import Link from 'next/link';
 import { AddMemberDialog } from '../../app/admin/components/OrganizationAdmin/AddMemberDialog';
 import { InviteMemberDialog } from './members/InviteMemberDialog';
@@ -51,6 +42,7 @@ import { invitedEmailStatusLabel } from './members/invited-email-status';
 import {
   assignableOrganizationRoles,
   invitableOrganizationRoles,
+  memberSpendLimitsEnabled,
 } from '@kilocode/app-shared/organizations';
 
 const formatDate = (dateString: string) => {
@@ -327,65 +319,6 @@ function ResendInvitationButton({ organizationId, member }: ResendInvitationButt
   );
 }
 
-type EditLimitButtonProps = {
-  organization: OrganizationWithMembersResponse;
-  member: OrganizationMemberResponse;
-};
-
-function EditLimitButton({ organization, member }: EditLimitButtonProps) {
-  const { id: organizationId } = organization;
-  const [isEditLimitDialogOpen, setIsEditLimitDialogOpen] = useState(false);
-  const currentUserRole = useUserOrganizationRole();
-  const isKiloAdmin = useIsKiloAdmin();
-
-  // Don't show edit limit button for non-enterprise orgs ever
-  if (organization.plan !== 'enterprise') {
-    return null;
-  }
-
-  // all new orgs default to false, this is only for legacy design partners.
-  if (organization.settings.enable_usage_limits === false) {
-    return null;
-  }
-
-  // This uses the same mutation as role changes, so it follows owner-only member management.
-  const canEditLimit = member.status === 'active' && canManageMembers(currentUserRole, isKiloAdmin);
-
-  if (!canEditLimit) {
-    return null;
-  }
-
-  const isUnlimited = member.dailyUsageLimitUsd === null;
-
-  return (
-    <>
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => setIsEditLimitDialogOpen(true)}
-        className="h-8 w-8 p-0"
-        title="Edit daily usage limit"
-      >
-        {isUnlimited ? (
-          <InfinityIcon className="text-muted-foreground h-4 w-4" />
-        ) : (
-          <Gauge className="h-4 w-4" />
-        )}
-      </Button>
-
-      <EditDailyUsageLimitUsdDialog
-        open={isEditLimitDialogOpen}
-        onOpenChange={setIsEditLimitDialogOpen}
-        organizationId={organizationId}
-        member={member}
-        onLimitUpdated={() => {
-          // The dialog will trigger a refetch via the mutation's onSuccess
-        }}
-      />
-    </>
-  );
-}
-
 const CHILD_ROLE_LABELS = {
   owner: { badge: 'Owner', detail: 'Owner' },
   admin: { badge: 'Admin', detail: 'Admin' },
@@ -535,6 +468,7 @@ export function OrganizationAdminMembers({
   const [isAddMemberDialogOpen, setIsAddMemberDialogOpen] = useState(false);
   const [isInviteMemberDialogOpen, setIsInviteMemberDialogOpen] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [limitMemberId, setLimitMemberId] = useState<string | null>(null);
 
   const isKiloAdmin = useIsKiloAdmin();
   const currentUserRole = useUserOrganizationRole();
@@ -552,6 +486,14 @@ export function OrganizationAdminMembers({
     ...trpc.organizations.groups.list.queryOptions({ organizationId }),
     enabled: organizationData?.plan === 'enterprise',
   });
+  const updateLimits = useMutation(
+    trpc.organizations.settings.updateMemberSpendLimits.mutationOptions({
+      onSuccess: async () => {
+        await refetch();
+      },
+      onError: error => toast.error(error.message),
+    })
+  );
 
   const handleMemberAdded = () => {
     void refetch();
@@ -603,6 +545,13 @@ export function OrganizationAdminMembers({
   const showAddMemberButton = isKiloAdmin;
 
   const showInviteMemberButton = canInviteMembers(currentUserRole, isKiloAdmin);
+  const canManageLimits = canManageMembers(currentUserRole, isKiloAdmin);
+  const limitsEnabled = memberSpendLimitsEnabled(
+    organizationData.require_seats,
+    organizationData.settings.enable_usage_limits
+  );
+  const limitMember =
+    limitMemberId && members.find(m => m.status === 'active' && m.id === limitMemberId);
 
   return (
     <>
@@ -642,6 +591,24 @@ export function OrganizationAdminMembers({
               )}
             </div>
           </div>
+          {canManageLimits && organizationData.require_seats && (
+            <div className="mt-3 flex items-center justify-between gap-4 border-t pt-4">
+              <div>
+                <p className="text-sm font-medium">Daily spending limits</p>
+                <p className="text-muted-foreground text-sm">
+                  {limitsEnabled
+                    ? 'Set a limit per member. Usage resets at midnight UTC.'
+                    : 'Turn on to apply saved limits and set new ones. Other members stay unlimited.'}
+                </p>
+              </div>
+              <Switch
+                aria-label="Daily spending limits"
+                checked={limitsEnabled}
+                disabled={isReadOnly || updateLimits.isPending}
+                onCheckedChange={enabled => updateLimits.mutate({ organizationId, enabled })}
+              />
+            </div>
+          )}
         </CardHeader>
         <CardContent className="p-0">
           {members.length === 0 ? (
@@ -663,13 +630,13 @@ export function OrganizationAdminMembers({
                     canManageMembers(currentUserRole, isKiloAdmin) &&
                     canActOnMemberRole(currentUserRole, isKiloAdmin, member.role) &&
                     (!isCurrentUser || isKiloAdmin);
-                  // Usage limits are deliberately not owner-gated: the server only
-                  // reserves role changes and removals for owners, so an admin may
-                  // still set an owner's daily limit.
+                  // Admins may set an owner's limit. Billing managers cannot spend credits.
                   const canEditLimit =
-                    organizationData.plan === 'enterprise' &&
+                    limitsEnabled &&
+                    canManageLimits &&
+                    !isReadOnly &&
                     member.status === 'active' &&
-                    canManageMembers(currentUserRole, isKiloAdmin);
+                    member.role !== 'billing_manager';
                   const canDelete =
                     !identityPending &&
                     (member.status === 'active'
@@ -679,8 +646,7 @@ export function OrganizationAdminMembers({
                   const canEditChildTeams =
                     member.status === 'active' && canInviteMembers(currentUserRole, isKiloAdmin);
 
-                  const hasAnyEditableActions =
-                    canEditRole || canEditLimit || canDelete || canEditChildTeams;
+                  const hasAnyEditableActions = canEditRole || canDelete || canEditChildTeams;
 
                   return (
                     <div
@@ -737,10 +703,14 @@ export function OrganizationAdminMembers({
                             <span>
                               Joined: {member.inviteDate ? formatDate(member.inviteDate) : 'N/A'}
                             </span>
-                            <DailyUsageLimitDisplay
-                              member={member}
-                              isSalesDemo={organizationData.settings.is_sales_demo === true}
-                            />
+                            {limitsEnabled &&
+                              member.role !== 'billing_manager' &&
+                              (!canEditLimit || organizationData.settings.is_sales_demo) && (
+                                <DailyUsageLimitDisplay
+                                  member={member}
+                                  isSalesDemo={organizationData.settings.is_sales_demo === true}
+                                />
+                              )}
                           </div>
                           <ChildTeamsControl
                             organization={organizationData}
@@ -751,10 +721,24 @@ export function OrganizationAdminMembers({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-end gap-2">
                         {!isEditing ? (
                           // Non-editing mode: show role badge and edit button
                           <>
+                            {canEditLimit && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setLimitMemberId(member.id)}
+                                className="h-8 gap-1.5 px-2 tabular-nums"
+                                aria-label={`Edit daily spending limit for ${member.name || member.email}`}
+                              >
+                                <Gauge className="size-4" />
+                                {member.dailyUsageLimitUsd === null
+                                  ? 'Set limit'
+                                  : `$${member.dailyUsageLimitUsd.toFixed(2)}/day`}
+                              </Button>
+                            )}
                             <MemberRoleDropdown
                               organizationId={organizationId}
                               member={member}
@@ -788,7 +772,6 @@ export function OrganizationAdminMembers({
                                 canOpenChildOrganizations={showInviteMemberButton}
                               />
                             )}
-                            <EditLimitButton organization={organizationData} member={member} />
                             <DeleteMemberButton organizationId={organizationId} member={member} />
                             <DeleteInvitationButton
                               organizationId={organizationId}
@@ -814,6 +797,19 @@ export function OrganizationAdminMembers({
           )}
         </CardContent>
       </Card>
+
+      {limitMember &&
+        limitMember.status === 'active' &&
+        limitMember.role !== 'billing_manager' &&
+        limitsEnabled &&
+        canManageLimits &&
+        !isReadOnly && (
+          <EditDailyUsageLimitUsdDialog
+            onClose={() => setLimitMemberId(null)}
+            organizationId={organizationId}
+            member={limitMember}
+          />
+        )}
 
       {isKiloAdmin && (
         <AddMemberDialog

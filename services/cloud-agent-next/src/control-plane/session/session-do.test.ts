@@ -1,10 +1,17 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 import * as utsSocketRevocation from '../../uts-socket-revocation.js';
 import * as localCredentials from '../../uts-local-credentials.js';
 import * as runtimeDelegation from '../../uts/runtime-delegation.js';
+import type { BotGrantBinding } from '../../bot-work-grant.js';
+import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import { retryableMethodNames } from '../../utils/retryable-registry.js';
 import {
   invalidateUtsRuntimeHandleVerificationCache,
   verifyRuntimeCredentialProxyHandle,
@@ -146,4 +153,125 @@ it.each([
     Math.min(maintenanceAt ?? Infinity, now + UTS_SOCKET_RECHECK_INTERVAL_MS)
   );
   expect(maintenance).not.toHaveBeenCalled();
+});
+
+const botBinding: BotGrantBinding = {
+  grantId: 'e5a9ee5b-d850-44de-98a7-7ce3d320a989',
+  subject: 'fixture-user',
+  target: 'installation:3ea229bc-d450-4a9b-972e-1616200747f0',
+  organizationId: null,
+  purpose: 'slack-bot',
+};
+
+function checkBotRuntimeFixture(options: {
+  metadata: SessionMetadata | null;
+  matches?: boolean;
+  getToken?: () => Promise<string | null>;
+}) {
+  const matches = vi.fn().mockResolvedValue(options.matches ?? true);
+  const getToken = vi.fn(options.getToken ?? (async () => 'leased-token'));
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    initialized: Promise.resolve(),
+    metadata: options.metadata,
+    runtimeAuthorization: undefined,
+    botRuntime: { matches, getToken },
+  }) as {
+    metadata: SessionMetadata | null;
+    checkBotRuntime(
+      binding: BotGrantBinding
+    ): Promise<{ live: boolean; metadata: SessionMetadata | null }>;
+  };
+  return { instance, matches, getToken };
+}
+
+function botMetadata(overrides: Partial<SessionMetadata> = {}): SessionMetadata {
+  return {
+    metadataSchemaVersion: 2,
+    identity: { sessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', userId: 'u' },
+    auth: { botRuntime: true },
+    lifecycle: { timestamp: 1, version: 1 },
+    ...overrides,
+  };
+}
+
+it('checkBotRuntime returns liveness and the post-token metadata snapshot with factory grants redacted', async () => {
+  const grantId = 'e5a9ee5b-d850-44de-98a7-7ce3d320a989';
+  const initial = botMetadata({
+    auth: {
+      botRuntime: true,
+      kiloSessionId: 'kilo-session',
+      factoryGrantId: grantId,
+      kilocodeToken: 'secret-token',
+    },
+    agent: { model: 'before-token' },
+  });
+  const { instance, matches, getToken } = checkBotRuntimeFixture({ metadata: initial });
+  getToken.mockImplementation(async () => {
+    instance.metadata = {
+      ...initial,
+      auth: { ...initial.auth, kilocodeToken: 'renewed-secret' },
+      agent: { model: 'after-token' },
+    };
+    return 'renewed-token';
+  });
+
+  await expect(instance.checkBotRuntime(botBinding)).resolves.toEqual({
+    live: true,
+    metadata: {
+      ...initial,
+      auth: { kiloSessionId: 'kilo-session', factoryGrantId: grantId },
+      agent: { model: 'after-token' },
+    },
+  });
+  expect(matches).toHaveBeenCalledExactlyOnceWith(botBinding);
+  expect(getToken).toHaveBeenCalledOnce();
+});
+
+it('checkBotRuntime reports an inactive runtime with metadata without requesting a token', async () => {
+  const metadata = botMetadata();
+  const { instance, matches, getToken } = checkBotRuntimeFixture({
+    metadata,
+    matches: false,
+  });
+
+  await expect(instance.checkBotRuntime(botBinding)).resolves.toEqual({
+    live: false,
+    metadata,
+  });
+  expect(matches).toHaveBeenCalledExactlyOnceWith(botBinding);
+  expect(getToken).not.toHaveBeenCalled();
+});
+
+it.each([new RuntimeAuthorizationExpiredError(), new RuntimeAuthorizationRevokedError()])(
+  'checkBotRuntime reports an expired or revoked token as inactive with metadata (%s)',
+  async error => {
+    const metadata = botMetadata();
+    const { instance } = checkBotRuntimeFixture({
+      metadata,
+      getToken: async () => {
+        throw error;
+      },
+    });
+
+    await expect(instance.checkBotRuntime(botBinding)).resolves.toEqual({
+      live: false,
+      metadata,
+    });
+  }
+);
+
+it('checkBotRuntime rethrows unexpected token failures', async () => {
+  const failure = new Error('issuer unavailable');
+  const { instance } = checkBotRuntimeFixture({
+    metadata: botMetadata(),
+    getToken: async () => {
+      throw failure;
+    },
+  });
+
+  await expect(instance.checkBotRuntime(botBinding)).rejects.toBe(failure);
+});
+
+it('does not mark checkBotRuntime retryable', () => {
+  expect(retryableMethodNames(SandboxSessionV2.prototype).has('checkBotRuntime')).toBe(false);
 });

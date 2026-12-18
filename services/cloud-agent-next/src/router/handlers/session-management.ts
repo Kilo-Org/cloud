@@ -775,17 +775,20 @@ export function createSessionManagementHandlers() {
             cloudAgentSessionId: sessionId,
             expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
-          await authorizeBotExecution(ctx, sessionId, 'health');
+          const botMetadata = await authorizeBotExecution(ctx, sessionId, 'health');
 
           const budget = createDOReplayBudget(signal);
-          const metadata = await readSessionDO(
-            env,
-            userId,
-            sessionId,
-            'getMetadata',
-            async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
-            budget
-          );
+          let metadata: CloudAgentSessionState | null | undefined = botMetadata;
+          if (metadata === undefined) {
+            metadata = await readSessionDO(
+              env,
+              userId,
+              sessionId,
+              'getMetadata',
+              async (stub): Promise<CloudAgentSessionState | null> => stub.getMetadata(),
+              budget
+            );
+          }
 
           if (!metadata) {
             logger.info('Session not found');

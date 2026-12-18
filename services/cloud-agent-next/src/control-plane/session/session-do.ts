@@ -2121,22 +2121,25 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
   }
 
-  async hasLiveBotRuntime(binding: BotGrantBinding): Promise<boolean> {
+  async checkBotRuntime(
+    binding: BotGrantBinding
+  ): Promise<{ live: boolean; metadata: SessionMetadata | null }> {
     await this.initialized;
     if (
       !this.metadata ||
       !this.metadata.auth.botRuntime ||
       !(await this.botRuntime.matches(binding))
     )
-      return false;
+      return { live: false, metadata: this.metadataSnapshot() };
     try {
-      return typeof (await this.botRuntime.getToken()) === 'string';
+      const live = typeof (await this.botRuntime.getToken()) === 'string';
+      return { live, metadata: this.metadataSnapshot() };
     } catch (error) {
       if (
         error instanceof RuntimeAuthorizationExpiredError ||
         error instanceof RuntimeAuthorizationRevokedError
       )
-        return false;
+        return { live: false, metadata: this.metadataSnapshot() };
       throw error;
     }
   }
@@ -2596,14 +2599,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     return this.storedFactoryAuthorization()?.id === authorization.id ? result : 'denied';
   }
 
-  /** Grouped metadata for the worktree and management handlers (H3). */
-  async getMetadata(): Promise<SessionMetadata | null> {
-    await this.initialized;
+  private metadataSnapshot(): SessionMetadata | null {
     if (this.metadata && this.hasFactoryGrant()) {
       const { kiloSessionId, factoryGrantId } = this.metadata.auth;
       return { ...this.metadata, auth: { kiloSessionId, factoryGrantId } };
     }
     return this.metadata;
+  }
+
+  /** Grouped metadata for the worktree and management handlers (H3). */
+  async getMetadata(): Promise<SessionMetadata | null> {
+    await this.initialized;
+    return this.metadataSnapshot();
   }
 
   async getAvailableCommands(): Promise<CommandsAvailableData> {

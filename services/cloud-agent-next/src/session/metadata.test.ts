@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
 
-const { getSandboxSessionStubMock } = vi.hoisted(() => ({
+const { getSandboxSessionStubMock, parseSessionMetadataMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
+  parseSessionMetadataMock: vi.fn((metadata: unknown) => metadata),
 }));
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
@@ -10,10 +11,14 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
 }));
 
 vi.mock('../persistence/session-metadata.js', () => ({
-  parseSessionMetadata: (metadata: unknown) => metadata,
+  parseSessionMetadata: parseSessionMetadataMock,
 }));
 
-import { fetchSessionMetadata } from './metadata.js';
+import {
+  fetchSessionMetadata,
+  InvalidSessionMetadataError,
+  parseFetchedSessionMetadata,
+} from './metadata.js';
 
 const USER_ID = 'usr_metadata';
 const SESSION_ID = 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
@@ -71,6 +76,37 @@ describe('fetchSessionMetadata transport policy', () => {
       retry: input.retry,
     });
     expect(getMetadata).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { value: null, expected: null },
+    {
+      value: { identity: { sessionId: SESSION_ID } },
+      expected: { identity: { sessionId: SESSION_ID } },
+    },
+  ])('parses fetched metadata shape $value', ({ value, expected }) => {
+    expect(parseFetchedSessionMetadata(USER_ID, SESSION_ID, value as never)).toEqual(expected);
+    expect(parseSessionMetadataMock).toHaveBeenCalledTimes(expected === null ? 0 : 1);
+  });
+
+  it('wraps invalid fetched metadata in InvalidSessionMetadataError', () => {
+    parseSessionMetadataMock.mockImplementationOnce(() => {
+      throw new Error('bad metadata');
+    });
+
+    let caught: unknown;
+    try {
+      parseFetchedSessionMetadata(USER_ID, SESSION_ID, {} as never);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(InvalidSessionMetadataError);
+    expect(caught).toMatchObject({
+      name: 'InvalidSessionMetadataError',
+      userId: USER_ID,
+      sessionId: SESSION_ID,
+      details: 'bad metadata',
+    });
   });
 
   it('still uses the supplied API replay budget instead of native retries', async () => {

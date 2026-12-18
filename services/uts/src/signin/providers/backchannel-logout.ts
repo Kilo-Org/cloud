@@ -1,8 +1,5 @@
 import { Buffer } from 'node:buffer';
-import {
-  OIDC_BACKCHANNEL_LOGOUT_EVENT,
-  UTS_LOGOUT_TOKEN_JWT_TYPE,
-} from '@kilocode/uts-contracts';
+import { OIDC_BACKCHANNEL_LOGOUT_EVENT, UTS_LOGOUT_TOKEN_JWT_TYPE } from '@kilocode/uts-contracts';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import {
   decodeProtectedHeader,
@@ -167,8 +164,7 @@ function selectValidRsaSigningKey(keys: readonly JWK[], kid: string): JWK | 'mis
     key.kty !== 'RSA' ||
     (key.use !== undefined && key.use !== 'sig') ||
     (key.alg !== undefined && key.alg !== 'RS256') ||
-    (key.key_ops !== undefined &&
-      (!Array.isArray(key.key_ops) || !key.key_ops.includes('verify')))
+    (key.key_ops !== undefined && (!Array.isArray(key.key_ops) || !key.key_ops.includes('verify')))
   ) {
     return 'invalid';
   }
@@ -530,7 +526,10 @@ async function receiveLogoutToken(
     return unavailable();
   }
 
-  if (applied.feedEntries.length > 0 && (await store.publish(applied.feedEntries)) === 'unpublished') {
+  if (
+    applied.feedEntries.length > 0 &&
+    (await store.publish(applied.feedEntries)) === 'unpublished'
+  ) {
     log({ outcome: 'feed_unavailable', result: applied.outcome });
     return unavailable();
   }

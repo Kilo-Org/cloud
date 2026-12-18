@@ -471,9 +471,9 @@ describe('OpenAI OIDC Back-Channel Logout Postgres store', () => {
 
     // Maintenance deletes expired receipts and leaves live ones.
     const counts = await store.transaction(tx => maintainOAuthRows(tx));
-    expect(counts.find(c => c.kind === 'backchannel_logout_tokens')?.deleted).toBeGreaterThanOrEqual(
-      1
-    );
+    expect(
+      counts.find(c => c.kind === 'backchannel_logout_tokens')?.deleted
+    ).toBeGreaterThanOrEqual(1);
 
     const remaining = await owner.query<{ jti: string }>(
       `SELECT jti FROM uts.backchannel_logout_tokens WHERE jti = ANY($1::text[])`,

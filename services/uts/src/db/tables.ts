@@ -3099,7 +3099,10 @@ export const backchannelLogoutTokens = uts.table(
     clientId: text('client_id').notNull(),
     jti: text().notNull(),
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
-    feedEntries: jsonb('feed_entries').$type<FeedEntry[]>().notNull().default(sql`'[]'::jsonb`),
+    feedEntries: jsonb('feed_entries')
+      .$type<FeedEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
       .notNull()
       .defaultNow(),

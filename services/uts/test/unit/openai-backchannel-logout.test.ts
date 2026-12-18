@@ -42,11 +42,21 @@ const config: OpenAiBackchannelLogoutConfig = {
 beforeAll(async () => {
   const primary = await generateKeyPair('RS256', { modulusLength: 2048, extractable: true });
   primaryPrivateKey = primary.privateKey;
-  primaryJwk = { ...(await exportJWK(primary.publicKey)), kid: 'openai-k1', alg: 'RS256', use: 'sig' };
+  primaryJwk = {
+    ...(await exportJWK(primary.publicKey)),
+    kid: 'openai-k1',
+    alg: 'RS256',
+    use: 'sig',
+  };
 
   const rotated = await generateKeyPair('RS256', { modulusLength: 2048, extractable: true });
   rotatedPrivateKey = rotated.privateKey;
-  rotatedJwk = { ...(await exportJWK(rotated.publicKey)), kid: 'openai-k2', alg: 'RS256', use: 'sig' };
+  rotatedJwk = {
+    ...(await exportJWK(rotated.publicKey)),
+    kid: 'openai-k2',
+    alg: 'RS256',
+    use: 'sig',
+  };
 
   const stranger = await generateKeyPair('RS256', { modulusLength: 2048 });
   strangerPrivateKey = stranger.privateKey;
@@ -305,7 +315,10 @@ describe('verifyLogoutToken', () => {
       })
     ).toString('base64url');
     const signingInput = `${headerB64}.${payloadB64}`;
-    const weakSig = createSign('RSA-SHA256').update(signingInput).sign(weakPrivateKey).toString('base64url');
+    const weakSig = createSign('RSA-SHA256')
+      .update(signingInput)
+      .sign(weakPrivateKey)
+      .toString('base64url');
     const weakToken = `${signingInput}.${weakSig}`;
     const weakRes = await verifyLogoutToken(weakToken, config, {
       jwks: async () => [weakJwk],
@@ -370,7 +383,10 @@ describe('verifyLogoutToken', () => {
     ['blank jti', { jti: '  ' }],
     ['NUL byte in jti', { jti: 'jti\u0000evil' }],
     ['missing events', {}, ['events']],
-    ['non-empty backchannel logout event', { events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: { a: 1 } } }],
+    [
+      'non-empty backchannel logout event',
+      { events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: { a: 1 } } },
+    ],
     ['wrong event uri', { events: { 'http://schemas.openid.net/event/other': {} } }],
     ['events is array', { events: [] as unknown as Record<string, unknown> }],
   ])('rejects invalid claims: %s', async (_label, claims, omitClaims) => {
@@ -486,7 +502,9 @@ describe('handleOpenAiBackchannelLogout', () => {
       postForm('other=1'),
       postForm('logout_token='),
       postForm('logout_token=+++'),
-      postForm(`logout_token=${encodeURIComponent(token)}&logout_token=${encodeURIComponent(token)}`),
+      postForm(
+        `logout_token=${encodeURIComponent(token)}&logout_token=${encodeURIComponent(token)}`
+      ),
       postForm(`logout_token=${'a'.repeat(70_000)}`),
       postForm('logout_token=not-a-jwt'),
     ];
@@ -573,14 +591,14 @@ describe('readOpenAiBackchannelConfig', () => {
   });
 
   it('returns production OpenAI issuer and JWKS from plain vars alone', () => {
-    expect(
-      readOpenAiBackchannelConfig({ SIGNIN_OPENAI_CLIENT_ID: CLIENT_ID }, prodConfig)
-    ).toEqual({
-      status: 'on',
-      clientId: CLIENT_ID,
-      issuers: [ISSUER],
-      jwksUrl: JWKS_URL,
-    });
+    expect(readOpenAiBackchannelConfig({ SIGNIN_OPENAI_CLIENT_ID: CLIENT_ID }, prodConfig)).toEqual(
+      {
+        status: 'on',
+        clientId: CLIENT_ID,
+        issuers: [ISSUER],
+        jwksUrl: JWKS_URL,
+      }
+    );
   });
 
   it('applies SIGNIN_DEV_ENDPOINTS in development and flags misconfigured in production', () => {

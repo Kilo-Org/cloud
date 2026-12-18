@@ -1,7 +1,4 @@
-import {
-  UTS_FIRST_PARTY_CLIENTS,
-  type UtsEnvironment,
-} from '@kilocode/uts-contracts';
+import { UTS_FIRST_PARTY_CLIENTS, type UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../../audit/write';
 import { endBrowserSessionsOf, endDeviceGrantsOf } from '../../bff/session-end';
@@ -86,8 +83,7 @@ export async function applyBackchannelLogout(
     };
   }
 
-  const subAccounts =
-    token.sub === undefined ? null : await resolveOpenAiAccounts(tx, token.sub);
+  const subAccounts = token.sub === undefined ? null : await resolveOpenAiAccounts(tx, token.sub);
   const affectedAccounts = new Set<string>();
   let browserSessionCount = 0;
   let deviceGrantCount = 0;
@@ -203,7 +199,12 @@ export async function applyBackchannelLogout(
     for (const accountId of subAccounts) {
       if (!(await lockAccount(tx, accountId))) continue;
       affectedAccounts.add(accountId);
-      const browsersEnded = await endBrowserSessionsOf(tx, accountId, 'session_ended', 'credential');
+      const browsersEnded = await endBrowserSessionsOf(
+        tx,
+        accountId,
+        'session_ended',
+        'credential'
+      );
       browserSessionCount += browsersEnded;
       // Write the audit row before `endDeviceGrantsOf` deletes issued first-party native auth codes
       // so `guard_authorization_code_delete` accepts the same-transaction deletion.

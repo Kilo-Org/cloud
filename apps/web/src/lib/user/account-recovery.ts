@@ -187,6 +187,7 @@ export async function resetAccountToMagicLink(
     const reset = credentialResetAuthorityEvent(mailbox, actor);
     const method = await lockMailboxMethod(tx, kiloUserId, mailbox);
     if (method === 'owned_elsewhere' && !held) throw new RecoveryMailboxOwnedElsewhereError();
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
     const removed = await tx
       .delete(user_auth_provider)
       .where(
@@ -219,6 +220,7 @@ export async function resetAccountToMagicLink(
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-reset
     const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId, {
       kind: 'covered',
       by: 'credential-reset',

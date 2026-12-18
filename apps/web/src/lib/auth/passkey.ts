@@ -896,6 +896,7 @@ export async function deletePasskey(
 }
 
 async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentialId: string) {
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal passkey, queued by both callers
   const [row] = await tx
     .delete(passkey_credentials)
     .where(

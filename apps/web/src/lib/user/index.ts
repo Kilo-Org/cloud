@@ -815,6 +815,7 @@ export async function settleWorkosMethod(
   args: CreateOrUpdateUserArgs,
   { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, user.id))
@@ -886,6 +887,7 @@ export async function settleWorkosMethod(
     });
     // The relink carries the passkey removal as `delete_passkeys`, so no standalone removal is
     // queued ahead of the method the relink keeps.
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
     await deleteUserPasskeys(tx, user.id, { kind: 'covered', by: 'workos-relink' });
   }
   // Delegated credentials prove the removed methods, not the WorkOS claim:
@@ -2179,6 +2181,7 @@ export async function anonymizeCloudUserData(
   // ── 2. Hard-delete PII tables ────────────────────────────────────────
   // Auth audit rows hash whichever address a sign-in named, including a linked
   // provider's, so keep those addresses for the audit scrub below.
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted
   const providerEmails = await tx
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId))
@@ -2288,6 +2291,7 @@ export async function anonymizeCloudUserData(
   // Passkey credentials are PII: the credential id, public key and user-facing
   // label identify the user's device. Consumed sign-in tickets are removed too:
   // their `kilo_user_id` still names the deleted account.
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted
   await deleteUserPasskeys(tx, userId, { kind: 'covered', by: 'account-deleted' });
   await deleteUserBrowserAuthorities(tx, userId);
   // Step-up challenges and proofs are PII and session-bound; a deleted account
@@ -3179,6 +3183,7 @@ export async function softDeleteUser(userId: string) {
         return { mutation: ['direct-account-deletion', current.id, current.email], effects };
       },
       async apply(tx) {
+        // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted, the held effect
         erasedDeviceSessionIds = (await anonymizeCloudUserData(tx, userId, false))
           .deletedDeviceSessionIds;
         return { value: undefined, effects };
@@ -3817,6 +3822,7 @@ export async function unlinkAuthProviderFromUser(
         .set({ discord_server_membership_verified_at: null })
         .where(eq(kilocode_users.id, kiloUserId));
     }
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal identity
     const removed = await executor
       .delete(user_auth_provider)
       .where(

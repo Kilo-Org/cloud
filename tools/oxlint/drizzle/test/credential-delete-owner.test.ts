@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures');
+const fixture = 'credential-deletes.ts';
 const oxlintBinary = path.join(
   fixtureDirectory,
   '..',
@@ -18,7 +20,10 @@ const oxlintBinary = path.join(
 );
 
 type OxlintOutput = {
-  readonly diagnostics: readonly { readonly code: string; readonly message: string }[];
+  readonly diagnostics: readonly {
+    readonly code: string;
+    readonly labels: readonly { readonly span: { readonly offset: number } }[];
+  }[];
 };
 
 const runOxlint = () => {
@@ -28,7 +33,7 @@ const runOxlint = () => {
   }>();
   execFile(
     oxlintBinary,
-    ['--config', 'oxlintrc.json', '--format', 'json', 'credential-deletes.ts'],
+    ['--config', 'oxlintrc.json', '--format', 'json', fixture],
     { cwd: fixtureDirectory },
     (error, stdout) => {
       resolve({
@@ -40,16 +45,22 @@ const runOxlint = () => {
   return promise;
 };
 
-test('reports credential table deletes through imports, aliases and namespaces only', async () => {
+test('reports exactly the credential deletes the fixture marks, and honors a waiver', async () => {
+  const source = readFileSync(path.join(fixtureDirectory, fixture), 'utf8');
+  const lines = source.split('\n');
+  const expected = lines.flatMap((line, index) =>
+    line.endsWith('// reported') ? [index + 1] : []
+  );
   const { exitCode, stdout } = await runOxlint();
   const report = JSON.parse(stdout) as OxlintOutput;
+
+  assert.ok(report.diagnostics.every(d => d.code === 'drizzle(credential-delete-owner)'));
   assert.deepEqual(
-    report.diagnostics.map(diagnostic => diagnostic.code),
-    Array(3).fill('drizzle(credential-delete-owner)')
+    report.diagnostics
+      .map(d => source.slice(0, d.labels[0]?.span.offset).split('\n').length)
+      .sort((left, right) => left - right),
+    expected
   );
-  assert.deepEqual(
-    report.diagnostics.map(diagnostic => /`(\w+)`/.exec(diagnostic.message)?.[1]).sort(),
-    ['passkey_credentials', 'user_auth_provider', 'user_auth_provider']
-  );
+  assert.equal(expected.length, 15);
   assert.equal(exitCode, 1);
 });

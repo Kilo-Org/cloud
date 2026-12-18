@@ -127,6 +127,7 @@ export async function deleteUserPasskeys(
   kiloUserId: string,
   _authority: PasskeyRemovalAuthority
 ): Promise<number> {
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- the caller's PasskeyRemovalAuthority effect
   const removed = await tx
     .delete(passkey_credentials)
     .where(eq(passkey_credentials.kilo_user_id, kiloUserId))

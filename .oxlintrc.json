@@ -275,15 +275,11 @@
       }
     },
     {
-      // The owners of sign-in method and passkey deletes. Each queues the UTS effect that removes
-      // the method in UTS too, and the credential-delete-authority suite proves it. Tests and
-      // local seeds reset fixtures.
+      // Tests and local seeds delete sign-in methods and passkeys to reset fixtures. In production
+      // code every delete, and every call to a helper that deletes them without queuing a UTS
+      // effect (deleteUserPasskeys, anonymizeCloudUserData without capture), carries a disable
+      // comment naming the UTS effect that covers it.
       "files": [
-        "apps/web/src/app/api/auth/apple-notifications/route.ts",
-        "apps/web/src/lib/auth/passkey.ts",
-        "apps/web/src/lib/user/account-recovery.ts",
-        "apps/web/src/lib/user/index.ts",
-        "apps/web/src/lib/user/session-revocation.ts",
         "dev/seed/**/*.ts",
         "**/*.test.ts",
         "**/*.test.tsx",

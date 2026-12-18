@@ -117,6 +117,7 @@ async function handleAppleEvent(
       ),
     ] as const;
     const apply = async (tx: DrizzleTransaction, subject: string, capture = false) => {
+      // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal apple identity
       const [deleted] = await tx
         .delete(user_auth_provider)
         .where(and(appleKey, eq(user_auth_provider.kilo_user_id, subject)))

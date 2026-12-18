@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { URL } from 'node:url';
-import { getTableConfig } from 'drizzle-orm/sqlite-core';
+import type { SQL } from 'drizzle-orm';
+import { getTableConfig, SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import migrations from './drizzle/migrations.js';
@@ -46,14 +48,20 @@ const snapshots = [
   '0008',
   '0009',
   '0010',
-].map(
-  version =>
-    snapshotSchema.parse(
-      JSON.parse(
-        readFileSync(new URL(`./drizzle/meta/${version}_snapshot.json`, import.meta.url), 'utf8')
-      )
+].map(version =>
+  snapshotSchema.parse(
+    JSON.parse(
+      readFileSync(new URL(`./drizzle/meta/${version}_snapshot.json`, import.meta.url), 'utf8')
     )
+  )
 );
+
+const sqliteDialect = new SQLiteSyncDialect();
+const renderIndexColumn = (column: unknown): string => {
+  const name = (column as { name?: unknown }).name;
+  return typeof name === 'string' ? name : sqliteDialect.sqlToQuery(column as SQL).sql;
+};
+const unqualifyEvents = (value: string) => value.replaceAll('"events".', '');
 
 describe('restored history migration bundle', () => {
   it('preserves the existing coordinator schema and the complete snapshot ancestry', () => {
@@ -167,27 +175,100 @@ describe('restored history migration bundle', () => {
 
   it('indexes kilocode message and part removals through one partial index', () => {
     const name = 'idx_events_kilocode_removals';
+    const expectedColumns = [
+      'session_id',
+      `json_extract("payload", '$.event')`,
+      `json_extract("payload", '$.properties.messageID')`,
+    ];
+    const expectedWhere = `"stream_event_type" = 'kilocode' AND json_valid("payload") AND (json_extract("payload", '$.event') = 'message.removed' OR json_extract("payload", '$.event') = 'message.part.removed')`;
+    const expectedSnapshotWhere = `"events"."stream_event_type" = 'kilocode' AND json_valid("events"."payload") AND (json_extract("events"."payload", '$.event') = 'message.removed' OR json_extract("events"."payload", '$.event') = 'message.part.removed')`;
+
     const table = getTableConfig(events);
     const index = table.indexes.find(candidate => candidate.config.name === name);
     expect(index).toBeDefined();
-    expect(index?.config.columns).toHaveLength(3);
-    expect(index?.config.columns[0]).toBe(events.session_id);
-    expect(index?.config.unique).toBe(false);
+    if (index === undefined) throw new Error(`Missing ${name} index`);
+    expect(index.config.unique).toBe(false);
+    expect(index.config.columns.map(column => unqualifyEvents(renderIndexColumn(column)))).toEqual(
+      expectedColumns
+    );
+    const where = index.config.where;
+    expect(where).toBeDefined();
+    if (where === undefined) throw new Error(`Missing ${name} predicate`);
+    expect(unqualifyEvents(sqliteDialect.sqlToQuery(where).sql)).toBe(expectedWhere);
 
     const final = snapshots.at(-1);
-    expect(final?.tables.events.indexes[name]).toMatchObject({
+    expect(final?.tables.events.indexes[name]).toEqual({
       name,
+      columns: expectedColumns,
       isUnique: false,
+      where: expectedSnapshotWhere,
     });
-    expect(final?.tables.events.indexes[name]?.where).toContain(
-      `"events"."stream_event_type" = 'kilocode'`
+    expect(migrations.migrations.m0010.trim()).toBe(
+      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.event'),json_extract(\`payload\`, '$.properties.messageID')) WHERE ${expectedSnapshotWhere};`
     );
-    expect(migrations.migrations.m0010).toContain(
-      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.event'),json_extract(\`payload\`, '$.properties.messageID'))`
-    );
-    expect(migrations.migrations.m0010).toContain(
-      `WHERE "events"."stream_event_type" = 'kilocode'`
-    );
+  });
+
+  it('builds and maintains the removals index for malformed kilocode payloads', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    try {
+      const apply = (statement: string) => {
+        for (const part of statement.split('--> statement-breakpoint')) {
+          if (part.trim()) sqlite.exec(part);
+        }
+      };
+      for (const migration of [
+        'm0000',
+        'm0001',
+        'm0002',
+        'm0003',
+        'm0004',
+        'm0005',
+        'm0006',
+        'm0007',
+        'm0008',
+        'm0009',
+      ] as const) {
+        apply(migrations.migrations[migration]);
+      }
+      const insert = sqlite.prepare(
+        `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id)
+         VALUES ('', ?, 'kilocode', ?, ?, ?)`
+      );
+      const updatePayload = sqlite.prepare('UPDATE events SET payload = ? WHERE entity_id = ?');
+      insert.run('workspace_child', '{', 1, 'message/malformed');
+      insert.run(
+        'workspace_child',
+        '{"event":"message.removed","properties":{"sessionID":"ses_child","messageID":"msg_removed"}}',
+        2,
+        'message/msg_removed'
+      );
+      insert.run(
+        'workspace_child',
+        '{"event":"message.part.removed","properties":{"messageID":"msg_valid","partID":"prt_removed"}}',
+        3,
+        'part/msg_valid/prt_removed'
+      );
+      insert.run(
+        'workspace_child',
+        '{"event":"message.updated","properties":{"info":{"id":"msg_valid","role":"assistant"}}}',
+        4,
+        'message/msg_valid'
+      );
+      expect(() => apply(migrations.migrations.m0010)).not.toThrow();
+      expect(
+        sqlite
+          .prepare(
+            `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_events_kilocode_removals'`
+          )
+          .get()
+      ).toBeDefined();
+      expect(() => insert.run('workspace_child', '[', 5, 'message/malformed_insert')).not.toThrow();
+      expect(() => updatePayload.run('{', 'message/msg_removed')).not.toThrow();
+      expect(() => updatePayload.run('{', 'part/msg_valid/prt_removed')).not.toThrow();
+      expect(() => updatePayload.run('{', 'message/msg_valid')).not.toThrow();
+    } finally {
+      sqlite.close();
+    }
   });
 
   it('keys the durable cost total by session scope and tracks the backfill watermark', () => {

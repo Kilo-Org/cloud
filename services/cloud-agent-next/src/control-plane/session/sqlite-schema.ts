@@ -35,7 +35,7 @@ export const events = sqliteTable(
         sql`json_extract(${table.payload}, '$.properties.messageID')`
       )
       .where(
-        sql`${table.stream_event_type} = 'kilocode' AND (json_extract(${table.payload}, '$.event') = 'message.removed' OR json_extract(${table.payload}, '$.event') = 'message.part.removed')`
+        sql`${table.stream_event_type} = 'kilocode' AND json_valid(${table.payload}) AND (json_extract(${table.payload}, '$.event') = 'message.removed' OR json_extract(${table.payload}, '$.event') = 'message.part.removed')`
       ),
   ]
 );

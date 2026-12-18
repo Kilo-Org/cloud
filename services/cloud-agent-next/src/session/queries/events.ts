@@ -160,6 +160,7 @@ function buildConditions(filters: Omit<EventQueryFilters, 'limit'>): SQL[] {
   if (filters.materialized) {
     conditions.push(
       eq(events.stream_event_type, 'kilocode'),
+      sql`json_valid(${events.payload})`,
       inArray(
         sql<string>`json_extract(${events.payload}, '$.event')`,
         filters.materialized === 'updates'
@@ -183,10 +184,6 @@ function parseJsonValue(payload: string): unknown {
 function parsePayload<T>(raw: unknown, schema: z.ZodType<T>): T | null {
   const parsed = schema.safeParse(raw);
   return parsed.success ? parsed.data : null;
-}
-
-function parseJsonPayload<T>(payload: string, schema: z.ZodType<T>): T | null {
-  return parsePayload(parseJsonValue(payload), schema);
 }
 
 const storedPartEventRowSchema = storedEventRowSchema.extend({
@@ -215,11 +212,7 @@ function readV1AssistantPartsByMessageIds(
   }
   const requestedMessageIds = [...partsByMessageId.keys()];
 
-  for (
-    let start = 0;
-    start < requestedMessageIds.length;
-    start += V1_PART_QUERY_MESSAGE_LIMIT
-  ) {
+  for (let start = 0; start < requestedMessageIds.length; start += V1_PART_QUERY_MESSAGE_LIMIT) {
     const chunk = requestedMessageIds.slice(start, start + V1_PART_QUERY_MESSAGE_LIMIT);
     const selects: string[] = [];
     const params: string[] = [];
@@ -233,6 +226,7 @@ function readV1AssistantPartsByMessageIds(
            AND +stream_event_type = 'kilocode'
            AND entity_id >= ?
            ${upperBound === null ? '' : 'AND entity_id < ?'}
+           AND json_valid(payload)
            AND json_extract(payload, '$.event') = 'message.part.updated'`
       );
       params.push(sessionId, partPrefix);
@@ -242,6 +236,7 @@ function readV1AssistantPartsByMessageIds(
         `SELECT ${partRowColumns} FROM events
          WHERE session_id = ?
            AND stream_event_type = 'kilocode'
+           AND json_valid(payload)
            AND json_extract(payload, '$.event') = 'message.part.removed'
            AND json_extract(payload, '$.properties.messageID') = ?`
       );
@@ -269,10 +264,7 @@ function readV1AssistantPartsByMessageIds(
         continue;
       }
 
-      const removedPartPayload = parsePayload(
-        rawPayload,
-        assistantMessagePartRemovedPayloadSchema
-      );
+      const removedPartPayload = parsePayload(rawPayload, assistantMessagePartRemovedPayloadSchema);
       if (removedPartPayload) {
         partsByMessageId
           .get(removedPartPayload.properties.messageID)
@@ -386,6 +378,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
           sql`+${starts.stream_event_type} = 'kilocode'`,
           gte(starts.entity_id, 'message/'),
           lt(starts.entity_id, 'message0'),
+          sql`json_valid(${starts.payload})`,
           eq(sql.raw(messageFieldSql('sessionID', 'sessionID', startPayload)), kiloSessionId),
           or(
             eq(starts.entity_id, `message/${promptMessageId}`),
@@ -406,6 +399,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
       sql`+${events.stream_event_type} = 'kilocode'`,
       gte(events.entity_id, 'message/'),
       lt(events.entity_id, 'message0'),
+      sql`json_valid(${events.payload})`,
       sql.raw(assistantRowSql('"events"."payload"')),
       eq(sql.raw(messageFieldSql('sessionID', 'sessionID', '"events"."payload"')), kiloSessionId),
       gte(events.id, turnStart.id),
@@ -607,6 +601,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
             eq(events.entity_id, `message/${assistantMessageId}`),
             eq(events.session_id, sessionId),
             eq(events.stream_event_type, 'kilocode'),
+            sql`json_valid(${events.payload})`,
             sql.raw(assistantRowSql('"events"."payload"'))
           )
         )
@@ -631,6 +626,7 @@ export function createEventQueries(db: DrizzleSqliteDODatabase, rawSql: SqlStora
             eq(events.session_id, sessionId),
             // Literal SQL lets SQLite match the partial idx_events_kilocode_removals index.
             sql`${events.stream_event_type} = 'kilocode'`,
+            sql`json_valid(${events.payload})`,
             sql`json_extract(${events.payload}, '$.event') = 'message.removed'`,
             eq(
               sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`,

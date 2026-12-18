@@ -315,9 +315,10 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
   const { queries, publish, sqlite, statements } = await fixture();
   for (let index = 1; index <= 5; index++) {
     const messageID = `msg_regression_${index}`;
+    const baseTimestamp = index * 10;
     publish({
       type: 'message.updated',
-      timestamp: new Date(index).toISOString(),
+      timestamp: new Date(baseTimestamp).toISOString(),
       properties: {
         info: {
           id: messageID,
@@ -330,6 +331,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
     });
     publish({
       type: 'message.part.updated',
+      timestamp: new Date(baseTimestamp + 1).toISOString(),
       properties: {
         part: {
           id: `prt_${index}_a`,
@@ -343,6 +345,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
     if (index % 2 === 0) {
       publish({
         type: 'message.part.updated',
+        timestamp: new Date(baseTimestamp + 2).toISOString(),
         properties: {
           part: {
             id: `prt_${index}_b`,
@@ -353,9 +356,20 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
           },
         },
       });
-      publish({
-        type: 'message.part.removed',
-        properties: { messageID, sessionID: kiloSessionId, partID: `prt_${index}_a` },
+      queries.insert({
+        sessionId,
+        executionId: '',
+        streamEventType: 'kilocode',
+        payload: JSON.stringify({
+          type: 'message.part.removed',
+          event: 'message.part.removed',
+          properties: {
+            messageID,
+            sessionID: kiloSessionId,
+            partID: `prt_${index}_a`,
+          },
+        }),
+        timestamp: baseTimestamp + 3,
       });
     }
   }
@@ -382,6 +396,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
   );
   expect(partSelects).toHaveLength(1);
   expect(partSelects[0]?.sql).toContain("stream_event_type = 'kilocode'");
+  expect(partSelects[0]?.sql).toContain('json_valid(payload)');
   expect(partSelects[0]?.sql).toContain(
     "json_extract(payload, '$.event') = 'message.part.removed'"
   );
@@ -391,6 +406,7 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
   expect(messageRemovalSelects.length).toBeGreaterThan(0);
   for (const statement of messageRemovalSelects) {
     expect(statement.sql).toContain("'kilocode'");
+    expect(statement.sql).toContain('json_valid(');
     expect(statement.sql).not.toMatch(/stream_event_type"\s*=\s*\?/);
   }
   expect(selects.length).toBeLessThanOrEqual(3);
@@ -404,7 +420,58 @@ it('reconstructs v1 answers through indexed batched queries without N+1 part loo
       expect(details.some(detail => detail.includes('events_entity_id_unique'))).toBe(true);
       expect(details.some(detail => detail.includes('idx_events_kilocode_removals'))).toBe(true);
     }
+    if (messageRemovalSelects.some(candidate => candidate.sql === statement.sql)) {
+      expect(details.some(detail => detail.includes('idx_events_kilocode_removals'))).toBe(true);
+    }
   }
+});
+
+it('ignores malformed kilocode payloads across assistant answer reads', async () => {
+  const { queries, publish, sqlite } = await fixture();
+  const messageID = 'msg_resilient';
+  publish({
+    type: 'message.updated',
+    timestamp: new Date(10).toISOString(),
+    properties: {
+      info: {
+        id: messageID,
+        role: 'assistant',
+        sessionID: kiloSessionId,
+        parentID: userMessageId,
+        time: { created: 1 },
+      },
+    },
+  });
+  publish({
+    type: 'message.part.updated',
+    timestamp: new Date(11).toISOString(),
+    properties: {
+      part: {
+        id: 'prt_resilient',
+        messageID,
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'answer',
+      },
+    },
+  });
+  const insertMalformed = sqlite.prepare(
+    `INSERT INTO events (execution_id, session_id, stream_event_type, payload, timestamp, entity_id)
+     VALUES ('', ?, 'kilocode', '{', ?, ?)`
+  );
+  insertMalformed.run(sessionId, 12, 'message/msg_zzz_malformed');
+  insertMalformed.run(sessionId, 13, `part/${messageID}/prt_malformed`);
+  insertMalformed.run(sessionId, 14, null);
+
+  const answer = { text: 'answer', tools: [] };
+  expect(
+    queries.getRecentAssistantAnswersForUserMessage(sessionId, kiloSessionId, userMessageId)
+  ).toEqual([answer]);
+  expect(queries.getAssistantAnswerForUserMessage(sessionId, kiloSessionId, userMessageId)).toEqual(
+    answer
+  );
+  expect(queries.getAssistantAnswerByMessageId(sessionId, messageID)).toEqual(answer);
+  expect(queries.getAssistantAnswerByMessageId(sessionId, 'msg_zzz_malformed')).toBeNull();
 });
 
 it('does not inherit a callback parent from another Kilo session', async () => {

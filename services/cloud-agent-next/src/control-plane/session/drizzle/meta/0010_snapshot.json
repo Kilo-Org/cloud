@@ -389,7 +389,7 @@
             "json_extract(\"payload\", '$.properties.messageID')"
           ],
           "isUnique": false,
-          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND (json_extract(\"events\".\"payload\", '$.event') = 'message.removed' OR json_extract(\"events\".\"payload\", '$.event') = 'message.part.removed')"
+          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND json_valid(\"events\".\"payload\") AND (json_extract(\"events\".\"payload\", '$.event') = 'message.removed' OR json_extract(\"events\".\"payload\", '$.event') = 'message.part.removed')"
         }
       },
       "foreignKeys": {},

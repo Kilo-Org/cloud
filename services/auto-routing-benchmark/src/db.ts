@@ -62,6 +62,7 @@ import {
 import type { OfflineSweep } from './scoreboard/schema';
 import { noLiveBenchmarkChunks } from './profile-entry-claims';
 import {
+  PAID_CASE_UNUSABLE_REASON,
   platformCoverageStatements,
   recoverablePendingOutputPayloadSql,
   settledMissingSettlementId,
@@ -739,8 +740,10 @@ export const PRIOR_CASE_RESULTS_REUSE_SQL = `
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
+    -- Drive from the slot-keyed index and probe the run by primary key: historical
+    -- runs are never scanned, only compatible source slots are sought.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
@@ -784,8 +787,9 @@ export const PRIOR_PENDING_OUTPUTS_REUSE_SQL = `
         PARTITION BY source.case_id, source.rep
         ORDER BY run.started_at DESC, run.id DESC
       ) AS reuse_rank
-    FROM benchmark_runs AS run
-    CROSS JOIN pending_decider_outputs AS source
+    -- Drive from the slot-keyed pending index and probe the run by primary key.
+    FROM pending_decider_outputs AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
       AND run.router = ? AND run.engine_identity = ?
@@ -898,7 +902,7 @@ export async function reuseDeciderCaseResults(
  * {@link PRIOR_CASE_RESULTS_REUSE_SQL}: successful exit, not timed out, above the case's
  * minimum revision, and not preceded by the profile's invalidation.
  */
-const ADOPT_CASE_RESULT_SQL = `
+export const ADOPT_CASE_RESULT_SQL = `
   INSERT INTO case_results (
     run_id, model, variant, case_id, route_key, score, latency_ms, cost_usd,
     input_tokens, cached_input_tokens, output_tokens, reasoning_tokens,
@@ -916,8 +920,10 @@ const ADOPT_CASE_RESULT_SQL = `
     candidate.prompt_revision
   FROM (
     SELECT source.*
-    FROM benchmark_runs AS run
-    CROSS JOIN case_results AS source
+    -- Slot-keyed source seek, then run primary-key probe. The uncorrelated
+    -- destination guard below skips the whole lookup when this run already holds it.
+    FROM case_results AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
       AND run.router = ?2 AND run.engine_identity = ?3
@@ -937,20 +943,26 @@ const ADOPT_CASE_RESULT_SQL = `
   ) AS candidate
   -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
   -- INSERT…SELECT; without it the whole statement fails to prepare.
-  WHERE true
+  WHERE NOT EXISTS (
+    SELECT 1 FROM case_results AS destination
+    WHERE destination.run_id = ?1 AND destination.model = ?4
+      AND destination.variant = ?5 AND destination.case_id = ?7
+      AND destination.rep = ?6
+  )
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
 /** Pending-output twin of {@link ADOPT_CASE_RESULT_SQL}, for an ungraded durable output. */
-const ADOPT_PENDING_OUTPUT_SQL = `
+export const ADOPT_PENDING_OUTPUT_SQL = `
   INSERT INTO pending_decider_outputs (run_id, model, variant, case_id, rep, payload,
     prompt_revision)
   SELECT ?1, candidate.model, candidate.variant, candidate.case_id, candidate.rep,
     candidate.payload, candidate.prompt_revision
   FROM (
     SELECT source.*
-    FROM benchmark_runs AS run
-    CROSS JOIN pending_decider_outputs AS source
+    -- Slot-keyed pending source seek, then run primary-key probe.
+    FROM pending_decider_outputs AS source
+    CROSS JOIN benchmark_runs AS run
     WHERE run.id = source.run_id
       AND run.kind = 'decider' AND run.status IN ('completed', 'failed', 'running')
       AND run.router = ?2 AND run.engine_identity = ?3
@@ -980,8 +992,15 @@ const ADOPT_PENDING_OUTPUT_SQL = `
     LIMIT 1
   ) AS candidate
   -- SQLite requires a WHERE between a derived-table alias and ON CONFLICT in
-  -- INSERT…SELECT; without it the whole statement fails to prepare.
-  WHERE true
+  -- INSERT…SELECT; without it the whole statement fails to prepare. The guard is
+  -- uncorrelated: adopting a graded result first in the same batch suppresses this
+  -- pending copy entirely (a destination PK seek that finds nothing left to do).
+  WHERE NOT EXISTS (
+    SELECT 1 FROM case_results AS destination
+    WHERE destination.run_id = ?1 AND destination.model = ?4
+      AND destination.variant = ?5 AND destination.case_id = ?7
+      AND destination.rep = ?6
+  )
   ON CONFLICT (run_id, model, variant, case_id, rep) DO NOTHING
 `;
 
@@ -1425,11 +1444,19 @@ export function restartPaidCaseRunStatement(
 /**
  * Settle the canonical case run when a result is saved: the terminal `settled` transition
  * and `result_usable` commit in the same D1 batch as the graded row, so a settled case run
- * can never exist without a usable result. Billing is charged just in time per model
- * request by the gateway, not here — no payer split, no charge row, no outbox.
+ * can never exist without a usable result. The same batch propagates the canonical terminal
+ * state to the matching request display rows incrementally, keyed by the partial case
+ * indexes (`IX_paid_benchmark_request_cases_case` / `..._failed_case`) rather than scanning a
+ * request. Billing is charged just in time per model request by the gateway, not here — no
+ * payer split, no charge row, no outbox.
+ *
+ * Paused requests are included in the display propagation: their rows must already reflect a
+ * terminal canonical slot before the owner resumes them. Completed and failed requests are
+ * terminal and keep their frozen display rows.
  *
  * Result indexes: [0] running→settled for this exact generation, [1] late-result usable
- * flag on an already terminal case.
+ * flag on an already terminal case, [2] display rows of live/paused requests move to their
+ * terminal state, [3] late `result_usable` promotion flips a failed display row to `done`.
  */
 export function completePaidCaseStatements(
   db: D1Database,
@@ -1443,6 +1470,19 @@ export function completePaidCaseStatements(
 ): D1PreparedStatement[] {
   const at = new Date(input.now ?? Date.now()).toISOString();
   const keyPredicate = `engine_identity = ? AND model = ? AND variant = ? AND rep = ? AND case_id = ?`;
+  const keyBindings = [
+    input.key.engineIdentity,
+    input.key.model,
+    input.key.variant,
+    input.key.rep,
+    input.key.caseId,
+  ] as const;
+  const displayKeyPredicate = `rc.engine_identity = ? AND rc.model = ? AND rc.variant = ?
+    AND rc.rep = ? AND rc.case_id = ?`;
+  const liveRequestScalar = `EXISTS (
+    SELECT 1 FROM paid_benchmark_requests AS req
+    WHERE req.id = rc.request_id AND req.status IN ('preparing', 'active', 'paused')
+  )`;
   return [
     db
       .prepare(
@@ -1457,11 +1497,7 @@ export function completePaidCaseStatements(
         at,
         input.settlementId,
         input.resultUsable ? 1 : 0,
-        input.key.engineIdentity,
-        input.key.model,
-        input.key.variant,
-        input.key.rep,
-        input.key.caseId,
+        ...keyBindings,
         input.generation.runId,
         input.generation.token,
         input.generation.generation
@@ -1476,11 +1512,57 @@ export function completePaidCaseStatements(
       .bind(
         input.resultUsable ? 1 : 0,
         at,
-        input.key.engineIdentity,
-        input.key.model,
-        input.key.variant,
-        input.key.rep,
-        input.key.caseId,
+        ...keyBindings,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases AS rc
+        SET status = CASE WHEN run.result_usable = 1 THEN 'done' ELSE 'failed' END,
+          reason = CASE WHEN run.result_usable = 1 THEN NULL
+            ELSE COALESCE(run.failure_reason, ?) END,
+          updated_at = ?
+        FROM benchmark_case_runs AS run
+        WHERE run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND ${displayKeyPredicate}
+          AND (rc.generation IS NULL OR rc.generation = ?)
+          AND rc.status IN ('queued', 'running')
+          AND run.status IN ('settled', 'failed')
+          AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
+          AND ${liveRequestScalar}`
+      )
+      .bind(
+        PAID_CASE_UNUSABLE_REASON,
+        at,
+        ...keyBindings,
+        input.generation.generation,
+        input.generation.runId,
+        input.generation.token,
+        input.generation.generation
+      ),
+    db
+      .prepare(
+        `UPDATE paid_benchmark_request_cases AS rc
+        SET status = 'done', reason = NULL, updated_at = ?
+        FROM benchmark_case_runs AS run
+        WHERE run.engine_identity = rc.engine_identity
+          AND run.model = rc.model AND run.variant = rc.variant
+          AND run.rep = rc.rep AND run.case_id = rc.case_id
+          AND ${displayKeyPredicate}
+          AND (rc.generation IS NULL OR rc.generation = ?)
+          AND rc.status = 'failed'
+          AND run.status IN ('settled', 'failed') AND run.result_usable = 1
+          AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
+          AND ${liveRequestScalar}`
+      )
+      .bind(
+        at,
+        ...keyBindings,
+        input.generation.generation,
         input.generation.runId,
         input.generation.token,
         input.generation.generation

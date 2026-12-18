@@ -26,6 +26,7 @@ import {
   pauseUnfundedPaidRequests,
   planReadChunks,
   stagePaidBenchmarkRequest,
+  finishPaidBenchmarkRequest,
   reconcilePaidBenchmarkRequests,
   reconcilePaidUsageReceipts,
   registerPaidBenchmarkRoutes,
@@ -34,6 +35,7 @@ import {
   enqueuePaidCaseBatchStatements,
   selectPaidModelRequestPayerStatements,
 } from './paid-case-store';
+import { completePaidCaseStatements, failPaidCasesForUnavailablePairStatements } from './db';
 import { SERVING_EVIDENCE_GONE_REASON, type PaidBenchmarkPlan } from './paid-benchmark-plan';
 import { computeEngineIdentity, paidRunIdForRequest } from './run';
 
@@ -268,6 +270,39 @@ describe('paid benchmark endpoint', () => {
     expect(progress.counts.queued).toBe(SLOTS);
     expect(requestRow()?.status).toBe('active');
     expect(billing).toHaveLength(0);
+  });
+
+  it('active progress polls and cron ticks skip reading quote plan JSON', async () => {
+    const quoted = await quote();
+    if (quoted.status !== 'ready') throw new Error('quote not ready');
+    const started = await startResult(await post(startRequest(quoted.id)));
+    if (started.status !== 'started') throw new Error('start refused');
+    let progress = started.request;
+    for (let attempt = 0; attempt < 20 && progress.status === 'preparing'; attempt += 1)
+      progress = await progressBody(await post(progressRequest()));
+    if (progress.status !== 'active') throw new Error(`expected active, got ${progress.status}`);
+
+    const captured: string[] = [];
+    const base = db;
+    db = new Proxy(base, {
+      get(target, property) {
+        if (property === 'prepare')
+          return (sql: string) => {
+            captured.push(sql);
+            return target.prepare(sql);
+          };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const polled = await progressBody(await post(progressRequest()));
+    expect(polled.status).toBe('active');
+    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
+
+    captured.length = 0;
+    await reconcilePaidBenchmarkRequests(paidBindings(db));
+    expect(captured.some(sql => /FROM\s+paid_benchmark_quotes\b/i.test(sql))).toBe(false);
   });
 
   it('is idempotent when the same click is retried', async () => {
@@ -2538,15 +2573,14 @@ describe('terminal unusable measurement', () => {
   }
 
   /**
-   * Settle every canonical case run of the request the way the measured path does for a
-   * scored, unusable result: terminal `settled` with `result_usable = 0` and the scored
-   * error of that exact execution. The display rows are deliberately left untouched, which
-   * is the state that stranded the request.
+   * Settle canonical case runs the way the measured path does for a scored, unusable
+   * result: the canonical `settled` transition with `result_usable = 0` propagates the
+   * failed display state in the same application-layer transition batch.
    */
-  function settleUnusable(
+  async function settleUnusable(
     error: string,
     only?: ReadonlyArray<{ model: string; variant: string; rep: number; case_id: string }>
-  ): void {
+  ): Promise<void> {
     sqlite
       .prepare(
         `INSERT INTO case_results (
@@ -2569,12 +2603,25 @@ describe('terminal unusable measurement', () => {
       sqlite
         .prepare(
           `UPDATE benchmark_case_runs
-          SET status = 'settled', result_usable = 0, settled_at = '2026-01-02T00:00:00.000Z',
-            settlement_id = 'settle-unusable', executor_run_id = 'exec-1',
-            executor_token = 'token-1'
+          SET status = 'running', executor_run_id = 'exec-1', executor_token = 'token-1'
           WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
         )
         .run(row.model, row.variant, row.rep, row.case_id);
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+          resultUsable: false,
+          settlementId: 'settle-unusable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
     }
   }
 
@@ -2612,7 +2659,7 @@ describe('terminal unusable measurement', () => {
     // `admission_unavailable` and `result_usable = 0`, its display row still `queued`.
     const { requestId } = await activeRequest();
     insertPriorCharge(requestId, 250);
-    settleUnusable('admission_unavailable: The gateway could not confirm admission; retry.');
+    await settleUnusable('admission_unavailable: The gateway could not confirm admission; retry.');
     expect(requestRow()?.status).toBe('active');
 
     const summary = await reconcilePaidBenchmarkRequests(paidBindings(db));
@@ -2703,7 +2750,7 @@ describe('terminal unusable measurement', () => {
       'HTTP 502 from upstream: org=acme key=sk-live-abc customer=someone@example.com',
       'admission_unavailable: The gateway could not confirm admission; retry.',
     ];
-    rows.forEach((row, index) => {
+    for (const [index, row] of rows.entries()) {
       sqlite
         .prepare(
           `INSERT INTO case_results (
@@ -2715,13 +2762,26 @@ describe('terminal unusable measurement', () => {
       sqlite
         .prepare(
           `UPDATE benchmark_case_runs
-          SET status = 'settled', result_usable = 0, failure_reason = NULL,
-            settled_at = '2026-01-02T00:00:00.000Z', settlement_id = 'settle-unusable',
-            executor_run_id = 'exec-1', executor_token = 'token-1'
+          SET status = 'running', executor_run_id = 'exec-1', executor_token = 'token-1'
           WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
         )
         .run(row.model, row.variant, row.rep, row.case_id);
-    });
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+          resultUsable: false,
+          settlementId: 'settle-unusable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
+    }
 
     await progressBody(await post(progressRequest()));
     const shown = sqlite
@@ -2748,22 +2808,24 @@ describe('terminal unusable measurement', () => {
   });
 
   it('reports a controlled canonical reason when the run recorded one', async () => {
-    // A permanently unavailable pair writes its own reason on the canonical run; that
-    // worker-authored copy is the one an owner may see.
+    // A permanently unavailable pair writes its own reason on the canonical run and
+    // propagates it to the display rows in the same production transition batch.
     const { requestId } = await activeRequest();
     const row = sqlite
       .prepare(
         'SELECT model, variant, rep, case_id FROM benchmark_case_runs ORDER BY case_id LIMIT 1'
       )
       .get() as { model: string; variant: string; rep: number; case_id: string };
-    sqlite
-      .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'failed', result_usable = 0, failure_reason = 'This model pair is no longer available.',
-          settled_at = '2026-01-02T00:00:00.000Z', settlement_id = 'settle-unavailable'
-        WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
-      )
-      .run(row.model, row.variant, row.rep, row.case_id);
+    await db.batch(
+      failPaidCasesForUnavailablePairStatements(db, {
+        engineIdentity: ENGINE,
+        model: row.model,
+        variant: row.variant,
+        reason: 'This model pair is no longer available.',
+        transitionId: 'settle-unavailable',
+        now: Date.parse('2026-01-02T00:00:00.000Z'),
+      })
+    );
 
     await progressBody(await post(progressRequest()));
     expect(
@@ -2773,6 +2835,24 @@ describe('terminal unusable measurement', () => {
         )
         .get(requestId, row.case_id)
     ).toEqual({ status: 'failed', reason: 'This model pair is no longer available.' });
+  });
+
+  it('does not fail an active request whose staging has not reached plan_cases', async () => {
+    // A partial staging snapshot is not a terminal outcome: the missing slots still owe
+    // display rows, so the active settle must leave the request for the next tick.
+    const { requestId } = await activeRequest();
+    await settleUnusable('admission_unavailable: retry.');
+    sqlite
+      .prepare('UPDATE paid_benchmark_requests SET staged_cases = plan_cases - 1 WHERE id = ?')
+      .run(requestId);
+    const request = sqlite
+      .prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?')
+      .get(requestId) as Parameters<typeof finishPaidBenchmarkRequest>[1];
+    const settled = await finishPaidBenchmarkRequest(paidBindings(db), request, null, {
+      now: Date.parse('2026-01-02T00:00:00.000Z'),
+    });
+    expect(settled?.status).toBe('active');
+    expect(requestRow()?.status).toBe('active');
   });
 
   it('keeps a live slot live, completes on a usable slot and promotes a late usable result', async () => {
@@ -2786,7 +2866,7 @@ describe('terminal unusable measurement', () => {
         'SELECT model, variant, rep, case_id FROM benchmark_case_runs ORDER BY case_id LIMIT 1'
       )
       .all() as Array<{ model: string; variant: string; rep: number; case_id: string }>;
-    settleUnusable('admission_unavailable: retry.', [first]);
+    await settleUnusable('admission_unavailable: retry.', [first]);
 
     const firstPass = await progressBody(await post(progressRequest()));
     if (firstPass.status !== 'active') throw new Error(`expected active, got ${firstPass.status}`);
@@ -2798,12 +2878,21 @@ describe('terminal unusable measurement', () => {
     // A late usable result for that same execution arrives (the run's own late-result path
     // raises `result_usable` on the terminal row). The next read promotes it, never counts
     // it as a failure.
-    sqlite
-      .prepare(
-        `UPDATE benchmark_case_runs SET result_usable = 1
-        WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
-      )
-      .run(first.model, first.variant, first.rep, first.case_id);
+    await db.batch(
+      completePaidCaseStatements(db, {
+        key: {
+          engineIdentity: ENGINE,
+          model: first.model,
+          variant: first.variant,
+          rep: first.rep,
+          caseId: first.case_id,
+        },
+        generation: { runId: 'exec-1', token: 'token-1', generation: 1 },
+        resultUsable: true,
+        settlementId: 'settle-unusable',
+        now: Date.parse('2026-01-03T00:00:00.000Z'),
+      })
+    );
     const promoted = await progressBody(await post(progressRequest()));
     if (promoted.status !== 'active') throw new Error(`expected active, got ${promoted.status}`);
     expect(promoted.counts.done).toBe(1);
@@ -2817,14 +2906,36 @@ describe('terminal unusable measurement', () => {
     ).toEqual({ status: 'done', reason: null });
 
     // Every remaining slot finishes usable too: the request completes with its pins intent.
-    sqlite
+    const remaining = sqlite
       .prepare(
-        `UPDATE benchmark_case_runs
-        SET status = 'settled', result_usable = 1, settled_at = '2026-01-02T00:00:00.000Z',
-          settlement_id = 'settle-usable', executor_run_id = 'exec-2', executor_token = 'token-2'
-        WHERE status = 'queued'`
+        `SELECT model, variant, rep, case_id FROM benchmark_case_runs
+        WHERE status IN ('queued', 'running')`
       )
-      .run();
+      .all() as Array<{ model: string; variant: string; rep: number; case_id: string }>;
+    for (const row of remaining) {
+      sqlite
+        .prepare(
+          `UPDATE benchmark_case_runs
+          SET status = 'running', executor_run_id = 'exec-2', executor_token = 'token-2'
+          WHERE model = ? AND variant = ? AND rep = ? AND case_id = ?`
+        )
+        .run(row.model, row.variant, row.rep, row.case_id);
+      await db.batch(
+        completePaidCaseStatements(db, {
+          key: {
+            engineIdentity: ENGINE,
+            model: row.model,
+            variant: row.variant,
+            rep: row.rep,
+            caseId: row.case_id,
+          },
+          generation: { runId: 'exec-2', token: 'token-2', generation: 1 },
+          resultUsable: true,
+          settlementId: 'settle-usable',
+          now: Date.parse('2026-01-02T00:00:00.000Z'),
+        })
+      );
+    }
     const completed = await progressBody(await post(progressRequest()));
     expect(completed.status).toBe('completed');
     if (completed.status !== 'completed') return;

@@ -73,7 +73,7 @@ async function requestUtsToken<T>(
         serverNonces.set(issuer, fresh);
       }
       const text = await response.text();
-      let body: unknown;
+      let body: unknown = undefined;
       try {
         body = JSON.parse(text);
       } catch {

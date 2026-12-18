@@ -86,11 +86,10 @@ it.each([
   ['a non-JSON HTML gateway page', '<html><body>502 Bad Gateway</body></html>'],
 ])('rejects a non-OK response with %s as a server_error', async (_label, body) => {
   mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 502 }));
+  const request = requestUtsTokens(JS_KEY, refreshForm());
 
-  const error = await requestUtsTokens(JS_KEY, refreshForm()).catch((caught: unknown) => caught);
-
-  expect(error).toBeInstanceOf(MobileUtsError);
-  expect(error).toMatchObject({ code: 'server_error' });
+  await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+  await expect(request).rejects.toMatchObject({ code: 'server_error' });
 });
 
 it.each([
@@ -98,11 +97,10 @@ it.each([
   ['a non-JSON body', '<html><body>Unexpected page</body></html>'],
 ])('rejects an OK response with %s as an invalid_response', async (_label, body) => {
   mocks.fetch.mockResolvedValueOnce(new Response(body, { status: 200 }));
+  const request = requestUtsTokens(JS_KEY, refreshForm());
 
-  const error = await requestUtsTokens(JS_KEY, refreshForm()).catch((caught: unknown) => caught);
-
-  expect(error).toBeInstanceOf(MobileUtsError);
-  expect(error).toMatchObject({ code: 'invalid_response' });
+  await expect(request).rejects.toBeInstanceOf(MobileUtsError);
+  await expect(request).rejects.toMatchObject({ code: 'invalid_response' });
 });
 
 it('answers a use_dpop_nonce refusal once with a fresh native widget key proof naming its nonce', async () => {

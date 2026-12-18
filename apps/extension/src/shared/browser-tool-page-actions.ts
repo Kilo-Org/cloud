@@ -225,24 +225,32 @@ const getExceptionMessage = (exceptionDetails: unknown): string => {
  * original length so the model can see how much it did not receive.
  */
 export const serializeBrowserEvaluateResult = (value: unknown): EvalTabResult => {
+  const stringValue = stringSchema.safeParse(value);
+
+  if (stringValue.success) {
+    if (stringValue.data.length > MAX_BROWSER_EVALUATE_STRING_LENGTH) {
+      return done({
+        originalLength: stringValue.data.length,
+        truncated: true,
+        type: 'string',
+        value: stringValue.data.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
+      });
+    }
+
+    return done(stringValue.data);
+  }
+
+  if (value === undefined) {
+    return { ok: true };
+  }
+
   try {
     JSON.stringify(value);
   } catch {
     return fail('Eval result was not JSON-serializable.');
   }
 
-  const stringValue = stringSchema.safeParse(value);
-
-  if (stringValue.success && stringValue.data.length > MAX_BROWSER_EVALUATE_STRING_LENGTH) {
-    return done({
-      originalLength: stringValue.data.length,
-      truncated: true,
-      type: 'string',
-      value: stringValue.data.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
-    });
-  }
-
-  return value === undefined ? { ok: true } : done(value);
+  return done(value);
 };
 
 const readEvaluateResponse = (response: Record<string, unknown> | undefined): EvalTabResult => {

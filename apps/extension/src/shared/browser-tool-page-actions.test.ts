@@ -1022,6 +1022,81 @@ describe('browser-tool-page-actions', () => {
       });
     });
 
+    it('returns empty and boundary-length strings without calling JSON.stringify', () => {
+      const exact = 'y'.repeat(MAX_BROWSER_EVALUATE_STRING_LENGTH);
+      const spy = vi.spyOn(JSON, 'stringify');
+
+      try {
+        expect(serializeBrowserEvaluateResult('')).toStrictEqual({ ok: true, value: '' });
+        expect(serializeBrowserEvaluateResult(exact)).toStrictEqual({ ok: true, value: exact });
+        expect(spy).toHaveBeenCalledTimes(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('truncates oversized strings without calling JSON.stringify', () => {
+      const oversized = 'x'.repeat(MAX_BROWSER_EVALUATE_STRING_LENGTH + 25);
+      const spy = vi.spyOn(JSON, 'stringify');
+
+      try {
+        expect(serializeBrowserEvaluateResult(oversized)).toStrictEqual({
+          ok: true,
+          value: {
+            originalLength: oversized.length,
+            truncated: true,
+            type: 'string',
+            value: oversized.slice(0, MAX_BROWSER_EVALUATE_STRING_LENGTH),
+          },
+        });
+        expect(spy).toHaveBeenCalledTimes(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('returns undefined without a value property and without calling JSON.stringify', () => {
+      const spy = vi.spyOn(JSON, 'stringify');
+
+      try {
+        const result = serializeBrowserEvaluateResult(undefined);
+
+        expect(result).toStrictEqual({ ok: true });
+        expect('value' in result).toBe(false);
+        expect(spy).toHaveBeenCalledTimes(0);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it('keeps JSON serializability validation for non-string results', () => {
+      const circular: Record<string, unknown> = {};
+      circular.self = circular;
+      const throwingToJson = {
+        toJSON: () => {
+          throw new Error('not serializable');
+        },
+      };
+
+      expect(serializeBrowserEvaluateResult({ a: 1 })).toStrictEqual({
+        ok: true,
+        value: { a: 1 },
+      });
+      expect(serializeBrowserEvaluateResult(42)).toStrictEqual({ ok: true, value: 42 });
+      expect(serializeBrowserEvaluateResult(circular)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+      expect(serializeBrowserEvaluateResult({ nested: 1n })).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+      expect(serializeBrowserEvaluateResult(throwingToJson)).toStrictEqual({
+        error: 'Eval result was not JSON-serializable.',
+        ok: false,
+      });
+    });
+
     it('rejects a non-serializable result', () => {
       expect(serializeBrowserEvaluateResult(1n)).toStrictEqual({
         error: 'Eval result was not JSON-serializable.',

@@ -657,6 +657,31 @@ describe('OIDC authorization code flow', () => {
     expect(created.headers.get('Set-Cookie')).toContain('__Host-uts_oidc_reauth=;');
   });
 
+  it('does not accept an unconsumed prompt=login re-auth stamp for prompt=create', async () => {
+    const loginUrl = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+    const createUrl = await authorizeUrl({ scope: 'openid', prompt: 'create' });
+    const first = await call(
+      new Request(loginUrl),
+      withReauthKey(oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) }))
+    );
+    const loginCookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+    expect(loginCookie).toContain('__Host-uts_oidc_reauth=');
+
+    const seen: PendingAuthorization[] = [];
+    const second = await call(
+      new Request(createUrl, { headers: { Cookie: loginCookie } }),
+      withReauthKey(
+        oauthDeps(fakeGrants().access, {
+          clients: cimdClients,
+          handoff: approving(new Date(Date.now() - 1_000), seen),
+        })
+      )
+    );
+    expect(second.status).toBe(302);
+    expect(locationOf(second).searchParams.get('error')).toBe('access_denied');
+    expect(seen[0]?.oidc?.promptCreate).toBe(true);
+  });
+
   it('refuses prompt=create beside any other prompt value with a direct invalid_request', async () => {
     for (const prompt of [
       'none create',

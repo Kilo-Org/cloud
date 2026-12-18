@@ -146,6 +146,7 @@ const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
 const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
 const OIDC_REAUTH_PURPOSE = 'uts.oidc.reauth.v1';
+const OIDC_CREATE_REAUTH_PURPOSE = 'uts.oidc.create.v1';
 const OIDC_RETRY_AFTER_SECONDS = 2;
 
 const OidcReauthStampSchema = z.strictObject({
@@ -159,11 +160,12 @@ async function readOidcReauthStamp(
   key: Uint8Array,
   clientId: string,
   codeChallenge: string,
-  nowMs: number
+  nowMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
 ): Promise<number | null> {
   const raw = uniqueCookie(request.headers.get('Cookie'), OIDC_REAUTH_COOKIE);
   if (raw === null) return null;
-  const plain = await openContinuation(key, OIDC_REAUTH_PURPOSE, raw);
+  const plain = await openContinuation(key, purpose, raw);
   if (plain === null) return null;
   try {
     const parsed = OidcReauthStampSchema.safeParse(JSON.parse(plain));
@@ -187,11 +189,12 @@ async function oidcReauthSetCookie(
   key: Uint8Array,
   clientId: string,
   codeChallenge: string,
-  freshAfterMs: number
+  freshAfterMs: number,
+  purpose: string = OIDC_REAUTH_PURPOSE
 ): Promise<string> {
   const sealed = await sealContinuation(
     key,
-    OIDC_REAUTH_PURPOSE,
+    purpose,
     JSON.stringify({ clientId, codeChallenge, freshAfterMs })
   );
   return `${OIDC_REAUTH_COOKIE}=${sealed}; Path=/; Max-Age=${FRESH_AFTER_WINDOW_SECONDS}; Secure; HttpOnly; SameSite=Lax`;
@@ -1009,12 +1012,14 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
           );
         }
         const sealKey = deps.oidcReauthKey;
+        const stampPurpose = promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
         const stamped = await readOidcReauthStamp(
           effectiveRequest,
           sealKey,
           client.clientId,
           challenge.value,
-          nowMs
+          nowMs,
+          stampPurpose
         );
         if (stamped !== null) {
           oidcFreshAfterMs = stamped;
@@ -1025,7 +1030,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
             sealKey,
             client.clientId,
             challenge.value,
-            nowMs
+            nowMs,
+            stampPurpose
           );
         }
       }

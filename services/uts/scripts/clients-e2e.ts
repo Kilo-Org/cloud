@@ -9,9 +9,8 @@
  * exchange, the broker exchange to `kilo-api:mcp.read` (300 s, `act` kilo-mcp), refusals for an
  * undelegated scope and a subject token with 20 s left, the withdrawal on the apps page (its
  * `third_party_family` entry reaches a vouching feed object), the refusal after it, then both 429
- * limits. For each case it counts the exchange statements (`pg_stat_user_functions`, which needs
- * `track_functions = 'all'` on the local server) and the audit rows the case wrote. Synthetic data
- * only; it prints token ids, never a token.
+ * limits. For each case it counts the exchange statements and the audit rows the case wrote.
+ * Synthetic data only; it prints token ids, never a token.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:9120/
  *   UTS_E2E_ADMIN_URL  admin login to the local identity-store database

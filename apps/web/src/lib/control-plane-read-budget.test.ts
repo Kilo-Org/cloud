@@ -118,6 +118,43 @@ describe('withControlPlaneReadBudget', () => {
     }
   });
 
+  it('bounds a caller with no mobile budget when a fallback timeout is set', async () => {
+    jest.useFakeTimers();
+    try {
+      let readSignal: AbortSignal | undefined;
+      let caught: unknown;
+      const settled = withControlPlaneReadBudget({
+        clock: { trpcPath: 'githubPrReview.listReviewThreads' },
+        message: 'too slow',
+        fallbackTimeoutMs: 500,
+        read: signal => {
+          readSignal = signal;
+          return stalled<string>();
+        },
+      }).catch(error => {
+        caught = error;
+      });
+
+      await jest.advanceTimersByTimeAsync(500);
+      await settled;
+
+      expect(isControlPlaneReadBudgetExceededError(caught)).toBe(true);
+      expect(caught).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message: 'too slow' });
+      expect(readSignal?.aborted).toBe(true);
+
+      const line = expiryLine();
+      expect(line).toMatchObject({
+        type: 'control_plane_read_budget_exceeded',
+        path: 'githubPrReview.listReviewThreads',
+        phase: 'during_read',
+        remainingBudgetMs: 500,
+      });
+      expect(line.elapsedMs).toBeGreaterThanOrEqual(500);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('leaves a caller with no mobile budget unbounded', async () => {
     await expect(
       withControlPlaneReadBudget({

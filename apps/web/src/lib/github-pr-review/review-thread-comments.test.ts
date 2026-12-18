@@ -392,4 +392,190 @@ describe('fetchAllThreadsComments', () => {
     // The thread still reported another page when the cap stopped the walk.
     expect(truncated).toBe(true);
   });
+
+  it('drops comments past the cumulative byte budget and issues no follow-up requests', async () => {
+    const request = jest.fn();
+    const oversizedThread = {
+      id: 'thread_overflow',
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: 'c_0' },
+        nodes: [{ ...commentNode(1), body: 'x'.repeat(5_000) }],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [oversizedThread],
+      maxBytes: 1_000,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toEqual([]);
+  });
+
+  it('counts escaped text and complete reaction objects against the byte budget', async () => {
+    const request = jest.fn();
+    const escapedThread = {
+      id: 'thread_escaped',
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            ...commentNode(1, [
+              { content: 'THUMBS_UP', viewerHasReacted: true, reactors: { totalCount: 2 } },
+              { content: 'THUMBS_DOWN', viewerHasReacted: false, reactors: { totalCount: 1 } },
+              { content: 'HEART', viewerHasReacted: false, reactors: { totalCount: 3 } },
+              { content: 'ROCKET', viewerHasReacted: true, reactors: { totalCount: 1 } },
+            ]),
+            body: '\n'.repeat(300),
+          },
+        ],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [escapedThread],
+      maxBytes: 800,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results[0]).toEqual([]);
+  });
+
+  it('drops a reaction-heavy comment when its serialized reactions exceed the budget', async () => {
+    const request = jest.fn();
+    const reactionThread = {
+      id: 'thread_reactions',
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          commentNode(1, [
+            { content: 'THUMBS_UP', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'THUMBS_DOWN', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'LAUGH', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'HOORAY', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'CONFUSED', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'HEART', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'ROCKET', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            { content: 'EYES', viewerHasReacted: false, reactors: { totalCount: 1 } },
+          ]),
+        ],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [reactionThread],
+      maxBytes: 550,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results[0]).toEqual([]);
+  });
+
+  it('enforces one cumulative budget across initial pages of multiple threads', async () => {
+    const request = jest.fn();
+    const bigComment = (id: number) => ({ ...commentNode(id), body: 'b'.repeat(600) });
+    const threads = [0, 1, 2].map(index => ({
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [bigComment(index)],
+      },
+    }));
+
+    const { commentsByThread, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads,
+      maxBytes: 1_500,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(commentsByThread).toHaveLength(3);
+    expect(commentsByThread[0]).toHaveLength(1);
+    expect(commentsByThread[1]).toEqual([]);
+    expect(commentsByThread[2]).toEqual([]);
+  });
+
+  it('stops follow-up batches mid-walk once the cumulative budget is exhausted', async () => {
+    const request = jest.fn().mockImplementation(async (_path, body) => {
+      const data: Record<string, unknown> = {};
+      for (const key of Object.keys(body.variables)) {
+        if (!key.startsWith('id')) continue;
+        const index = key.slice(2);
+        data[`t${index}`] = {
+          comments: {
+            pageInfo: { hasNextPage: true, endCursor: `c_${index}_more` },
+            nodes: [{ ...commentNode(100 + Number(index)), body: 'y'.repeat(2_000) }],
+          },
+        };
+      }
+      return { data: { data } };
+    });
+    const threads = [0, 1, 2].map(index => ({
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: `c_${index}` },
+        nodes: [commentNode(index)],
+      },
+    }));
+
+    const { commentsByThread, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads,
+      maxBytes: 4_000,
+    });
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(truncated).toBe(true);
+    expect(commentsByThread).toHaveLength(3);
+    expect(commentsByThread[0]).toHaveLength(2);
+    expect(commentsByThread[1]).toHaveLength(1);
+    expect(commentsByThread[2]).toHaveLength(1);
+  });
+
+  it('forwards the AbortSignal to follow-ups and refuses an already-aborted walk', async () => {
+    const controller = new AbortController();
+    const request = jest.fn().mockResolvedValue({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [commentNode(2)],
+            },
+          },
+        },
+      },
+    });
+
+    await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [overflowThread(0)],
+      signal: controller.signal,
+    });
+
+    const firstCall = request.mock.calls[0];
+    if (!firstCall) throw new Error('expected the follow-up request to be issued');
+    const firstArgs = firstCall[1] as { request?: { signal?: unknown } };
+    expect(firstArgs.request?.signal).toBe(controller.signal);
+
+    const abortedRequest = jest.fn();
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      fetchAllThreadsComments({
+        octokit: { request: abortedRequest } as never,
+        threads: [overflowThread(0)],
+        signal: aborted.signal,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(abortedRequest).not.toHaveBeenCalled();
+  });
 });

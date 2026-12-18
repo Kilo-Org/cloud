@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
 import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
-import { insertBrowserSession, TestDatabase } from './harness';
+import { insertBrowserSession, TestDatabase, waitForLockWaiters } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
 /**
@@ -293,6 +293,10 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
       ).rows;
     const [added] = await method();
     expect(added.ref).toBeNull();
+    // The session the relinked sign-in issued, which the next copy must leave alone.
+    await insertBrowserSession(owner, subject);
+    // Web mirrors every WorkOS method with no verified email: WorkOS proves the SSO tie, not a
+    // mailbox (account-import-provider-continuity.ts, account-snapshot.ts).
     const relinked: Snapshot = {
       ...first,
       source_version: 102,
@@ -308,7 +312,7 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
           provider: 'workos',
           provider_subject: body.provider_subject,
           linked_at: linkedAt,
-          verified_email: email,
+          verified_email: null,
           workos_connection_id: connection,
         },
       ],
@@ -320,7 +324,12 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
         ref: createHash('sha256').update(`identity:workos:${body.provider_subject}`).digest('hex'),
       },
     ]);
-    expect(await signIn(subject)).toMatchObject({ account: active });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 1,
+      account: active,
+    });
   });
 
   it('keeps the passkeys Web kept, and keeps a WorkOS method UTS already holds', async () => {
@@ -590,6 +599,44 @@ describe('a WorkOS relink that cannot keep its method', () => {
       sessions: 0,
       account: quarantined,
     });
+    expect(await signIn(holder.app_user_id)).toMatchObject({
+      methods: expect.arrayContaining(workosOnly(providerSubject, connection)),
+      account: active,
+    });
+  });
+
+  it('retries when another account takes the identity mid-relink, then quarantines', async () => {
+    const { connection, domain } = company();
+    const target = account(domain);
+    const holder = account(domain);
+    expect(await copy(target)).toMatchObject({ outcome: 'imported' });
+    expect(await copy(holder)).toMatchObject({ outcome: 'imported' });
+    const providerSubject = `workos_${randomUUID()}`;
+    const rival = await db.connectAsOwner();
+    const observer = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await rival.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await rival.query('BEGIN');
+    await rival.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [holder.app_user_id, providerSubject, connection]
+    );
+    const body = relinkBody(target.app_user_id, target.primary_email, connection, 101, {
+      providerSubject,
+    });
+    const racing = relink(body);
+    await waitForLockWaiters(observer, pid, 1);
+    await rival.query('COMMIT');
+
+    await expect(racing).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(await signIn(target.app_user_id)).toMatchObject({ account: active });
+    expect(await relink(body)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(target.app_user_id)).toMatchObject({ methods: [], account: quarantined });
     expect(await signIn(holder.app_user_id)).toMatchObject({
       methods: expect.arrayContaining(workosOnly(providerSubject, connection)),
       account: active,

@@ -2238,11 +2238,13 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
       authorization_response_iss_parameter_supported: true,
       service_documentation: 'https://kilo.ai/docs/gateway/oauth',
+      authorization_details_types_supported: ['kilo_mcp_tool'],
     });
     expect(deployed.introspection_endpoint).toBeUndefined();
     expect(deployed.introspection_endpoint_auth_methods_supported).toBeUndefined();
@@ -2265,6 +2267,7 @@ describe('mint Worker wiring', () => {
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:device_code',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ],
     });
   });
@@ -2282,6 +2285,7 @@ describe('mint Worker wiring', () => {
         'authorization_code',
         'refresh_token',
         'urn:ietf:params:oauth:grant-type:token-exchange',
+        'urn:ietf:params:oauth:grant-type:jwt-bearer',
       ]);
       expect(errors.mock.calls).toEqual([]);
       expect(
@@ -2461,7 +2465,12 @@ describe('token endpoint: refused grants', () => {
     ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(true);
     }
-    for (const error of ['authorization_pending', 'slow_down', 'temporarily_unavailable']) {
+    for (const error of [
+      'authorization_pending',
+      'slow_down',
+      'temporarily_unavailable',
+      'use_dpop_nonce',
+    ]) {
       expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(false);
     }
     expect(tokenErrorKeepsRefusalSlot(200, undefined)).toBe(false);

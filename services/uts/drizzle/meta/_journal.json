@@ -776,21 +776,42 @@
       "idx": 110,
       "version": "7",
       "when": 1797518600013,
-      "tag": "0110_workos_relink_operation",
+      "tag": "0110_ssf_signal_device_code_guard",
       "breakpoints": true
     },
     {
       "idx": 111,
       "version": "7",
-      "when": 1797518600014,
-      "tag": "0111_workos_relink_guards",
+      "when": 1797550205019,
+      "tag": "0111_authorization_details",
       "breakpoints": true
     },
     {
       "idx": 112,
       "version": "7",
-      "when": 1797518600015,
-      "tag": "0112_subject_operation_request_digest",
+      "when": 1797550223120,
+      "tag": "0112_authorization_details_access",
+      "breakpoints": true
+    },
+    {
+      "idx": 113,
+      "version": "7",
+      "when": 1797550223121,
+      "tag": "0113_workos_relink_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 114,
+      "version": "7",
+      "when": 1797550223122,
+      "tag": "0114_workos_relink_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 115,
+      "version": "7",
+      "when": 1797550223123,
+      "tag": "0115_subject_operation_request_digest",
       "breakpoints": true
     }
   ]

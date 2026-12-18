@@ -32,7 +32,10 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
-import { THIRD_PARTY_REFRESH_IDLE_INTERVAL } from './third-party-family';
+import {
+  THIRD_PARTY_REFRESH_IDLE_INTERVAL,
+  storedAuthorizationDetails,
+} from './third-party-family';
 import type {
   RevokeInput,
   RevokeResult,
@@ -306,6 +309,7 @@ export async function refreshThirdParty(
     scopes: chosen.scopes,
     tokenIds,
     refreshExpiresAt: new Date(rotated.expiresAt),
+    ...storedAuthorizationDetails(grant.authorizationDetails),
   };
 }
 

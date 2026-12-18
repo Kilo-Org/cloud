@@ -115,6 +115,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_activation',
       'service_account_id',
       'nonce',
+      'authorization_details',
     ],
     UPDATE: ['status', 'consumed_at', 'grant_id'],
   },
@@ -178,6 +179,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_activation',
       'service_account_id',
       'resources',
+      'requires_review',
     ],
     UPDATE: ['status', 'revoked_at'],
   },
@@ -197,6 +199,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_organization',
       'sso_organization_id',
       'service_account_id',
+      'authorization_details',
     ],
     UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
   },
@@ -1819,7 +1822,7 @@ describe('functions', () => {
       'uts.is_audit_event(jsonb)',
       'uts.is_current_credential_reset(text,text)',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
-      'uts.is_current_workos_relink(text,text,text)',
+      'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',
@@ -2506,6 +2509,14 @@ describe('Wave 2 Apple code revocation', () => {
     const subject = await insertAccount(owner);
     const code = await insertCode(owner, subject, 'native');
     await deleteCode(code, { subject });
+    expect(await codeExists(owner, code)).toBe(false);
+  });
+
+  it('commits an issued native code deletion with its SSF signal device-session evidence', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    await deleteCode(code, { subject, reason: 'ssf_signal' });
     expect(await codeExists(owner, code)).toBe(false);
   });
 

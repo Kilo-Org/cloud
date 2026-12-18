@@ -65,7 +65,14 @@ async function firstPartyDeviceRefreshToken(
 export function deviceCodeGrant(
   tokenDeps: Pick<
     TokenDeps,
-    'config' | 'sign' | 'scopes' | 'publish' | 'recordMintCompletion' | 'refusals' | 'releaseStore'
+    | 'config'
+    | 'sign'
+    | 'scopes'
+    | 'publish'
+    | 'recordMintCompletion'
+    | 'refusals'
+    | 'releaseStore'
+    | 'dpopNonce'
   >,
   signIn: SignInAccess,
   thirdPartyClients: ThirdPartyClients
@@ -89,7 +96,11 @@ export function deviceCodeGrant(
       if (device instanceof Response) return device;
       if (!isRandomCredential(deviceCode))
         return refuseGrant('device_code', mintClient, 'invalid_grant');
-      const proof = await firstPartyProof(request, tokenEndpointUrl(tokenDeps.config));
+      const proof = await firstPartyProof(
+        request,
+        tokenEndpointUrl(tokenDeps.config),
+        tokenDeps.dpopNonce
+      );
       if (proof instanceof Response) return proof;
       const grantId = await grantIdOfCode(deviceCode);
       firstParty = { clientClass: identity.client.clientClass, device, proof, grantId };

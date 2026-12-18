@@ -121,6 +121,22 @@ function reset(
   });
 }
 
+const statusOperation = (
+  subject: string,
+  operation: 'revoke' | 'unblock',
+  reason: 'access_block' | 'access_unblock',
+  sourceVersion: number
+) =>
+  app.applyOperation({
+    ...caller,
+    operationId: randomUUID(),
+    subject,
+    operation,
+    reason,
+    actor,
+    sourceVersion,
+  });
+
 /** What the account can sign in with, and which of its sessions still work. */
 async function signIn(subject: string) {
   const { rows: methods } = await owner.query<{
@@ -285,6 +301,62 @@ describe('a credential reset of an imported account', () => {
         ...mailboxOnly(email),
         { provider: 'google', provider_subject: `google-${subject}`, verified_email: email },
       ],
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+
+  it('removes the methods after a newer block reached UTS first, so the unblock restores only the mailbox', async () => {
+    const first = { ...account(), passkeys: [passkey()] };
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    // Web's drain sends an access block ahead of every older effect of the subject, a pending
+    // reset included.
+    expect(await statusOperation(subject, 'revoke', 'access_block', 102)).toMatchObject({
+      outcome: 'applied',
+    });
+
+    expect(await reset(subject, email, 101)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: { status: 'blocked', recovery: false },
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [subject]
+    );
+    expect(await statusOperation(subject, 'unblock', 'access_unblock', 103)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+
+  it('removes the methods when only the account email version is newer than the reset', async () => {
+    const first = account();
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    expect(
+      await app.syncPrimaryEmail({
+        ...caller,
+        actor,
+        operationId: randomUUID(),
+        subject,
+        primaryEmail: email,
+        sourceVersion: 102,
+      })
+    ).toMatchObject({ outcome: 'already_applied' });
+
+    expect(await reset(subject, email, 101)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: mailboxOnly(email),
       passkeys: 0,
       sessions: 0,
       account: active,

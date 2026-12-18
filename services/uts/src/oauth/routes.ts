@@ -5,6 +5,7 @@ import {
   UTS_DEVICE_DECISION_PATH,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
@@ -19,6 +20,7 @@ import {
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
 import { brokerProofFromEnv } from '@kilocode/sts-contracts';
+import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
@@ -36,6 +38,7 @@ import type { GrantsAccess } from '../grants/store';
 import { createIdentityStoreSession, withIdentityStore } from '../db/client';
 import { handleHomeWidgetExchange } from '../home-widget/exchange';
 import {
+  handleIdJagGrant,
   handleWorkloadOidcGrant,
   type WorkloadOidcStoreAccess,
 } from '../oidc-exchange/http-handler';
@@ -117,9 +120,16 @@ import {
 import { workSources } from '../workflow-grants/work-source-store';
 import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
+import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
+import {
+  type DpopNonceRead,
+  type DpopNonceState,
+  readDpopNonce,
+  withDpopNonce,
+} from './dpop-nonce';
 import { type TokenRefusals, tokenRefusalWriter } from './refusals';
 
 /**
@@ -163,6 +173,8 @@ export type OAuthDeps = {
    * signer for it: an OIDC code exchange then fails closed.
    */
   signIdToken?: IdTokenSignerAccess;
+  /** The signer key set, which checks the `id_token_hint` of `/logout` (src/oauth/end-session). */
+  signerKeys: AccessTokenKeys;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
   recordMintCompletion?: MintOptions['recordMintCompletion'];
@@ -184,6 +196,11 @@ export type OAuthDeps = {
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
+  /**
+   * The DPoP server-nonce handling of `/token`, `/introspect` and `/tickets`, read on first use in
+   * the request (src/oauth/dpop-nonce.ts). Absent in a test that wires none: nonces are off.
+   */
+  dpopNonce?: DpopNonceRead;
   /**
    * The sign-in store alone, for the passkey-options route, which reads the secret-built
    * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
@@ -376,6 +393,11 @@ export function oauthService(
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
+  let dpopNonceState: Promise<DpopNonceState> | null = null;
+  const dpopNonce: DpopNonceRead = () => {
+    dpopNonceState ??= readDpopNonce(env, config);
+    return dpopNonceState;
+  };
   const grantOptions = { personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe' };
   const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
@@ -393,12 +415,14 @@ export function oauthService(
       },
       sign: signer,
       signIdToken: idTokenSignerAccess(env, config, ctx),
+      signerKeys: shardAccessTokenKeys(env, config),
       scopes,
       publish,
       workloadOidc: work => withIdentityStore(binding.connectionString, ctx, work),
       tickets: {
         config,
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
+        dpopNonce,
       },
       web: {
         config,
@@ -455,6 +479,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      dpopNonce,
       signInStore,
     },
   };
@@ -542,6 +567,7 @@ export function isOAuthPath(pathname: string): boolean {
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
     pathname === UTS_TICKETS_PATH ||
+    pathname === UTS_END_SESSION_PATH ||
     isBrowserSessionPath(pathname) ||
     readsSecrets(pathname)
   );
@@ -549,6 +575,22 @@ export function isOAuthPath(pathname: string): boolean {
 
 /** The response for an endpoint, or null when `pathname` names none that is served. */
 export async function handleOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  const dpopEndpoint = await handleDpopEndpoint(request, pathname, deps);
+  if (dpopEndpoint !== null) {
+    // RFC 9449 section 8: every answer of a DPoP endpoint hands the client a fresh nonce.
+    if (deps.dpopNonce === undefined) return dpopEndpoint;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return await withDpopNonce(dpopEndpoint, await deps.dpopNonce(), nowSeconds);
+  }
+  return await handleOtherOAuthRequest(request, pathname, deps);
+}
+
+/** The endpoints that verify a first-party DPoP proof; null for any other path. */
+async function handleDpopEndpoint(
   request: Request,
   pathname: string,
   deps: OAuthDeps
@@ -572,15 +614,39 @@ export async function handleOAuthRequest(
                   deps,
                   deps.workloadOidc as WorkloadOidcStoreAccess
                 ),
+              idJagGrant: (tokenRequest, params) =>
+                handleIdJagGrant(
+                  tokenRequest,
+                  params,
+                  deps,
+                  deps.workloadOidc as WorkloadOidcStoreAccess
+                ),
             }
           : {}),
       });
-    case UTS_REVOKE_PATH:
-      return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
+    default:
+      return null;
+  }
+}
+
+async function handleOtherOAuthRequest(
+  request: Request,
+  pathname: string,
+  deps: OAuthDeps
+): Promise<Response | null> {
+  if (pathname === UTS_REVOKE_PATH) return await handleRevoke(request, deps);
+  if (pathname === UTS_END_SESSION_PATH) {
+    return await handleEndSession(request, {
+      config: deps.config,
+      keys: deps.signerKeys,
+      clients: deps.clients,
+      signInStore: deps.signInStore,
+      publish: deps.publish,
+    });
   }
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);

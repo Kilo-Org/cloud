@@ -133,7 +133,11 @@ describe('DPoP proof verification', () => {
   it('logs a refused first-party proof by reason and path without the proof value', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const missing = await firstPartyProof(new Request(TOKEN_URL, { method: 'POST' }), TOKEN_URL);
+      const missing = await firstPartyProof(
+        new Request(TOKEN_URL, { method: 'POST' }),
+        TOKEN_URL,
+        undefined
+      );
       expect(missing).toBeInstanceOf(Response);
       const { token } = await proof({
         htu: 'https://uts.kiloapps.io/revoke',
@@ -141,7 +145,8 @@ describe('DPoP proof verification', () => {
       });
       const invalid = await firstPartyProof(
         new Request(TOKEN_URL, { method: 'POST', headers: { DPoP: token } }),
-        TOKEN_URL
+        TOKEN_URL,
+        undefined
       );
       expect(invalid).toBeInstanceOf(Response);
       expect(warn.mock.calls.map(call => JSON.parse(String(call[0])))).toEqual([

@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Chào mừng",
     "logo": "Biểu trưng Kilo",
-    "openSignInPageInBrowser": "Mở trang đăng nhập trong trình duyệt",
     "organizationUsesSso": "Tổ chức của bạn sử dụng đăng nhập một lần.",
     "continueWithSso": "Tiếp tục với SSO",
     "useDifferentEmail": "Sử dụng email khác",

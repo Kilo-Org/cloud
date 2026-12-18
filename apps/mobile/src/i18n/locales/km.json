@@ -226,7 +226,6 @@
   "login": {
     "welcome": "សូមស្វាគមន៍",
     "logo": "រូបសញ្ញា Kilo",
-    "openSignInPageInBrowser": "បើកទំព័រចូលនៅក្នុងកម្មវិធីរុករក",
     "organizationUsesSso": "អង្គការរបស់អ្នកប្រើប្រព័ន្ធចូលតែម្តង។",
     "continueWithSso": "បន្តជាមួយ SSO",
     "useDifferentEmail": "ប្រើអ៊ីមែលផ្សេង",

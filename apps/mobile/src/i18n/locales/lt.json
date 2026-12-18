@@ -229,7 +229,6 @@
   "login": {
     "welcome": "Sveiki atvykę",
     "logo": "Kilo logotipas",
-    "openSignInPageInBrowser": "Atidaryti prisijungimo puslapį naršyklėje",
     "organizationUsesSso": "Jūsų organizacija naudoja bendrąjį prisijungimą.",
     "continueWithSso": "Tęsti naudojant SSO",
     "useDifferentEmail": "Naudoti kitą el. pašto adresą",

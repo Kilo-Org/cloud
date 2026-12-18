@@ -227,7 +227,6 @@
   "login": {
     "welcome": "بەخێربێیت",
     "logo": "نیشانەی Kilo",
-    "openSignInPageInBrowser": "پەڕەی چوونە ژوورەوە لە وێبگەڕدا بکەرەوە",
     "organizationUsesSso": "ڕێکخراوەکەت چوونە ژوورەوەی یەکجارە بەکاردەهێنێت.",
     "continueWithSso": "بە SSO بەردەوام بە",
     "useDifferentEmail": "ئیمەیڵێکی جیاواز بەکاربهێنە",

@@ -227,7 +227,6 @@
   "login": {
     "welcome": "خوش آمدید",
     "logo": "Kilo کا لوگو",
-    "openSignInPageInBrowser": "براؤزر میں سائن ان کا صفحہ کھولیں",
     "organizationUsesSso": "آپ کی تنظیم سنگل سائن آن استعمال کرتی ہے۔",
     "continueWithSso": "SSO کے ساتھ جاری رکھیں",
     "useDifferentEmail": "دوسرا ای میل پتہ استعمال کریں",

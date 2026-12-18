@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Добре дојде",
     "logo": "Лого на Kilo",
-    "openSignInPageInBrowser": "Отвори ја страницата за најавување во прелистувачот",
     "organizationUsesSso": "Твојата организација користи единствено најавување.",
     "continueWithSso": "Продолжи со SSO",
     "useDifferentEmail": "Користи друга адреса на е-пошта",

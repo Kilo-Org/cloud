@@ -229,7 +229,6 @@
   "login": {
     "welcome": "Сардэчна запрашаем",
     "logo": "Лагатып Kilo",
-    "openSignInPageInBrowser": "Адкрыць старонку ўваходу ў браўзеры",
     "organizationUsesSso": "Ваша арганізацыя выкарыстоўвае адзіны ўваход.",
     "continueWithSso": "Працягнуць праз SSO",
     "useDifferentEmail": "Выкарыстаць іншы адрас пошты",

@@ -425,100 +425,121 @@ export function IdleAuth({
   }
 
   return (
-    <View className="gap-3">
-      {ssoBlock}
+    <View className="flex-1 justify-between gap-6">
+      <View className="gap-3">
+        {ssoBlock}
 
-      <ProviderButtons
-        showApple={showApple}
-        showGoogle={googleConfigured}
-        showPasskey={showPasskey}
-        busy={busy}
-        disabled={authBusy}
-        {...providerHandlers}
-      />
-
-      {showDivider && (
-        // The border token is 7% white in dark, a hairline that all but
-        // vanishes on the near-black background; the outline button carries
-        // neutral-700 for the same reason, so the rule keeps the weight it has
-        // in the light scheme.
-        <View className="flex-row items-center gap-3">
-          <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
-          <Text variant="muted" className="text-xs">
-            {t('login.or')}
-          </Text>
-          <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
-        </View>
-      )}
-
-      <FormField
-        label={t('login.emailAddress')}
-        // The hook stores a catalog key, not a message: translating here keeps
-        // the inline error in the active language after the picker switches it.
-        error={emailErrorKey ? t(emailErrorKey) : undefined}
-        placeholder={t('login.emailPlaceholder')}
-        keyboardType="email-address"
-        autoCapitalize="none"
-        autoCorrect={false}
-        autoComplete="email"
-        textContentType="emailAddress"
-        // Seed from the live ref, not the mount-time draft: the field remounts
-        // when an address error (or SSO recovery) returns the view from OTP, and
-        // an uncontrolled field reads `defaultValue` only on mount. Using the
-        // ref keeps the rejected address visible under its own error instead of
-        // blanking the field while `emailRef` still holds it.
-        defaultValue={emailRef.current || undefined}
-        // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
-        // the same way the "Continue" button does, instead of only
-        // dismissing the keyboard as `actionDone` previously did.
-        returnKeyType="go"
-        onSubmitEditing={() => {
-          if (!authBusy) {
-            void handleSendCode(emailRef.current);
-          }
-        }}
-        onChangeText={value => {
-          emailRef.current = value;
-          // Clear the validation message as soon as the user starts fixing it.
-          clearEmailError();
-          beginLoginEmail(value);
-        }}
-        // The field block grows when it renders a message under the input, and
-        // the input's own frame says where that message starts.
-        containerOnLayout={event => {
-          setEmailBlockHeight(event.nativeEvent.layout.height);
-        }}
-        onLayout={event => {
-          const { height, y } = event.nativeEvent.layout;
-          setEmailInputBottom(y + height);
-        }}
-      />
-      {/* The action's own box, so what the keyboard can cover below the input is
-          the message (the field block past the input) plus this action. The
-          legal row and the remaining options stay out of it, so they never lift
-          the field. */}
-      <View
-        onLayout={event => {
-          setEmailActionHeight(event.nativeEvent.layout.height);
-        }}
-      >
-        <Button
-          size="lg"
+        <ProviderButtons
+          showApple={showApple}
+          showGoogle={googleConfigured}
+          showPasskey={showPasskey}
+          busy={busy}
           disabled={authBusy}
-          loading={busy === 'otp-send'}
-          onPress={() => void handleSendCode(emailRef.current)}
-          accessibilityLabel={t('login.continueWithEmail')}
+          {...providerHandlers}
+        />
+
+        {showDivider && (
+          // The border token is 7% white in dark, a hairline that all but
+          // vanishes on the near-black background; the outline button carries
+          // neutral-700 for the same reason, so the rule keeps the weight it has
+          // in the light scheme.
+          <View className="flex-row items-center gap-3">
+            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
+            <Text variant="muted" className="text-xs">
+              {t('login.or')}
+            </Text>
+            <View className="h-px flex-1 bg-border dark:bg-neutral-700" />
+          </View>
+        )}
+
+        <FormField
+          label={t('login.emailAddress')}
+          // The hook stores a catalog key, not a message: translating here keeps
+          // the inline error in the active language after the picker switches it.
+          error={emailErrorKey ? t(emailErrorKey) : undefined}
+          placeholder={t('login.emailPlaceholder')}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoCorrect={false}
+          autoComplete="email"
+          textContentType="emailAddress"
+          // Seed from the live ref, not the mount-time draft: the field remounts
+          // when an address error (or SSO recovery) returns the view from OTP, and
+          // an uncontrolled field reads `defaultValue` only on mount. Using the
+          // ref keeps the rejected address visible under its own error instead of
+          // blanking the field while `emailRef` still holds it.
+          defaultValue={emailRef.current || undefined}
+          // Small-phone IME (Defect B / QB-A1): the IME's Go key must submit
+          // the same way the "Continue" button does, instead of only
+          // dismissing the keyboard as `actionDone` previously did.
+          returnKeyType="go"
+          onSubmitEditing={() => {
+            if (!authBusy) {
+              void handleSendCode(emailRef.current);
+            }
+          }}
+          onChangeText={value => {
+            emailRef.current = value;
+            // Clear the validation message as soon as the user starts fixing it.
+            clearEmailError();
+            beginLoginEmail(value);
+          }}
+          // The field block grows when it renders a message under the input, and
+          // the input's own frame says where that message starts.
+          containerOnLayout={event => {
+            setEmailBlockHeight(event.nativeEvent.layout.height);
+          }}
+          onLayout={event => {
+            const { height, y } = event.nativeEvent.layout;
+            setEmailInputBottom(y + height);
+          }}
+        />
+        {/* The action's own box, so what the keyboard can cover below the input is
+            the message (the field block past the input) plus this action. The
+            legal row and the remaining options stay out of it, so they never lift
+            the field. */}
+        <View
+          onLayout={event => {
+            setEmailActionHeight(event.nativeEvent.layout.height);
+          }}
         >
-          <Text>{t('common.continue')}</Text>
+          <Button
+            size="lg"
+            disabled={authBusy}
+            loading={busy === 'otp-send'}
+            onPress={() => void handleSendCode(emailRef.current)}
+            accessibilityLabel={t('login.continueWithEmail')}
+          >
+            <Text>{t('common.continue')}</Text>
+          </Button>
+        </View>
+        <Button
+          // A text action that opens the browser sign-in options. It wears the
+          // same underlined primary link treatment as the legal links below, so
+          // it reads as tappable rather than as plain bold text with no
+          // affordance, and it stays grouped with the sign-in controls.
+          variant="link"
+          className="active:opacity-60"
+          disabled={authBusy}
+          onPress={() => {
+            void startBrowserAuth();
+          }}
+          accessibilityLabel={t('login.moreSignInOptions')}
+        >
+          <Text className="underline">{t('login.moreSignInOptions')}</Text>
         </Button>
       </View>
-      {/* The consent sentence is one naturally wrapping paragraph: a single
+      {/* The legal notice is its own trailing group anchored at the bottom of
+          the scroll viewport on tall screens and scrolling clear of the form on
+          compact screens and when the keyboard is open. */}
+      <View className="gap-1">
+        {/* The consent sentence is one naturally wrapping paragraph: a single
             `Text` lets the platform lay out LTR, RTL, and unspaced scripts in
             one flow, with the catalog carrying every space and punctuation. */}
-      <Text variant="muted" className="text-center">
-        {legalSentence}
-      </Text>
-      {/* The two legal documents are controls of their own below the caption,
+        <Text variant="muted" className="text-center">
+          {legalSentence}
+        </Text>
+        {/* The two legal documents are controls of their own below the caption,
             never words split across a flex row. Each link carries the shared
             48dp legal-link box on its own accessibility node in the flow, with
             no hitSlop or negative margin to overlap neighbouring buttons, and
@@ -526,43 +547,29 @@ export function IdleAuth({
             to its content and centres itself: a full-width row centring its
             children would leave the link labels off the form's start-aligned
             content column on wide screens, where that block is centred. */}
-      <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel={t('common.termsOfService')}
-          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
-          onPress={() => {
-            openLegalDocument('terms');
-          }}
-        >
-          <Text className="text-sm text-primary underline">{t('common.termsOfService')}</Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="link"
-          accessibilityLabel={t('common.privacyPolicy')}
-          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
-          onPress={() => {
-            openLegalDocument('privacy');
-          }}
-        >
-          <Text className="text-sm text-primary underline">{t('common.privacyPolicy')}</Text>
-        </Pressable>
+        <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t('common.termsOfService')}
+            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+            onPress={() => {
+              openLegalDocument('terms');
+            }}
+          >
+            <Text className="text-sm text-primary underline">{t('common.termsOfService')}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="link"
+            accessibilityLabel={t('common.privacyPolicy')}
+            className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
+            onPress={() => {
+              openLegalDocument('privacy');
+            }}
+          >
+            <Text className="text-sm text-primary underline">{t('common.privacyPolicy')}</Text>
+          </Pressable>
+        </View>
       </View>
-      <Button
-        // A text action that opens the browser sign-in options. It wears the
-        // same underlined primary link treatment as the Terms and Privacy
-        // Policy links above, so it reads as tappable rather than as plain bold
-        // text with no affordance.
-        variant="link"
-        className="active:opacity-60"
-        disabled={authBusy}
-        onPress={() => {
-          void startBrowserAuth();
-        }}
-        accessibilityLabel={t('login.moreSignInOptions')}
-      >
-        <Text className="underline">{t('login.moreSignInOptions')}</Text>
-      </Button>
     </View>
   );
 }

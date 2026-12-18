@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Добре дошъл",
     "logo": "Лого на Kilo",
-    "openSignInPageInBrowser": "Отвори страницата за влизане в браузъра",
     "organizationUsesSso": "Организацията ти използва единен вход.",
     "continueWithSso": "Продължи с SSO",
     "useDifferentEmail": "Използвай друг имейл",

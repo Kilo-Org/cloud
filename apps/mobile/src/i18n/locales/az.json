@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Xoş gəlmisən",
     "logo": "Kilo loqosu",
-    "openSignInPageInBrowser": "Giriş səhifəsini brauzerdə aç",
     "organizationUsesSso": "Təşkilatın vahid giriş sistemindən istifadə edir.",
     "continueWithSso": "SSO ilə davam et",
     "useDifferentEmail": "Başqa e-poçt ünvanından istifadə et",

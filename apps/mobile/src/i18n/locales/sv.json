@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Välkommen",
     "logo": "Kilos logotyp",
-    "openSignInPageInBrowser": "Öppna inloggningssidan i webbläsaren",
     "organizationUsesSso": "Din organisation använder enkel inloggning (SSO).",
     "continueWithSso": "Fortsätt med SSO",
     "useDifferentEmail": "Använd en annan e-postadress",

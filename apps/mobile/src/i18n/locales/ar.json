@@ -231,7 +231,6 @@
   "login": {
     "welcome": "مرحبًا بك",
     "logo": "شعار Kilo",
-    "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
     "organizationUsesSso": "تستخدم مؤسستك تسجيل الدخول الموحّد.",
     "continueWithSso": "المتابعة بتسجيل الدخول الموحّد (SSO)",
     "useDifferentEmail": "استخدام بريد إلكتروني مختلف",

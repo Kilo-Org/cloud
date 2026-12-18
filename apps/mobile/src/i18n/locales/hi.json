@@ -227,7 +227,6 @@
   "login": {
     "welcome": "आपका स्वागत है",
     "logo": "Kilo का लोगो",
-    "openSignInPageInBrowser": "ब्राउज़र में साइन इन पेज खोलें",
     "organizationUsesSso": "आपका संगठन सिंगल साइन-ऑन का उपयोग करता है।",
     "continueWithSso": "SSO के साथ जारी रखें",
     "useDifferentEmail": "किसी दूसरे ईमेल पते का उपयोग करें",

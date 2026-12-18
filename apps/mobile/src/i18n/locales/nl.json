@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Welkom",
     "logo": "Kilo-logo",
-    "openSignInPageInBrowser": "Aanmeldpagina openen in de browser",
     "organizationUsesSso": "Je organisatie gebruikt eenmalige aanmelding (SSO).",
     "continueWithSso": "Doorgaan met SSO",
     "useDifferentEmail": "Ander e-mailadres gebruiken",

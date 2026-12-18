@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Byenvini",
     "logo": "Logo Kilo a",
-    "openSignInPageInBrowser": "Louvri paj koneksyon an nan navigatè a",
     "organizationUsesSso": "Òganizasyon ou an itilize otantifikasyon inik.",
     "continueWithSso": "Kontinye ak SSO",
     "useDifferentEmail": "Sèvi ak yon lòt adrès imèl",

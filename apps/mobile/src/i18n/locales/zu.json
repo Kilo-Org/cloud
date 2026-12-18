@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Wamukelekile",
     "logo": "Ilogo ka-Kilo",
-    "openSignInPageInBrowser": "Vula ikhasi lokungena esipheqululini",
     "organizationUsesSso": "Inhlangano yakho isebenzisa ukungena okukodwa.",
     "continueWithSso": "Qhubeka nge-SSO",
     "useDifferentEmail": "Sebenzisa elinye ikheli le-imeyili",

@@ -226,7 +226,6 @@
   "login": {
     "welcome": "Selamat datang",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Buka halaman masuk di peramban",
     "organizationUsesSso": "Organisasimu menggunakan sistem masuk tunggal (SSO).",
     "continueWithSso": "Lanjutkan dengan SSO",
     "useDifferentEmail": "Gunakan email lain",

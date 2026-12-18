@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Καλώς ήρθες",
     "logo": "Λογότυπο Kilo",
-    "openSignInPageInBrowser": "Άνοιγμα σελίδας σύνδεσης στο πρόγραμμα περιήγησης",
     "organizationUsesSso": "Ο οργανισμός σου χρησιμοποιεί ενιαία σύνδεση.",
     "continueWithSso": "Συνέχεια με SSO",
     "useDifferentEmail": "Χρήση άλλης διεύθυνσης ηλεκτρονικού ταχυδρομείου",

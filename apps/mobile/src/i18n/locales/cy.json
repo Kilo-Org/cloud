@@ -231,7 +231,6 @@
   "login": {
     "welcome": "Croeso",
     "logo": "Logo Kilo",
-    "openSignInPageInBrowser": "Agor tudalen mewngofnodi yn y porwr",
     "organizationUsesSso": "Mae eich sefydliad yn defnyddio mewngofnodi sengl.",
     "continueWithSso": "Parhau gyda SSO",
     "useDifferentEmail": "Defnyddio cyfeiriad e-bost gwahanol",

@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Tongasoa",
     "logo": "Famantarana ny Kilo",
-    "openSignInPageInBrowser": "Sokafy ao amin'ny mpitety tranonkala ny pejy fidirana",
     "organizationUsesSso": "Ny fikambananao dia mampiasa fidirana tokana.",
     "continueWithSso": "Tohizo amin'ny SSO",
     "useDifferentEmail": "Mampiasà adiresy mailaka hafa",

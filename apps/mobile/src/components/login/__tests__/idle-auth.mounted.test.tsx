@@ -234,6 +234,23 @@ function legalLinkRow(root: I): I {
   );
 }
 
+function mainColumn(root: I): I {
+  const columns = root.findAll(
+    n =>
+      typeof n.type === 'string' &&
+      (n.type as string) === 'View' &&
+      n.props.className === 'flex-1 justify-between gap-6'
+  );
+  expect(columns).toHaveLength(1);
+  return columns[0] as I;
+}
+
+function directViewChildren(node: I): I[] {
+  return node.children.filter(
+    (child): child is I => typeof child !== 'string' && (child.type as string) === 'View'
+  );
+}
+
 /** The box a control's className declares, in dp: its own height and width. */
 function boxDp(className: string): { width: number; height: number } {
   const size = (axis: 'h' | 'w'): number => {
@@ -1211,5 +1228,74 @@ describe('IdleAuth layout repairs', () => {
         await i18n.changeLanguage('en');
       });
     }
+  });
+});
+
+describe('IdleAuth sign-in hierarchy', () => {
+  beforeEach(() => {
+    ssoRecovery.value = null;
+    nativeAuth.busy = undefined;
+    passkeySupport.supported = false;
+    providers.appleAvailable = false;
+    providers.googleConfigured = false;
+  });
+
+  it('keeps More sign-in options in the sign-in controls group above the legal footer', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const groups = directViewChildren(column);
+    expect(groups).toHaveLength(2);
+    const [controls, footer] = groups;
+    if (!controls || !footer) {
+      throw new Error('expected sign-in controls and legal footer groups');
+    }
+
+    const more = findButton(renderer.root, 'More sign-in options');
+    const caption = legalCaption(renderer.root);
+    const row = legalLinkRow(renderer.root);
+    const links = linkPressables(renderer.root);
+
+    expect(controls.findAll(n => n === more)).toHaveLength(1);
+    expect(controls.findAll(n => n === caption)).toHaveLength(0);
+    expect(controls.findAll(n => n === row)).toHaveLength(0);
+    expect(footer.findAll(n => n === caption)).toHaveLength(1);
+    expect(footer.findAll(n => n === row)).toHaveLength(1);
+    expect(footer.findAll(n => n === more)).toHaveLength(0);
+
+    const ordered = renderer.root.findAll(n => n === more || n === caption || links.includes(n));
+    expect(ordered).toEqual([more, caption, ...links]);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('anchors the legal footer in a trailing group while keeping field-to-Continue spacing intact', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+    const column = mainColumn(renderer.root);
+    const [controls, footer] = directViewChildren(column);
+    if (!controls || !footer) {
+      throw new Error('expected sign-in controls and legal footer groups');
+    }
+
+    expect(column.props.className).toBe('flex-1 justify-between gap-6');
+    expect(controls.props.className).toBe('gap-3');
+    expect(footer.props.className).toBe('gap-1');
+
+    const field = renderer.root.findByType('FormField');
+    const below = belowFieldBlock(renderer.root);
+    const continueButton = findButton(renderer.root, 'Continue with email');
+    const more = findButton(renderer.root, 'More sign-in options');
+
+    expect(field.parent).toBe(controls);
+    expect(below.parent).toBe(controls);
+    expect(continueButton.parent).toBe(below);
+    const siblings = controls.children;
+    expect(siblings[siblings.indexOf(field) + 1]).toBe(below);
+    expect(siblings.indexOf(more)).toBeGreaterThan(siblings.indexOf(below));
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 });

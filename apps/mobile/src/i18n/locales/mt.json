@@ -230,7 +230,6 @@
   "login": {
     "welcome": "Merħba",
     "logo": "Logo ta' Kilo",
-    "openSignInPageInBrowser": "Iftaħ il-paġna tad-dħul fil-browser",
     "organizationUsesSso": "L-organizzazzjoni tiegħek tuża awtentikazzjoni unika.",
     "continueWithSso": "Kompli bis-SSO",
     "useDifferentEmail": "Uża indirizz tal-email ieħor",

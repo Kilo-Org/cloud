@@ -14,7 +14,6 @@ import {
   resolveFieldActionReserve,
   ssoSignInHint,
 } from '@/components/login-screen-state';
-import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
@@ -209,9 +208,9 @@ export function LoginScreen() {
           </Text>
         </View>
 
-        <View className="w-full max-w-sm gap-3">
+        <View className="w-full max-w-sm flex-1 gap-3">
           {phase === 'failed' && (
-            <Text className="text-center text-sm text-destructive">
+            <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
               {t('login.couldNotCompleteSignIn')}
             </Text>
           )}
@@ -233,14 +232,6 @@ export function LoginScreen() {
               updatePendingLink(null);
             }}
           />
-
-          <Button
-            variant="outline"
-            onPress={() => void start()}
-            accessibilityLabel={t('login.openSignInPageInBrowser')}
-          >
-            <Text className="text-center">{t('login.openSignInPageInBrowser')}</Text>
-          </Button>
         </View>
       </KeyboardAwareScrollView>
     </View>

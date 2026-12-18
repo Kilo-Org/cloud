@@ -228,7 +228,6 @@
   "login": {
     "welcome": "Laipni lūdzam",
     "logo": "Kilo logotips",
-    "openSignInPageInBrowser": "Atvērt pierakstīšanās lapu pārlūkā",
     "organizationUsesSso": "Tava organizācija izmanto vienoto pierakstīšanos.",
     "continueWithSso": "Turpināt ar SSO",
     "useDifferentEmail": "Izmantot citu e-pasta adresi",

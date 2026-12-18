@@ -227,7 +227,6 @@
   "login": {
     "welcome": "ښه راغلاست",
     "logo": "د Kilo نښه",
-    "openSignInPageInBrowser": "د ننوتلو پاڼه په براوزر کې پرانیزئ",
     "organizationUsesSso": "ستاسو سازمان د یو ځل ننوتلو سیستم کاروي.",
     "continueWithSso": "د SSO له لارې دوام ورکړئ",
     "useDifferentEmail": "بل برېښنالیک وکاروئ",

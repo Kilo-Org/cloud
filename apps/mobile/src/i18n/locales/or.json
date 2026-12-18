@@ -227,7 +227,6 @@
   "login": {
     "welcome": "ସ୍ୱାଗତ",
     "logo": "Kilo ଲୋଗୋ",
-    "openSignInPageInBrowser": "ବ୍ରାଉଜରରେ ସାଇନ୍ ଇନ୍ ପୃଷ୍ଠା ଖୋଲନ୍ତୁ",
     "organizationUsesSso": "ଆପଣଙ୍କ ସଂଗଠନ ସିଙ୍ଗଲ୍ ସାଇନ୍ ଅନ୍ ବ୍ୟବହାର କରେ।",
     "continueWithSso": "SSO ସହିତ ଜାରି ରଖନ୍ତୁ",
     "useDifferentEmail": "ଅନ୍ୟ ଏକ ଇମେଲ୍ ଠିକଣା ବ୍ୟବହାର କରନ୍ତୁ",

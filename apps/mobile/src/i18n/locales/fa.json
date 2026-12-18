@@ -227,7 +227,6 @@
   "login": {
     "welcome": "خوش آمدید",
     "logo": "نشان Kilo",
-    "openSignInPageInBrowser": "باز کردن صفحهٔ ورود در مرورگر",
     "organizationUsesSso": "سازمان شما از ورود یکپارچه استفاده می‌کند.",
     "continueWithSso": "ادامه با SSO",
     "useDifferentEmail": "استفاده از ایمیل دیگر",

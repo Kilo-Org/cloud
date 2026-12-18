@@ -227,7 +227,6 @@
   "login": {
     "welcome": "Mirë se erdhe",
     "logo": "Logoja e Kilo",
-    "openSignInPageInBrowser": "Hap faqen e hyrjes në shfletues",
     "organizationUsesSso": "Organizata jote përdor hyrjen e njësuar.",
     "continueWithSso": "Vazhdo me SSO",
     "useDifferentEmail": "Përdor një email tjetër",

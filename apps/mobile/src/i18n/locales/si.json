@@ -227,7 +227,6 @@
   "login": {
     "welcome": "සාදරයෙන් පිළිගනිමු",
     "logo": "Kilo ලාංඡනය",
-    "openSignInPageInBrowser": "බ්‍රවුසරයේ පිවිසුම් පිටුව විවෘත කරන්න",
     "organizationUsesSso": "ඔබේ සංවිධානය තනි පිවිසුම භාවිතා කරයි.",
     "continueWithSso": "SSO හරහා ඉදිරියට යන්න",
     "useDifferentEmail": "වෙනත් විද්‍යුත් තැපැල් ලිපිනයක් භාවිතා කරන්න",

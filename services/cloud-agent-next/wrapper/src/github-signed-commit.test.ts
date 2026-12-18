@@ -423,7 +423,7 @@ describe('createBatchedGitBlobReader', () => {
       stdout: '',
       stderr: '',
       exitCode: 0,
-      stdoutBytes: Buffer.from(`${sha} commit 1\nx\n`),
+      stdoutBytes: Buffer.from(`${sha} commit 1\n`),
     }));
     expect((await commitObject.readSizes([sha])).get(sha)).toBeUndefined();
   });

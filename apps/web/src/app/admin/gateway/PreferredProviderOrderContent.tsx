@@ -169,12 +169,10 @@ export function PreferredProviderOrderContent() {
         <CardHeader>
           <CardTitle>Provider Order</CardTitle>
           <CardDescription>
-            Sets <code>provider.order</code> on non-BYOK OpenRouter and Vercel requests that do not
-            send one. A rule matches when the model ID contains any <code>includes</code> substring
-            and no <code>excludes</code> substring; the first match wins. Its first provider also
-            sets the catalog price. Use OpenRouter provider slugs, optionally with an endpoint
-            variant such as <code>minimax/fp8</code>. Add an optional <code>note</code> to explain
-            why a rule exists. Changes apply within about a minute.
+            Choose which providers the gateway tries first for each model. The first matching rule
+            sets the default order, and the catalog shows the price of the first available provider
+            in that order. Requests that use a customer’s own API key or specify a provider order
+            skip these rules. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

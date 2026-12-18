@@ -105,51 +105,61 @@ export type SandboxControlSessionEventInput = {
   timestamp?: string;
 };
 
+const conversationErrorSchema = z.object({
+  type: z.string(),
+  message: z.string(),
+  status: z.number().optional(),
+});
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function projectConversationError(error: unknown) {
+  const parsed = conversationErrorSchema.safeParse(error);
+  if (!parsed.success) return undefined;
+  return {
+    type: parsed.data.type,
+    message: projectSafeAssistantError({
+      type: parsed.data.type,
+      name: 'APIError',
+      data: { message: parsed.data.message, statusCode: parsed.data.status },
+    }),
+    ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
+  };
+}
+
 export function publicEventProperties({
   type,
   properties,
 }: SandboxControlSessionEventInput): Record<string, unknown> {
-  if (type === 'conversation.message.updated' || type === 'conversation.event') {
-    const projectError = (error: unknown) => {
-      const parsed = z
-        .object({ type: z.string(), message: z.string(), status: z.number().optional() })
-        .safeParse(error);
-      if (!parsed.success) return undefined;
-      return {
-        type: parsed.data.type,
-        message: projectSafeAssistantError({
-          type: parsed.data.type,
-          name: 'APIError',
-          data: { message: parsed.data.message, statusCode: parsed.data.status },
-        }),
-        ...(parsed.data.status === undefined ? {} : { status: parsed.data.status }),
-      };
+  if (type === 'conversation.message.updated') {
+    const message = properties.message;
+    if (!isRecord(message)) return properties;
+    const error = message.error;
+    const retry = isRecord(message.retry) ? message.retry : undefined;
+    if (error === undefined && retry === undefined) return properties;
+    return {
+      ...properties,
+      message: {
+        ...message,
+        ...(error === undefined ? {} : { error: projectConversationError(error) }),
+        ...(retry === undefined
+          ? {}
+          : { retry: { ...retry, error: projectConversationError(retry.error) } }),
+      },
     };
-    if (type === 'conversation.message.updated') {
-      const message = z.record(z.string(), z.unknown()).safeParse(properties.message);
-      if (!message.success) return properties;
-      const retry = z.record(z.string(), z.unknown()).safeParse(message.data.retry);
-      return {
-        ...properties,
-        message: {
-          ...message.data,
-          ...(message.data.error === undefined ? {} : { error: projectError(message.data.error) }),
-          ...(retry.success
-            ? { retry: { ...retry.data, error: projectError(retry.data.error) } }
-            : {}),
-        },
-      };
-    }
-    const event = z
-      .object({ data: z.record(z.string(), z.unknown()) })
-      .passthrough()
-      .safeParse(properties.event);
-    if (!event.success || event.data.data.error === undefined) return properties;
+  }
+  if (type === 'conversation.event') {
+    const event = properties.event;
+    if (!isRecord(event)) return properties;
+    const data = event.data;
+    if (!isRecord(data) || data.error === undefined) return properties;
     return {
       ...properties,
       event: {
-        ...event.data,
-        data: { ...event.data.data, error: projectError(event.data.data.error) },
+        ...event,
+        data: { ...data, error: projectConversationError(data.error) },
       },
     };
   }

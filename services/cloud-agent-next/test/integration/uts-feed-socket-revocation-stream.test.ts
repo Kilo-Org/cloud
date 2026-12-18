@@ -3,7 +3,10 @@ import { describe, expect, it } from 'vitest';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
 import { generateSandboxId } from '../../src/sandbox-id.js';
-import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../../src/uts-socket-revocation.js';
+import {
+  invalidateUtsSocketLiveness,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import { UTS_FEED_PROBE_RECORD } from './helpers/sentry-durable-object.js';
 import { FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN } from './helpers/fake-credentials.js';
 import { waitFor } from './wait-for.js';
@@ -79,6 +82,7 @@ async function makeRecheckDue(stub: DurableObjectStub<SandboxSessionV2>): Promis
         ...attachment,
         utsRevocationCheckedAt: Date.now() - UTS_SOCKET_RECHECK_INTERVAL_MS - 1_000,
       });
+      invalidateUtsSocketLiveness(socket);
     }
   });
 }

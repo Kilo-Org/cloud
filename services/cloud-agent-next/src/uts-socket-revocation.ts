@@ -233,44 +233,37 @@ function checkUtsSocketAttachment(
   return check({ sub, sid, issuedAt, kid });
 }
 
-/** Maximum number of WebSockets whose parsed liveness state stays cached. */
-export const UTS_SOCKET_LIVENESS_CACHE_MAX = 1024;
-
 type CachedUtsSocketLiveness = {
   state: UtsSocketLivenessState | undefined;
   cachedAt: number;
 };
 
-const socketLivenessCache = new Map<WebSocket, CachedUtsSocketLiveness>();
+const socketLivenessCache = new WeakMap<WebSocket, CachedUtsSocketLiveness>();
 
+/** Drops a socket's cached liveness so the next read deserializes its attachment again. */
 export function invalidateUtsSocketLiveness(socket: WebSocket): void {
   socketLivenessCache.delete(socket);
 }
 
-function cacheUtsSocketLiveness(socket: WebSocket, entry: CachedUtsSocketLiveness): void {
-  if (socketLivenessCache.has(socket)) {
-    socketLivenessCache.delete(socket);
-  } else if (socketLivenessCache.size >= UTS_SOCKET_LIVENESS_CACHE_MAX) {
-    const oldest = socketLivenessCache.keys().next().value;
-    if (oldest !== undefined) socketLivenessCache.delete(oldest);
-  }
-  socketLivenessCache.set(socket, entry);
-}
-
 export function readUtsSocketLiveness(socket: WebSocket): UtsSocketLivenessState | undefined {
   const now = Date.now();
-  const cached = socketLivenessCache.get(socket);
-  if (cached !== undefined) {
-    const age = now - cached.cachedAt;
-    if (age >= 0 && age < UTS_SOCKET_RECHECK_INTERVAL_MS) return cached.state;
+  const isOpen = socket.readyState === WebSocket.OPEN;
+  if (!isOpen) {
     socketLivenessCache.delete(socket);
+  } else {
+    const cached = socketLivenessCache.get(socket);
+    if (cached !== undefined) {
+      const age = now - cached.cachedAt;
+      if (age >= 0 && age < UTS_SOCKET_RECHECK_INTERVAL_MS) return cached.state;
+      socketLivenessCache.delete(socket);
+    }
   }
   const value: unknown = socket.deserializeAttachment();
   const state =
     typeof value === 'object' && value !== null && 'utsSid' in value
       ? utsSocketLivenessSchema.safeParse(value).data
       : undefined;
-  cacheUtsSocketLiveness(socket, { state, cachedAt: now });
+  if (isOpen) socketLivenessCache.set(socket, { state, cachedAt: now });
   return state;
 }
 

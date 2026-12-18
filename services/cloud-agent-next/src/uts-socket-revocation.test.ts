@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeWebSocketQuietly } from './shared/websocket-close.js';
 import {
   gateUtsSocketFrame,
   invalidateUtsSocketLiveness,
@@ -8,7 +9,6 @@ import {
   utsSocketLiveness,
   utsSocketRecordFromHeaders,
   UTS_SOCKET_AUTHORIZATION_DEADLINE_MS,
-  UTS_SOCKET_LIVENESS_CACHE_MAX,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
   UTS_SOCKET_RETRY_CLOSE_CODE,
   type UtsSocketLivenessState,
@@ -136,13 +136,21 @@ describe('gateUtsSocketFrame', () => {
 
 function makeSocket(initialAttachment: unknown) {
   let attachment = initialAttachment;
+  let readyState = 1;
   const deserializeAttachment = vi.fn(() => attachment);
   const serializeAttachment = vi.fn((next: unknown) => {
     attachment = next;
   });
-  const close = vi.fn();
+  const close = vi.fn(() => {
+    readyState = 3;
+  });
   const socket = {
-    readyState: 1,
+    get readyState() {
+      return readyState;
+    },
+    set readyState(next: number) {
+      readyState = next;
+    },
     deserializeAttachment,
     serializeAttachment,
     close,
@@ -199,25 +207,6 @@ describe('readUtsSocketLiveness cache', () => {
     expect(deserializeAttachment).toHaveBeenCalledTimes(3);
   });
 
-  it('evicts the oldest entry at capacity', () => {
-    const state = utsSocketLiveness(record);
-    const oldest = makeSocket(state);
-    expect(readUtsSocketLiveness(oldest.socket)).toEqual(state);
-    for (let i = 1; i < UTS_SOCKET_LIVENESS_CACHE_MAX; i++) {
-      const made = makeSocket(state);
-      expect(readUtsSocketLiveness(made.socket)).toEqual(state);
-    }
-    const newest = makeSocket(state);
-    expect(readUtsSocketLiveness(newest.socket)).toEqual(state);
-
-    oldest.deserializeAttachment.mockClear();
-    newest.deserializeAttachment.mockClear();
-    expect(readUtsSocketLiveness(oldest.socket)).toEqual(state);
-    expect(readUtsSocketLiveness(newest.socket)).toEqual(state);
-    expect(oldest.deserializeAttachment).toHaveBeenCalledTimes(1);
-    expect(newest.deserializeAttachment).toHaveBeenCalledTimes(0);
-  });
-
   it('re-reads after explicit invalidation', () => {
     const state = utsSocketLiveness(record);
     const { socket, deserializeAttachment } = makeSocket(state);
@@ -226,6 +215,18 @@ describe('readUtsSocketLiveness cache', () => {
     invalidateUtsSocketLiveness(socket);
     expect(readUtsSocketLiveness(socket)).toEqual(state);
     expect(deserializeAttachment).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not serve or re-cache liveness once a socket closes', () => {
+    const state = utsSocketLiveness(record);
+    const { socket, deserializeAttachment, close } = makeSocket(state);
+
+    expect(readUtsSocketLiveness(socket)).toEqual(state);
+    closeWebSocketQuietly(socket, 1000, 'done');
+    expect(close).toHaveBeenCalledWith(1000, 'done');
+    expect(readUtsSocketLiveness(socket)).toEqual(state);
+    expect(readUtsSocketLiveness(socket)).toEqual(state);
+    expect(deserializeAttachment).toHaveBeenCalledTimes(3);
   });
 
   it('invalidates the cache when revalidateUtsSocket persists a live check', async () => {

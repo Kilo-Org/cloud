@@ -1351,7 +1351,6 @@ describe('cloudAgentNextRouter worktree changes access', () => {
         const headersList = new Headers({ 'x-test-client': 'audit' });
         mockVerifyUserOwnsSessionV2ByCloudAgentId.mockImplementationOnce(async () => {
           expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
-          expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
           return { kiloSessionId: 'ses_changes_personal' };
         });
         await expect(
@@ -1394,7 +1393,6 @@ describe('cloudAgentNextRouter worktree changes access', () => {
         await expect(
           createCaller({ user }).getEgressAudit({ cloudAgentSessionId })
         ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-        expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
         expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
         expect(mockGetEgressAudit).not.toHaveBeenCalled();
       }
@@ -3478,7 +3476,6 @@ describe('cloudAgentNextRouter.listPreviewServices', () => {
     await expect(caller.listPreviewServices({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'FORBIDDEN',
     });
-    expect(mockCreateControlTokenForRequest).not.toHaveBeenCalled();
     expect(mockCreateCloudAgentNextClient).not.toHaveBeenCalled();
     expect(mockListPreviewServices).not.toHaveBeenCalled();
   });

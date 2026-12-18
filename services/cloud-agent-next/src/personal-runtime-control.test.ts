@@ -17,6 +17,7 @@ import { CurrentSessionMetadataSchema } from './persistence/session-metadata.js'
 import { router } from './router/auth.js';
 import { createSessionManagementHandlers } from './router/handlers/session-management.js';
 import { createSessionQuestionHandlers } from './router/handlers/session-questions.js';
+import { validatePersonalRuntimeControl } from './personal-runtime-control.js';
 import type { Env } from './types.js';
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
@@ -168,7 +169,7 @@ it('cancels on an owned standalone root but refuses a foreign standalone owner',
     userId === owner ? { kiloSessionId: target.kiloSessionId, worktreeId: null } : null
   );
   expect((await call(await mint({ sub: 'other-owner' }))).status).toBe(403);
-  expect(getMetadata).not.toHaveBeenCalled();
+  expect(getMetadata).toHaveBeenCalledOnce();
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
   expect((await call(await mint())).status).toBe(200);
   expect(cancelQueuedMessage).toHaveBeenCalledExactlyOnceWith(messageId);
@@ -365,7 +366,7 @@ it('does not reach the runtime for wrong credentials, wrong method or a mixed ba
 });
 
 it('refuses different target, supplied tenant, foreign canonical owner, and stale runtime linkage without a mutation', async () => {
-  const { call, cancelQueuedMessage, getMetadata } = fixture();
+  const { call, cancelQueuedMessage } = fixture();
   const token = await mint();
   expect((await call(token, { body: { sessionId: otherSessionId, messageId } })).status).toBe(403);
   expect(
@@ -374,11 +375,107 @@ it('refuses different target, supplied tenant, foreign canonical owner, and stal
   expect(queryPersonalRuntimeControlTarget).not.toHaveBeenCalled();
   vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValueOnce(null);
   expect((await call(await mint({ sub: 'other-owner' }))).status).toBe(403);
-  expect(getMetadata).not.toHaveBeenCalled();
   vi.mocked(queryPersonalRuntimeControlTarget).mockResolvedValueOnce({
     ...target,
     kiloSessionId: 'stale-link',
   });
   expect((await call(token)).status).toBe(403);
   expect(cancelQueuedMessage).not.toHaveBeenCalled();
+});
+
+function metadata(overrides: Record<string, unknown> = {}) {
+  return CurrentSessionMetadataSchema.parse({
+    lifecycle: { version: 1, timestamp: 1 },
+    metadataSchemaVersion: 2,
+    identity: { userId: owner, sessionId },
+    auth: { kiloSessionId: target.kiloSessionId },
+    workspace: {
+      worktreeId: target.worktreeId,
+      sandboxProvider: 'cloudflare-containers',
+      sandboxId: 'ses-0123456789abcdef',
+    },
+    ...overrides,
+  });
+}
+
+function runtimeControlEnv(getMetadata: ReturnType<typeof vi.fn>) {
+  return {
+    ENVIRONMENT: 'development',
+    HYPERDRIVE: { connectionString: 'postgres://fixture' },
+    SANDBOX_SESSION: { idFromName: (name: string) => name, get: () => ({ getMetadata }) },
+  } as unknown as Env;
+}
+
+const authority = {
+  operation: 'cancelQueuedMessage',
+  userId: owner,
+  cloudSession: sessionId,
+  bearer: 'token',
+} as const;
+
+it('starts the canonical target and metadata lookups concurrently', async () => {
+  const getMetadata = vi.fn().mockResolvedValue(metadata());
+  let resolveTarget!: (value: typeof target | null) => void;
+  vi.mocked(queryPersonalRuntimeControlTarget).mockImplementationOnce(
+    () => new Promise(resolve => (resolveTarget = resolve))
+  );
+  const pending = validatePersonalRuntimeControl(
+    runtimeControlEnv(getMetadata),
+    authority as never,
+    'cancelQueuedMessage',
+    { sessionId }
+  );
+  expect(getMetadata).toHaveBeenCalledOnce();
+  resolveTarget(target);
+  await expect(pending).resolves.toEqual({
+    kiloSessionId: target.kiloSessionId,
+    organizationId: null,
+    kiloUserId: owner,
+    cloudAgentSessionId: sessionId,
+  });
+});
+
+it('preserves target error and refusal precedence while consuming metadata rejections', async () => {
+  const queryError = new Error('target lookup failed');
+  const metadataError = new Error('metadata lookup failed');
+  const query = vi.mocked(queryPersonalRuntimeControlTarget);
+
+  query.mockRejectedValueOnce(queryError);
+  let getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      authority as never,
+      'cancelQueuedMessage',
+      { sessionId }
+    )
+  ).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    cause: queryError,
+  });
+
+  query.mockResolvedValueOnce(null);
+  getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      authority as never,
+      'cancelQueuedMessage',
+      { sessionId }
+    )
+  ).rejects.toMatchObject({ code: 'FORBIDDEN', message: 'Runtime control access denied' });
+
+  query.mockResolvedValueOnce(target);
+  getMetadata = vi.fn().mockRejectedValueOnce(metadataError);
+  await expect(
+    validatePersonalRuntimeControl(
+      runtimeControlEnv(getMetadata),
+      authority as never,
+      'cancelQueuedMessage',
+      { sessionId }
+    )
+  ).rejects.toMatchObject({
+    code: 'SERVICE_UNAVAILABLE',
+    cause: metadataError,
+  });
 });

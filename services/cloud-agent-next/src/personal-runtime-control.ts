@@ -117,9 +117,15 @@ export async function validatePersonalRuntimeControl(
   let allowedKiloSessionId: string | undefined;
   try {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    const target = await queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId);
+    const [targetResult, metadataResult] = await Promise.allSettled([
+      queryPersonalRuntimeControlTarget(db, kiloUserId, cloudAgentSessionId),
+      fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId),
+    ]);
+    if (targetResult.status === 'rejected') throw targetResult.reason;
+    const target = targetResult.value;
     if (target) {
-      const metadata = await fetchSessionMetadata(env, kiloUserId, cloudAgentSessionId);
+      if (metadataResult.status === 'rejected') throw metadataResult.reason;
+      const metadata = metadataResult.value;
       if (
         metadata?.identity.userId === kiloUserId &&
         metadata.identity.sessionId === cloudAgentSessionId &&

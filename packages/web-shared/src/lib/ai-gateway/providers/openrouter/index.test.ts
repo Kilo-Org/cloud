@@ -650,6 +650,7 @@ describe('Vercel-only models', () => {
       [vercelOnlyModel.id]: {
         id: vercelOnlyModel.id,
         name: 'Vercel Only',
+        type: 'language',
         endpoints: [
           { provider_name: 'deepinfra', pricing: { prompt: '0.000009', completion: '0.000009' } },
           {
@@ -782,7 +783,7 @@ describe('alias pricing', () => {
     expect(model(target.id)).toBeUndefined();
     expect(model(alias.id)).toMatchObject({
       alias_target: target.id,
-      pricing: firstRoutePricing,
+      pricing: alias.pricing,
     });
   });
 
@@ -792,7 +793,7 @@ describe('alias pricing', () => {
     const model = await getCatalog();
 
     expect(model(target.id)).toBeUndefined();
-    expect(model(alias.id)?.pricing).toEqual(firstRoutePricing);
+    expect(model(alias.id)?.pricing).toEqual(alias.pricing);
   });
 });
 

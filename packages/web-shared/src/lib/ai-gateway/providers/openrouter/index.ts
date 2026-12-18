@@ -1,4 +1,4 @@
-import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
+import type { Endpoint, PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
 import { isPdfSupportingModel } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getPreferredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
@@ -34,6 +34,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import { resolvePreferredProviderOrder } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config';
+import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { getByokOnlyProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import {
   getTerminalBenchSummaries,
@@ -77,6 +79,7 @@ import { getVercelOnlyCatalogModels } from '@kilocode/web-shared/lib/ai-gateway/
 import {
   getEndpointPricing,
   type PricingMode,
+  vercelCatalogPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 
 const OPENROUTER_MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -166,11 +169,15 @@ export function formatName(
   return marker === 'new' ? name + ' (new)' : name;
 }
 
-/**
- * The price the model picker shows for a catalog entry: the preferred provider's undiscounted
- * short-context peak route price when the gateway metadata knows one, otherwise the entry's own
- * undiscounted catalog price. In `worstCase` mode, long-context surcharges count too.
- */
+function openRouterEndpoint(endpoints: Endpoint[], provider: string) {
+  const providerId = normalizeInferenceProviderId(provider);
+  return (
+    endpoints.find(e => e.tag === provider) ??
+    endpoints.find(e => normalizeInferenceProviderId(e.tag) === providerId)
+  );
+}
+
+/** Display the first preferred route on the default gateway, or that gateway's catalog price. */
 export async function pickerModelPricing(
   model: OpenRouterCatalogModel,
   endpointsMetadata: GatewayModelMap,
@@ -178,12 +185,41 @@ export async function pickerModelPricing(
   vercel: VercelPricingMetadata,
   mode: PricingMode
 ): Promise<OpenRouterCatalogModel['pricing']> {
-  const preferredProvider = resolvePreferredProviderOrder(
-    preferredProviderOrderConfig,
-    model.id
-  ).at(0);
+  const preferred = resolvePreferredProviderOrder(preferredProviderOrderConfig, model.id);
   const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const openRouterModel = endpointsMetadata[model.id];
+  const endpoints = openRouterModel?.endpoints ?? [];
+  if (mode === 'shortContext') {
+    const [routing, ignored] = await Promise.all([
+      getRuntimeGatewayRoutingConfig(),
+      getByokOnlyProviders(model.id, false),
+    ]);
+    const defaultVercel =
+      vercelModel?.type === 'language' &&
+      (!openRouterModel || !routing.vercelOptOutModels.has(model.id)) &&
+      (!ignored.length ||
+        vercelModel.endpoints.some(e => !ignored.some(id => isVercelEndpointOfProvider(e, id))))
+        ? vercelModel
+        : undefined;
+    for (const provider of preferred) {
+      if (ignored.includes(normalizeInferenceProviderId(provider))) continue;
+      const vercelEndpoint = defaultVercel?.endpoints.find(e =>
+        isVercelEndpointOfProvider(e, provider)
+      );
+      if (defaultVercel && !vercelEndpoint) continue;
+      const endpoint = openRouterEndpoint(endpoints, provider);
+      const pricing =
+        getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
+        getEndpointPricing(vercelEndpoint?.pricing, mode);
+      if (pricing) return pricing;
+    }
+    if (defaultVercel?.pricing) return vercelCatalogPricing(defaultVercel.pricing);
+    return getEndpointPricing(model.pricing, mode) ?? model.pricing;
+  }
+
+  // Bounded requests use OpenRouter and need the original route's long-context rates, not
+  // the default gateway's advertised price. Keep their admission and max_price policy separate.
+  const preferredProvider = preferred.at(0);
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
     const vercelEndpoint =
@@ -193,13 +229,9 @@ export async function pickerModelPricing(
     const vercelPricing = getEndpointPricing(vercelEndpoint?.pricing, mode);
     if (vercelPricing) return vercelPricing;
   }
-  const endpoints = openRouterModel?.endpoints ?? [];
   const endpoint = !preferredProvider
     ? endpoints[0]
-    : (endpoints.find(e => e.tag === preferredProvider) ??
-      endpoints.find(
-        e => normalizeInferenceProviderId(e.tag) === normalizeInferenceProviderId(preferredProvider)
-      ));
+    : openRouterEndpoint(endpoints, preferredProvider);
   return (
     getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, vercelModel, mode) ??
     getEndpointPricing(model.pricing, mode) ??

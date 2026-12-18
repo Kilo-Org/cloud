@@ -311,6 +311,20 @@ describe('scoped worktree capture', () => {
     expect(cancelled.files).toEqual([]);
   });
 
+  it('captures untracked symlinks and dangling symlinks without following them', async () => {
+    await symlink('same.txt', join(directory, 'link'));
+    await symlink('../does-not-exist', join(directory, 'dangling'));
+    const summary = await collectWorktreeChanges(directory, { revision: 1 });
+    for (const path of ['link', 'dangling']) {
+      expect(summary.files.find(file => file.path === path)).toMatchObject({
+        status: 'added',
+        tracked: false,
+        additions: 1,
+        countsComplete: true,
+      });
+    }
+  });
+
   it('preserves binary, unsupported and content-size omissions independently in both scopes', async () => {
     await writeFile(join(directory, 'binary.bin'), Buffer.from([0, 1, 2]));
     await symlink('same.txt', join(directory, 'link'));

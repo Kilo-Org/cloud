@@ -92,6 +92,7 @@ type Libc = {
     flags: number
   ): number;
   unlinkat(dirfd: number, name: Buffer, flags: number): number;
+  readlinkat(dirfd: number, name: Buffer, buffer: Buffer, size: number): number | bigint;
 };
 
 const LIBC_NAMES = ['libc.so.6', 'libc.so', 'libSystem.B.dylib', 'libSystem.dylib'];
@@ -146,6 +147,10 @@ export function loadLibc(): Libc | null {
         unlinkat: {
           args: [FFIType.i32, FFIType.ptr, FFIType.i32],
           returns: FFIType.i32,
+        },
+        readlinkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.u64],
+          returns: FFIType.i64,
         },
       });
       cachedLibc = lib.symbols as unknown as Libc;
@@ -447,6 +452,34 @@ export function openPinnedFileAt(parentFd: number, name: string): number | null 
     0
   );
   return fd >= 0 ? fd : null;
+}
+
+/**
+ * Flags that open a symlink itself rather than its target. Linux O_PATH follows
+ * a final symlink unless O_NOFOLLOW is also set.
+ */
+function pinnedProbeFlags(): number {
+  if (process.platform === 'darwin') return 0x200000 | flagsForArch().O_NONBLOCK;
+  return 0o10000000 | flagsForArch().O_NOFOLLOW;
+}
+
+/** Opens one entry relative to a pinned parent without following a final symlink. */
+export function openPinnedProbeAt(parentFd: number, name: string): number | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const flags = flagsForArch();
+  const fd = libc.openat(parentFd, cstring(name), pinnedProbeFlags() | flags.O_CLOEXEC, 0);
+  return fd >= 0 ? fd : null;
+}
+
+/** Reads a symlink target relative to a pinned parent without walking its path. */
+export function readPinnedSymlinkAt(parentFd: number, name: string): Buffer | null {
+  const libc = loadLibc();
+  if (libc === null) return null;
+  const buffer = Buffer.alloc(65_536);
+  const bytes = Number(libc.readlinkat(parentFd, cstring(name), buffer, buffer.length));
+  if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes >= buffer.length) return null;
+  return Buffer.from(buffer.subarray(0, bytes));
 }
 
 export function closePinnedDescriptor(fd: number): void {
@@ -752,7 +785,7 @@ export class SandboxFiles {
 
   /** Flags that open a symlink itself rather than its target. */
   private probeFlags(): number {
-    return process.platform === 'darwin' ? 0x200000 : 0o10000000;
+    return pinnedProbeFlags();
   }
 
   private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {

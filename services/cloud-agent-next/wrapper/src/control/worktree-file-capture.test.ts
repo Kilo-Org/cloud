@@ -1,20 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
-import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import fs from 'node:fs';
+import { lstat, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-const originalFs = await import('node:fs/promises');
-const originalRealpath = originalFs.realpath;
-let realpathCalls = 0;
-const fsModule = () => ({
-  ...originalFs,
-  realpath: async (path: string) => {
-    realpathCalls += 1;
-    return originalRealpath(path);
-  },
-});
-await mock.module('fs/promises', fsModule);
-await mock.module('node:fs/promises', fsModule);
 
 const {
   WorktreeFileCaptureError,
@@ -27,8 +15,7 @@ const {
 let directory: string;
 
 beforeEach(async () => {
-  directory = await originalRealpath(await mkdtemp(join(tmpdir(), 'worktree-file-capture-')));
-  realpathCalls = 0;
+  directory = await realpath(await mkdtemp(join(tmpdir(), 'worktree-file-capture-')));
 });
 
 afterEach(async () => {
@@ -52,15 +39,13 @@ async function expectCaptureError(promise: Promise<unknown>, reason: string): Pr
 }
 
 describe('worktree file capture', () => {
-  it('resolves canonical ancestors with a single realpath call per walk', async () => {
+  it('walks canonical ancestors and records pinned directory stats', async () => {
     const { root, path } = await nestedFile(6);
-    realpathCalls = 0;
     const state = await inspectWorktreeFile(root, path);
-    expect(realpathCalls).toBe(1);
-
-    realpathCalls = 0;
+    expect(state.parents[0]?.path).toBe('/');
+    expect(state.parents.every(parent => parent.stat?.isDirectory())).toBe(true);
+    expect(state.stat?.isFile()).toBe(true);
     await verifyWorktreeFile(state);
-    expect(realpathCalls).toBe(1);
   });
 
   it('rejects non-canonical roots and trailing-slash roots as unsupported', async () => {
@@ -81,6 +66,12 @@ describe('worktree file capture', () => {
     await expectCaptureError(inspectWorktreeFile(root, 'linked/file.txt'), 'unsupported');
   });
 
+  it('rejects symlinked files as unsupported', async () => {
+    const { root } = await nestedFile(2);
+    await symlink('d0/d1/file.txt', join(root, 'link.txt'));
+    await expectCaptureError(inspectWorktreeFile(root, 'link.txt'), 'unsupported');
+  });
+
   it('handles missing parent paths for deleted and current files', async () => {
     const { root } = await nestedFile(1);
     const missingRoot = join(root, 'missing');
@@ -97,37 +88,67 @@ describe('worktree file capture', () => {
     await expectCaptureError(verifyWorktreeFile(state), 'inconsistent');
   });
 
-  it('skips the pre-open walk when preVerified is set but still verifies after reading', async () => {
+  it('detects a replaced ancestor directory during verification', async () => {
     const { root, path } = await nestedFile(3);
     const state = await inspectWorktreeFile(root, path);
-    realpathCalls = 0;
-    const bytes = await readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000, {
-      preVerified: true,
-    });
+    await rename(join(root, 'd0'), join(root, 'd0-moved'));
+    await mkdir(join(root, 'd0'));
+    await rename(join(root, 'd0-moved', 'd1'), join(root, 'd0', 'd1'));
+    await expectCaptureError(verifyWorktreeFile(state), 'inconsistent');
+  });
+
+  it('reads files and verifies after reading', async () => {
+    const { root, path } = await nestedFile(3);
+    const state = await inspectWorktreeFile(root, path);
+    const bytes = await readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000);
     expect(bytes.toString('utf8')).toBe('content\n');
-    expect(realpathCalls).toBe(1);
 
-    realpathCalls = 0;
-    await withStableWorktreeFile(
-      state,
-      () => 1_000,
-      async () => undefined,
-      {
-        preVerified: true,
-      }
-    );
-    expect(realpathCalls).toBe(1);
-
-    realpathCalls = 0;
     await withStableWorktreeFile(
       state,
       () => 1_000,
       async () => undefined
     );
-    expect(realpathCalls).toBe(2);
   });
 
-  it('still rejects concurrent ancestor mutation with preVerified set', async () => {
+  it('rejects a replaced file during verification', async () => {
+    const { root, path } = await nestedFile(2);
+    const state = await inspectWorktreeFile(root, path);
+    await rename(join(root, path), join(root, 'moved.txt'));
+    await writeFile(join(root, path), 'changed\n');
+    await expectCaptureError(verifyWorktreeFile(state), 'inconsistent');
+  });
+
+  it('closes pinned descriptors when closing the file handle fails', async () => {
+    const { root, path } = await nestedFile(2);
+    const state = await inspectWorktreeFile(root, path);
+    const mutableFs = fs as unknown as { closeSync: (fd: number) => void };
+    const originalCloseSync = mutableFs.closeSync;
+    let closeCount = 0;
+    mutableFs.closeSync = fd => {
+      closeCount += 1;
+      originalCloseSync(fd);
+    };
+    try {
+      await expect(
+        withStableWorktreeFile(
+          state,
+          () => 1_000,
+          async handle => {
+            handle.close = async () => {
+              throw new Error('close failed');
+            };
+            closeCount = 0;
+            throw new Error('read failed');
+          }
+        )
+      ).rejects.toThrow('close failed');
+    } finally {
+      mutableFs.closeSync = originalCloseSync;
+    }
+    expect(closeCount).toBeGreaterThan(0);
+  });
+
+  it('still rejects concurrent ancestor mutation after reading', async () => {
     const { root, path } = await nestedFile(2);
     const state = await inspectWorktreeFile(root, path);
     await expectCaptureError(
@@ -136,14 +157,42 @@ describe('worktree file capture', () => {
         () => 1_000,
         async () => {
           await rename(join(root, 'd0'), join(root, 'd0-moved'));
-        },
-        { preVerified: true }
+        }
       ),
       'inconsistent'
     );
     await expectCaptureError(
-      readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000, { preVerified: true }),
+      readWorktreeFile(state, Number.MAX_SAFE_INTEGER, () => 1_000),
       'inconsistent'
     );
+  });
+
+  it('never reads outside the worktree after an intermediate directory symlink swap', async () => {
+    const { root, path } = await nestedFile(3);
+    const outside = join(directory, 'outside');
+    await mkdir(join(outside, 'd1', 'd2'), { recursive: true });
+    const outsideFile = join(outside, 'd1', 'd2', 'file.txt');
+    await writeFile(outsideFile, 'outside secret\n');
+    const state = await inspectWorktreeFile(root, path);
+    const outsideStat = await lstat(outsideFile);
+    let readCalled = false;
+    await expectCaptureError(
+      withStableWorktreeFile(
+        { ...state, stat: outsideStat },
+        () => 1_000,
+        async () => {
+          readCalled = true;
+          return undefined;
+        },
+        {
+          afterParentPinned: async () => {
+            await rename(join(root, 'd0'), join(root, 'd0-original'));
+            await symlink(outside, join(root, 'd0'));
+          },
+        }
+      ),
+      'inconsistent'
+    );
+    expect(readCalled).toBe(false);
   });
 });

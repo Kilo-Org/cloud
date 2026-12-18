@@ -3606,6 +3606,13 @@
       "when": 1797620000001,
       "tag": "0514_retire_spend_alert_hourly",
       "breakpoints": true
+    },
+    {
+      "idx": 515,
+      "version": "7",
+      "when": 1797620000002,
+      "tag": "0515_restrict_web_browser_supabase_roles",
+      "breakpoints": true
     }
   ]
 }

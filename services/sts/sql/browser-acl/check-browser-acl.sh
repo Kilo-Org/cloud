@@ -61,11 +61,17 @@ SQL
       if [[ "$tag" == "$upgrade_tag" ]]; then
         printf '\\i %s/browser-acl-upgrade.sql\n' "$acl_dir"
       fi
+      if [[ "$tag" == 0391_burly_texas_twister ]]; then
+        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLES TO anon, authenticated, service_role;'
+      fi
       if [[ "$tag" == *_uts_guided_subject_reservations ]]; then
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLES TO anon, authenticated, service_role;'
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;'
       fi
       printf '\\i /migrations/%s.sql\n' "$tag"
+      if [[ "$tag" == 0391_burly_texas_twister ]]; then
+        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;'
+      fi
       if [[ "$tag" == *_uts_guided_subject_write_fence ]]; then
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;'
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;'

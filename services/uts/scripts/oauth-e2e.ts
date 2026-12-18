@@ -2,12 +2,13 @@
  * Local end-to-end run of the OAuth endpoints against `wrangler dev -c wrangler.dev.jsonc` and the
  * local identity store (README, "Local development"): code, token, refresh, a replayed DPoP proof, a
  * proof of one device key replayed at another grant of that key, a code exchange whose signing
- * fails and its retry, two concurrent exchanges of one code, a second use of a code, third-party
- * rotation, reuse (the family is revoked), a blocked third-party client, a streamed oversized
- * body, revoke and introspect, then the audit rows from the database and a timing of the mint
- * path. Synthetic data only; it prints token ids (`jti`), never a token.
+ * fails after the exchange commits (strict single-use answers 400, and replaying the spent code
+ * revokes its grant), a second use of a code, third-party rotation, reuse (the family is revoked),
+ * a blocked third-party client, a streamed oversized body, revoke and introspect, then the audit
+ * rows from the database and a timing of the mint path. Synthetic data only; it prints token ids
+ * (`jti`), never a token.
  *
- *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800
+ *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800/
  *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the seed
  *                      and the audit read
  *   UTS_E2E_APP_URL    app login to the same database, for the statement timing
@@ -263,7 +264,8 @@ async function main() {
     body: replayed.body,
   });
 
-  // The signing fails after the code exchange committed; the retry gets the same grant.
+  // Signing fails after the code exchange commits: the request answers 400, and replaying the
+  // spent code revokes its grant.
   const retryCode = await authorize({
     response_type: 'code',
     client_id: 'kilo-cli',

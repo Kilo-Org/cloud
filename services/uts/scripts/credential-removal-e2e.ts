@@ -13,7 +13,7 @@ import pg from 'pg';
 import { isLoopbackHost } from './connection';
 import { localDatabaseUrl } from './e2e-store';
 
-// Run one local mint Worker with credential removal and SSO policy checks enabled, and one with only authority sync.
+// Run one local mint Worker with UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE=on and one with it off.
 function base(name: string) {
   const url = new URL(process.env[name] ?? '');
   assert(

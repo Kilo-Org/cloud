@@ -713,9 +713,9 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   and a 429 itself counts nothing.
 
 The local run is `scripts/clients-e2e.ts`. Start the mint Worker with
-`--var DEV_CLIENT_METADATA_ORIGIN:http://127.0.0.1:9132 --var DEV_STS_JWKS_URL:http://127.0.0.1:9131/jwks.json`
-and set `track_functions = 'all'` on the local server, so the run can count the exchange
-statements. The run serves the metadata document and the fake STS key set itself.
+`--var DEV_CLIENT_METADATA_ORIGIN:http://127.0.0.1:9132 --var DEV_STS_JWKS_URL:http://127.0.0.1:9131/jwks.json`.
+The run serves the metadata document and the fake STS key set itself and logs the audit rows each
+case wrote.
 
 ## Cloud Agent runtime delegation
 

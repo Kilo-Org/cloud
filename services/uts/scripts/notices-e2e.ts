@@ -282,7 +282,7 @@ async function main() {
       JSON.stringify(attempts) === JSON.stringify(expected) && row.delivery === 'delivered'
     );
   }
-  check('11 kinds delivered', kinds.rows.length === 11, { kinds: kinds.rows.length });
+  check('12 kinds delivered', kinds.rows.length === 12, { kinds: kinds.rows.length });
   const texts = sent.flatMap(entry =>
     entry.channel === 'push'
       ? [entry.message.title, entry.message.body]
@@ -387,7 +387,7 @@ async function main() {
   );
   check(
     'security view lists the notices with their attempts',
-    view.notices.length === 12 && view.notices.every(notice => notice.attempts.length > 0),
+    view.notices.length === 13 && view.notices.every(notice => notice.attempts.length > 0),
     {
       notices: view.notices.length,
     }

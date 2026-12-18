@@ -31,6 +31,11 @@ const MAX_SIGNATURE_LENGTH = 256;
 /** Requests one network (IPv4 address or IPv6 /48) may send an isolate a minute. */
 export const ALERT_REQUESTS_PER_MINUTE = 60;
 const RETRY_AFTER_SECONDS = '5';
+/**
+ * Notices one request delivers after its answer at most, each a claim, a mail call and a finish:
+ * a large batch never bursts its subrequests, and the minute cron delivers the pending rest.
+ */
+export const MAX_IMMEDIATE_NOTICES = 20;
 const KNOWN_SOURCE = /^[a-z_]{1,40}$/;
 
 const AlertsSchema = z
@@ -166,8 +171,8 @@ export async function handleGithubSecretScanning(
     if ((await deps.store.publish(entries)) === 'unpublished') return unavailable();
     const deliver = deps.deliverNotice;
     if (deliver !== null) {
-      for (const { noticeId } of outcomes) {
-        if (noticeId === null) continue;
+      const noticeIds = outcomes.flatMap(({ noticeId }) => (noticeId === null ? [] : [noticeId]));
+      for (const noticeId of noticeIds.slice(0, MAX_IMMEDIATE_NOTICES)) {
         deps.context.waitUntil(
           deliver(noticeId).catch((error: unknown) => {
             console.error(

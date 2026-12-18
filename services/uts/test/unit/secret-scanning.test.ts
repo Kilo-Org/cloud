@@ -17,6 +17,7 @@ import {
   GITHUB_SECRET_SCANNING_PATH,
   MAX_ALERTS,
   MAX_ALERT_BODY_BYTES,
+  MAX_IMMEDIATE_NOTICES,
   type SecretScanningDeps,
   handleGithubSecretScanning,
 } from '../../src/secret-scanning/route';
@@ -333,6 +334,17 @@ describe('POST /webhooks/github/secret-scanning', () => {
     // Each owner's credential_leaked notice goes out after the answer.
     await Promise.all(background);
     expect(delivered).toHaveLength(2);
+  });
+
+  it('delivers at most MAX_IMMEDIATE_NOTICES notices inline and leaves the rest to the cron', async () => {
+    const { deps, delivered, background } = harness();
+    const count = MAX_IMMEDIATE_NOTICES + 5;
+    const body = JSON.stringify(Array.from({ length: count }, () => alert(createPatString())));
+    const response = await handleGithubSecretScanning(await signedRequest(body), deps);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toHaveLength(count);
+    await Promise.all(background);
+    expect(delivered).toHaveLength(MAX_IMMEDIATE_NOTICES);
   });
 
   it('answers 200 when the notice delivery fails after the revocation', async () => {

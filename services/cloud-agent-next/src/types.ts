@@ -561,6 +561,7 @@ export type GitTokenService = {
       workspaceUuid: string;
       repositoryUuid: string;
       repositoryUrl: string;
+      reviewScope?: { pullRequestId?: number };
     },
     auth?: string
   ): Promise<IssueBitbucketSessionCapabilityResult>;

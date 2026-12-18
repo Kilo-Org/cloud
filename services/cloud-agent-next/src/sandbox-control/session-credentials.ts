@@ -212,6 +212,10 @@ export const scmSchema = z
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),
+    reviewScope: z
+      .object({ pullRequestId: z.number().int().positive().safe().optional() })
+      .strict()
+      .optional(),
     /**
      * The personal commit-signing identity this repository was authorized with.
      * Present only for a personal GitHub grant on a provider that proves the
@@ -1014,7 +1018,8 @@ export async function refreshScmCapability(
   outboundContainerId: string,
   now: number,
   existingScm: ScmGrant | undefined = undefined,
-  diagnostic?: GrantDiagnostic
+  diagnostic?: GrantDiagnostic,
+  reviewScope?: { pullRequestId?: number }
 ): Promise<ScmGrant> {
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
@@ -1040,7 +1045,13 @@ export async function refreshScmCapability(
       throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
   }
+  const reviewScopeMatches =
+    repository.type !== 'bitbucket' ||
+    reviewScope === undefined ||
+    (existingScm?.reviewScope !== undefined &&
+      existingScm.reviewScope.pullRequestId === reviewScope.pullRequestId);
   if (
+    reviewScopeMatches &&
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
     (repository.type !== 'github' || existingScm?.githubAppType !== undefined)
   )
@@ -1156,6 +1167,7 @@ export async function refreshScmCapability(
       diagnostic?.record({ grantPhase: 'validation', grantFailureReason: 'bitbucket_repository' });
       invalidCredentials();
     }
+    const bitbucketReviewScope = reviewScope ?? existingScm?.reviewScope;
     const issued = await issueCloudAgentBitbucketSessionCapability(env, {
       ...common,
       orgId: grant.orgId,
@@ -1165,6 +1177,7 @@ export async function refreshScmCapability(
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
+      ...(bitbucketReviewScope === undefined ? {} : { reviewScope: bitbucketReviewScope }),
     });
     if (!issued.success) {
       diagnostic?.record(brokerGrantFailure('broker_issuance', issued.reason));
@@ -1179,6 +1192,7 @@ export async function refreshScmCapability(
       purpose: 'bitbucket',
       alias,
       gitUrl,
+      ...(bitbucketReviewScope === undefined ? {} : { reviewScope: bitbucketReviewScope }),
       capability: cachedCapability(
         issued.value.capability,
         CURRENT_CAPABILITY_PREFIX.bitbucket,
@@ -1689,10 +1703,19 @@ export async function prepareCredentialGrant(
       });
     }
     if (repository !== undefined && repository.type !== 'git') {
+      const launchReviewScope =
+        repository.type === 'bitbucket' && source.createdOnPlatform === 'code-review'
+          ? {
+              ...(source.repository?.type === 'bitbucket' && source.repository.reviewTarget
+                ? { pullRequestId: source.repository.reviewTarget.pullRequestId }
+                : {}),
+            }
+          : undefined;
       const prepareScm = async (
         member: CredentialRepository,
         existingScm: ScmGrant | undefined,
-        memberDiagnostic: GrantDiagnostic | undefined
+        memberDiagnostic: GrantDiagnostic | undefined,
+        reviewScope?: { pullRequestId?: number }
       ) => {
         const scm = await refreshScmCapability(
           env,
@@ -1701,11 +1724,12 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          memberDiagnostic
+          memberDiagnostic,
+          reviewScope
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };
-      const launchScm = await prepareScm(repository, existing?.scm, diagnostic);
+      const launchScm = await prepareScm(repository, existing?.scm, diagnostic, launchReviewScope);
       grant = { ...grant, scm: launchScm };
       if (additionalRepositories.length > 0) {
         // Each member records into its own diagnostic. The attempt keeps only the

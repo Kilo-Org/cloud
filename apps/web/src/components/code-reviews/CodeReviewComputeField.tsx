@@ -137,7 +137,10 @@ export function ReviewComputeSection({
         }
         disabled={disabled}
       >
-        <SelectTrigger id={id} className="w-full">
+        <SelectTrigger
+          id={id}
+          className="min-h-11 w-full focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+        >
           <SelectValue placeholder="Kilo default">{selectedLabel}</SelectValue>
         </SelectTrigger>
         <SelectContent>

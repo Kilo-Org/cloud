@@ -1478,6 +1478,9 @@ export async function runBitbucketReviewCli(options: CliOptions): Promise<number
         return 0;
       }
       case 'pr-create': {
+        if (options.env[BITBUCKET_REVIEW_TARGET_ENV] !== undefined) {
+          throw new CliError('review_target_forbidden');
+        }
         const currentBranch = options.currentBranch ?? readCurrentBranchFromGit;
         const sourceBranch = validateBranchName(await currentBranch());
         const existingPullRequest = await findOpenPullRequestForBranch(

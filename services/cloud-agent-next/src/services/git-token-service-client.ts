@@ -617,6 +617,7 @@ export async function issueCloudAgentBitbucketSessionCapability(
     workspaceUuid: string;
     repositoryUuid: string;
     repositoryUrl: string;
+    reviewScope?: { pullRequestId?: number };
   },
   ctx?: ServiceTokensExecutionContext
 ): Promise<

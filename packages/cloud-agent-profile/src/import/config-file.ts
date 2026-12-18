@@ -3,6 +3,7 @@ import type { ArchiveEntry } from './archive';
 import {
   MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
+  MAX_IMPORT_CONFIG_SECTION_ENTRIES,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
   MAX_IMPORT_INSTRUCTION_GLOBS,
@@ -162,6 +163,8 @@ function readEntrySection(
   configEntry: ArchiveEntry,
   { keys, category, noun, expected, target }: EntrySectionFamily
 ): void {
+  let read = 0;
+  let omitted = 0;
   for (const key of keys) {
     const value = parsed[key];
     if (value === undefined) continue;
@@ -169,7 +172,14 @@ function readEntrySection(
       reportMalformedSection(state, configEntry, key, category, expected);
       continue;
     }
-    for (const [name, entryValue] of Object.entries(value)) {
+    for (const name in value) {
+      if (!Object.prototype.hasOwnProperty.call(value, name)) continue;
+      if (read >= MAX_IMPORT_CONFIG_SECTION_ENTRIES) {
+        omitted += 1;
+        continue;
+      }
+      read += 1;
+      const entryValue = value[name];
       if (!isPlainObject(entryValue)) {
         state.issues.push(
           makeIssue(
@@ -185,6 +195,18 @@ function readEntrySection(
       }
       target.push({ name, value: entryValue });
     }
+  }
+  if (omitted > 0) {
+    state.issues.push(
+      makeIssue(
+        'error',
+        'config-entries-exceeded',
+        'config',
+        configEntry.path,
+        keys[0] ?? null,
+        `Only the first ${MAX_IMPORT_CONFIG_SECTION_ENTRIES} ${noun.toLowerCase()} entries are read; the other ${omitted} are ignored`
+      )
+    );
   }
 }
 

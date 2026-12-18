@@ -19,6 +19,7 @@ import {
   Check,
   ChevronDown,
   Sparkles,
+  Loader2,
 } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -151,6 +152,44 @@ export const REVIEW_STYLES = REVIEW_STYLE_VALUES.map(value => ({
   ...REVIEW_STYLE_COPY[value],
 }));
 
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'BAD_REQUEST',
+  'FORBIDDEN',
+  'METHOD_NOT_SUPPORTED',
+  'NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+  'UNAUTHORIZED',
+]);
+
+function queryErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const candidate = error as {
+    data?: { code?: unknown };
+    shape?: { data?: { code?: unknown } };
+  };
+  const code = candidate.data?.code ?? candidate.shape?.data?.code;
+  return typeof code === 'string' ? code : undefined;
+}
+
+function isRetryableQueryError(error: unknown): boolean {
+  const code = queryErrorCode(error);
+  return code === undefined || !NON_RETRYABLE_ERROR_CODES.has(code);
+}
+
+function queryErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function nonRetryableQueryErrorMessage(error: unknown, accessMessage: string): string {
+  if (queryErrorCode(error) === 'PAYLOAD_TOO_LARGE') {
+    return queryErrorMessage(
+      error,
+      'This integration has more repositories than can be listed here. Limit its repository access and reload the page.'
+    );
+  }
+  return accessMessage;
+}
+
 type WebhookSyncSummary = {
   created: number;
   updated: number;
@@ -188,13 +227,19 @@ export function ReviewConfigForm({
   const {
     data: configData,
     isLoading,
+    isFetching: isFetchingConfig,
+    error: configError,
+    isError: isConfigError,
     refetch,
   } = organizationId ? organizationConfigQuery : personalConfigQuery;
+  const hasConfigError = !configData && (Boolean(configError) || Boolean(isConfigError));
 
   const {
     data: repositoriesData,
     isLoading: isLoadingRepositories,
+    isFetching: isFetchingRepositories,
     error: repositoriesError,
+    refetch: refetchRepositories,
   } = useQuery(
     organizationId
       ? isGitLab
@@ -1277,16 +1322,80 @@ export function ReviewConfigForm({
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
-            <Settings className="h-5 w-5" />
+            <Settings className="h-5 w-5" aria-hidden="true" />
             Review Configuration
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="animate-pulse space-y-4">
-            <div className="bg-muted h-20 rounded" />
-            <div className="bg-muted h-32 rounded" />
-            <div className="bg-muted h-20 rounded" />
+          <div role="status" aria-live="polite" className="space-y-4">
+            <p className="text-muted-foreground flex items-center gap-2 text-sm">
+              <Loader2
+                className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              Loading review configuration...
+            </p>
+            <div aria-hidden="true" className="animate-pulse space-y-4 motion-reduce:animate-none">
+              <div className="bg-muted h-20 rounded" />
+              <div className="bg-muted h-32 rounded" />
+              <div className="bg-muted h-20 rounded" />
+            </div>
           </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (hasConfigError) {
+    const retryable = isRetryableQueryError(configError);
+    return (
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Settings className="h-5 w-5" aria-hidden="true" />
+            Review Configuration
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <Alert variant="destructive">
+            <AlertCircle className="h-4 w-4" aria-hidden="true" />
+            <AlertTitle className="line-clamp-none">
+              Could not load Code Reviewer configuration
+            </AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p>
+                {retryable
+                  ? 'The request did not finish. Check your connection and try again.'
+                  : nonRetryableQueryErrorMessage(
+                      configError,
+                      'You do not have access to these settings. Check your permissions or contact an organization administrator.'
+                    )}
+              </p>
+              {configError instanceof Error && configError.message ? (
+                <p className="text-muted-foreground text-sm">{configError.message}</p>
+              ) : null}
+              {retryable ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                  onClick={() => void refetch()}
+                  disabled={isFetchingConfig}
+                  aria-busy={isFetchingConfig || undefined}
+                >
+                  <RefreshCw
+                    className={cn(
+                      'h-4 w-4',
+                      isFetchingConfig && 'animate-spin motion-reduce:animate-none'
+                    )}
+                    aria-hidden="true"
+                  />
+                  {isFetchingConfig ? 'Retrying...' : 'Try again'}
+                </Button>
+              ) : null}
+            </AlertDescription>
+          </Alert>
         </CardContent>
       </Card>
     );
@@ -1321,7 +1430,7 @@ export function ReviewConfigForm({
           {!canManage && (
             <Alert>
               <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Read-only configuration</AlertTitle>
+              <AlertTitle className="line-clamp-none">Read-only configuration</AlertTitle>
               <AlertDescription>
                 Only organization owners, admins, and billing managers can change Code Reviewer
                 settings.
@@ -1332,29 +1441,39 @@ export function ReviewConfigForm({
           {mutationError && (
             <Alert variant="destructive">
               <AlertCircle className="h-4 w-4" />
-              <AlertTitle>Could not update Code Reviewer configuration</AlertTitle>
+              <AlertTitle className="line-clamp-none">
+                Could not update Code Reviewer configuration
+              </AlertTitle>
               <AlertDescription>{mutationError}</AlertDescription>
             </Alert>
           )}
 
           {/* Enable/Disable Toggle */}
-          <div className="flex items-center justify-between rounded-lg border p-4">
-            <div className="space-y-0.5">
-              <Label htmlFor="enable-agent" className="text-base font-semibold">
+          <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <label
+                htmlFor="enable-agent"
+                className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+              >
                 Enable AI Code Review
-              </Label>
-              <p className="text-muted-foreground text-sm">
+              </label>
+              <span
+                id="enable-agent-description"
+                className="text-muted-foreground text-sm font-normal"
+              >
                 Automatically review {prLabel} when they are opened or updated
                 {!isEnabled
                   ? '. Code Reviewer is off; you can still update and save these settings before enabling it.'
                   : ''}
-              </p>
+              </span>
             </div>
             <Switch
               id="enable-agent"
               checked={isEnabled}
               onCheckedChange={handleToggle}
               disabled={isMutationPending || !canManage}
+              aria-describedby="enable-agent-description"
+              className="mt-0.5 shrink-0"
             />
           </div>
 
@@ -1426,23 +1545,49 @@ export function ReviewConfigForm({
                   disabled={!canManage}
                   className="gap-3"
                 >
-                  <div className="flex items-start gap-3">
-                    <RadioGroupItem value="all" id="review-scope-all" />
-                    <div className="space-y-1">
-                      <Label htmlFor="review-scope-all">All repositories</Label>
-                      <p className="text-muted-foreground text-sm">
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value="all"
+                      id="review-scope-all"
+                      className="mt-0.5 shrink-0"
+                      aria-describedby="review-scope-all-description"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor="review-scope-all"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+                      >
+                        All repositories
+                      </label>
+                      <span
+                        id="review-scope-all-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
                         Review every repository the {platformLabel} integration can access,
                         including repositories added later.
-                      </p>
+                      </span>
                     </div>
                   </div>
-                  <div className="flex items-start gap-3">
-                    <RadioGroupItem value="selected" id="review-scope-selected" />
-                    <div className="space-y-1">
-                      <Label htmlFor="review-scope-selected">Only selected repositories</Label>
-                      <p className="text-muted-foreground text-sm">
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value="selected"
+                      id="review-scope-selected"
+                      className="mt-0.5 shrink-0"
+                      aria-describedby="review-scope-selected-description"
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor="review-scope-selected"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+                      >
+                        Only selected repositories
+                      </label>
+                      <span
+                        id="review-scope-selected-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
                         Review only the repositories you choose below.
-                      </p>
+                      </span>
                     </div>
                   </div>
                 </RadioGroup>
@@ -1471,39 +1616,97 @@ export function ReviewConfigForm({
                       <Button
                         variant="outline"
                         size="sm"
+                        aria-label="Refresh repositories"
                         onClick={refreshRepositories}
                         disabled={isRefreshingRepos || isLoadingRepositories || !canManage}
+                        className="min-h-11 min-w-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
                       >
-                        <RefreshCw className={cn('h-4 w-4', isRefreshingRepos && 'animate-spin')} />
+                        <RefreshCw
+                          className={cn(
+                            'h-4 w-4',
+                            isRefreshingRepos && 'animate-spin motion-reduce:animate-none'
+                          )}
+                          aria-hidden="true"
+                        />
                       </Button>
                     </div>
                   )}
                 </div>
 
                 {isLoadingRepositories ? (
-                  <div className="rounded-md border border-gray-600 bg-gray-800/50 p-3">
-                    <p className="text-sm text-gray-400">Loading repositories...</p>
-                  </div>
+                  <Alert role="status" aria-live="polite">
+                    <Loader2
+                      className="h-4 w-4 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <AlertTitle className="line-clamp-none">Loading repositories</AlertTitle>
+                    <AlertDescription>
+                      Fetching the repositories {platformLabel} can access...
+                    </AlertDescription>
+                  </Alert>
                 ) : repositoriesError ? (
-                  <div className="rounded-md border border-red-500/50 bg-red-500/10 p-3">
-                    <p className="text-sm text-red-200">
-                      Failed to load repositories. Please try refreshing the page.
-                    </p>
-                  </div>
+                  <Alert variant="destructive">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">Could not load repositories</AlertTitle>
+                    <AlertDescription className="space-y-3">
+                      <p>
+                        {isRetryableQueryError(repositoriesError)
+                          ? queryErrorMessage(
+                              repositoriesError,
+                              `Failed to load ${platformLabel} repositories.`
+                            )
+                          : nonRetryableQueryErrorMessage(
+                              repositoriesError,
+                              'You do not have access to this repository list. Check your permissions or ask an organization administrator.'
+                            )}
+                      </p>
+                      {isRetryableQueryError(repositoriesError) ? (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+                          disabled={isRefreshingRepos || isFetchingRepositories}
+                          aria-busy={isRefreshingRepos || isFetchingRepositories || undefined}
+                          onClick={() =>
+                            void (canManage ? refreshRepositories() : refetchRepositories())
+                          }
+                        >
+                          <RefreshCw
+                            className={cn(
+                              'h-4 w-4',
+                              (isRefreshingRepos || isFetchingRepositories) &&
+                                'animate-spin motion-reduce:animate-none'
+                            )}
+                            aria-hidden="true"
+                          />
+                          {isRefreshingRepos || isFetchingRepositories
+                            ? 'Refreshing...'
+                            : 'Try again'}
+                        </Button>
+                      ) : null}
+                    </AlertDescription>
+                  </Alert>
                 ) : !repositoriesData?.integrationInstalled ? (
-                  <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                    <p className="text-sm text-yellow-200">
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">
+                      {platformLabel} integration is not connected
+                    </AlertTitle>
+                    <AlertDescription>
                       {repositoriesData?.errorMessage ||
                         `${platformLabel} integration is not connected. Please connect ${platformLabel} in the Integrations page to configure repository selection.`}
-                    </p>
-                  </div>
+                    </AlertDescription>
+                  </Alert>
                 ) : selectableRepositories.length === 0 ? (
-                  <div className="rounded-md border border-yellow-500/50 bg-yellow-500/10 p-3">
-                    <p className="text-sm text-yellow-200">
-                      No repositories found. Please ensure the {platformLabel}{' '}
-                      {isGitLab ? 'integration' : 'App'} has access to your repositories.
-                    </p>
-                  </div>
+                  <Alert variant="warning">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    <AlertTitle className="line-clamp-none">No repositories found</AlertTitle>
+                    <AlertDescription>
+                      Please ensure the {platformLabel} {isGitLab ? 'integration' : 'App'} has
+                      access to your repositories.
+                    </AlertDescription>
+                  </Alert>
                 ) : repositorySelectionMode === 'selected' ? (
                   <RepositoryMultiSelect
                     repositories={selectableRepositories}
@@ -1521,24 +1724,29 @@ export function ReviewConfigForm({
                     <Webhook className="text-muted-foreground h-4 w-4" />
                     <Label>Webhook Configuration</Label>
                   </div>
-                  <div className="flex items-start space-x-3">
+                  <div className="flex min-h-11 items-start gap-3 sm:min-h-9">
                     <Checkbox
                       id="auto-configure-webhooks"
                       checked={autoConfigureWebhooks}
                       onCheckedChange={checked => setAutoConfigureWebhooks(checked === true)}
                       disabled={!canManage}
+                      aria-describedby="auto-configure-webhooks-description"
+                      className="mt-0.5 shrink-0"
                     />
-                    <div className="grid gap-1.5 leading-none">
-                      <Label
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <label
                         htmlFor="auto-configure-webhooks"
-                        className="cursor-pointer leading-none font-medium"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm leading-none font-medium sm:min-h-9"
                       >
                         Automatically configure webhooks
-                      </Label>
-                      <p className="text-muted-foreground text-sm">
+                      </label>
+                      <span
+                        id="auto-configure-webhooks-description"
+                        className="text-muted-foreground text-sm font-normal"
+                      >
                         Webhooks will be created when repositories are added and removed when they
                         are deselected.
-                      </p>
+                      </span>
                     </div>
                   </div>
 
@@ -1549,6 +1757,7 @@ export function ReviewConfigForm({
                       size="sm"
                       onClick={handleSetupWebhooks}
                       disabled={isMutationPending || !canManage}
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                     >
                       {isReconcilePending ? 'Setting up webhooks...' : 'Set up webhooks'}
                     </Button>
@@ -1564,7 +1773,9 @@ export function ReviewConfigForm({
                       {webhookSyncResult.errors.length > 0 ? (
                         <Alert variant="destructive">
                           <AlertCircle className="h-4 w-4" />
-                          <AlertTitle>Webhook Configuration Errors</AlertTitle>
+                          <AlertTitle className="line-clamp-none">
+                            Webhook Configuration Errors
+                          </AlertTitle>
                           <AlertDescription>
                             <p className="mb-2">
                               Some webhooks could not be configured. Use Set up webhooks to try
@@ -1585,7 +1796,7 @@ export function ReviewConfigForm({
                           webhookSyncResult.deleted > 0) && (
                           <Alert>
                             <CheckCircle2 className="h-4 w-4" />
-                            <AlertTitle>Webhooks Configured</AlertTitle>
+                            <AlertTitle className="line-clamp-none">Webhooks Configured</AlertTitle>
                             <AlertDescription>
                               {webhookSyncResult.created > 0 && (
                                 <span className="mr-3">{webhookSyncResult.created} created</span>
@@ -1609,13 +1820,14 @@ export function ReviewConfigForm({
                       variant="ghost"
                       size="sm"
                       onClick={() => setShowManualWebhookSetup(!showManualWebhookSetup)}
-                      className="text-muted-foreground hover:text-foreground flex h-auto items-center gap-2 p-0 text-sm"
+                      className="text-muted-foreground hover:text-foreground flex h-auto min-h-11 items-center gap-2 p-0 text-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                     >
                       <ChevronDown
                         className={cn(
-                          'h-4 w-4 transition-transform',
+                          'h-4 w-4 transition-transform motion-reduce:transition-none',
                           showManualWebhookSetup && 'rotate-180'
                         )}
+                        aria-hidden="true"
                       />
                       {showManualWebhookSetup ? 'Hide' : 'Show'} manual webhook setup instructions
                     </Button>
@@ -1629,7 +1841,7 @@ export function ReviewConfigForm({
 
                         {/* Webhook URL */}
                         <div className="space-y-2">
-                          <label className="text-sm font-medium">Webhook URL</label>
+                          <span className="text-sm font-medium">Webhook URL</span>
                           <div className="flex items-center gap-2">
                             <code className="bg-muted flex-1 rounded px-3 py-2 font-mono text-sm break-all">
                               {webhookUrl}
@@ -1638,12 +1850,13 @@ export function ReviewConfigForm({
                               variant="outline"
                               size="sm"
                               onClick={handleCopyWebhookUrl}
-                              className="shrink-0"
+                              aria-label="Copy webhook URL"
+                              className="min-h-11 min-w-11 shrink-0 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
                             >
                               {copiedWebhookUrl ? (
-                                <Check className="h-4 w-4 text-green-500" />
+                                <Check className="text-status-success h-4 w-4" aria-hidden="true" />
                               ) : (
-                                <Copy className="h-4 w-4" />
+                                <Copy className="h-4 w-4" aria-hidden="true" />
                               )}
                             </Button>
                           </div>
@@ -1651,7 +1864,7 @@ export function ReviewConfigForm({
 
                         {/* Secret Token */}
                         <div className="space-y-2">
-                          <label className="text-sm font-medium">Secret Token</label>
+                          <span className="text-sm font-medium">Secret Token</span>
                           {regeneratedSecret ? (
                             <>
                               <div className="flex items-center gap-2">
@@ -1662,17 +1875,21 @@ export function ReviewConfigForm({
                                   variant="outline"
                                   size="sm"
                                   onClick={handleCopyRegeneratedSecret}
-                                  className="shrink-0"
+                                  aria-label="Copy regenerated webhook secret"
+                                  className="min-h-11 min-w-11 shrink-0 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9 sm:min-w-9"
                                 >
                                   {copiedWebhookSecret ? (
-                                    <Check className="h-4 w-4 text-green-500" />
+                                    <Check
+                                      className="text-status-success h-4 w-4"
+                                      aria-hidden="true"
+                                    />
                                   ) : (
-                                    <Copy className="h-4 w-4" />
+                                    <Copy className="h-4 w-4" aria-hidden="true" />
                                   )}
                                 </Button>
                               </div>
-                              <div className="rounded-md border border-yellow-500/30 bg-yellow-500/10 p-2">
-                                <p className="text-xs text-yellow-200">
+                              <div className="border-status-warning-border bg-status-warning-surface rounded-md border p-2">
+                                <p className="text-status-warning text-xs">
                                   <strong>Important:</strong> Copy this secret now! It won't be
                                   shown again. Update your GitLab webhook settings with this new
                                   secret.
@@ -1689,13 +1906,15 @@ export function ReviewConfigForm({
                             size="sm"
                             onClick={handleRegenerateSecret}
                             disabled={regenerateSecretMutation.isPending || !canManage}
-                            className="mt-2"
+                            className="mt-2 min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                           >
                             <RefreshCw
                               className={cn(
                                 'mr-2 h-4 w-4',
-                                regenerateSecretMutation.isPending && 'animate-spin'
+                                regenerateSecretMutation.isPending &&
+                                  'animate-spin motion-reduce:animate-none'
                               )}
+                              aria-hidden="true"
                             />
                             {regenerateSecretMutation.isPending
                               ? 'Regenerating...'
@@ -1704,11 +1923,11 @@ export function ReviewConfigForm({
                         </div>
 
                         {/* Setup Instructions */}
-                        <div className="rounded-md border border-blue-500/30 bg-blue-500/10 p-3">
-                          <p className="text-sm text-blue-200">
+                        <div className="border-border bg-muted/50 rounded-md border p-3">
+                          <p className="text-foreground text-sm">
                             <strong>Setup Instructions:</strong>
                           </p>
-                          <ol className="mt-2 list-inside list-decimal space-y-1 text-sm text-blue-200/80">
+                          <ol className="text-muted-foreground mt-2 list-inside list-decimal space-y-1 text-sm">
                             <li>Go to your GitLab project → Settings → Webhooks</li>
                             <li>Paste the Webhook URL above</li>
                             <li>Add the Secret Token for security</li>
@@ -1740,6 +1959,7 @@ export function ReviewConfigForm({
               isLoading={isLoadingModels}
               disabled={!canManage}
               helperText="Applies to all repositories unless overridden below"
+              className="min-h-11 sm:min-h-9"
             />
 
             {/* Thinking Effort — only shown when the model supports variants */}
@@ -1751,7 +1971,7 @@ export function ReviewConfigForm({
                   onValueChange={v => setThinkingEffort(v === '__default__' ? null : v)}
                   disabled={!canManage}
                 >
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger className="min-h-11 w-full sm:min-h-9">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -1776,7 +1996,7 @@ export function ReviewConfigForm({
                 onValueChange={v => setGateThreshold(v as 'off' | 'all' | 'warning' | 'critical')}
                 disabled={!canManage}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger className="min-h-11 w-full sm:min-h-9">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1802,31 +2022,52 @@ export function ReviewConfigForm({
                 disabled={!canManage}
               >
                 {REVIEW_STYLES.map(style => (
-                  <div key={style.value} className="flex items-start space-y-0 space-x-3">
-                    <RadioGroupItem value={style.value} id={style.value} />
-                    <div className="flex-1 space-y-1">
-                      <Label htmlFor={style.value} className="font-medium">
+                  <div key={style.value} className="flex min-h-11 items-start gap-3 sm:min-h-9">
+                    <RadioGroupItem
+                      value={style.value}
+                      id={style.value}
+                      className="mt-0.5 shrink-0"
+                      aria-describedby={`review-style-${style.value}-description`}
+                    />
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <label
+                        htmlFor={style.value}
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm font-medium sm:min-h-9"
+                      >
                         {style.label}
-                      </Label>
-                      <p className="text-muted-foreground text-sm">{style.description}</p>
+                      </label>
+                      <span
+                        id={`review-style-${style.value}-description`}
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        {style.description}
+                      </span>
                     </div>
                   </div>
                 ))}
               </RadioGroup>
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border p-4">
-              <div className="space-y-0.5">
-                <Label htmlFor="use-review-md" className="text-base font-semibold">
-                  Use REVIEW.md
-                </Label>
-                <p className="text-muted-foreground text-sm">
-                  Load REVIEW.md from the base branch when present and use it for
-                  repository-specific review guidance.
-                </p>
+            <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-col gap-0.5">
+                  <label
+                    htmlFor="use-review-md"
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                  >
+                    Use REVIEW.md
+                  </label>
+                  <span
+                    id="use-review-md-description"
+                    className="text-muted-foreground text-sm font-normal"
+                  >
+                    Load REVIEW.md from the base branch when present and use it for
+                    repository-specific review guidance.
+                  </span>
+                </div>
                 <Link
                   href={reviewMdGuideHref}
-                  className="inline-flex text-sm text-blue-400 hover:text-blue-300"
+                  className="text-link hover:text-link-hover inline-flex min-h-11 items-center rounded-sm text-sm transition-colors focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none motion-reduce:transition-none sm:min-h-9"
                 >
                   Learn about REVIEW.md
                 </Link>
@@ -1836,6 +2077,8 @@ export function ReviewConfigForm({
                 checked={useReviewMd}
                 onCheckedChange={setUseReviewMd}
                 disabled={isMutationPending || !canManage}
+                aria-describedby="use-review-md-description"
+                className="mt-0.5 shrink-0"
               />
             </div>
 
@@ -1877,21 +2120,29 @@ export function ReviewConfigForm({
             {/* GitHub only: bot detection relies on the GitHub-authoritative user.type, which
                 GitLab/Bitbucket webhooks do not provide, so the toggle is hidden there. */}
             {!isGitLab && (
-              <div className="flex items-center justify-between rounded-lg border p-4">
-                <div className="space-y-0.5">
-                  <Label htmlFor="skip-bot-prs" className="text-base font-semibold">
+              <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <label
+                    htmlFor="skip-bot-prs"
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                  >
                     Skip pull requests from bots
-                  </Label>
-                  <p className="text-muted-foreground text-sm">
+                  </label>
+                  <span
+                    id="skip-bot-prs-description"
+                    className="text-muted-foreground text-sm font-normal"
+                  >
                     Do not run automated reviews on {prLabel} opened by bot accounts (for example
                     Dependabot or Renovate). Turn this off to review bot {prLabel} too.
-                  </p>
+                  </span>
                 </div>
                 <Switch
                   id="skip-bot-prs"
                   checked={skipBotPullRequests}
                   onCheckedChange={setSkipBotPullRequests}
                   disabled={isMutationPending || !canManage}
+                  aria-describedby="skip-bot-prs-description"
+                  className="mt-0.5 shrink-0"
                 />
               </div>
             )}
@@ -1900,12 +2151,18 @@ export function ReviewConfigForm({
                 the integration credential. Bitbucket workspace tokens carry no
                 immutable user identity, so it is not shown there. */}
             {supportsAutoResolveFixedThreads(platform) && (
-              <div className="flex items-center justify-between rounded-lg border p-4">
-                <div className="space-y-0.5">
-                  <Label htmlFor="auto-resolve-fixed-threads" className="text-base font-semibold">
+              <div className="flex min-h-11 items-start justify-between gap-3 rounded-lg border p-4 sm:min-h-9">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <label
+                    htmlFor="auto-resolve-fixed-threads"
+                    className="flex min-h-11 min-w-0 cursor-pointer items-center text-base font-semibold sm:min-h-9"
+                  >
                     Resolve fixed review threads
-                  </Label>
-                  <p className="text-muted-foreground text-sm">
+                  </label>
+                  <span
+                    id="auto-resolve-fixed-threads-description"
+                    className="text-muted-foreground text-sm font-normal"
+                  >
                     When a later review confirms an earlier Kilo finding is fixed, resolve that
                     review thread.{' '}
                     {isGitLab
@@ -1913,13 +2170,15 @@ export function ReviewConfigForm({
                       : 'This includes a manual review that publishes to the pull request.'}{' '}
                     Threads with replies, threads from other authors, and findings without certain
                     evidence stay open.
-                  </p>
+                  </span>
                 </div>
                 <Switch
                   id="auto-resolve-fixed-threads"
                   checked={autoResolveFixedThreads}
                   onCheckedChange={setAutoResolveFixedThreads}
                   disabled={isMutationPending || !canManage}
+                  aria-describedby="auto-resolve-fixed-threads-description"
+                  className="mt-0.5 shrink-0"
                 />
               </div>
             )}
@@ -1932,21 +2191,28 @@ export function ReviewConfigForm({
               </p>
               <div className="space-y-3">
                 {FOCUS_AREAS.map(area => (
-                  <div key={area.id} className="flex items-start space-x-3">
+                  <div key={area.id} className="flex min-h-11 items-start gap-3 sm:min-h-9">
                     <Checkbox
                       id={area.id}
                       checked={focusAreas.includes(area.id)}
                       onCheckedChange={() => handleFocusAreaToggle(area.id)}
                       disabled={!canManage}
+                      aria-describedby={`focus-area-${area.id}-description`}
+                      className="mt-0.5 shrink-0"
                     />
-                    <div className="grid gap-1.5 leading-none">
-                      <Label
+                    <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                      <label
                         htmlFor={area.id}
-                        className="cursor-pointer leading-none font-medium peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
+                        className="flex min-h-11 min-w-0 cursor-pointer items-center text-sm leading-none font-medium sm:min-h-9"
                       >
                         {area.label}
-                      </Label>
-                      <p className="text-muted-foreground text-sm">{area.description}</p>
+                      </label>
+                      <span
+                        id={`focus-area-${area.id}-description`}
+                        className="text-muted-foreground text-sm font-normal"
+                      >
+                        {area.description}
+                      </span>
                     </div>
                   </div>
                 ))}
@@ -1971,7 +2237,7 @@ export function ReviewConfigForm({
                   REVIEW.md file in your repository instead.{' '}
                   <Link
                     href={reviewMdGuideHref}
-                    className="text-blue-400 underline-offset-2 hover:text-blue-300 hover:underline"
+                    className="text-link hover:text-link-hover inline-flex min-h-11 items-center underline-offset-2 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:min-h-9"
                   >
                     Learn about REVIEW.md
                   </Link>
@@ -1988,8 +2254,9 @@ export function ReviewConfigForm({
                         !hasSavedCustomInstructions ||
                         hasUnsavedCustomInstructionEdits
                       }
+                      className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
                     >
-                      <Sparkles className="mr-2 h-4 w-4" />
+                      <Sparkles className="mr-2 h-4 w-4" aria-hidden="true" />
                       Help me automate the conversion
                     </Button>
                     {hasUnsavedCustomInstructionEdits ? (
@@ -2042,7 +2309,7 @@ export function ReviewConfigForm({
                     }
                     disabled={isMutationPending || !canManage}
                   >
-                    <SelectTrigger id="council-aggregation" className="w-full">
+                    <SelectTrigger id="council-aggregation" className="min-h-11 w-full sm:min-h-9">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -2101,8 +2368,12 @@ export function ReviewConfigForm({
 
             {/* Save Button */}
             <div className="flex justify-end pt-2">
-              <Button onClick={handleSave} disabled={isMutationPending || !canManage}>
-                <Save className="mr-2 h-4 w-4" />
+              <Button
+                onClick={handleSave}
+                disabled={isMutationPending || !canManage}
+                className="min-h-11 focus-visible:ring-[3px] focus-visible:ring-ring/50 sm:min-h-9"
+              >
+                <Save className="mr-2 h-4 w-4" aria-hidden="true" />
                 {isSavePending ? 'Saving...' : 'Save Configuration'}
               </Button>
             </div>

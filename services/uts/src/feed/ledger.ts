@@ -13,13 +13,9 @@ import {
 import type { FeedEntriesRead } from '../revocation/store';
 import { signFeedHead } from './head';
 
-/** The backfill reads the entries revoked in the last 20 minutes (design 5.6). */
-export const FEED_RECENT_WINDOW_MS = 20 * 60 * 1000;
-
 /**
- * A backfill reads only the recent window while the last good read started less than this long
- * ago, so consecutive windows overlap by at least 5 minutes; after a restart or a longer outage it
- * reads every entry still in the feed.
+ * A backfill reads only `feed_seq` deltas while the last good read started less than this long
+ * ago; after a restart or a longer outage it reads every entry still in the feed.
  */
 export const FEED_RECENT_READ_MAX_GAP_MS = 15 * 60 * 1000;
 
@@ -175,8 +171,9 @@ export class FeedLedger {
 
   /**
    * Claims the next backfill, or null while another one runs and has not stalled: one admission
-   * check before the read starts, so two alarms never read at once. The read is the recent window
-   * while the last good one is recent enough, and every live entry otherwise.
+   * check before the read starts, so two alarms never read at once. The read is the `feed_seq`
+   * delta after the last good `rev` while the last good one is recent enough, and every live entry
+   * otherwise.
    */
   startBackfill(now: number): FeedEntriesRead | null {
     const running = this.#backfill;
@@ -186,7 +183,7 @@ export class FeedLedger {
     this.#backfill = { status: 'reading', startedAt: now };
     const last = this.#lastGoodBackfillAt;
     return last !== null && now - last < FEED_RECENT_READ_MAX_GAP_MS
-      ? { kind: 'recent', since: new Date(now - FEED_RECENT_WINDOW_MS) }
+      ? { kind: 'since', afterSeq: this.#rev }
       : { kind: 'all' };
   }
 

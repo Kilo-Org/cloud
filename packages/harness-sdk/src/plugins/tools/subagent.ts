@@ -1,4 +1,4 @@
-import { type Duration, Effect, type Layer, type Scope, Stream } from 'effect';
+import { type Duration, Effect, Exit, type Layer, type Scope, Stream } from 'effect';
 import { createAssert } from 'typia';
 import type { Effort, ModelUsage } from '../../core/model.js';
 import { openSession } from '../../core/run.js';
@@ -149,7 +149,7 @@ const asked = (call: ToolCall): Effect.Effect<Asked, ToolFailure> =>
 const answering = (
   options: SubagentOptions,
   task: string
-): Effect.Effect<SubagentReport, unknown, SubagentContext | Scope.Scope> =>
+): Effect.Effect<string, unknown, SubagentContext | Scope.Scope> =>
   Effect.gen(function* () {
     const session = yield* openSession({
       system: options.system,
@@ -158,26 +158,36 @@ const answering = (
       ...(options.maxTokens === undefined ? {} : { maxTokens: options.maxTokens }),
       ...(options.effort === undefined ? {} : { effort: options.effort }),
     });
-    const said = yield* Stream.runFold(
-      session.ask(task),
-      () => '',
-      (held: string, event) => {
-        if (event.kind === 'delta') {
-          return held + event.text;
+    const finished = options.onFinished;
+    return yield* Effect.onExit(
+      Stream.runFold(
+        session.ask(task),
+        () => '',
+        (held: string, event) => {
+          if (event.kind === 'delta') {
+            return held + event.text;
+          }
+          /* What the subagent said on the way to a tool is not its answer. A model
+             narrates before it calls something — "let me look" — and handing that
+             up would put the noise a subagent exists to absorb back into the
+             parent's transcript. The answer is what it said after its last call. */
+          return event.kind === 'done' && event.stop === 'tools' ? '' : held;
         }
-        /* What the subagent said on the way to a tool is not its answer. A model
-         narrates before it calls something — "let me look" — and handing that
-         up would put the noise a subagent exists to absorb back into the
-         parent's transcript. The answer is what it said after its last call. */
-        return event.kind === 'done' && event.stop === 'tools' ? '' : held;
-      }
+      ),
+      exit =>
+        finished === undefined
+          ? Effect.void
+          : Effect.uninterruptible(
+              Effect.flatMap(session.usage, usage =>
+                finished({
+                  sessionId: session.id,
+                  usage,
+                  said: Exit.isSuccess(exit) ? exit.value : '',
+                })
+              )
+            )
     );
-    return { sessionId: session.id, usage: yield* session.usage, said };
   });
-
-/** Tells whoever is counting, and hands the model the answer. */
-const finish = (options: SubagentOptions, report: SubagentReport): Effect.Effect<string> =>
-  Effect.as(options.onFinished?.(report) ?? Effect.void, report.said);
 
 /**
  * The tool, given what the subagent is and the layers it runs under.
@@ -210,8 +220,7 @@ const subagentTool = <E>(
       Effect.scoped(Effect.provide(answering(options, task), layers)).pipe(
         Effect.mapError(cause =>
           cause instanceof ToolFailure ? cause : new ToolFailure({ cause })
-        ),
-        Effect.flatMap(report => finish(options, report))
+        )
       )
     ),
 });

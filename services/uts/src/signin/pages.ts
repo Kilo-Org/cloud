@@ -948,8 +948,8 @@ export function passkeysPage(
 <form method="post" id="passkey-register-form">
 <div class="stack" data-passkey>
 <div class="field">
-<label for="passkey-name">Passkey name</label>
-<input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
+<label for="passkey-name">Passkey name (optional)</label>
+<input id="passkey-name" name="name" maxlength="100" autocomplete="off">
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>

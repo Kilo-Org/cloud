@@ -588,7 +588,7 @@ describe('passkey ceremonies', () => {
       createChallenge: async () => ({
         outcome: 'created',
         registration: { accountEmail: 'user@example.com', userHandle: handle },
-        passkeys: [{ credentialId: existing, transports: ['internal'] }],
+        passkeys: [{ credentialId: existing, transports: ['internal'], backupEligible: true }],
       }),
     });
     expect(
@@ -717,6 +717,7 @@ describe('passkey ceremonies', () => {
         signCount: 0n,
         userHandle,
         transports: [],
+        backupEligible: true,
       }),
       recordPasskeyFailure: async () => undefined,
     });

@@ -3647,12 +3647,63 @@ describe('user router - passkeys', () => {
     // The response is the list the UI renders and nothing else: no credential
     // material can leak through it.
     expect(Object.keys(result.passkeys[0]).sort()).toEqual([
+      'authenticator_name',
       'backed_up',
       'created_at',
       'device_type',
       'id',
       'last_used_at',
       'name',
+      'storage_kind',
+    ]);
+  });
+
+  it('names each passkey authenticator and storage beside the name the user chose', async () => {
+    const rows = [
+      // A chosen name stays as it is: the authenticator name only sits beside it.
+      {
+        name: 'Work laptop',
+        aaguid: 'fbfc3007-154e-4ecc-8c0b-6e020557d7bd',
+        device_type: 'multiDevice',
+        backed_up: true,
+      },
+      {
+        name: null,
+        aaguid: 'CB69481E-8FF7-4039-93EC-0A2729A154A8',
+        device_type: 'singleDevice',
+        backed_up: false,
+      },
+      {
+        name: null,
+        aaguid: '00000000-0000-0000-0000-000000000000',
+        device_type: null,
+        backed_up: false,
+      },
+    ];
+    for (const [index, row] of rows.entries()) {
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: owner.id,
+        credential_id: `credential-${crypto.randomUUID()}`,
+        public_key: 'cose-public-key-bytes',
+        // Oldest first, so the newest-first list reverses this order.
+        created_at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString(),
+        ...row,
+      });
+    }
+    const caller = await createSessionCallerForUser(owner.id);
+
+    const result = await caller.user.getPasskeys();
+
+    expect(
+      result.passkeys.map(passkey => [
+        passkey.name,
+        passkey.authenticator_name,
+        passkey.storage_kind,
+      ])
+    ).toEqual([
+      [null, null, 'unknown'],
+      [null, 'YubiKey 5 Series', 'device_bound'],
+      ['Work laptop', 'Apple Passwords', 'synced'],
     ]);
   });
 

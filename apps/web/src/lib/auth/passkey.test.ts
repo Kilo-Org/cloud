@@ -283,6 +283,27 @@ describe('passkey', () => {
       expect(credential.transports).toEqual(['internal']);
       expect(credential.device_type).toBe('singleDevice');
       expect(credential.backed_up).toBe(false);
+      // A zeroed AAGUID names no authenticator, so the passkey stays unnamed.
+      expect(credential.name).toBeNull();
+    });
+
+    it('names a new passkey after the authenticator its AAGUID lists', async () => {
+      const authenticator = createTestAuthenticator();
+      const { challengeId, options } = await createRegistrationOptions(userId, userEmail);
+
+      const credential = await verifyRegistration(
+        userId,
+        challengeId,
+        buildRegistrationResponse(authenticator, {
+          challenge: options.challenge,
+          aaguid: Buffer.from('cb69481e8ff7403993ec0a2729a154a8', 'hex'),
+        }),
+        SESSION_PEPPER,
+        await enrollmentCode()
+      );
+
+      expect(credential.aaguid).toBe('cb69481e-8ff7-4039-93ec-0a2729a154a8');
+      expect(credential.name).toBe('YubiKey 5 Series');
     });
 
     it('refuses a response signed for a different challenge', async () => {

@@ -114,6 +114,28 @@ const factoryQuestionSettled = z.strictObject({
   status: z.literal('settled'),
 });
 const BINARY = { status: 200, binary: true };
+const LOOSE_OBJECT_SCHEMA = z.object({}).loose();
+
+const OPENAPI_CACHE_TTL_MS = 300_000;
+
+type OpenApiCacheEntry = {
+  document: Record<string, unknown>;
+  json: string;
+  expiresAt: number;
+};
+
+let openApiCache: OpenApiCacheEntry | null = null;
+
+/** Drops the cached OpenAPI document so the next access rebuilds it. */
+export function invalidateV1OpenApiCache(): void {
+  openApiCache = null;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== 'object' || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return Object.freeze(value);
+}
 
 const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   'GET /v1/openapi.json': {
@@ -453,10 +475,13 @@ function jsonSchema(schema: z.ZodType): Record<string, unknown> {
 
 const binaryContent = { schema: { type: 'string', format: 'binary' } };
 
-function successResponse(success: Success) {
+function successResponse(
+  success: Success,
+  schemaOf: (schema: z.ZodType) => Record<string, unknown>
+) {
   const content: Record<string, unknown> = {};
   if (success.schema !== undefined)
-    content['application/json'] = { schema: jsonSchema(success.schema) };
+    content['application/json'] = { schema: schemaOf(success.schema) };
   if (success.binary) content['application/octet-stream'] = binaryContent;
   if (success.stream) {
     content['application/x-ndjson'] = {
@@ -488,6 +513,36 @@ function successResponse(success: Success) {
  * from the supported inputs in the handlers' validation schemas.
  */
 export function v1OpenApiDocument(): Record<string, unknown> {
+  return openApiEntry().document;
+}
+
+/** The cached serialized OpenAPI document, ready to serve without re-serializing. */
+export function v1OpenApiJson(): string {
+  return openApiEntry().json;
+}
+
+function openApiEntry(): OpenApiCacheEntry {
+  const now = Date.now();
+  if (openApiCache !== null && now < openApiCache.expiresAt) return openApiCache;
+  const document = deepFreeze(buildV1OpenApiDocument());
+  openApiCache = {
+    document,
+    json: JSON.stringify(document),
+    expiresAt: now + OPENAPI_CACHE_TTL_MS,
+  };
+  return openApiCache;
+}
+
+function buildV1OpenApiDocument(): Record<string, unknown> {
+  const schemas = new Map<z.ZodType, Record<string, unknown>>();
+  const schemaOf = (schema: z.ZodType): Record<string, unknown> => {
+    let converted = schemas.get(schema);
+    if (converted === undefined) {
+      converted = jsonSchema(schema);
+      schemas.set(schema, converted);
+    }
+    return converted;
+  };
   const paths: Record<string, Record<string, unknown>> = {};
   const interactiveSecurity = [{ utsAccessToken: [] }, { utsPersonalAccessToken: [] }];
   for (const route of V1_ROUTES) {
@@ -512,22 +567,28 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         [String(operation.success?.status ?? 200)]: successResponse(
           operation.success ?? {
             status: 200,
-            schema: z.object({}).loose(),
-          }
+            schema: LOOSE_OBJECT_SCHEMA,
+          },
+          schemaOf
         ),
         ...(operation.accepted
-          ? { 202: successResponse(operation.accepted === true ? ACCEPTED : operation.accepted) }
+          ? {
+              202: successResponse(
+                operation.accepted === true ? ACCEPTED : operation.accepted,
+                schemaOf
+              ),
+            }
           : {}),
         default: {
           description: 'Failure',
-          content: { 'application/json': { schema: jsonSchema(errorEnvelopeSchema) } },
+          content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } },
         },
       },
     };
     if (operation.input !== undefined) {
       document.requestBody = {
         required: true,
-        content: { 'application/json': { schema: jsonSchema(operation.input) } },
+        content: { 'application/json': { schema: schemaOf(operation.input) } },
       };
     }
     if (operation.binaryInput) {
@@ -550,7 +611,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
       });
     }
     if (operation.query !== undefined) {
-      const query = jsonSchema(operation.query) as {
+      const query = schemaOf(operation.query) as {
         properties?: Record<string, unknown>;
         required?: string[];
       };
@@ -608,13 +669,13 @@ export function v1OpenApiDocument(): Record<string, unknown> {
         },
       },
       schemas: {
-        Sandbox: jsonSchema(sandboxInfoSchema),
-        Process: jsonSchema(processInfoSchema),
-        ExecResult: jsonSchema(execResultSchema),
-        Chat: jsonSchema(chatInfoSchema),
-        Turn: jsonSchema(turnSchema),
-        Interaction: jsonSchema(interactionSchema),
-        Error: jsonSchema(errorEnvelopeSchema),
+        Sandbox: schemaOf(sandboxInfoSchema),
+        Process: schemaOf(processInfoSchema),
+        ExecResult: schemaOf(execResultSchema),
+        Chat: schemaOf(chatInfoSchema),
+        Turn: schemaOf(turnSchema),
+        Interaction: schemaOf(interactionSchema),
+        Error: schemaOf(errorEnvelopeSchema),
       },
     },
     security: interactiveSecurity,

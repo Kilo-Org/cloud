@@ -1,0 +1,93 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Hono } from 'hono';
+import { registerV1Routes } from './routes.js';
+import { invalidateV1OpenApiCache, v1OpenApiDocument, v1OpenApiJson } from './openapi.js';
+import type { HonoContext } from '../hono-context.js';
+import type { Env } from '../types.js';
+
+const env = (values: Record<string, string | undefined>): Env => values as unknown as Env;
+
+type OperationDocument = {
+  responses: Record<string, { content?: Record<string, { schema?: Record<string, unknown> }> }>;
+};
+
+type OpenApiDocument = {
+  components: { schemas: Record<string, Record<string, unknown>> };
+  paths: Record<string, Record<string, OperationDocument>>;
+};
+
+function responseSchema(
+  document: OpenApiDocument,
+  path: string,
+  method: string,
+  status: string
+): Record<string, unknown> | undefined {
+  return document.paths[path]?.[method]?.responses[status]?.content?.['application/json']?.schema;
+}
+
+afterEach(() => {
+  invalidateV1OpenApiCache();
+  vi.restoreAllMocks();
+});
+
+describe('the cached /v1 OpenAPI document', () => {
+  it('builds and serializes lazily once for warm reads', () => {
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const first = v1OpenApiDocument();
+    const firstJson = v1OpenApiJson();
+    const callsAfterFirst = stringify.mock.calls.length;
+    const second = v1OpenApiDocument();
+    const secondJson = v1OpenApiJson();
+    expect(second).toBe(first);
+    expect(secondJson).toBe(firstJson);
+    expect(stringify.mock.calls.length).toBe(callsAfterFirst);
+  });
+
+  it('converts duplicate schemas once per build and shares the referenced error schema', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    expect(document.components.schemas.Error).toBeDefined();
+    const operations = Object.values(document.paths).flatMap(path => Object.values(path));
+    expect(operations.length).toBeGreaterThan(0);
+    for (const operation of operations) {
+      expect(operation.responses.default?.content?.['application/json']?.schema).toEqual({
+        $ref: '#/components/schemas/Error',
+      });
+    }
+    expect(responseSchema(document, '/v1/sandboxes/{id}', 'get', '200')).toBe(
+      document.components.schemas.Sandbox
+    );
+    const accepted = responseSchema(document, '/v1/sandboxes/{id}', 'delete', '202');
+    expect(accepted).toBeDefined();
+    expect(responseSchema(document, '/v1/sandboxes/{id}/start', 'post', '202')).toBe(accepted);
+  });
+
+  it('freezes the cached document so callers cannot mutate shared state', () => {
+    const document = v1OpenApiDocument() as unknown as OpenApiDocument;
+    expect(Object.isFrozen(document)).toBe(true);
+    expect(Object.isFrozen(document.paths)).toBe(true);
+  });
+
+  it('expires the cache after the five-minute TTL and on explicit invalidation', () => {
+    const now = 1_000_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const first = v1OpenApiDocument();
+    clock.mockReturnValue(now + 299_999);
+    expect(v1OpenApiDocument()).toBe(first);
+    clock.mockReturnValue(now + 300_000);
+    const expired = v1OpenApiDocument();
+    expect(expired).not.toBe(first);
+    invalidateV1OpenApiCache();
+    expect(v1OpenApiDocument()).not.toBe(expired);
+  });
+
+  it('serves the pre-serialized OpenAPI document over HTTP', async () => {
+    invalidateV1OpenApiCache();
+    const app = new Hono<HonoContext>();
+    registerV1Routes(app);
+    const response = await app.request('https://example.test/v1/openapi.json', {}, env({}));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=300');
+    expect(await response.text()).toBe(v1OpenApiJson());
+  });
+});

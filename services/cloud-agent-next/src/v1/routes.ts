@@ -100,7 +100,7 @@ import {
 } from './chats.js';
 import type { V1RouteId } from './scopes.js';
 import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES } from './scopes.js';
-import { v1OpenApiDocument } from './openapi.js';
+import { v1OpenApiJson } from './openapi.js';
 import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
 import { chatFeedHandlers } from './chat-feed-routes.js';
 import { terminalHandlers } from './terminals.js';
@@ -163,7 +163,13 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
     ...environmentBuildHandlers,
     ...profileHandlers,
     'GET /v1/openapi.json': async () =>
-      json(v1OpenApiDocument(), 200, { 'cache-control': 'public, max-age=300' }),
+      new Response(v1OpenApiJson(), {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': 'public, max-age=300',
+        },
+      }),
 
     'GET /v1/me': async c => {
       const auth = requireAuth(c);

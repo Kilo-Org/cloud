@@ -35,8 +35,9 @@ export type Rfc8176Amr = (typeof RFC8176_AMR_VALUES)[number];
  * a key that may be synced or device-bound (`pop`, not `hwk`). An emailed code or link is a
  * one-time password. A federated sign-in (`oauth`, `sso`, `native`) has no registered value, and
  * neither do the `device_grant`, `access_code` and `legacy_session` markers, so they add nothing
- * rather than an unregistered word. No combination adds `mfa`: an emailed code and a federated
- * sign-in are not independent factors UTS can attest.
+ * rather than an unregistered word. Only `passkey` emits `mfa` (from its own WebAuthn user
+ * verification plus possession); combining multiple other methods never synthesizes `mfa`, since an
+ * emailed code and a federated sign-in are not independent factors UTS can attest.
  */
 const RFC8176_OF_METHOD: Readonly<Record<AuthMethod, readonly Rfc8176Amr[]>> = {
   oauth: [],

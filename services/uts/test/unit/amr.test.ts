@@ -51,13 +51,16 @@ describe('SignableIdTokenClaimsSchema amr', () => {
     at_hash: 'p2LHG4H-8pYDc0hyVOo3iIHvZJUqe9tbj3jESOuXbkY',
   };
 
-  it('takes registered values or no amr at all', () => {
+  it('takes registered values, omitted amr, or legacy non-empty strings for DO rollback skew', () => {
     expect(SignableIdTokenClaimsSchema.safeParse({ ...claims, amr: ['otp'] }).success).toBe(true);
     expect(SignableIdTokenClaimsSchema.safeParse(claims).success).toBe(true);
+    expect(SignableIdTokenClaimsSchema.safeParse({ ...claims, amr: ['passkey'] }).success).toBe(
+      true
+    );
   });
 
-  it('refuses a UTS method name, an unregistered word and an empty list', () => {
-    for (const amr of [['passkey'], ['email_code'], ['fed'], ['mfa', 'sso'], []]) {
+  it('refuses an empty amr list or blank entry', () => {
+    for (const amr of [[], [''], ['otp', '']]) {
       const parsed = SignableIdTokenClaimsSchema.safeParse({ ...claims, amr });
       expect(parsed.success, String(amr)).toBe(false);
     }

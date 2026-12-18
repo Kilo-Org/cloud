@@ -7,7 +7,6 @@ import {
   UtsProcedureTargetSchema,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { RFC8176_AMR_VALUES } from './amr';
 
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 export const UTS_TOKEN_ALG = 'EdDSA';
@@ -117,7 +116,9 @@ export const SignableIdTokenClaimsSchema = z
     iat: IdTokenNumericDateSchema,
     exp: IdTokenNumericDateSchema,
     auth_time: IdTokenNumericDateSchema,
-    amr: z.array(z.enum(RFC8176_AMR_VALUES)).min(1).max(8).optional(),
+    // Keep DO RPC admission tolerant of legacy UTS method names during deploy/rollback skew;
+    // `idTokenClaims` in `src/token/mint.ts` enforces IANA RFC 8176 values via `rfc8176AmrOf`.
+    amr: z.array(z.string().min(1)).min(1).max(8).optional(),
     // Matches the `authorization_codes_nonce_check` the nonce was stored under.
     nonce: z
       .string()

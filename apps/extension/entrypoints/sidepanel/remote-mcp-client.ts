@@ -408,9 +408,11 @@ export const connectRemoteMcpServer = async ({
 
   /*
    * Connect and list tools, transparently completing an interactive OAuth flow
-   * once if the SDK reports the connection is unauthorized. The auth-carrying
-   * connect gets a longer timeout because it blocks on the user, and the retry
-   * uses a fresh transport because the first one is already started.
+   * once if the SDK reports the connection is unauthorized. Only an interactive
+   * connect gets the longer timeout because it blocks on the user; a background
+   * refresh still refreshes tokens but must not pin a worker waiting on a hung
+   * request. The retry uses a fresh transport because the first one is already
+   * started.
    */
   const connectAndList = async () => {
     const transport = makeTransport(server, fetchFn, authProvider);
@@ -418,7 +420,9 @@ export const connectRemoteMcpServer = async ({
       await client.connect(asTransport(transport), {
         signal: combineSignal(
           signal,
-          authProvider === undefined ? CONNECT_TIMEOUT_MS : AUTH_TIMEOUT_MS
+          allowInteractiveSignIn && authProvider !== undefined
+            ? AUTH_TIMEOUT_MS
+            : CONNECT_TIMEOUT_MS
         ),
       });
     } catch (error) {
@@ -427,9 +431,7 @@ export const connectRemoteMcpServer = async ({
       }
       const code = authProvider.takeAuthorizationCode();
       if (code === undefined) {
-        throw allowInteractiveSignIn
-          ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error })
-          : error;
+        throw allowInteractiveSignIn ? new Error(AUTH_INCOMPLETE_MESSAGE, { cause: error }) : error;
       }
       await transport.finishAuth(code);
       await client.connect(asTransport(makeTransport(server, fetchFn, authProvider)), {

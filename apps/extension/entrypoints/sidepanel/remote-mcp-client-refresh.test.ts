@@ -1,10 +1,6 @@
 /* eslint-disable max-classes-per-file, max-lines, promise/avoid-new, vitest/max-expects, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-times, vitest/prefer-mock-return-shorthand -- deferred-promise fixtures, branch coverage of merge states, and shared setup need these patterns */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  accountStoreKey,
-  scopedStoreKey,
-  setAccountScope,
-} from '../../src/shared/account-scope';
+import { accountStoreKey, scopedStoreKey, setAccountScope } from '../../src/shared/account-scope';
 import type { RemoteMcpServer, RemoteMcpStore } from '../../src/shared/remote-mcp';
 import {
   loadRemoteMcpStore,
@@ -266,7 +262,9 @@ describe('remote MCP mount refresh freshness', () => {
       storageArea: storage,
     });
 
-    const connectedUrls = mocks.connect.mock.calls.map(([transport]) => transport.url.href).toSorted();
+    const connectedUrls = mocks.connect.mock.calls
+      .map(([transport]) => transport.url.href)
+      .toSorted();
     expect(connectedUrls).toStrictEqual(
       [
         'https://auth.example.com/mcp',

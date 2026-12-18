@@ -306,6 +306,51 @@ describe('remote MCP server connection', () => {
     expect(mocks.connect.mock.calls.at(-1)?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 
+  it('uses the short connect timeout for non-interactive OAuth refresh', async () => {
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => new AbortController().signal);
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockResolvedValueOnce();
+
+    try {
+      await connectRemoteMcpServer({
+        allowInteractiveSignIn: false,
+        fetch: noopFetch,
+        server: oauthServer,
+        storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+      });
+
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBe(20_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
+  it('keeps the longer auth timeout for interactive OAuth sign-in', async () => {
+    const oauthServer = baseServer({ auth: { type: 'oauth' } });
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementation(() => new AbortController().signal);
+    mocks.connect.mockResolvedValueOnce();
+    mocks.listTools.mockResolvedValueOnce({ tools: [] });
+    mocks.close.mockResolvedValueOnce();
+
+    try {
+      await connectRemoteMcpServer({
+        fetch: noopFetch,
+        server: oauthServer,
+        storageArea: { getItem: () => ({ servers: [oauthServer] }), setItem: () => {} },
+      });
+
+      expect(timeoutSpy.mock.calls[0]?.[0]).toBe(300_000);
+    } finally {
+      timeoutSpy.mockRestore();
+    }
+  });
+
   it('returns unavailable with lastError when connect is aborted', async () => {
     const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
     mocks.connect.mockRejectedValueOnce(abortErr);

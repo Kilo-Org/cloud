@@ -1,12 +1,8 @@
+import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
 import {
-  constants,
-  createDecipheriv,
-  createHash,
-  createPrivateKey,
-  privateDecrypt,
-  type KeyObject,
-} from 'node:crypto';
-import {
+  assertEncryptedEnvelope,
+  decryptEnvelopeDek,
+  decryptEnvelopeWithDek,
   EncryptionConfigurationError,
   EncryptionFormatError,
   timingSafeEqual,
@@ -48,19 +44,28 @@ type CachedDek = CacheEntry<Buffer>;
 const privateKeyCache = new Map<string, CachedKey>();
 const dekCache = new Map<string, CachedDek>();
 
+function sweepExpired<T>(
+  cache: Map<string, CacheEntry<T>>,
+  now: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): void {
+  for (const [id, entry] of cache) {
+    if (entry.expiresAt > now) continue;
+    cache.delete(id);
+    onEvict?.(entry);
+  }
+}
+
 function takeCacheEntry<T>(
   cache: Map<string, CacheEntry<T>>,
   id: string,
   now: number,
   onEvict?: (entry: CacheEntry<T>) => void
 ): CacheEntry<T> | undefined {
+  sweepExpired(cache, now, onEvict);
   const entry = cache.get(id);
   if (!entry) return undefined;
   cache.delete(id);
-  if (entry.expiresAt <= now) {
-    onEvict?.(entry);
-    return undefined;
-  }
   cache.set(id, entry);
   return entry;
 }
@@ -69,11 +74,17 @@ function storeCacheEntry<T>(
   cache: Map<string, CacheEntry<T>>,
   id: string,
   value: T,
+  now: number,
   expiresAt: number,
   maxEntries: number,
   onEvict?: (entry: CacheEntry<T>) => void
 ): void {
-  cache.delete(id);
+  sweepExpired(cache, now, onEvict);
+  const existing = cache.get(id);
+  if (existing) {
+    cache.delete(id);
+    onEvict?.(existing);
+  }
   cache.set(id, { value, expiresAt });
   while (cache.size > maxEntries) {
     const oldestId = cache.keys().next().value;
@@ -95,31 +106,6 @@ export function clearNetworkSecretDecryptCache(): void {
   privateKeyCache.clear();
 }
 
-function assertEnvelope(value: unknown): asserts value is EncryptedEnvelope {
-  if (value === null || typeof value !== 'object') {
-    throw new EncryptionFormatError('Invalid envelope: must be an object');
-  }
-  const envelope = value as Record<string, unknown>;
-  if (envelope.algorithm !== 'rsa-aes-256-gcm') {
-    throw new EncryptionFormatError(
-      `Unsupported algorithm: ${String(envelope.algorithm)}. Expected: rsa-aes-256-gcm`
-    );
-  }
-  if (envelope.version !== 1) {
-    throw new EncryptionFormatError(
-      `Unsupported version: ${String(envelope.version)}. Expected: 1`
-    );
-  }
-  if (
-    typeof envelope.encryptedData !== 'string' ||
-    envelope.encryptedData.length === 0 ||
-    typeof envelope.encryptedDEK !== 'string' ||
-    envelope.encryptedDEK.length === 0
-  ) {
-    throw new EncryptionFormatError('Invalid envelope: missing encryptedData or encryptedDEK');
-  }
-}
-
 function decryptEnvelopeWithCache(
   envelope: EncryptedEnvelope,
   privateKeyPem: string,
@@ -128,7 +114,7 @@ function decryptEnvelopeWithCache(
   if (!privateKeyPem) {
     throw new EncryptionConfigurationError('Private key parameter is required');
   }
-  assertEnvelope(envelope);
+  assertEncryptedEnvelope(envelope);
   try {
     const fingerprint = createHash('sha256').update(privateKeyPem).digest('hex');
     let keyEntry = takeCacheEntry(privateKeyCache, fingerprint, now);
@@ -138,6 +124,7 @@ function decryptEnvelopeWithCache(
         privateKeyCache,
         fingerprint,
         key,
+        now,
         now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
         NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX
       );
@@ -148,18 +135,12 @@ function decryptEnvelopeWithCache(
     const dekId = `${fingerprint}:${envelope.encryptedDEK}`;
     let dekEntry = takeCacheEntry(dekCache, dekId, now, zeroDek);
     if (!dekEntry) {
-      const dek = privateDecrypt(
-        {
-          key: keyEntry.value,
-          padding: constants.RSA_PKCS1_OAEP_PADDING,
-          oaepHash: 'sha256',
-        },
-        Buffer.from(envelope.encryptedDEK, 'base64')
-      );
+      const dek = decryptEnvelopeDek(envelope.encryptedDEK, keyEntry.value);
       storeCacheEntry(
         dekCache,
         dekId,
         dek,
+        now,
         now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
         NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
         zeroDek
@@ -168,18 +149,7 @@ function decryptEnvelopeWithCache(
       if (!dekEntry) throw new Error('DEK cache unavailable');
     }
 
-    const encryptedDataBuffer = Buffer.from(envelope.encryptedData, 'base64');
-    if (encryptedDataBuffer.length < 32) {
-      throw new EncryptionFormatError('Invalid encrypted data: too short');
-    }
-    const iv = encryptedDataBuffer.subarray(0, 16);
-    const authTag = encryptedDataBuffer.subarray(encryptedDataBuffer.length - 16);
-    const encryptedData = encryptedDataBuffer.subarray(16, encryptedDataBuffer.length - 16);
-    const decipher = createDecipheriv('aes-256-gcm', dekEntry.value, iv);
-    decipher.setAuthTag(authTag);
-    let decrypted = decipher.update(encryptedData, undefined, 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
+    return decryptEnvelopeWithDek(envelope, dekEntry.value);
   } catch (error) {
     if (error instanceof EncryptionFormatError) throw error;
     if (error instanceof Error) {

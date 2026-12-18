@@ -213,6 +213,36 @@ describe('network secret admission', () => {
     expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
     expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
   });
+  it('sweeps and zeroes expired DEK buffers when another entry is accessed', async () => {
+    const fixture = await networkSecretFixture();
+    const secret = fixture.grant.networkSecrets?.[0];
+    if (!secret || !('envelope' in secret)) throw new Error('Missing envelope fixture');
+    const publicKeyPem = createPublicKeyPem(fixture.privateKeyPem);
+    let now = fixture.deps.now?.() ?? Date.now();
+    const deps = { ...fixture.deps, now: () => now };
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    const expiredDek = vi.mocked(privateDecrypt).mock.results[0]?.value as Buffer | undefined;
+    if (!expiredDek) throw new Error('Missing cached DEK');
+    expect(expiredDek.some(byte => byte !== 0)).toBe(true);
+
+    secret.envelope = encryptWithPublicKey(fixture.value, publicKeyPem);
+    now += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS;
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(expiredDek.every(byte => byte === 0)).toBe(true);
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
+  });
   it('evicts the oldest cached DEK when the cache is full', async () => {
     const fixture = await networkSecretFixture();
     const secret = fixture.grant.networkSecrets?.[0];

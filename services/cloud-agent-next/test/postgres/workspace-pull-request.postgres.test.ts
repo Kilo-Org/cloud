@@ -31,6 +31,10 @@ const worktrees = {
   completedDeletion: `worktree_${randomUUID()}`,
   otherOwner: `worktree_${randomUUID()}`,
   mixedTenant: `worktree_${randomUUID()}`,
+  branchOpenOutranksVerifiedOpen: `worktree_${randomUUID()}`,
+  verifiedOpenOutranksBranchClosed: `worktree_${randomUUID()}`,
+  branchClosedOutranksVerifiedClosed: `worktree_${randomUUID()}`,
+  verifiedHigherNumberWins: `worktree_${randomUUID()}`,
 };
 const organizationA = randomUUID();
 const organizationB = randomUUID();
@@ -161,6 +165,30 @@ beforeAll(async () => {
       git_url: gitUrl,
       git_branch: branch,
     },
+    {
+      worktree_id: worktrees.branchOpenOutranksVerifiedOpen,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-open',
+    },
+    {
+      worktree_id: worktrees.verifiedOpenOutranksBranchClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-closed',
+    },
+    {
+      worktree_id: worktrees.branchClosedOutranksVerifiedClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-closed-2',
+    },
+    {
+      worktree_id: worktrees.verifiedHigherNumberWins,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-no-branch-cache',
+    },
   ]);
 
   await client.db.insert(github_branch_pull_requests).values([
@@ -244,6 +272,110 @@ beforeAll(async () => {
       review_decision_pending: false,
       pr_last_synced_at: '2026-10-21T12:00:00Z',
     },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-open',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/101',
+      pr_number: 101,
+      pr_state: 'open',
+      pr_title: 'Open branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-open-under-open',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/102',
+      pr_number: 102,
+      pr_state: 'open',
+      pr_title: 'Verified open PR behind an open branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-closed',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/103',
+      pr_number: 103,
+      pr_state: 'closed',
+      pr_title: 'Closed branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-open',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/104',
+      pr_number: 104,
+      pr_state: 'open',
+      pr_title: 'Verified open PR over closed branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-closed-2',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/105',
+      pr_number: 105,
+      pr_state: 'closed',
+      pr_title: 'Closed branch PR with lower number',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-closed',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/106',
+      pr_number: 106,
+      pr_state: 'closed',
+      pr_title: 'Verified closed PR with higher number',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-107',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/107',
+      pr_number: 107,
+      pr_state: 'open',
+      pr_title: 'Lower verified PR number',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-108',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/108',
+      pr_number: 108,
+      pr_state: 'open',
+      pr_title: 'Higher verified PR number',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
   ]);
 
   await insertSession({
@@ -297,6 +429,41 @@ beforeAll(async () => {
     userId: otherUser,
     prUrl: 'https://github.com/Kilo-Org/cloud/pull/999',
     prNumber: 999,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.branchOpenOutranksVerifiedOpen,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/102',
+    prNumber: 102,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedOpenOutranksBranchClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/104',
+    prNumber: 104,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.branchClosedOutranksVerifiedClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/106',
+    prNumber: 106,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedHigherNumberWins,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/107',
+    prNumber: 107,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedHigherNumberWins,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/108',
+    prNumber: 108,
     prLinkVerifiedAt: '2026-10-21T12:00:00Z',
   });
 });
@@ -435,5 +602,54 @@ describe('workspace PR projection against PostgreSQL', () => {
         })
       )
     ).toMatchObject({ number: 321, title: 'Organization A PR' });
+  });
+
+  it('ranks open and draft PRs over closed ones and branch PRs over verified links', async () => {
+    const read = (workspaceId: string) =>
+      readWorkspacePullRequestSummaries(
+        { HYPERDRIVE: { connectionString } as Hyperdrive },
+        { userId: owner, workspaces: [{ workspaceId, organizationId: null }] }
+      );
+
+    // An open branch PR beats a verified open PR and skips the verified-link lookup.
+    expect(
+      (await read(worktrees.branchOpenOutranksVerifiedOpen)).get(
+        personal(worktrees.branchOpenOutranksVerifiedOpen)
+      )?.number
+    ).toBe(101);
+    // An open verified PR beats a closed branch PR.
+    expect(
+      (await read(worktrees.verifiedOpenOutranksBranchClosed)).get(
+        personal(worktrees.verifiedOpenOutranksBranchClosed)
+      )?.number
+    ).toBe(104);
+    // Equal status keeps the branch PR even when the verified PR has a higher number.
+    expect(
+      (await read(worktrees.branchClosedOutranksVerifiedClosed)).get(
+        personal(worktrees.branchClosedOutranksVerifiedClosed)
+      )?.number
+    ).toBe(105);
+    // Remaining verified-link ties pick the higher PR number.
+    expect(
+      (await read(worktrees.verifiedHigherNumberWins)).get(
+        personal(worktrees.verifiedHigherNumberWins)
+      )?.number
+    ).toBe(108);
+  });
+
+  it('deduplicates repeated workspace targets', async () => {
+    const summaries = await readWorkspacePullRequestSummaries(
+      { HYPERDRIVE: { connectionString } as Hyperdrive },
+      {
+        userId: owner,
+        workspaces: [
+          { workspaceId: worktrees.multiSession, organizationId: null },
+          { workspaceId: worktrees.multiSession, organizationId: null },
+        ],
+      }
+    );
+
+    expect([...summaries.keys()]).toEqual([personal(worktrees.multiSession)]);
+    expect(summaries.get(personal(worktrees.multiSession))?.number).toBe(142);
   });
 });

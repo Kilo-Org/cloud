@@ -15,9 +15,17 @@ import {
   kilo2PartPosition,
   type Kilo2ContentLayout,
 } from './kilo2-source-messages';
-import type { SessionSnapshot } from './types';
+import { structuralEqual } from './storage/helpers';
+import type { Part, SessionSnapshot } from './types';
 
 const MAX_TRACKED_MESSAGES = 2048;
+const EMITTED_STATE_TTL_MS = 5 * 60 * 1000;
+
+type EmittedMessageState = {
+  info: SessionSnapshot['messages'][number]['info'];
+  parts: Map<string, Part>;
+  touchedAt: number;
+};
 
 const conversationEnvelopeSchema = z.object({ type: z.string(), properties: z.unknown() });
 
@@ -53,11 +61,28 @@ function layoutFromProjected(
   return { positions, next };
 }
 
-export function createConversationSourceReader() {
+export function createConversationSourceReader(options?: { now?: () => number }) {
+  const now = options?.now ?? Date.now;
   const completed = new Set<string>();
+  // Last emitted projection per message, bounded and short-lived so a long
+  // session cannot retain stale transcript state. Entries are refreshed on
+  // access and invalidated explicitly when another path mutates a part.
+  const emittedStates = new Map<string, EmittedMessageState>();
   // Native content order is array position; a text event names its part by ordinal.
   const layouts = new Map<string, Kilo2ContentLayout>();
   const reasoningStarts = new Map<string, Map<string, number>>();
+  function getEmittedState(messageId: string): EmittedMessageState | undefined {
+    const state = emittedStates.get(messageId);
+    if (!state) return undefined;
+    if (now() - state.touchedAt >= EMITTED_STATE_TTL_MS) {
+      emittedStates.delete(messageId);
+      return undefined;
+    }
+    return state;
+  }
+  function invalidateEmittedPart(messageId: string, partId: string): void {
+    getEmittedState(messageId)?.parts.delete(partId);
+  }
   function observeReasoning(
     messageId: string,
     parts: SessionSnapshot['messages'][number]['parts']
@@ -99,10 +124,26 @@ export function createConversationSourceReader() {
       const display = projectKilo2Message(source.session, message, parentID);
       if (!display) return [];
       observeReasoning(message.id, display.parts);
-      return [
-        { type: 'message.updated', info: display.info },
-        ...display.parts.map((part): ChatEvent => ({ type: 'message.part.updated', part })),
-      ];
+      const cached = getEmittedState(message.id);
+      const nextParts = new Map<string, Part>();
+      const events: NormalizedEvent[] = [];
+      if (!cached || !structuralEqual(cached.info, display.info)) {
+        events.push({ type: 'message.updated', info: display.info });
+      }
+      for (const part of display.parts) {
+        nextParts.set(part.id, part);
+        const previous = cached?.parts.get(part.id);
+        if (!cached || previous === undefined || !structuralEqual(previous, part)) {
+          events.push({ type: 'message.part.updated', part } satisfies ChatEvent);
+        }
+      }
+      setBounded(
+        emittedStates,
+        message.id,
+        { info: display.info, parts: nextParts, touchedAt: now() },
+        MAX_TRACKED_MESSAGES
+      );
+      return events;
     }
     if (type !== 'conversation.event') return [];
     const parsed = kilo2ConversationEventSchema.safeParse(properties);
@@ -121,6 +162,10 @@ export function createConversationSourceReader() {
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
     );
+    // A live text/reasoning event mutates its part outside the projection
+    // path, so a later message snapshot must re-emit it even if it matches an
+    // earlier snapshot.
+    invalidateEmittedPart(data.data.assistantMessageID, id);
     if (event.type.endsWith('.delta'))
       return [
         {
@@ -160,6 +205,7 @@ export function createConversationSourceReader() {
   }
   return {
     observeProjected(messages: SessionSnapshot['messages']): void {
+      emittedStates.clear();
       for (const message of messages) {
         observeReasoning(message.info.id, message.parts);
         const layout = layoutFromProjected(message);
@@ -173,6 +219,9 @@ export function createConversationSourceReader() {
         }
         setBounded(layouts, message.info.id, layout, MAX_TRACKED_MESSAGES);
       }
+    },
+    invalidate(): void {
+      emittedStates.clear();
     },
     /** Select the native reader at the SDK boundary. Renderers receive display events. */
     read(raw: CloudAgentEvent): { source: ConversationSource; events: NormalizedEvent[] } {

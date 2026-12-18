@@ -139,6 +139,22 @@ describe('createMemoryStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('structurally equal message updates do not notify subscribers', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
+
+      s.upsertMessage(makeMsg('msg-1', 'assistant'));
+      expect(messageCb).toHaveBeenCalledTimes(1);
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));

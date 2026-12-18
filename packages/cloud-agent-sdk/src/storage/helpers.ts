@@ -11,6 +11,35 @@ function messageIdKey(value: string): string {
 const partIdKey = (part: Part): string => part.id;
 
 /**
+ * Plain-data structural equality for projected messages and parts. Avoids
+ * allocating serialized copies on the hot live-update path.
+ */
+function structuralEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let index = 0; index < a.length; index += 1) {
+      if (!structuralEqual(a[index], b[index])) return false;
+    }
+    return true;
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+    if (!structuralEqual(left[key], right[key])) return false;
+  }
+  return true;
+}
+
+/**
  * Insert `item` before the first element whose sort key is not less than the
  * item's key, so equal keys keep their arriving order. Returns a new array and
  * leaves `arr` untouched.
@@ -324,7 +353,16 @@ function upsertPartDroppingStaleSyntheticParts(
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
     !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
+  const dropsSynthetic =
+    shouldDropSynthetic &&
+    arr.some(
+      existing =>
+        existing.id !== part.id &&
+        existing.messageID === messageId &&
+        existing.type === part.type &&
+        Reflect.get(existing, 'synthetic') === true
+    );
+  const filtered = dropsSynthetic
     ? arr.filter(
         existing =>
           existing.id === part.id ||
@@ -356,10 +394,22 @@ function upsertPartDroppingStaleSyntheticParts(
       isPreviewOfStoredTool(existing, part)
     )
       return arr;
+    // A replay of the exact stored part is a no-op for readers: reuse the
+    // stored array and object, but still record the newer ordering evidence.
+    if (existing !== undefined && structuralEqual(existing, part)) {
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        existing.id,
+        eventTime ?? partSettledAt(existing) ?? storedEventTime
+      );
+      if (filtered === arr) return arr;
+      return filtered;
+    }
     // The rejection paths above drop the incoming part, so they must not pay
     // for a copy of it.
     const nextPart = clonePart(part);
-    const nextArr = [...filtered];
+    const nextArr = filtered === arr ? [...filtered] : filtered;
     nextArr[idx] = nextPart;
     // Remember the ordering evidence the accepted update actually won on: its
     // own event time, else the settle time that ordered it here. Dropping that
@@ -601,6 +651,7 @@ export {
   createReadonlyPartView,
   createSeedTextPart,
   createSubscriberRegistry,
+  structuralEqual,
   forgetPartUpdateTime,
   applyMessageIdBatch,
   insertSortedBy,

@@ -894,6 +894,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         liveReadsShouldRun = false;
         applyLiveReadState();
         closeConnection('destroy');
+        sources.invalidate();
         cancelSnapshotRetry();
         lifecycleGeneration += 1;
         stoppedReceived = false;
@@ -929,6 +930,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
         cancelSnapshotRetry();
         lifecycleGeneration += 1;
         closeConnection('destroy');
+        sources.invalidate();
         eventVersions.clear();
         sessionInfoVersions.clear();
       },

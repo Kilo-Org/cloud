@@ -539,6 +539,30 @@ describe('upsertPartDroppingStaleSyntheticParts', () => {
 
     expect(result.map(part => part.id)).toEqual(['prt-real']);
   });
+
+  test('returns the stored array without cloning for an unchanged part and records newer evidence', () => {
+    const arr = upsert([], makePart('p-1', 'same'), 100);
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const result = upsert(arr, makePart('p-1', 'same'), 200);
+      expect(result).toBe(arr);
+      expect(cloneSpy).not.toHaveBeenCalled();
+      expect(orderingEvidence.get('m\u0000p-1')).toBe(200);
+    } finally {
+      cloneSpy.mockRestore();
+    }
+  });
+
+  test('still drops synthetic placeholders when the incoming part is unchanged', () => {
+    const realPart = makePart('p-1', 'same');
+    const syntheticPart = { ...makePart('optimistic', 'same'), synthetic: true };
+    const arr = [syntheticPart, realPart];
+
+    const result = upsert(arr, makePart('p-1', 'same'), 100);
+
+    expect(result).not.toBe(arr);
+    expect(result).toEqual([realPart]);
+  });
 });
 
 describe('tool part lifecycle ordering', () => {

@@ -60,6 +60,41 @@ describe('createJotaiStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('structurally equal message updates skip revisions and notifications', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const revision = store.get(s.atoms.messagesRevision);
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(store.get(s.atoms.messagesRevision)).toBe(revision);
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
+
+      s.upsertMessage(makeMsg('msg-1', 'assistant'));
+      expect(store.get(s.atoms.messagesRevision)).toBe(revision + 1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
+    });
+
+    test('structurally equal message updates do not flush pending part deltas', () => {
+      const queued: (() => void)[] = [];
+      const localStore = createStore();
+      const local = createJotaiStorage(localStore, { schedule: cb => queued.push(cb) });
+      local.upsertMessage(makeMsg('msg-1'));
+      const partsRevision = localStore.get(local.atoms.partsRevision);
+      local.applyPartDelta('msg-1', 'p-1', 'text', 'chunk');
+
+      local.upsertMessage(makeMsg('msg-1'));
+
+      expect(localStore.get(local.atoms.partsRevision)).toBe(partsRevision);
+      expect(queued).toHaveLength(1);
+      queued[0]?.();
+      expect(localStore.get(local.atoms.partsRevision)).toBe(partsRevision + 1);
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));

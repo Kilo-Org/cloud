@@ -21,6 +21,7 @@ import {
   messageIdsKey,
   publishPartsChanged,
   readPartsSnapshot,
+  structuralEqual,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -148,6 +149,7 @@ function createMemoryStorage(): SessionStorage {
   const storage: SessionStorage = {
     upsertMessage(info) {
       const existing = messages.get(info.id);
+      if (existing && structuralEqual(existing, info)) return;
       messages.set(info.id, info);
       if (existing) {
         notifyMessage(info.id);

@@ -248,10 +248,17 @@ describe('versioned native conversation sources', () => {
     expect(running[1]).toMatchObject({
       part: { id: kilo2PartId(message.id, 0), type: 'compaction', auto: true },
     });
-    expect(completed[1]).toEqual(running[1]);
     const restored = readKilo2Messages(session, [completedMessage])[0];
-    expect(completed.slice(1)).toEqual(
-      restored.parts.map(part => ({ type: 'message.part.updated', part }))
+    expect(completed).toEqual([
+      { type: 'message.updated', info: restored.info },
+      { type: 'message.part.updated', part: restored.parts[1] },
+    ]);
+    const partsById = new Map<string, (typeof restored.parts)[number]>();
+    for (const event of [...running, ...completed]) {
+      if (event.type === 'message.part.updated') partsById.set(event.part.id, event.part);
+    }
+    expect([...partsById.values()].sort((a, b) => a.id.localeCompare(b.id))).toEqual(
+      restored.parts
     );
     expect(restored.parts[2]).toMatchObject({
       id: kilo2PartId(message.id, 1),
@@ -575,10 +582,10 @@ describe('versioned native conversation sources', () => {
     // The second text item follows the tool, although its text ordinal is 1.
     expect(partIds(text('session.text.started', 1))).toEqual(['msg_live_000002']);
     expect(partIds(text('session.text.delta', 1, { delta: 'af' }))).toEqual(['msg_live_000002']);
-    // A snapshot that already holds the item keeps its identity, so no part is duplicated.
+    // A snapshot that already holds the item keeps its identity, so only the new part is emitted.
     expect(
       partIds(snapshot([{ type: 'text', text: 'before' }, tool, { type: 'text', text: 'after' }]))
-    ).toEqual(['msg_live_000000', 'msg_live_000001', 'msg_live_000002']);
+    ).toEqual(['msg_live_000002']);
     expect(partIds(text('session.text.ended', 1, { text: 'after' }))).toEqual(['msg_live_000002']);
     expect(partIds(text('session.reasoning.started', 0))).toEqual(['msg_live_000003']);
   });
@@ -1224,5 +1231,153 @@ describe('absolute remote native attachments display without their file part', (
     });
     expect(hasIncompleteKilo2Assets(unmappedMediaTool)).toBe(true);
     expect(hasUnresolvedKilo2Assets(unmappedMediaTool)).toBe(true);
+  });
+});
+
+describe('live v2 update diffing', () => {
+  const liveMessage = (id: string, content: unknown[]) => ({
+    id,
+    type: 'assistant',
+    time: { created: 2 },
+    content,
+  });
+
+  it('emits each new part once across a growing message and skips unchanged info', () => {
+    const reader = createConversationSourceReader();
+    const parts = 40;
+    let partEvents = 0;
+    let infoEvents = 0;
+    for (let index = 1; index <= parts; index += 1) {
+      const content = Array.from({ length: index }, (_, item) => ({
+        type: 'text',
+        text: `part-${item}`,
+      }));
+      const events = reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: liveMessage('msg_growing', content),
+        })
+      ).events;
+      for (const event of events) {
+        if (event.type === 'message.part.updated') partEvents += 1;
+        if (event.type === 'message.updated') infoEvents += 1;
+      }
+      if (index > 1) {
+        expect(events).toEqual([
+          expect.objectContaining({
+            type: 'message.part.updated',
+            part: expect.objectContaining({ id: kilo2PartId('msg_growing', index - 1) }),
+          }),
+        ]);
+      }
+    }
+    expect(partEvents).toBe(parts);
+    expect(infoEvents).toBe(1);
+  });
+
+  it('re-emits a part mutated by a live event and deduplicates identical replays', () => {
+    const reader = createConversationSourceReader();
+    const message = liveMessage('msg_live_part', [{ type: 'text', text: 'hello' }]);
+    const snapshot = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+
+    expect(snapshot()).toHaveLength(2);
+    expect(snapshot()).toEqual([]);
+
+    reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_text_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: session.id,
+            assistantMessageID: 'msg_live_part',
+            ordinal: 0,
+            delta: '!',
+          },
+        },
+      })
+    );
+    expect(snapshot()).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: kilo2PartId('msg_live_part', 0), text: 'hello' }),
+      }),
+    ]);
+    expect(snapshot()).toEqual([]);
+  });
+
+  it('expires emitted state after the TTL and on explicit invalidation', () => {
+    let clock = 0;
+    const reader = createConversationSourceReader({ now: () => clock });
+    const message = liveMessage('msg_ttl', [{ type: 'text', text: 'same' }]);
+    const snapshot = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+
+    expect(snapshot()).toHaveLength(2);
+    clock += 4 * 60 * 1000;
+    expect(snapshot()).toEqual([]);
+    clock += 6 * 60 * 1000;
+    expect(snapshot()).toHaveLength(2);
+
+    reader.invalidate();
+    expect(snapshot()).toHaveLength(2);
+    reader.observeProjected([
+      {
+        info: {
+          id: 'msg_ttl',
+          sessionID: session.id,
+          role: 'assistant',
+          time: { created: 2 },
+        } as MessageInfo,
+        parts: [
+          {
+            id: kilo2PartId('msg_ttl', 0),
+            sessionID: session.id,
+            messageID: 'msg_ttl',
+            type: 'text',
+            text: 'same',
+          },
+        ],
+      },
+    ]);
+    expect(snapshot()).toHaveLength(2);
+  });
+
+  it('evicts the oldest message state once the bound is exceeded', () => {
+    const reader = createConversationSourceReader();
+    let lastId = '';
+    for (let index = 0; index < 2049; index += 1) {
+      const id = `msg_bounded_${index}`;
+      lastId = id;
+      reader.read(
+        wire('conversation.message.updated', {
+          sessionID: session.id,
+          source,
+          message: liveMessage(id, [{ type: 'text', text: 'x' }]),
+        })
+      );
+    }
+    const oldest = reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source,
+        message: liveMessage('msg_bounded_0', [{ type: 'text', text: 'x' }]),
+      })
+    ).events;
+    expect(oldest).toHaveLength(2);
+    const newest = reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source,
+        message: liveMessage(lastId, [{ type: 'text', text: 'x' }]),
+      })
+    ).events;
+    expect(newest).toEqual([]);
   });
 });

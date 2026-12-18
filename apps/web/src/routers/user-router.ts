@@ -26,6 +26,12 @@ import {
   validateEditableDisplayName,
 } from '@/lib/user/profile-image-url';
 import {
+  buildManagedAvatarUrl,
+  MAX_AVATAR_BASE64_LENGTH,
+  validateAvatarUpload,
+} from '@/lib/user/avatar';
+import { isAvatarUploadRateLimited } from '@/lib/user/avatar-rate-limit';
+import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
   sendSignInCodeEmail,
@@ -112,6 +118,7 @@ import {
   device_sessions,
   auto_top_up_configs,
   user_auth_provider,
+  user_avatars,
   kiloclaw_instances,
   kiloclaw_subscriptions,
   user_notification_preferences,
@@ -2148,6 +2155,110 @@ export const userRouter = createTRPCRouter({
       }
 
       await db.update(kilocode_users).set(updates).where(eq(kilocode_users.id, ctx.user.id));
+
+      return successResult();
+    }),
+
+  uploadAvatar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
+    .input(
+      z.object({
+        data_base64: z.string().min(1).max(MAX_AVATAR_BASE64_LENGTH),
+      })
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (await isAvatarUploadRateLimited(ctx.user.id)) {
+        throw new TRPCError({
+          code: 'TOO_MANY_REQUESTS',
+          message: 'Too many avatar uploads. Please wait before trying again.',
+        });
+      }
+
+      const validated = validateAvatarUpload(input.data_base64);
+      if (!validated.ok) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: validated.error,
+        });
+      }
+
+      const imageUrl = await db.transaction(async tx => {
+        const [userRow] = await tx
+          .select({
+            id: kilocode_users.id,
+            blocked_at: kilocode_users.blocked_at,
+            blocked_reason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id))
+          .for('update');
+
+        if (!userRow || isBlockedAccount(userRow)) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+
+        await tx.delete(user_avatars).where(eq(user_avatars.user_id, ctx.user.id));
+
+        const [inserted] = await tx
+          .insert(user_avatars)
+          .values({
+            user_id: ctx.user.id,
+            content_type: validated.value.contentType,
+            data_base64: validated.value.dataBase64,
+            size_bytes: validated.value.sizeBytes,
+          })
+          .returning({ id: user_avatars.id });
+
+        if (!inserted) {
+          throw new TRPCError({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Failed to store avatar image.',
+          });
+        }
+
+        const publicUrl = buildManagedAvatarUrl(inserted.id);
+
+        await tx
+          .update(kilocode_users)
+          .set({
+            google_user_image_url: publicUrl,
+            avatar_edited_at: new Date().toISOString(),
+          })
+          .where(eq(kilocode_users.id, ctx.user.id));
+
+        return publicUrl;
+      });
+
+      return successResult({ image_url: imageUrl });
+    }),
+
+  removeAvatar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.profileWrite })
+    .mutation(async ({ ctx }) => {
+      await db.transaction(async tx => {
+        const [userRow] = await tx
+          .select({
+            id: kilocode_users.id,
+            blocked_at: kilocode_users.blocked_at,
+            blocked_reason: kilocode_users.blocked_reason,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, ctx.user.id))
+          .for('update');
+
+        if (!userRow || isBlockedAccount(userRow)) {
+          throw new TRPCError({ code: 'FORBIDDEN' });
+        }
+
+        await tx.delete(user_avatars).where(eq(user_avatars.user_id, ctx.user.id));
+        await tx
+          .update(kilocode_users)
+          .set({
+            google_user_image_url: '',
+            avatar_edited_at: new Date().toISOString(),
+          })
+          .where(eq(kilocode_users.id, ctx.user.id));
+      });
 
       return successResult();
     }),

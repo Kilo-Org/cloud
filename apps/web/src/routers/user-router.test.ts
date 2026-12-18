@@ -26,6 +26,7 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   user_activity_tokens,
+  user_avatars,
   user_notification_preferences,
   user_push_tokens,
 } from '@kilocode/db/schema';
@@ -59,6 +60,8 @@ import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-use
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
 import type * as OrganizationsModule from '@kilocode/web-shared/lib/organizations/organizations';
+import { isAvatarUploadRateLimited } from '@/lib/user/avatar-rate-limit';
+import { extractManagedAvatarId } from '@/lib/user/avatar';
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -76,6 +79,10 @@ jest.mock('@kilocode/web-shared/lib/email', () => {
 
 jest.mock('@/lib/user/gdpr-removal', () => ({
   performGdprRemoval: jest.fn(),
+}));
+
+jest.mock('@/lib/user/avatar-rate-limit', () => ({
+  isAvatarUploadRateLimited: jest.fn(async () => false),
 }));
 
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
@@ -4227,5 +4234,110 @@ describe('user router - organization-scoped account linking', () => {
       .from(device_sessions)
       .where(eq(device_sessions.id, sessionId));
     expect(device?.revoked_at).toBeNull();
+  });
+});
+
+function makeValidAvatarPngBase64(width = 64, height = 64): string {
+  const makeChunk = (type: string, data: Buffer) => {
+    const chunk = Buffer.alloc(12 + data.length);
+    chunk.writeUInt32BE(data.length, 0);
+    chunk.write(type, 4, 'ascii');
+    data.copy(chunk, 8);
+    return chunk;
+  };
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdrData = Buffer.alloc(13);
+  ihdrData.writeUInt32BE(width, 0);
+  ihdrData.writeUInt32BE(height, 4);
+  ihdrData[8] = 8;
+  ihdrData[9] = 6;
+  return Buffer.concat([
+    signature,
+    makeChunk('IHDR', ihdrData),
+    makeChunk('IDAT', Buffer.from([0x78, 0x9c])),
+    makeChunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64');
+}
+
+describe('user router - self-serve avatars', () => {
+  beforeEach(() => {
+    jest.mocked(isAvatarUploadRateLimited).mockResolvedValue(false);
+  });
+
+  it('uploads, replaces, and removes a custom avatar while keeping avatar_edited_at set', async () => {
+    const user = await insertTestUser({
+      google_user_image_url: 'https://lh3.googleusercontent.com/initial-avatar',
+    });
+    const caller = await createCallerForUser(user.id);
+
+    const first = await caller.user.uploadAvatar({ data_base64: makeValidAvatarPngBase64(64, 64) });
+    const firstId = extractManagedAvatarId(first.image_url);
+    expect(firstId).not.toBeNull();
+
+    const rowsAfterFirst = await db
+      .select({ id: user_avatars.id, content_type: user_avatars.content_type })
+      .from(user_avatars)
+      .where(eq(user_avatars.user_id, user.id));
+    expect(rowsAfterFirst).toEqual([{ id: firstId, content_type: 'image/png' }]);
+
+    const second = await caller.user.uploadAvatar({
+      data_base64: makeValidAvatarPngBase64(128, 128),
+    });
+    const secondId = extractManagedAvatarId(second.image_url);
+    expect(secondId).not.toBeNull();
+    expect(secondId).not.toBe(firstId);
+
+    const rowsAfterSecond = await db
+      .select({ id: user_avatars.id })
+      .from(user_avatars)
+      .where(eq(user_avatars.user_id, user.id));
+    expect(rowsAfterSecond).toEqual([{ id: secondId }]);
+
+    await caller.user.removeAvatar();
+
+    const rowsAfterRemove = await db
+      .select({ id: user_avatars.id })
+      .from(user_avatars)
+      .where(eq(user_avatars.user_id, user.id));
+    expect(rowsAfterRemove).toEqual([]);
+
+    const [updatedUser] = await db
+      .select({
+        google_user_image_url: kilocode_users.google_user_image_url,
+        avatar_edited_at: kilocode_users.avatar_edited_at,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, user.id));
+    expect(updatedUser?.google_user_image_url).toBe('');
+    expect(updatedUser?.avatar_edited_at).not.toBeNull();
+  });
+
+  it('rejects invalid payloads with BAD_REQUEST and rate-limited uploads with TOO_MANY_REQUESTS', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+
+    await expect(
+      caller.user.uploadAvatar({ data_base64: Buffer.from('<svg/>').toString('base64') })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+    jest.mocked(isAvatarUploadRateLimited).mockResolvedValueOnce(true);
+    await expect(
+      caller.user.uploadAvatar({ data_base64: makeValidAvatarPngBase64() })
+    ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
+  });
+
+  it('rejects uploadAvatar and removeAvatar for blocked accounts with FORBIDDEN', async () => {
+    const user = await insertTestUser();
+    const caller = await createCallerForUser(user.id);
+
+    await db
+      .update(kilocode_users)
+      .set({ blocked_at: new Date().toISOString(), blocked_reason: 'abuse' })
+      .where(eq(kilocode_users.id, user.id));
+
+    await expect(
+      caller.user.uploadAvatar({ data_base64: makeValidAvatarPngBase64() })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(caller.user.removeAvatar()).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });

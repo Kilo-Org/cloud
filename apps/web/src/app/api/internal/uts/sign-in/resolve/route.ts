@@ -88,7 +88,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { and, eq, isNotNull, ne, or, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
 const grants = [{ scope: UTS_SIGN_IN_RESOLVE_SCOPE, workload: 'uts', caller: 'uts' }];
@@ -832,15 +832,20 @@ async function reconcileWorkosSignIn(
         );
         const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
         const imageUrlChanged =
-          validatedImageUrl !== null && locked.google_user_image_url !== validatedImageUrl;
-        if (backfilledName !== null || imageUrlChanged) {
+          locked.avatar_edited_at === null &&
+          validatedImageUrl !== null &&
+          locked.google_user_image_url !== validatedImageUrl;
+        if (backfilledName !== null) {
           await tx
             .update(users)
-            .set({
-              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
-              ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-            })
+            .set({ google_user_name: backfilledName })
             .where(eq(users.id, locked.id));
+        }
+        if (imageUrlChanged) {
+          await tx
+            .update(users)
+            .set({ google_user_image_url: validatedImageUrl })
+            .where(and(eq(users.id, locked.id), isNull(users.avatar_edited_at)));
         }
       }
       if (!restoring) {

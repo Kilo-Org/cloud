@@ -659,6 +659,12 @@ export const kilocode_users = pgTable(
      * interactive WorkOS SSO sign-ins may keep `google_user_name` synced with IdP renames.
      */
     display_name_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
+
+    /**
+     * Set when the user uploads a custom avatar via profile settings. Null means
+     * OAuth/SSO sign-ins may sync `google_user_image_url` from the identity provider.
+     */
+    avatar_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -725,6 +731,28 @@ export const kilocode_users = pgTable(
 );
 
 export type User = typeof kilocode_users.$inferSelect;
+
+/**
+ * Self-serve custom profile avatars uploaded on `/profile`, served publicly at
+ * `/api/avatars/[id]`. Each user keeps at most one active row; uploading replaces
+ * prior rows and account erasure removes them.
+ */
+export const user_avatars = pgTable(
+  'user_avatars',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    content_type: text().notNull(),
+    data_base64: text().notNull(),
+    size_bytes: integer().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('UQ_user_avatars_user_id').on(table.user_id)]
+);
+
+export type UserAvatar = typeof user_avatars.$inferSelect;
 
 /**
  * One row per web sign-out confirmation that rotated `web_session_pepper`. The receipt makes a

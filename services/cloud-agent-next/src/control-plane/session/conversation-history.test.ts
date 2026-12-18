@@ -110,7 +110,7 @@ async function fixture() {
       source
     );
   };
-  return { db, queries, insertMessage, readPage, recorded };
+  return { db, queries, insertMessage, readPage, recorded, sqlite };
 }
 
 function payloadQueries(recorded: RecordedQuery[]) {
@@ -119,6 +119,7 @@ function payloadQueries(recorded: RecordedQuery[]) {
       /select/i.test(query) &&
       /payload/i.test(query) &&
       !/length\(/i.test(query) &&
+      !/json_valid\(/i.test(query) &&
       /from\s+[`"]?events/i.test(query)
   );
 }
@@ -159,6 +160,76 @@ it('reads payloads in bounded primary-key batches and pages in order', async () 
     Array.from({ length: 10 }, (_, index) => `msg_${String(index + 1).padStart(3, '0')}`)
   );
   expect(second.nextCursor).toBeNull();
+});
+
+it('seeks the partial covering index for first and cursor-paginated pages', async () => {
+  const { insertMessage, readPage, recorded, sqlite } = await fixture();
+  for (let index = 1; index <= 3; index++) {
+    insertMessage({
+      id: `msg_${String(index).padStart(3, '0')}`,
+      created: index,
+      type: 'user',
+      mutationCursor: index,
+    });
+  }
+  const plan = () => {
+    const candidate = recorded.find(
+      ({ query }) => /\bselect\b/i.test(query) && /\border by\b/i.test(query)
+    );
+    if (candidate === undefined) throw new Error('Missing candidate query');
+    return sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${candidate.query}`)
+      .all(...candidate.params)
+      .map(row => String((row as { detail: unknown }).detail))
+      .join('\n');
+  };
+
+  const first = readPage({ limit: 2, toolDisplay: 'full' });
+  expect(first.nextCursor).not.toBeNull();
+  const firstPlan = plan();
+  expect(firstPlan).toMatch(/USING (?:COVERING )?INDEX idx_events_kilo2_messages/);
+  expect(firstPlan).not.toMatch(/SCAN events\b/i);
+  expect(firstPlan).not.toContain('events_entity_id_unique');
+  expect(firstPlan).not.toContain('idx_events_type');
+  expect(firstPlan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+
+  readPage({ limit: 2, cursor: first.nextCursor!, toolDisplay: 'full' });
+  const cursorPlan = plan();
+  expect(cursorPlan).toMatch(/USING (?:COVERING )?INDEX idx_events_kilo2_messages/);
+  expect(cursorPlan).not.toMatch(/SCAN events\b/i);
+  expect(cursorPlan).not.toContain('events_entity_id_unique');
+  expect(cursorPlan).not.toContain('idx_events_type');
+  expect(cursorPlan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
+});
+
+it('fails the page read when a stored message payload is malformed', async () => {
+  const { insertMessage, readPage, sqlite } = await fixture();
+  insertMessage({ id: 'msg_corrupt', created: 1, type: 'user', mutationCursor: 1 });
+  sqlite
+    .prepare('UPDATE events SET payload = ? WHERE entity_id = ?')
+    .run('{', 'message/msg_corrupt');
+  expect(() => readPage({ limit: 1, toolDisplay: 'full' })).toThrow('malformed JSON');
+});
+
+it('seeks the malformed-message index instead of scanning message rows', async () => {
+  const { insertMessage, readPage, recorded, sqlite } = await fixture();
+  insertMessage({ id: 'msg_001', created: 1, type: 'user', mutationCursor: 1 });
+  readPage({ limit: 1, toolDisplay: 'full' });
+  const malformed = recorded.find(
+    ({ query }) => /json_valid\(/i.test(query) && /=\s*0\b/.test(query)
+  );
+  if (malformed === undefined) throw new Error('Missing malformed payload probe');
+  const plan = sqlite
+    .prepare(`EXPLAIN QUERY PLAN ${malformed.query}`)
+    .all(...malformed.params)
+    .map(row => String((row as { detail: unknown }).detail))
+    .join('\n');
+  expect(plan).toMatch(/USING (?:COVERING )?INDEX idx_events_malformed_messages/);
+  expect(plan).not.toMatch(/SCAN events\b/i);
+  expect(plan).not.toContain('events_entity_id_unique');
+  expect(plan).not.toContain('idx_events_type');
+  expect(plan).not.toContain('idx_events_kilo2_messages');
+  expect(plan).not.toMatch(/USE TEMP B-TREE FOR ORDER BY/i);
 });
 
 it('previews an oversized stored row once and stops without reading older rows', async () => {

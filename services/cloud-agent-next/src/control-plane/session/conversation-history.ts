@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, lt, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   kilo2ConversationMessageSchema,
   kilo2ConversationSourceSchema,
@@ -14,7 +14,6 @@ import {
   type HistoryCursor,
   type SessionSnapshotRows,
 } from './history.js';
-import { isKilocodeRow } from './event-queries.js';
 import { events } from './sqlite-schema.js';
 import { projectKilo2MessageForDisplay } from '../../shared/tool-display-projection.js';
 
@@ -61,29 +60,40 @@ export function readKilo2MessagesPage(
     throw new Error('Session history cursor belongs to another session');
   if (source.session.id !== kiloSessionId)
     throw new Error('Conversation source belongs to another session');
+  // Keep malformed payloads a read failure instead of silently dropping the row
+  // the partial index excludes.
+  const malformed = db
+    .select({ id: events.id })
+    .from(events)
+    .where(
+      and(
+        eq(events.session_id, sessionId),
+        sql`${events.stream_event_type} = 'kilocode'`,
+        sql`${events.entity_id} >= 'message/'`,
+        sql`${events.entity_id} < 'message0'`,
+        sql`json_valid(${events.payload}) = 0`
+      )
+    )
+    .limit(1)
+    .get();
+  if (malformed !== undefined) throw new Error('malformed JSON');
   const createdAt = sql<number>`json_extract(${events.payload}, '$.properties.message.time.created')`;
   const messageId = sql<string>`json_extract(${events.payload}, '$.properties.message.id')`;
-  // Keep the read on the message entity range, as the v1 history reader does.
+  // Keep the read on the message entity range, as the v1 history reader does, and
+  // render the predicates literally so SQLite can use idx_events_kilo2_messages.
   const scope = and(
     eq(events.session_id, sessionId),
-    isKilocodeRow,
-    gte(events.entity_id, 'message/'),
-    lt(events.entity_id, 'message0'),
-    eq(sql<string>`json_extract(${events.payload}, '$.event')`, 'conversation.message.updated'),
+    sql`${events.stream_event_type} = 'kilocode'`,
+    sql`${events.entity_id} >= 'message/'`,
+    sql`${events.entity_id} < 'message0'`,
+    sql`json_valid(${events.payload})`,
+    sql`json_extract(${events.payload}, '$.event') = 'conversation.message.updated'`,
     eq(sql<string>`json_extract(${events.payload}, '$.properties.sessionID')`, kiloSessionId)
   );
   const before =
     cursor === undefined
       ? undefined
-      : or(
-          lt(createdAt, cursor.createdAt),
-          and(eq(createdAt, cursor.createdAt), lt(messageId, cursor.messageId)),
-          and(
-            eq(createdAt, cursor.createdAt),
-            eq(messageId, cursor.messageId),
-            lt(events.id, cursor.rowId)
-          )
-        );
+      : sql`(${createdAt}, ${messageId}, ${events.id}) < (${cursor.createdAt}, ${cursor.messageId}, ${cursor.rowId})`;
   const page: Kilo2MessagesPage = {
     kind: 'success',
     source,
@@ -115,7 +125,7 @@ export function readKilo2MessagesPage(
       createdAt,
       messageId,
       revision: events.mutation_cursor,
-      bytes: sql<number>`length(cast(${events.payload} as blob))`,
+      bytes: sql<number>`octet_length(${events.payload})`,
     })
     .from(events)
     .where(and(scope, before))

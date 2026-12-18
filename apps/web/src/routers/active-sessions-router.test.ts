@@ -583,6 +583,65 @@ describe('active-sessions-router', () => {
         await db.delete(organizations).where(eq(organizations.id, parent.id));
       }
     });
+
+    it('does not resolve organization SSO policies when the caller has no memberships', async () => {
+      const noOrgUser = await insertTestUser({
+        google_user_email: 'active-sessions-no-org@example.com',
+        google_user_name: 'Active Sessions No Org',
+        is_admin: false,
+      });
+      const fetchSpy = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValue(Response.json({ instances: [] }));
+      mockEffectiveMemberships.mockResolvedValueOnce([]);
+      const resolveSpy = mockResolveEffectiveOrganizationSsoPolicies.mockResolvedValueOnce(
+        new Map()
+      );
+      const caller = await createCallerForUser(noOrgUser.id);
+
+      await expect(caller.activeSessions.listInstances()).resolves.toEqual({ instances: [] });
+      expect(resolveSpy).not.toHaveBeenCalled();
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      {
+        name: 'listInstances',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.listInstances(),
+      },
+      {
+        name: 'createWebTicket',
+        invoke: (caller: Awaited<ReturnType<typeof createCallerForUser>>) =>
+          caller.activeSessions.createWebTicket(),
+      },
+    ])('bounds the organization SSO membership read for $name', async ({ invoke }) => {
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      const caller = await createCallerForUser(regularUser.id);
+      let lookupStarted: () => void = () => {};
+      const started = new Promise<void>(resolve => {
+        lookupStarted = resolve;
+      });
+      mockEffectiveMemberships.mockImplementationOnce(() => {
+        lookupStarted();
+        return new Promise(() => {});
+      });
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] });
+      try {
+        const failure = expectMintFailure(
+          invoke(caller),
+          'SERVICE_UNAVAILABLE',
+          'Organization SSO policy is unavailable'
+        );
+        await started;
+        await jest.advanceTimersByTimeAsync(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+        await failure;
+        expect(fetchSpy).not.toHaveBeenCalled();
+      } finally {
+        jest.useRealTimers();
+      }
+    });
   });
 
   describe('web ticket minting', () => {

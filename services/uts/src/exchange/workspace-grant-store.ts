@@ -339,7 +339,8 @@ export function sidebarGrant(
     // queueing behind authorization writes; the live predicate below is unchanged.
     if (action === 'status') await lockSubjectShared(tx, ownerId);
     else await lockSubject(tx, ownerId);
-    // Status/revoke are read-only/teardown and exempt; minting actions fence the answer.
+    // Revoke is teardown and exempt; register, derive, and verify enforce the full
+    // retryable authority fence. Status is not exempt: a fenced answer returns null.
     if (action === 'register' || action === 'verify' || action === 'derive')
       await assertAuthorityFence(tx, ownerId, authority);
     else if (action === 'status' && (await authorityAnswerFenced(tx, ownerId, authority)))

@@ -520,13 +520,13 @@ export class PreviewTunnel extends DurableObject<Env> {
   ): Promise<Opened<S>> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const wait = await this.currentOrDemandedTunnel();
-      if (!wait.ok) {
-        pipeline?.abort();
-        return { ok: false, failure: wait.reason };
-      }
       if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
         pipeline?.abort();
         return { ok: false, failure: 'expired' };
+      }
+      if (!wait.ok) {
+        pipeline?.abort();
+        return { ok: false, failure: wait.reason };
       }
       const tunnel = wait.tunnel;
       const stream = create(tunnel);

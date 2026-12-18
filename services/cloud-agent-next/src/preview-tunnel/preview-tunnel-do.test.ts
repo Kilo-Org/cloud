@@ -413,6 +413,41 @@ describe('PreviewTunnel open preparation', () => {
     expect(tunnel.sent).toHaveLength(0);
   });
 
+  it.each([
+    ['HTTP', {}],
+    ['WebSocket', { Upgrade: 'websocket', Connection: 'Upgrade' }],
+  ] as const)(
+    'returns 401 for a %s request when the session expires during a failed tunnel wait',
+    async (_label, upgradeHeaders) => {
+      vi.useFakeTimers();
+      const { instance, tunnel } = setup();
+      let deliver!: (wait: { ok: false; reason: 'unavailable' }) => void;
+      const waiting = new Promise<{ ok: false; reason: 'unavailable' }>(resolve => {
+        deliver = resolve;
+      });
+      vi.spyOn(
+        instance as unknown as {
+          currentOrDemandedTunnel: () => Promise<{ ok: false; reason: 'unavailable' }>;
+        },
+        'currentOrDemandedTunnel'
+      ).mockReturnValue(waiting);
+      const request = previewRequest(null, {
+        ...upgradeHeaders,
+        [PREVIEW_MARKER_EXPIRES_HEADER]: String(Date.now() + 1_000),
+      });
+      const pending = instance.fetch(request);
+      await flushMicrotasks();
+
+      vi.advanceTimersByTime(1_000);
+      deliver({ ok: false, reason: 'unavailable' });
+      const response = await pending;
+
+      expect(response.status).toBe(401);
+      expect(await response.text()).toBe('Preview session expired');
+      expect(tunnel.sent).toHaveLength(0);
+    }
+  );
+
   it('returns 401 and resets an opened stream when the session expires before the head', async () => {
     vi.useFakeTimers();
     const { instance, tunnel } = setup();

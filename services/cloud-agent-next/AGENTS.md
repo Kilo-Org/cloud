@@ -28,8 +28,9 @@ Git tokens (GitHub App installation tokens, managed GitLab tokens) are resolved 
 - `pnpm run test` - Unit tests (Vitest Node)
 - `pnpm run test:integration` - Integration tests in Workers runtime (Miniflare)
 - `pnpm run test:fake-llm` - Fake-LLM Worker + Durable Object tests in Miniflare (`vitest.fake-llm.config.ts`)
+- `pnpm run test:wrapper` - Wrapper runtime tests (`pnpm -C wrapper run test`, Bun)
 - `pnpm run typecheck:fake-llm` - Typecheck for the fake LLM implementation and its Worker test
-- `pnpm run test:all` - Unit + integration
+- `pnpm run test:all` - Unit + Workers integration + wrapper tests (`vitest run && vitest run --config vitest.workers.config.ts && pnpm run test:wrapper`)
 
 ### Local fake-LLM smoke harness
 
@@ -152,13 +153,13 @@ This pattern blocks API endpoints from running for external contributors who don
 ### Runtime Guidelines
 
 - Durable Object methods that are provably pure reads are marked with `retryable()` from `cloudflare:durable-objects`; a caller bounds a stub call with `withCallScope` and `stubRetryForDeadline` from `@kilocode/worker-utils`, and every other call runs once. Do not retry a write in an outer loop.
-- Execute commands inside a session context (use `session.exec(...)`, not `sandbox.exec(...)`)
 
 ### Testing Standards
 
-- Unit tests: `src/**/*.test.ts` (Vitest Node)
-- Integration tests: `test/**/*.test.ts` (Workers runtime)
-- Use `vitest.workers.config.ts` for Workers runtime tests
+- Unit tests (`vitest.config.ts`, Vitest Node): `src/**/*.test.ts`, `scripts/**/*.test.ts`, and `test/unit/**/*.test.ts` (excluding `test/integration/**/*.test.ts`)
+- Integration tests (`vitest.workers.config.ts`, Workers runtime): `test/integration/**/*.test.ts`
+- Other `test/` subtrees use dedicated configs: `vitest.fake-llm.config.ts` (`test/fake-llm/**/*.test.ts`), `vitest.e2e-workers.config.ts` (`test/e2e/workers/**/*.test.ts`), `vitest.postgres.config.ts` (`test/postgres/**/*.test.ts`), and `vitest.uts-sandbox-grant.config.ts` (`test/uts-sandbox-grant/**/*.test.ts`)
+- Wrapper tests run separately with `pnpm run test:wrapper`
 
 ### Git Workflow
 
@@ -172,6 +173,7 @@ This pattern blocks API endpoints from running for external contributors who don
 - `src/websocket/` - Client stream and filters
 - `src/utils/` - Shared helpers (encryption, retries, SQL helpers)
 - `wrangler.jsonc` - Bindings: R2, Hyperdrive, queues, containers, service bindings (`GIT_TOKEN_SERVICE`)
-- `vitest.config.ts` - Unit test config
-- `vitest.workers.config.ts` - Integration test config
+- `vitest.config.ts` - Unit test config (Node)
+- `vitest.workers.config.ts` - Workers integration test config
+- `vitest.fake-llm.config.ts`, `vitest.e2e-workers.config.ts`, `vitest.postgres.config.ts`, `vitest.uts-sandbox-grant.config.ts` - Dedicated test configs for other `test/` subtrees
 - `wrapper/` - Control wrapper and supervisor shipped into the sandbox

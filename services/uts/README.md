@@ -1560,7 +1560,7 @@ email in `recipient_email` when the row is written; an email change puts the rep
 
 | Kind | Channels, in order |
 |---|---|
-| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged` | push, then email |
+| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged`, `credential_leaked` | push, then email |
 | `sign_in_code_stopped` | push (sign-in emails are what the stop is about) |
 
 Email always follows push: a device that receives push may be one a thief signed in, while the
@@ -2009,6 +2009,41 @@ through `user`. The operation id derives from the issuer, `jti`, operation and a
 retransmitted SET replays its stored result. The SSF `verification` event and every other event
 are accepted and change nothing. A retryable store failure, a feed failure, or an unreachable key
 set answers `503` with `Retry-After`; a permanent store failure answers `500`.
+
+## GitHub secret scanning partner endpoint
+
+`POST /webhooks/github/secret-scanning` (`src/secret-scanning/`) receives GitHub's secret scanning
+partner alerts for `kilo_pat_` and `kilo_bot_` values found in public content. GitHub onboards the
+endpoint through its partner program: email `secret-scanning@github.com` with the token types, the
+format regular expressions (prefix, 43-character base64url body, 6-character CRC-32 checksum), a
+test account, and this endpoint's production URL. The route needs no config of its own; it serves
+`503` until the identity store is bound.
+
+- **Request**: HTTPS only (plain HTTP only on a loopback URL in `development`), no query string,
+  at most 1 MiB and 2048 matches of `{ token, type, url, source }`. Each isolate allows one network
+  (an IPv4 address or an IPv6 /48) 60 requests a minute, then answers `429` with `Retry-After`.
+- **Signature**: `Github-Public-Key-Signature` is a base64 DER ECDSA P-256 SHA-256 signature over
+  the raw body, by the key `Github-Public-Key-Identifier` names in
+  `https://api.github.com/meta/public_keys/secret_scanning`. It is checked before the body is
+  parsed; a missing header, unknown key or bad signature answers `401`. The isolate caches the key
+  set as plain data for an hour and revalidates it with `If-None-Match` (a `304` costs no quota).
+  An unknown key identifier refetches at most once per 10 minutes; after a failed fetch no request
+  fetches for 30 seconds, and a key that is not cached then answers `503`.
+- **Revocation**: each match passes the offline `parsePat` / `parseBotKey` check (prefix, length,
+  alphabet, CRC-32) or answers `false_positive` with no database work. A valid value is hashed with
+  SHA-256 in memory and never logged or stored. Matches are revoked 50 per transaction, each in its
+  own savepoint that also runs the credential lifecycle check, so one refused match never undoes
+  the others. A revoked credential writes its `uts.revocations` feed entry and an
+  `ai.kilo.uts.{pat,bot_key}.revoked` audit event (`reason: github_secret_scanning`, the
+  credential reference and GitHub's `source`), and the entries are published to the feed.
+- **Answer**: `200` with `[{ token_hash, token_type, label }]` in request order; `label` is
+  `true_positive` for a credential that is revoked now or already was, and `false_positive` for a
+  malformed value or a hash UTS never issued. A feed that takes no entry, or any match whose
+  revocation failed, answers `503` with `Retry-After` after the others committed: GitHub's retry
+  finds those `already_revoked`, republishes their live entries and retries the rest.
+- **Notice**: a newly revoked credential writes a `credential_leaked` notice for its owner (the
+  PAT's account or the bot key's creator), unless that account no longer exists. Up to 20 notices
+  per request are delivered after the answer; the minute cron delivers the rest.
 
 ## Tests
 

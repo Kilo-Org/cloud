@@ -655,6 +655,23 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
   },
+  'services/uts/src/secret-scanning/github-keys.ts': {
+    reason:
+      'Third party: UTS GitHub secret-scanning partner webhook verifies GitHub ECDSA P-256 webhook signatures under GitHub public keys fetched from https://api.github.com/meta/public_keys/secret_scanning; it admits no Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, body)",
+      'https://api.github.com/meta/public_keys/secret_scanning',
+    ],
+  },
+  'services/uts/src/secret-scanning/route.ts': {
+    reason:
+      'UTS, the issuer: offline-parses and SHA-256-hashes leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning via @kilocode/verify format helpers so UTS can revoke them; it admits no inbound Kilo API credential',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';",
+    ],
+  },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:
       'Third party: UTS provider sign-in checks the ID token of an upstream OIDC provider under that provider key set and issuers (src/signin/providers/specs.ts)',

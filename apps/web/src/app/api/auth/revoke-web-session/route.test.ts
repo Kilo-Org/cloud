@@ -177,6 +177,21 @@ describe('POST /api/auth/revoke-web-session audit', () => {
     expect(response.headers.get('Clear-Site-Data')).toBeNull();
   });
 
+  it('a session-less local sign-out settles and clears only the HTTP cache', async () => {
+    mockAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
+
+    const response = await POST(
+      revokeRequest({ expectedUserId: 'synthetic-account', localOnly: true })
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ success: true, revoked: false });
+    expect(response.headers.get('x-kilo-session-cleared')).toBe('1');
+    expect(response.headers.get('Clear-Site-Data')).toBe('"cache"');
+    // A late answer must not expire a newer tab's replacement cookie.
+    expect(response.headers.getSetCookie()).toEqual([]);
+  });
+
   it('localOnly refuses session_changed on mismatch without touching cookies', async () => {
     const user = await insertTestUser();
     mockAuth.mockResolvedValue({ user, authFailedResponse: null } as never);

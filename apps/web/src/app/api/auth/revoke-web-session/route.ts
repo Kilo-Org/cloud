@@ -116,7 +116,7 @@ async function revokeLocalWebSession(userId: string, webSessionId: string): Prom
  */
 function localNoSessionResponse(): NextResponse {
   return NextResponse.json(successResult({ revoked: false }), {
-    headers: { 'x-kilo-session-cleared': '1' },
+    headers: { 'x-kilo-session-cleared': '1', 'Clear-Site-Data': SIGN_OUT_CLEAR_SITE_DATA },
   });
 }
 

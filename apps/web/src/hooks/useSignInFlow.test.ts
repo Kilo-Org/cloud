@@ -970,6 +970,7 @@ describe('useSignInFlow discovery cancellation', () => {
       .mockResolvedValueOnce(response({ success: true }));
     mockSendMagicLink.mockResolvedValueOnce({ success: false, error: 'TURNSTILE_REQUIRED' });
     mounted = await discoverProviders();
+    const refusedAttempt = mounted.container.querySelector('#attempt')?.textContent;
 
     await act(async () => {
       button(mounted!.container, 'pick-email').click();
@@ -979,27 +980,31 @@ describe('useSignInFlow discovery cancellation', () => {
     expect(mounted.container.querySelector('#turnstile-error')?.textContent).toBe('true');
     expect(mounted.container.querySelector('#error')?.textContent).toBe('');
     expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
+    // A new widget replaces the spent one, so solving it continues without a retry click.
+    expect(mounted.container.querySelector('#attempt')?.textContent).not.toBe(refusedAttempt);
 
-    // The refused widget cannot continue the flow; only the person's retry starts a new one.
     await act(async () => {
       button(mounted!.container, 'first').click();
       await flushAsyncWork();
     });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-
-    act(() => button(mounted!.container, 'retry-turnstile').click());
-    await act(async () => {
-      button(mounted!.container, 'second').click();
-      await flushAsyncWork();
-    });
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/verify-turnstile', expect.anything());
     expect(mockSendMagicLink).toHaveBeenCalledTimes(2);
+    expect(mounted.container.querySelector('#turnstile-error')?.textContent).toBe('false');
     expect(mounted.container.querySelector('#state')?.textContent).toBe('magic-link-sent');
   });
 
-  it.each(['email', 'google'] as const)(
-    'verifies again before a %s choice made once the verification is about to expire',
-    async provider => {
+  it.each([
+    // A magic link posts the token at once: it reuses the verification until its last minute.
+    ['email', 5, false],
+    ['email', 9, true],
+    // An OAuth sign-in sends the token on its return: six minutes stay for the provider login.
+    ['google', 3, false],
+    ['google', 5, true],
+    ['google', 9, true],
+  ] as const)(
+    'for a %s choice %i minutes after verification, verifies again: %s',
+    async (provider, minutes, verifiesAgain) => {
       const startedAt = Date.now();
       const now = jest.spyOn(Date, 'now').mockReturnValue(startedAt);
       try {
@@ -1009,22 +1014,30 @@ describe('useSignInFlow discovery cancellation', () => {
           .mockResolvedValueOnce(response({ success: true }));
         mounted = await discoverProviders();
 
-        // The token lives ten minutes; a choice in its last minute would arrive expired.
-        now.mockReturnValue(startedAt + 9 * 60 * 1000);
+        now.mockReturnValue(startedAt + minutes * 60 * 1000);
         await act(async () => {
           button(mounted!.container, `pick-${provider}`).click();
           await flushAsyncWork();
         });
-        expect(mounted.container.querySelector('#turnstile')?.textContent).toBe('true');
-        expect(mockSendMagicLink).not.toHaveBeenCalled();
-        expect(mockSignIn).not.toHaveBeenCalled();
+        expect(mounted.container.querySelector('#turnstile')?.textContent).toBe(
+          String(verifiesAgain)
+        );
 
-        await act(async () => {
-          button(mounted!.container, 'second').click();
-          await flushAsyncWork();
-        });
-        expect(fetchMock).toHaveBeenCalledTimes(3);
-        expect(fetchMock).toHaveBeenLastCalledWith('/api/auth/verify-turnstile', expect.anything());
+        if (verifiesAgain) {
+          expect(mockSendMagicLink).not.toHaveBeenCalled();
+          expect(mockSignIn).not.toHaveBeenCalled();
+          await act(async () => {
+            button(mounted!.container, 'second').click();
+            await flushAsyncWork();
+          });
+          expect(fetchMock).toHaveBeenCalledTimes(3);
+          expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/auth/verify-turnstile',
+            expect.anything()
+          );
+        } else {
+          expect(fetchMock).toHaveBeenCalledTimes(2);
+        }
         if (provider === 'email') {
           expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
         } else {

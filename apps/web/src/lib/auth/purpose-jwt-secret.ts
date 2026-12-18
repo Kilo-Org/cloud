@@ -8,9 +8,10 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
  * and none verifies as a NextAuth session or any other token signed with the raw secret.
  *
  * A token minted under the derived key names it in the `kid` header. A token without a `kid` was
- * minted with the raw secret before this key separation shipped, and verifies only with that
- * secret, so a cookie in flight across the rollout keeps working until it expires on its own.
- * Every other `kid` is refused.
+ * minted with the raw secret before this key separation shipped: it verifies only with that
+ * secret, and only when it was issued (`iat`) at or before `LEGACY_RAW_SECRET_MAX_IAT`
+ * (2026-12-20T00:00:00Z), so a cookie in flight across the rollout keeps working until it expires
+ * on its own while a raw-secret token minted later is refused. Every other `kid` is refused.
  */
 const PURPOSE_INFO = {
   'turnstile-jwt': 'kilo:turnstile-jwt:v1',
@@ -20,6 +21,8 @@ const PURPOSE_INFO = {
 type JwtPurpose = keyof typeof PURPOSE_INFO;
 const KEY_ID = 'hkdf-v1';
 const ALGORITHM = 'HS256';
+/** The latest `iat` a `kid`-less token signed with the raw secret may carry. */
+export const LEGACY_RAW_SECRET_MAX_IAT = Math.floor(Date.UTC(2026, 11, 20, 0, 0, 0) / 1000);
 
 let derived: { source: string; keys: Map<JwtPurpose, Buffer> } | undefined;
 
@@ -60,6 +63,12 @@ export async function verifyPurposeJwt(
   if (decoded === null) throw new jwt.JsonWebTokenError('jwt malformed');
   const { kid } = decoded.header;
   if (kid !== undefined && kid !== KEY_ID) throw new jwt.JsonWebTokenError('jwt key id unknown');
+  if (kid === undefined) {
+    const iat = typeof decoded.payload === 'string' ? undefined : decoded.payload.iat;
+    if (iat === undefined || iat > LEGACY_RAW_SECRET_MAX_IAT) {
+      throw new jwt.JsonWebTokenError('jwt key id required');
+    }
+  }
 
   const secret = await readNextAuthSecret();
   const key = kid === KEY_ID ? purposeKey(secret, purpose) : secret;

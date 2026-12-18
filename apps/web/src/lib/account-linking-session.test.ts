@@ -31,6 +31,7 @@ import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { LEGACY_RAW_SECRET_MAX_IAT } from '@/lib/auth/purpose-jwt-secret';
 import {
   createAccountLinkingSession,
   getAccountLinkingSession,
@@ -48,20 +49,27 @@ function derivedKey(info: string): Buffer {
   return Buffer.from(hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', info, 32));
 }
 
-/**
- * Stores a session token. By default it is signed as Web signed it before the purpose keys: with
- * the shared secret and no `kid`, which a cookie in flight across the rollout still carries.
- */
+/** Stores a session token signed with `key`; by default as Web signs one, with its purpose key. */
 function storeCustomToken(
   claims: Record<string, unknown>,
-  key: string | Buffer = getEnvVariable('NEXTAUTH_SECRET'),
-  keyid?: string
+  key: string | Buffer = derivedKey('kilo:account-linking-session:v1'),
+  keyid: string | null = 'hkdf-v1'
 ): void {
   const token = jwt.sign(claims, key, {
     algorithm: 'HS256',
     expiresIn: 60 * 15,
-    ...(keyid === undefined ? {} : { keyid }),
+    ...(keyid === null ? {} : { keyid }),
   });
+  mockCookieStore.set(COOKIE_NAME, token);
+}
+
+/** Stores a token as Web signed it before the purpose keys: the shared secret and no `kid`. */
+function storeLegacyToken(claims: Record<string, unknown>, iat: number): void {
+  const token = jwt.sign(
+    { ...claims, iat, exp: Math.floor(Date.now() / 1000) + 60 * 15 },
+    getEnvVariable('NEXTAUTH_SECRET'),
+    { algorithm: 'HS256' }
+  );
   mockCookieStore.set(COOKIE_NAME, token);
 }
 
@@ -224,14 +232,24 @@ describe('account linking session', () => {
     });
   });
 
-  it('accepts a session signed with the account-linking key under its key id', async () => {
-    storeCustomToken(validClaims(), derivedKey('kilo:account-linking-session:v1'), 'hkdf-v1');
+  it('accepts a pre-rollout session signed with the shared secret and issued by the cutoff', async () => {
+    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT);
 
     await expect(getAccountLinkingSession()).resolves.toMatchObject({ existingUserId: 'user-1' });
   });
 
+  it('refuses a shared-secret session without a key id issued after the rollout cutoff', async () => {
+    storeLegacyToken(validClaims(), LEGACY_RAW_SECRET_MAX_IAT + 1);
+
+    await expect(getAccountLinkingSession()).resolves.toBeNull();
+  });
+
   it.each([
-    ['the shared secret under the account-linking key id', undefined, 'hkdf-v1'],
+    [
+      'the shared secret under the account-linking key id',
+      getEnvVariable('NEXTAUTH_SECRET'),
+      'hkdf-v1',
+    ],
     [
       'the Turnstile key under the account-linking key id',
       derivedKey('kilo:turnstile-jwt:v1'),
@@ -240,9 +258,9 @@ describe('account linking session', () => {
     [
       'the account-linking key without its key id',
       derivedKey('kilo:account-linking-session:v1'),
-      undefined,
+      null,
     ],
-    ['an unknown key id', undefined, 'other'],
+    ['an unknown key id', getEnvVariable('NEXTAUTH_SECRET'), 'other'],
   ] as const)('refuses a session signed with %s', async (_label, key, keyid) => {
     storeCustomToken(validClaims(), key, keyid);
 

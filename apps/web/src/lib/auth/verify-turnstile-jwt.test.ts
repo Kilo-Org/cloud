@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
+import { LEGACY_RAW_SECRET_MAX_IAT } from './purpose-jwt-secret';
 import jwt from 'jsonwebtoken';
 
 // Mock Next.js server functions - must be before imports that use them
@@ -46,13 +47,21 @@ describe('verifyTurnstileJWT', () => {
     };
   }
 
-  /** A token as Web minted it before the purpose keys: the shared secret and no `kid`. */
-  function signedToken(ip: string) {
-    return jwt.sign(payloadFor(ip), testSecret, { algorithm: 'HS256' });
-  }
-
   function derivedKey(info: string) {
     return Buffer.from(hkdfSync('sha256', testSecret, '', info, 32));
+  }
+
+  /** A token as the verification route mints it: the Turnstile key, named by its `kid`. */
+  function signedToken(ip: string) {
+    return jwt.sign(payloadFor(ip), derivedKey('kilo:turnstile-jwt:v1'), {
+      algorithm: 'HS256',
+      keyid: 'hkdf-v1',
+    });
+  }
+
+  /** A token as Web minted it before the purpose keys: the shared secret and no `kid`. */
+  function legacyToken(ip: string, iat: number) {
+    return jwt.sign({ ...payloadFor(ip), iat }, testSecret, { algorithm: 'HS256' });
   }
 
   beforeEach(() => {
@@ -82,18 +91,27 @@ describe('verifyTurnstileJWT', () => {
     }
   });
 
-  it('accepts a token signed with the Turnstile key under its key id', async () => {
-    mockCookiesGet.mockReturnValue({
-      value: jwt.sign(payloadFor(testIP), derivedKey('kilo:turnstile-jwt:v1'), {
-        algorithm: 'HS256',
-        keyid: 'hkdf-v1',
-      }),
-    });
+  it('accepts a pre-rollout token signed with the shared secret and issued by the cutoff', async () => {
+    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT) });
     mockRequestHeaders = { 'x-forwarded-for': testIP };
 
     const result = await verifyTurnstileJWT('test-context');
 
     expect(result.success).toBe(true);
+  });
+
+  it('refuses a shared-secret token without a key id issued after the rollout cutoff', async () => {
+    mockCookiesGet.mockReturnValue({ value: legacyToken(testIP, LEGACY_RAW_SECRET_MAX_IAT + 1) });
+    mockRequestHeaders = { 'x-forwarded-for': testIP };
+
+    const result = await verifyTurnstileJWT('test-context');
+
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      await expect(result.response.json()).resolves.toEqual({
+        error: 'Invalid security verification',
+      });
+    }
   });
 
   it.each([

@@ -13,9 +13,12 @@ import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-
 import { TURNSTILE_VERIFICATION_TTL_SECONDS } from '@/lib/auth/turnstile-verification';
 
 /**
- * Leave a minute of the token lifetime for the request or provider redirect to reach the server.
+ * How long after a Turnstile verification a provider choice still uses it. A magic link posts the
+ * token at once, so a minute of its lifetime covers the request. An OAuth or SSO sign-in sends it
+ * only when the person returns from the provider, so that choice leaves six minutes for the login.
  */
-const TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS - 60) * 1000;
+const EMAIL_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS - 60) * 1000;
+const REDIRECT_TURNSTILE_REUSE_WINDOW_MS = (TURNSTILE_VERIFICATION_TTL_SECONDS - 6 * 60) * 1000;
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
@@ -280,14 +283,17 @@ export function useSignInFlow({
     setTurnstileAttemptId(nextTurnstileAttemptRef.current);
   }, [invalidateDiscoveryRequest]);
 
+  // The server refused an expired verification: a new widget replaces the spent one, and solving
+  // it continues the same choice.
   const requireFreshTurnstile = useCallback(() => {
-    retireTurnstileWidget();
+    createTurnstileWidgetAttempt();
     isTurnstileSubmissionPendingRef.current = false;
     turnstileVerifiedAtRef.current = null;
+    setIsDeliveringMagicLink(false);
     setIsVerifying(false);
     setTurnstileError(true);
     setShowTurnstile(true);
-  }, [retireTurnstileWidget]);
+  }, [createTurnstileWidgetAttempt]);
 
   const beginDiscoveryRequest = useCallback(() => {
     invalidateDiscoveryRequest();
@@ -851,7 +857,9 @@ export function useSignInFlow({
       }
 
       const verifiedAt = turnstileVerifiedAtRef.current;
-      if (verifiedAt === null || Date.now() - verifiedAt >= TURNSTILE_REUSE_WINDOW_MS) {
+      const reuseWindowMs =
+        provider === 'email' ? EMAIL_TURNSTILE_REUSE_WINDOW_MS : REDIRECT_TURNSTILE_REUSE_WINDOW_MS;
+      if (verifiedAt === null || Date.now() - verifiedAt >= reuseWindowMs) {
         createTurnstileWidgetAttempt();
         setPendingSignIn(provider);
         setShowTurnstile(true);

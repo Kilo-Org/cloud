@@ -219,10 +219,7 @@ describe('registration proofs', () => {
     const body = segment({ jti: challenge });
     const signingInput = `${header}.${body}`;
     const digest = createHash('sha256').update(signingInput).digest();
-    const sha256DigestInfoPrefix = Buffer.from(
-      '3031300d060960864801650304020105000420',
-      'hex'
-    );
+    const sha256DigestInfoPrefix = Buffer.from('3031300d060960864801650304020105000420', 'hex');
     const digestInfo = Buffer.concat([sha256DigestInfoPrefix, digest]);
     const modulusBytes = Buffer.from(forgedJwk.n as string, 'base64url').length;
     const psLength = modulusBytes - digestInfo.length - 3;
@@ -248,7 +245,10 @@ describe('registration proofs', () => {
 
   test('an RSA JWK whose exponent carries a non-canonical leading zero byte is refused', () => {
     // 0x00010001 equals 65537 so OpenSSL would verify the real signature if leading zeros passed.
-    const paddedJwk = { ...jwkOf(rsa.publicKey), e: Buffer.from([0x00, 0x01, 0x00, 0x01]).toString('base64url') };
+    const paddedJwk = {
+      ...jwkOf(rsa.publicKey),
+      e: Buffer.from([0x00, 0x01, 0x00, 0x01]).toString('base64url'),
+    };
     const proof = signProof(rsa.privateKey, 'RS256', { jwk: paddedJwk }, { jti: challenge });
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
   });

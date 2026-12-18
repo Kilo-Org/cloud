@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
+import { describe, test, expect, beforeAll, afterEach, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
@@ -33,6 +33,7 @@ describe('platformIntegrationsRouter', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await db
       .delete(platform_integrations)
       .where(
@@ -144,6 +145,46 @@ describe('platformIntegrationsRouter', () => {
         platform: PLATFORM.BITBUCKET,
         installed: true,
         installation: { accountLogin: 'oauth-workspace' },
+      },
+    ]);
+  });
+
+  test('projects only setup-status scalar columns from platform_integrations', async () => {
+    await insertPlatformIntegration({
+      userId: ownerUser.id,
+      platform: PLATFORM.SLACK,
+      platformAccountLogin: 'Kilo Team',
+      status: INTEGRATION_STATUS.ACTIVE,
+    });
+    await insertPlatformIntegration({
+      userId: ownerUser.id,
+      platform: PLATFORM.GITHUB,
+      platformAccountLogin: 'kilocode',
+      status: INTEGRATION_STATUS.ACTIVE,
+    });
+
+    const caller = await createCallerForUser(ownerUser.id);
+    const selectSpy = jest.spyOn(db, 'select');
+    const result = await caller.platformIntegrations.listSetupStatus();
+
+    const selection = selectSpy.mock.calls[0]?.[0] as Record<string, unknown> | undefined;
+    expect(selection).toBeDefined();
+    expect(Object.keys(selection ?? {}).sort()).toEqual([
+      'integration_status',
+      'integration_type',
+      'platform',
+      'platform_account_login',
+    ]);
+    expect(result).toEqual([
+      {
+        platform: PLATFORM.SLACK,
+        installed: true,
+        installation: { teamName: 'Kilo Team' },
+      },
+      {
+        platform: PLATFORM.GITHUB,
+        installed: true,
+        installation: { accountLogin: 'kilocode' },
       },
     ]);
   });

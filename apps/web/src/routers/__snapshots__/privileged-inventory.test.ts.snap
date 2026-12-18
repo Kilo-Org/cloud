@@ -120,6 +120,8 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.bulkUserCredits.matchUsers mutation [admin] -> trpc.admin.bulkUserCredits",
   "admin.byokOnlyProviders.get query [admin] -> trpc.admin.byokOnlyProviders",
   "admin.byokOnlyProviders.set mutation [admin] -> trpc.admin.byokOnlyProviders",
+  "admin.chatGptReservations.lookup mutation [admin] -> trpc.admin.chatGptReservations.lookup",
+  "admin.chatGptReservations.release mutation [admin] -> trpc.admin.chatGptReservations",
   "admin.cloudAgentNext.getHealthOverview query [admin] -> trpc.admin.cloudAgentNext",
   "admin.cloudAgentNext.listHealthErrorSessions query [admin] -> trpc.admin.cloudAgentNext",
   "admin.cloudBillingSkus.create mutation [admin] -> trpc.admin.cloudBillingSkus",

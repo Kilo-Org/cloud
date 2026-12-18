@@ -1165,6 +1165,7 @@ export const AdminActionAuditAction = z.enum([
   'alerting.ttfb_config.delete',
   'auto_free_config.set',
   'blacklist_domains.set',
+  'chatgpt.reservation.release',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',

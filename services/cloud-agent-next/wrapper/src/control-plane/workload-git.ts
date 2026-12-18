@@ -35,8 +35,9 @@ export function workloadGitEnvironment(identity: WorkloadIdentity): Record<strin
 
 export async function clearWorkloadGitAliases(identity: WorkloadIdentity): Promise<void> {
   const previous = homes.get(identity);
+  if (!previous) return;
+  await fs.rm(previous, { recursive: true, force: true });
   homes.delete(identity);
-  if (previous) await fs.rm(previous, { recursive: true, force: true });
 }
 
 /** Never follow a path in the workload's writable HOME as the wrapper user. */
@@ -44,8 +45,7 @@ export async function installWorkloadGitAliases(
   identity: WorkloadIdentity,
   entries: readonly GitCredentialSetEntry[]
 ): Promise<void> {
-  await clearWorkloadGitAliases(identity);
-  if (!entries.length) return;
+  if (!entries.length) return clearWorkloadGitAliases(identity);
   const aliases = entries.map(entry => parseControlPlaneCredential(entry.token));
   if (
     entries.some((entry, i) => {
@@ -57,8 +57,10 @@ export async function installWorkloadGitAliases(
         new URL(entry.url).protocol !== 'https:'
       );
     })
-  )
+  ) {
+    await clearWorkloadGitAliases(identity);
     throw new Error('Invalid workload Git alias');
+  }
 
   const home = await fs.mkdtemp(path.resolve(os.tmpdir(), 'kilo-workload-git-'));
   try {
@@ -66,6 +68,12 @@ export async function installWorkloadGitAliases(
     const record = gitCredentialRecordPath(home);
     await fs.chown(record, -1, identity.gid);
     await fs.chmod(record, 0o640);
+    // Setup processes retain SESSION_HOME. Publish the fully permissioned file atomically.
+    const previous = homes.get(identity);
+    if (previous) {
+      await fs.rename(record, gitCredentialRecordPath(previous));
+      return;
+    }
     // Allow only traversal to the record. The wrapper owns the complete tree.
     for (let dir = path.dirname(record); ; dir = path.dirname(dir)) {
       await fs.chown(dir, -1, identity.gid);
@@ -73,8 +81,7 @@ export async function installWorkloadGitAliases(
       if (dir === home) break;
     }
     homes.set(identity, home);
-  } catch (error) {
-    await fs.rm(home, { recursive: true, force: true });
-    throw error;
+  } finally {
+    if (homes.get(identity) !== home) await fs.rm(home, { recursive: true, force: true });
   }
 }

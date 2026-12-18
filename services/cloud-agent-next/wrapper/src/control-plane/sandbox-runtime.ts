@@ -484,7 +484,11 @@ export function createSandboxRuntime(options: SandboxRuntimeOptions): SandboxRun
       files?.abortAll();
       files = null;
       directory = null;
-      if (options.workload) await clearWorkloadGitAliases(options.workload);
+      if (options.workload) {
+        await clearWorkloadGitAliases(options.workload).catch(() =>
+          options.log?.('workload Git alias cleanup failed')
+        );
+      }
     },
   };
 }

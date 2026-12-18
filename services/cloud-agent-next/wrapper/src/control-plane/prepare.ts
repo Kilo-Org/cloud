@@ -2452,7 +2452,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         commandFailures: result.commandFailures.length,
       };
     } catch (error) {
-      await clearWorkloadGitAliases(workload);
+      await clearWorkloadGitAliases(workload).catch(() => log('workload Git alias cleanup failed'));
       signal.throwIfAborted();
       const subtype = error instanceof WrapperBootstrapError ? error.subtype : undefined;
       log(

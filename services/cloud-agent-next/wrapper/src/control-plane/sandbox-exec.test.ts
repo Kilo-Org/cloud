@@ -154,8 +154,11 @@ describe('workload environment', () => {
     const alias = `kcp1.${Buffer.from('sandbox-1').toString('base64url')}.github.${'a'.repeat(64)}`;
     const entry = { url: 'https://github.com/o/r.git', platform: 'github' as const, token: alias };
     try {
+      await installWorkloadGitAliases(workload, [entry]);
+      const originalHome = workloadGitEnvironment(workload).SESSION_HOME;
+      const renewed = alias.replace(/a{64}$/, 'b'.repeat(64));
       await installWorkloadGitAliases(workload, [
-        entry,
+        { ...entry, token: renewed },
         {
           url: 'https://gitlab.com/o/r.git',
           platform: 'gitlab',
@@ -168,7 +171,7 @@ describe('workload environment', () => {
         'test "$GIT_CONFIG_VALUE_1" = /opt/kilo-cloud/kilo-git-credential',
         'git config --global user.name fixture',
         'git init -q',
-        'git config --local credential.helper "!echo password=stale"',
+        'git config --local credential.helper "!f() { echo username=stale; echo password=stale; }; f"',
         'export GIT_CONFIG_VALUE_1="$1"',
         'printf "protocol=https\\nhost=github.com\\n\\n" | git credential fill',
       ].join(' && ');
@@ -179,9 +182,10 @@ describe('workload environment', () => {
       ).toMatchObject({ ok: true });
       await waitFor(() => test.exits.length === 1);
       expect(test.exits[0]?.exit.exitCode).toBe(0);
-      expect(test.text()).toContain('password=' + alias);
+      expect(test.text()).toContain('password=' + renewed);
       expect(test.text()).not.toContain('.gitlab.');
       const home = workloadGitEnvironment(workload).SESSION_HOME;
+      expect(home).toBe(originalHome);
       expect(home).not.toBe(workload.home);
       await rejects(
         installWorkloadGitAliases(workload, [{ ...entry, token: 'not-an-alias' }]),
@@ -190,6 +194,7 @@ describe('workload environment', () => {
       expect(workloadGitEnvironment(workload)).toEqual({});
       expect(fsSync.existsSync(home)).toBe(false);
     } finally {
+      await test.exec.abortAll();
       await clearWorkloadGitAliases(workload);
     }
   });

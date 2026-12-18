@@ -176,18 +176,22 @@ async function assertKiloVercelRoutingMetadataLoaded(requestedModel: string): Pr
   }
 }
 
-// Vercel's Chat Completions endpoint rejects these parts even for models that list
-// audio or video support. OpenRouter's video_url is outside the OpenAI SDK union.
-function hasChatAudioOrVideo(request: GatewayRequest | undefined): boolean {
-  if (request?.kind !== 'chat_completions' || !Array.isArray(request.body.messages)) return false;
-  return request.body.messages.some(
-    message =>
-      Array.isArray(message?.content) &&
-      message.content.some(
-        (part: unknown) =>
-          isRecord(part) && (part.type === 'input_audio' || part.type === 'video_url')
-      )
-  );
+// Vercel rejects input_audio on both OpenAI APIs and video_url on Chat Completions.
+// Responses input_video and file attachments work on Vercel.
+function prefersOpenRouterForMedia(request: GatewayRequest | undefined): boolean {
+  if (request?.kind !== 'chat_completions' && request?.kind !== 'responses') return false;
+  const chat = request.kind === 'chat_completions';
+  const messages = chat ? request.body.messages : request.body.input;
+  if (!Array.isArray(messages)) return false;
+  return messages.some((item: unknown) => {
+    if (!isRecord(item) || !Array.isArray(item.content)) return false;
+    // Responses also carries non-message items such as reasoning and tool calls.
+    if (!chat && item.type !== undefined && item.type !== 'message') return false;
+    return item.content.some(
+      (part: unknown) =>
+        isRecord(part) && (part.type === 'input_audio' || (chat && part.type === 'video_url'))
+    );
+  });
 }
 
 export async function shouldRouteToVercel(
@@ -207,7 +211,8 @@ export async function shouldRouteToVercel(
       throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
     }
     const preferOpenRouter =
-      routingConfig.value.vercelOptOutModels.has(requestedModel) || hasChatAudioOrVideo(request);
+      routingConfig.value.vercelOptOutModels.has(requestedModel) ||
+      prefersOpenRouterForMedia(request);
     if (preferOpenRouter && (await isValidOpenRouterModelId(requestedModel))) {
       // Both halves of the opt-out decision need the config. Read it once, so
       // neither half can observe a different snapshot than the other.

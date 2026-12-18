@@ -186,7 +186,7 @@ function GatewayPoliciesCard({
           <p id={`${id}-openrouter-help`} className="text-muted-foreground ml-12 text-sm">
             {regionName
               ? 'OpenRouter is off while an inference region is selected, because it cannot keep requests in a region.'
-              : 'When off, requests with Kilo credits do not go through OpenRouter. Models that require OpenRouter will return an error.'}
+              : 'When off, requests paid with Kilo credits cannot use OpenRouter. Models that require it will return an error.'}
           </p>
         </div>
 
@@ -202,9 +202,13 @@ function GatewayPoliciesCard({
         <div className="space-y-2">
           <h3 className="text-sm font-medium">Requests that require OpenRouter</h3>
           <p className="text-muted-foreground text-sm">
-            If you turn off OpenRouter or select an inference region, voice transcription and
-            requests with a per-request spending limit fail unless they use your organization&apos;s
-            own OpenRouter key.
+            Voice transcription and requests with a per-request spending limit require OpenRouter.
+            So do audio inputs (<code>input_audio</code>) in Chat Completions and Responses, and
+            video inputs (<code>video_url</code>) in Chat Completions.
+          </p>
+          <p className="text-muted-foreground text-sm">
+            To use these features with Kilo credits, select Global and turn on Allow OpenRouter. You
+            can also use your organization&apos;s own OpenRouter key.
           </p>
         </div>
       </CardContent>

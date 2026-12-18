@@ -201,6 +201,7 @@ describe('repository Worker configs', () => {
 
   it('disable invocation_logs on the Workers that already ship full Logpush telemetry', () => {
     const paths = [
+      'services/event-service/wrangler.jsonc',
       'services/session-ingest/wrangler.jsonc',
       'services/usage-ingest/wrangler.jsonc',
       'services/sts/wrangler.jsonc',

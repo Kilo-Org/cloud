@@ -477,21 +477,27 @@ const nonceChallenge = (fresh?: string) =>
     { headers: fresh === undefined ? {} : { 'DPoP-Nonce': fresh }, status: 400 }
   );
 
-/** Answers each `/token` call by its 1-based number; returns the nonce each proof carried. */
-function nonceIssuer(answer: (call: number) => Response): (string | undefined)[] {
+/**
+ * Answers the first `/token` calls with `firstAnswers` in order and every later call by its
+ * 1-based number; returns the nonce each proof carried.
+ */
+function nonceIssuer(
+  answer: (call: number) => Response,
+  ...firstAnswers: Response[]
+): (string | undefined)[] {
   const nonces: (string | undefined)[] = [];
   const fetcher: typeof fetch = (input, init) => {
     const request = input instanceof Request ? input : new Request(input, init);
     const [, claims = ''] = (request.headers.get('DPoP') ?? '').split('.');
     const proof: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(claims)));
     nonces.push(proofClaimsSchema.parse(proof).nonce);
-    return Promise.resolve(answer(nonces.length));
+    return Promise.resolve(firstAnswers[nonces.length - 1] ?? answer(nonces.length));
   };
   vi.stubGlobal('fetch', fetcher);
   return nonces;
 }
 
-describe('RFC 9449 DPoP server nonce', () => {
+describe('rfc 9449 dpop server nonce', () => {
   const refresh: Parameters<typeof mintTokens>[2] = {
     fields: { grant_type: 'refresh_token', refresh_token: canonical },
     scopes: REQUESTED_SCOPES,
@@ -500,10 +506,9 @@ describe('RFC 9449 DPoP server nonce', () => {
   it('answers a use_dpop_nonce refusal once with its nonce and proves the next mint with the latest one', async () => {
     const target = nonceTarget();
     const keys = await generateDeviceKey();
-    const nonces = nonceIssuer(call =>
-      call === 1
-        ? nonceChallenge('nonce-1')
-        : Response.json(tokenBody(target), { headers: { 'DPoP-Nonce': `nonce-${call}` } })
+    const nonces = nonceIssuer(
+      call => Response.json(tokenBody(target), { headers: { 'DPoP-Nonce': `nonce-${call}` } }),
+      nonceChallenge('nonce-1')
     );
 
     const minted = await mintTokens(target, keys, refresh);

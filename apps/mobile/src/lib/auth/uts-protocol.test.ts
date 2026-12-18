@@ -36,7 +36,7 @@ const refreshForm = () =>
 const nonceChallenge = (fresh: string) =>
   Response.json({ error: 'use_dpop_nonce' }, { status: 400, headers: { 'DPoP-Nonce': fresh } });
 /** The server nonce each request's proof carried, in request order. */
-const provedNonces = () => mocks.dpopProof.mock.calls.map(([, , serverNonce]) => serverNonce);
+const provedNonces = () => mocks.dpopProof.mock.calls.map(call => call[2]);
 
 beforeEach(() => {
   // An issuer of its own, so the nonce one test leaves behind never reaches another.

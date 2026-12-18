@@ -370,6 +370,33 @@ describe('PasskeysCard', () => {
     expect(mounted.container.textContent).toContain('Passkey');
   });
 
+  it('shows the authenticator and where the passkey lives without replacing a chosen name', () => {
+    mockQueryResult.data = {
+      passkeys: [
+        { ...ROW, authenticator_name: 'YubiKey 5 Series', storage_kind: 'device_bound' },
+        {
+          ...ROW,
+          id: '22222222-2222-4222-8222-222222222222',
+          name: null,
+          authenticator_name: 'Apple Passwords',
+          storage_kind: 'synced',
+        },
+      ],
+    };
+    mounted = mountCard();
+
+    const rows = Array.from(
+      mounted.container.querySelectorAll('[role="listitem"]'),
+      row => row.textContent
+    );
+    expect(rows[0]).toContain('Work laptop');
+    expect(rows[0]).toContain('YubiKey 5 Series · Device-bound · Added Apr 29, 2026');
+    // An unnamed passkey takes its authenticator's name once, as its label.
+    expect(rows[1]).toContain('Apple Passwords');
+    expect(rows[1]).toContain('Synced · Added Apr 29, 2026');
+    expect(rows[1]).not.toContain('Apple Passwords · ');
+  });
+
   it('does not report a capable browser as unsupported before the client reads the credential API', () => {
     // The first render (here: a static render, where effects never run) has a
     // cached list already, so the old `false` default flashed the unsupported

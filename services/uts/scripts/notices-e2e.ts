@@ -259,6 +259,7 @@ async function main() {
     ['suspicious_sign_in', { country: 'FR' }],
     ['sign_in_code_stopped', {}],
     ['bot_key_flagged', { flaggedKeys: 2 }],
+    ['credential_leaked', { credential: 'pat', patId: '00000000-0000-4000-8000-000000000000' }],
   ];
   for (const [kind, details] of produced) {
     const row = await admin.query<{ id: string }>(
@@ -281,7 +282,7 @@ async function main() {
       JSON.stringify(attempts) === JSON.stringify(expected) && row.delivery === 'delivered'
     );
   }
-  check('11 kinds delivered', kinds.rows.length === 11, { kinds: kinds.rows.length });
+  check('12 kinds delivered', kinds.rows.length === 12, { kinds: kinds.rows.length });
   const texts = sent.flatMap(entry =>
     entry.channel === 'push'
       ? [entry.message.title, entry.message.body]
@@ -386,7 +387,7 @@ async function main() {
   );
   check(
     'security view lists the notices with their attempts',
-    view.notices.length === 12 && view.notices.every(notice => notice.attempts.length > 0),
+    view.notices.length === 13 && view.notices.every(notice => notice.attempts.length > 0),
     {
       notices: view.notices.length,
     }

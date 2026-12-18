@@ -289,6 +289,7 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
   const queryClient = useQueryClient();
   const mounted = useRef(false);
   const operation = useRef<AbortController | null>(null);
+  const pendingOrgRevocations = useRef(new Set<string>());
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const stateRef = useRef<ViewState>(state);
   /* The mirror is written with the state, so an async callback or a click always sees the latest transition. */
@@ -317,10 +318,33 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
    * One cross-document lock covers cleanup, the owner marker and admission: two panels can never
    * sweep each other's stores or claim the same unkeyed data twice.
    */
+  const flushOrgRevocations = useCallback((): void => {
+    if (pendingOrgRevocations.current.size === 0) {
+      return;
+    }
+    const subjects = [...pendingOrgRevocations.current];
+    pendingOrgRevocations.current.clear();
+    for (const subject of subjects) {
+      void (async () => {
+        try {
+          await revokeRetiredUtsOrgSessions(target, subject);
+        } catch {
+          /* Best effort: a failure stays in its durable retiring record for the next attempt. */
+        }
+      })();
+    }
+  }, [target]);
+
   const withStoresLock = useCallback(
-    <Value,>(work: () => Promise<Value>): Promise<Value> =>
-      navigator.locks.request(ACCOUNT_STORES_LOCK, work),
-    []
+    async <Value,>(work: () => Promise<Value>): Promise<Value> => {
+      try {
+        return await navigator.locks.request(ACCOUNT_STORES_LOCK, work);
+      } finally {
+        /* Remote revocations start only after the cross-document lock is released. */
+        flushOrgRevocations();
+      }
+    },
+    [flushOrgRevocations]
   );
 
   /**
@@ -369,8 +393,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
         } catch {
           return false;
         }
-        /* A held lock or refused store never blocks the local sign-out this already completed. */
-        await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
+        /* Remote organization retirement starts once the stores lock is released. */
+        const signoutSubject = active.subject ?? null;
+        if (signoutSubject !== null) {
+          pendingOrgRevocations.current.add(signoutSubject);
+        }
         update(
           revoked.kind === 'signedOut'
             ? revoked
@@ -386,7 +413,11 @@ export function UtsApp({ target }: { readonly target: UtsTarget }): JSX.Element 
       } catch {
         return false;
       }
-      await revokeRetiredUtsOrgSessions(target, active.subject ?? null).catch(() => null);
+      /* Remote organization retirement starts once the stores lock is released. */
+      const subject = active.subject ?? null;
+      if (subject !== null) {
+        pendingOrgRevocations.current.add(subject);
+      }
       if (next?.kind === 'signedIn') {
         setAccountScope(next.grant.subject);
       }

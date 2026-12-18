@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
-import { NextRequest, type NextResponse } from 'next/server';
+import { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import type * as DiscordJS from 'discord.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -61,7 +61,7 @@ async function until(condition: () => boolean) {
 }
 
 const clients: FixtureClient[] = [];
-const requests: Array<Promise<NextResponse>> = [];
+const requests: Array<Promise<Response>> = [];
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const originalFetch = global.fetch;
 const originalSecretReader = globalThis.__kilocodeServerSecretRead;
@@ -125,21 +125,39 @@ afterEach(async () => {
 });
 
 describe('Discord gateway cron authorization', () => {
-  it.each([
-    ['fixture-cron', 401, 'Unauthorized'],
-    [undefined, 500, 'CRON_SECRET not configured'],
-  ] as const)('rejects invalid authorization with secret %p', async (secret, status, body) => {
-    if (secret === undefined) delete process.env.CRON_SECRET;
-    else process.env.CRON_SECRET = secret;
+  it.each(['fixture-cron', undefined] as const)(
+    'rejects invalid authorization with secret %p',
+    async secret => {
+      if (secret === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = secret;
+
+      const response = await GET(
+        new NextRequest('http://localhost:3000/api/discord/gateway', {
+          headers: { authorization: 'Bearer fixture-wrong' },
+        })
+      );
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'Unauthorized' });
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(Client).not.toHaveBeenCalled();
+      expect(mockClaim).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    }
+  );
+
+  it('returns a retryable 503 when CRON_SECRET cannot be read from STS', async () => {
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
 
     const response = await GET(
       new NextRequest('http://localhost:3000/api/discord/gateway', {
-        headers: { authorization: 'Bearer fixture-wrong' },
+        headers: { authorization: 'Bearer fixture-cron' },
       })
     );
 
-    expect(response.status).toBe(status);
-    expect(await response.text()).toBe(body);
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('30');
+    expect(response.headers.get('cache-control')).toBe('no-store');
     expect(Client).not.toHaveBeenCalled();
     expect(mockClaim).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();

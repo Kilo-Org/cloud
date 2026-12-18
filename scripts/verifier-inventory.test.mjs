@@ -442,6 +442,14 @@ const EXCEPTIONS = {
       'parseBotKey(parsed.data.token).ok',
     ],
   },
+  'packages/web-shared/src/lib/uts-bff/dbsc.ts': {
+    reason: `${sharedWeb}: the kilo-web BFF compares its own HMAC challenge MAC in constant time for opt-in Device Bound Session Credentials (DBSC); UTS browser session verification remains authoritative`,
+    signals: { primitive: 1 },
+    pins: [
+      'function sameMac(received: string, expected: string): boolean {',
+      'return a.length === b.length && timingSafeEqual(a, b);',
+    ],
+  },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
     reason: `${sharedWeb}: the kilo-web BFF proves its own configured signing key by verifying a fixed probe with that key's public half; no inbound token`,
     signals: { primitive: 1 },
@@ -604,6 +612,12 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['jwtVerify(value, EmbeddedJWK', 'typ: DPOP_TYPE'],
   },
+  'services/uts/src/attest/client-attestation.ts': {
+    reason:
+      'UTS, the issuer: checks an OAuth client attestation and its PoP (draft-ietf-oauth-attestation-based-client-auth) presented at UTS endpoints; it accepts no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['maxTokenAge: CLIENT_ATTESTATION_POP_MAX_AGE_SECONDS', 'audience: input.issuer'],
+  },
   'services/uts/src/oauth/dpop-nonce.ts': {
     reason:
       'UTS, the issuer (design section 5): verifies its own stateless HMAC-SHA256 DPoP server nonce (RFC 9449 section 8) and admits no inbound Kilo API credential',
@@ -640,6 +654,23 @@ const EXCEPTIONS = {
       'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
     signals: { 'verify-library': 1 },
     pins: ["import { createBotKeyString, createPatString } from '@kilocode/verify';"],
+  },
+  'services/uts/src/secret-scanning/github-keys.ts': {
+    reason:
+      'Third party: UTS GitHub secret-scanning partner webhook verifies GitHub ECDSA P-256 webhook signatures under GitHub public keys fetched from https://api.github.com/meta/public_keys/secret_scanning; it admits no Kilo API credential',
+    signals: { primitive: 1 },
+    pins: [
+      "crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, raw, body)",
+      'https://api.github.com/meta/public_keys/secret_scanning',
+    ],
+  },
+  'services/uts/src/secret-scanning/route.ts': {
+    reason:
+      'UTS, the issuer: offline-parses and SHA-256-hashes leaked kilo_pat_ / kilo_bot_ strings reported by GitHub secret scanning via @kilocode/verify format helpers so UTS can revoke them; it admits no inbound Kilo API credential',
+    signals: { 'verify-library': 1 },
+    pins: [
+      "import { hashSecret, parseBotKey, parsePat, secretReference } from '@kilocode/verify';",
+    ],
   },
   'services/uts/src/signin/providers/exchange.ts': {
     reason:

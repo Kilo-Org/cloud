@@ -77,6 +77,7 @@ import {
   user_affiliate_events,
   user_admin_notes,
   user_auth_provider,
+  user_avatars,
   platform_bot_grants,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -528,8 +529,11 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const userEditedAvatar = existingUser.avatar_edited_at !== null;
   const imageUrlChanged =
-    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+    !userEditedAvatar &&
+    validatedImageUrl !== null &&
+    existingUser.google_user_image_url !== validatedImageUrl;
   const userEditedName = existingUser.display_name_edited_at !== null;
   const backfilledName =
     args.provider === 'workos' && args.hosted_domain !== null
@@ -550,22 +554,25 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
             [existingUser.google_user_email, args.google_user_email],
             args.display_name
           );
-  if (hostedDomainChanged || imageUrlChanged) {
+  if (hostedDomainChanged) {
     await db
       .update(kilocode_users)
-      .set({
-        ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-      })
+      .set({ hosted_domain: args.hosted_domain })
       .where(eq(kilocode_users.id, existingUser.id));
-    if (hostedDomainChanged) {
-      //This really should only affect legacy users.
-      console.log(
-        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-      );
-      existingUser.hosted_domain = args.hosted_domain;
-    }
-    if (imageUrlChanged) {
+    //This really should only affect legacy users.
+    console.log(
+      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+    );
+    existingUser.hosted_domain = args.hosted_domain;
+  }
+  if (imageUrlChanged) {
+    // Guard unlocked writes against racing with a concurrent user.uploadAvatar edit.
+    const [updatedImage] = await db
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning({ id: kilocode_users.id });
+    if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
     }
   }
@@ -864,19 +871,33 @@ export async function settleWorkosMethod(
     })
     .returning({ created_at: user_auth_provider.created_at });
   const hostedDomainChanged = user.hosted_domain !== args.hosted_domain;
+  const imageUrlChanged =
+    user.avatar_edited_at === null &&
+    validatedImageUrl !== null &&
+    user.google_user_image_url !== validatedImageUrl;
   const [updatedUser] = await tx
     .update(kilocode_users)
     .set({
       web_session_pepper: randomUUID(),
       ...(claimsUnprovenAccount ? { api_token_pepper: randomUUID() } : {}),
       ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-      ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
       ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
     })
     .where(eq(kilocode_users.id, user.id))
     .returning();
   if (!updatedUser || !linked) {
     throw new Error('Failed to rotate web sessions for WorkOS user');
+  }
+  let syncedUser = updatedUser;
+  if (imageUrlChanged) {
+    const [avatarUpdated] = await tx
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, user.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning();
+    if (avatarUpdated) {
+      syncedUser = avatarUpdated;
+    }
   }
   const actor = 'system:workos-relink';
   let revokedDeviceSessionIds: string[] = [];
@@ -938,7 +959,7 @@ export async function settleWorkosMethod(
   );
   return {
     outcome: 'settled',
-    user: updatedUser,
+    user: syncedUser,
     linkedAt: linked.created_at,
     // The other sign-in methods the link removed, each named once in a stable order. A stale
     // WorkOS row it replaces is the same method.
@@ -1726,10 +1747,12 @@ export async function linkAccountToExistingUser(
     existingUser.hosted_domain !== authProviderData.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(authProviderData.google_user_image_url);
   const imageUrlChanged =
-    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+    existingUser.avatar_edited_at === null &&
+    validatedImageUrl !== null &&
+    existingUser.google_user_image_url !== validatedImageUrl;
+  const userEditedName = existingUser.display_name_edited_at !== null;
   const backfilledName =
-    existingUser.display_name_edited_at !== null &&
-    isSearchableDisplayName(existingUser.google_user_name)
+    userEditedName && isSearchableDisplayName(existingUser.google_user_name)
       ? null
       : backfillSearchableDisplayName(
           existingUser.google_user_name,
@@ -1737,23 +1760,43 @@ export async function linkAccountToExistingUser(
           [existingUser.google_user_email, authProviderData.google_user_email],
           authProviderData.display_name
         );
-  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
+  if (hostedDomainChanged) {
     await db
       .update(kilocode_users)
-      .set({
-        ...(hostedDomainChanged ? { hosted_domain: authProviderData.hosted_domain } : {}),
-        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
-      })
+      .set({ hosted_domain: authProviderData.hosted_domain })
       .where(eq(kilocode_users.id, existingUser.id));
-    if (hostedDomainChanged) {
-      existingUser.hosted_domain = authProviderData.hosted_domain;
+    existingUser.hosted_domain = authProviderData.hosted_domain;
+  }
+  if (backfilledName !== null) {
+    // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
+    const nameWhere =
+      existingUser.display_name_edited_at !== null
+        ? and(
+            eq(kilocode_users.id, existingUser.id),
+            eq(kilocode_users.display_name_edited_at, existingUser.display_name_edited_at),
+            eq(kilocode_users.google_user_name, existingUser.google_user_name)
+          )
+        : and(
+            eq(kilocode_users.id, existingUser.id),
+            isNull(kilocode_users.display_name_edited_at)
+          );
+    const [updatedName] = await db
+      .update(kilocode_users)
+      .set({ google_user_name: backfilledName })
+      .where(nameWhere)
+      .returning({ google_user_name: kilocode_users.google_user_name });
+    if (updatedName) {
+      existingUser.google_user_name = updatedName.google_user_name;
     }
-    if (imageUrlChanged) {
+  }
+  if (imageUrlChanged) {
+    const [updatedImage] = await db
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning({ id: kilocode_users.id });
+    if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
-    }
-    if (backfilledName !== null) {
-      existingUser.google_user_name = backfilledName;
     }
   }
 
@@ -2120,6 +2163,7 @@ export async function anonymizeCloudUserData(
       email_domain: null,
       google_user_name: 'Deleted User',
       display_name_edited_at: null,
+      avatar_edited_at: null,
       google_user_image_url: '',
       hosted_domain: null,
       linkedin_url: null,
@@ -2179,6 +2223,7 @@ export async function anonymizeCloudUserData(
     .where(eq(blacklisted_domains_settings.updated_by, userId));
 
   // ── 2. Hard-delete PII tables ────────────────────────────────────────
+  await tx.delete(user_avatars).where(eq(user_avatars.user_id, userId));
   // Auth audit rows hash whichever address a sign-in named, including a linked
   // provider's, so keep those addresses for the audit scrub below.
   // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted

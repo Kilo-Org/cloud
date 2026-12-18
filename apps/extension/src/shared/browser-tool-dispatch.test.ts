@@ -10,6 +10,7 @@ import {
 import type { BrowserToolDispatchSession } from './browser-tool-dispatch';
 import { createBrowserToolSession } from './browser-tool-session';
 import type { BrowserToolCallResult } from './browser-tool-session';
+import type { AgentFrameInventory } from './browser-agent-frames';
 import type { BrowserScriptingApi, BrowserTabsApi } from './tab-debugger';
 import type { BrowserToolPageTabsApi } from './browser-tool-page-actions';
 import { AGENT_TAB_OUTSIDE_GROUP_ERROR } from './browser-agent-checks';
@@ -351,6 +352,36 @@ describe('runKiloBrowserTool screenshots on the scripting backend', () => {
         toolName: 'browser_take_screenshot',
       })
     ).resolves.toMatchObject({ ok: false });
+  });
+
+  it('starts frame discovery before a pending screenshot capture settles', async () => {
+    const call = Promise.withResolvers<BrowserToolCallResult>();
+    const frameGate = Promise.withResolvers<void>();
+    const readFrames = vi.fn(async (): Promise<AgentFrameInventory> => {
+      await frameGate.promise;
+
+      return { childSessions: new Map(), complete: false, frames: [] };
+    });
+    const session = {
+      ...createScriptingFakeSession(),
+      callTool: () => call.promise,
+    };
+    const pending = runKiloBrowserTool({
+      arguments: { scale: 'css' },
+      options: { agentScope: { readableOrigins: [] }, readFrames },
+      session,
+      toolName: 'browser_take_screenshot',
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    const framesStarted = readFrames.mock.calls.length > 0;
+    call.resolve(capture);
+    frameGate.resolve();
+    const result = await pending;
+
+    expect(framesStarted).toBe(true);
+    expect(result).toMatchObject({ ok: false });
   });
 });
 

@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
+import { isManagedAvatarUrl } from '@/lib/user/avatar';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
 import { cookies } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
@@ -89,6 +90,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
               name={user.google_user_name}
               email={user.google_user_email}
               imageUrl={user.google_user_image_url}
+              hasCustomAvatar={isManagedAvatarUrl(user.google_user_image_url)}
               linkedinUrl={user.linkedin_url ?? null}
               githubUrl={user.github_url ?? null}
               githubOAuthDisplayName={githubOAuthDisplayName}

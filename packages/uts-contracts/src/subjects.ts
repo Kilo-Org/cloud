@@ -218,13 +218,29 @@ export const ImportedIdentitySchema = z
 
 /**
  * AAGUID metadata is optional. It identifies the authenticator model and takes no part in verifying
- * an assertion, so a value that is not a strict RFC 9562 UUID is recorded as none rather than
- * refusing the credential. Enrollment and import both apply this rule.
+ * an assertion. An AAGUID is any 16 bytes (WebAuthn section 6.5.1), not an RFC 9562 UUID: Google
+ * Password Manager, Bitwarden, Proton Pass and others carry no RFC version or variant nibbles. So
+ * any canonical 8-4-4-4-12 hex form is kept, as Postgres `uuid` stores it, and anything else is
+ * recorded as none rather than refusing the credential.
  */
-export const PasskeyAaguidSchema = z.uuid().nullable();
+export const PasskeyAaguidSchema = z
+  .string()
+  .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  .nullable();
 
+/** The AAGUID in lowercase canonical form, or null when it is absent or not canonical hex. */
 export function aaguidOrNull(value: string | null): string | null {
-  return PasskeyAaguidSchema.safeParse(value).data ?? null;
+  return PasskeyAaguidSchema.safeParse(value).data?.toLowerCase() ?? null;
+}
+
+/**
+ * The AAGUID an account import may send while an earlier UTS receiver is live: that receiver's
+ * strict schema took only RFC 9562 UUIDs and refuses the whole snapshot for any other value. Web's
+ * import sender keeps this rule until every UTS receiver runs `PasskeyAaguidSchema` above; then it
+ * switches to `aaguidOrNull` and this function goes.
+ */
+export function rfc9562AaguidOrNull(value: string | null): string | null {
+  return z.uuid().safeParse(value).data ?? null;
 }
 
 /**

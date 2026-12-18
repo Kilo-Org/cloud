@@ -60,6 +60,7 @@ import {
   AccountImportRequestSchema,
   AuthorityKindSchema,
   aaguidOrNull,
+  rfc9562AaguidOrNull,
   CredentialResetRequestSchema,
   MembershipRemovedRequestSchema,
   reasonAllowed,
@@ -1727,6 +1728,18 @@ describe('OpenIdProviderMetadataSchema', () => {
     ).toBe(false);
   });
 
+  it('takes prompt_values_supported when present and refuses an empty or malformed list', () => {
+    const withPrompts = { ...document, prompt_values_supported: ['none', 'login', 'create'] };
+    expect(OpenIdProviderMetadataSchema.parse(withPrompts)).toEqual(withPrompts);
+    for (const prompts of [[], [''], 'create', [1]]) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...document, prompt_values_supported: prompts })
+          .success,
+        JSON.stringify(prompts)
+      ).toBe(false);
+    }
+  });
+
   it('refuses a document that claims request objects or the claims parameter', () => {
     for (const member of [
       'request_parameter_supported',
@@ -1959,7 +1972,7 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
-  it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
+  it('keep passkey AAGUID metadata in any canonical hex form, RFC 9562 or not', () => {
     const passkey = {
       credential_id: 'a'.repeat(22),
       public_key: 'cHVibGljLWtleQ',
@@ -1989,9 +2002,24 @@ describe('subject operation contracts', () => {
       passkeys: [passkey],
       source_version: 1,
     };
-    // Web stores this metadata as text; enrollment and import both keep only strict RFC values.
-    expect(aaguidOrNull('11111111-1111-1111-1111-111111111111')).toBeNull();
+    // Real AAGUIDs need not carry RFC 9562 version or variant nibbles: Google Password Manager,
+    // Proton Pass and Samsung Pass are kept, in lowercase, as Postgres `uuid` stores them.
+    for (const aaguid of [
+      'ea9b8d66-4d01-1d21-3ce4-b6b48cb575d4',
+      '50726f74-6f6e-5061-7373-50726f746f6e',
+      '53414d53-554e-4700-0000-000000000000',
+      '11111111-1111-1111-1111-111111111111',
+    ]) {
+      expect(aaguidOrNull(aaguid.toUpperCase())).toBe(aaguid);
+      expect(
+        AccountImportRequestSchema.safeParse({ ...request, passkeys: [{ ...passkey, aaguid }] })
+          .success
+      ).toBe(true);
+      // Until every receiver takes them, Web's import sender still sends only RFC 9562 UUIDs.
+      expect(rfc9562AaguidOrNull(aaguid)).toBeNull();
+    }
     expect(aaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
+    expect(rfc9562AaguidOrNull(passkey.aaguid)).toBe(passkey.aaguid);
     expect(aaguidOrNull(null)).toBeNull();
     expect(AccountImportRequestSchema.safeParse(request).success).toBe(true);
     expect(
@@ -2001,6 +2029,7 @@ describe('subject operation contracts', () => {
     // A malformed string never travels: it is nulled while building the snapshot, and an import
     // body that still carries one is refused rather than stored.
     expect(aaguidOrNull('not-a-uuid')).toBeNull();
+    expect(aaguidOrNull('ea9b8d664d011d213ce4b6b48cb575d4')).toBeNull();
     expect(
       AccountImportRequestSchema.safeParse({
         ...request,

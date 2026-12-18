@@ -7,6 +7,7 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_END_SESSION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
@@ -24,6 +25,7 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
@@ -122,6 +124,8 @@ import { classifyFailure, temporarilyUnavailable } from './errors';
 import { type AuthorizationHandoff, handleAuthorize } from './authorize';
 import { handleEndSession } from './end-session';
 import { handleIntrospect } from './introspect';
+import { handlePushedAuthorization } from './par';
+import type { SealKey } from './pushed-request';
 import { handleRevoke } from './revoke';
 import { type DeviceCodeGrant, handleToken } from './token-endpoint';
 import {
@@ -183,6 +187,8 @@ export type OAuthDeps = {
   tickets: TicketDeps;
   /** The web BFF `kilo-web`: its token grants and the browser-session API (src/bff/). */
   web: WebClientDeps;
+  /** The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). */
+  clientAttesters?: () => ClientAttesters;
   /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
   clients: ThirdPartyClients;
   /** The consents of the apps page (src/third-party/consent.ts). */
@@ -424,6 +430,7 @@ export function oauthService(
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
         dpopNonce,
       },
+      clientAttesters: () => clientAttesters(env),
       web: {
         config,
         keys: () => webClientKeys(env),
@@ -546,14 +553,16 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 }
 
 /**
- * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization
- * endpoint and the device pages: the routes that read the runtime secrets before they answer.
+ * The sign-in pages, their JSON calls, the provider, SSO and email routes, the authorization and
+ * pushed authorization request endpoints and the device pages: the routes that read the runtime
+ * secrets before they answer.
  */
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
     pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
+    pathname === UTS_PAR_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
@@ -678,6 +687,14 @@ async function handleOtherOAuthRequest(
     (await handleEmailRequest(request, pathname, signIn.methods)) ??
     (await handleSignUpRequest(request, pathname, signIn.methods));
   if (signInMethod !== null) return signInMethod;
+  // The seal key of `/authorize` and `/par`: absent only where it is not configured; while STS
+  // gave no usable bundle it is `unavailable`, and both answer a retryable 503.
+  const sealKey: SealKey | undefined =
+    signIn.methods.emailHashKey !== undefined
+      ? { status: 'on', key: signIn.methods.emailHashKey }
+      : signIn.methods.settings.emailHashKey.status === 'unavailable'
+        ? { status: 'unavailable' }
+        : undefined;
   switch (pathname) {
     case UTS_SIGNED_IN_PATH:
       return await handleSignedInPage(request, signIn);
@@ -685,10 +702,13 @@ async function handleOtherOAuthRequest(
       return await handleAuthorize(request, {
         ...deps,
         ...secret,
-        ...(signIn.methods.emailHashKey === undefined
-          ? {}
-          : { oidcReauthKey: signIn.methods.emailHashKey }),
+        ...(sealKey === undefined ? {} : { sealKey }),
       });
+    case UTS_PAR_PATH:
+      // Served only where pushed requests can be sealed, as the metadata lists it.
+      if (sealKey === undefined) return null;
+      if (sealKey.status === 'unavailable') return temporarilyUnavailable();
+      return await handlePushedAuthorization(request, { ...deps, ...secret }, sealKey.key);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

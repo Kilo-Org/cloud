@@ -6,6 +6,7 @@ import {
   TokenExchangeResponseSchema,
   TokenExchangeSlowDownSchema,
   UTS_ACCESS_TOKEN_TYPE_URN,
+  UTS_ACR_AAL2,
   UTS_GRANT_TYPES,
   UTS_WORK_GRANT_TOKEN_TYPE,
   UtsAccessTokenClaimsSchema,
@@ -322,6 +323,7 @@ describe('the broker exchange', () => {
       act: { sub: 'kilo-mcp' },
       req: 'kilo-mcp',
       amr: ['passkey'],
+      acr: UTS_ACR_AAL2,
       env: 'development',
     });
     expect(claims.exp - claims.iat).toBe(300);

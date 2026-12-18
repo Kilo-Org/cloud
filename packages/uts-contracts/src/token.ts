@@ -110,19 +110,31 @@ export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): 
 
 /**
  * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
- * jti scope org act req target sid auth_time amr env bot_user root_session_id
- * authorization_details`, one audience and one scope of that audience. `org` names the one bound
- * organization; `act` appears only on a delegated token (RFC 8693) and `req` on a delegated token
- * or a bot token; `target` appears only on a short-lived work-grant token or a delegated
- * `kilo-api:mcp.call` token (its one exact procedure path); `sid`, `auth_time` and `amr` appear on
- * every token minted from a grant; `bot_user` is `true` on a bot token (`bot-token.ts`) and absent
- * on every other token; `root_session_id` appears exactly on a runtime Session Ingest token
- * (`session-ingest-runtime.ts`); `authorization_details` appears only on a token of a third-party
- * grant authorized with RFC 9396 details.
+ * jti scope org sso_org act req sid grant_exp grant_rev cloud_session decision_binding auth_time
+ * amr acr env bot_user sandbox_grant root_session_id workflow_grant workflow_root workflow_source
+ * automation_runtime target dlg authorization_details bot_purpose bot_provider`, one audience and
+ * one scope of that audience. `org` names the one bound organization; `sso_org` names the WorkOS
+ * organization an SSO sign-in proved when UTS emits it; `act` appears only on a delegated token
+ * (RFC 8693), and `req` on a delegated token, work-grant, or workload-minted bot/sandbox token;
+ * `target` names a short-lived work-grant/bot-runtime target or a delegated
+ * `kilo-api:mcp.call` token's one exact procedure path; `sid`, `auth_time` and `amr` appear on
+ * every token minted from a grant, and `acr` (`acr.ts`) beside them while UTS emits it;
+ * `grant_exp` and `grant_rev` name a widget grant's deadline and immutable revision, and
+ * `cloud_session` names a personal runtime control's Cloud Agent session; `decision_binding`
+ * carries an STS secret-CRUD approval decision or a credential-recovery clear; `bot_user` is
+ * `true` on bot-token policy tokens and on org-bot webhook work-grant/automation runtime tokens
+ * and absent otherwise; `sandbox_grant` marks a sandbox-grant destination token;
+ * `root_session_id` appears exactly on a runtime Session Ingest token
+ * (`session-ingest-runtime.ts`); `workflow_grant`, `workflow_root`, `workflow_source` and
+ * `automation_runtime` describe work grants and bot/automation runtime leases; `dlg` names a
+ * personal runtime delegation; `bot_purpose` and `bot_provider` name a bot runtime's purpose and
+ * provider (`BotRuntimeClaimFields`); `authorization_details` appears only on a token of a
+ * third-party grant authorized with RFC 9396 details.
  *
- * Phase 2 owns the published claim contract (`AccessTokenClaimsSchema` in
- * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own
- * profile here; every claim set this schema accepts also passes the signer's admission check.
+ * `@kilocode/sts-contracts` already exports the shared loose `AccessTokenClaimsSchema`; UTS defines
+ * this stricter profile here. The signer's `SignableClaimsSchema` applies additional admission
+ * refinements (lifetime, target and runtime-lease bindings), so not every claim set this schema
+ * accepts is signable.
  */
 const UtsAccessTokenClaimShape = {
   iss: z.url(),
@@ -171,6 +183,13 @@ const UtsAccessTokenClaimShape = {
     .optional(),
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  /**
+   * RFC 9068 section 2.2.1: the level the sign-in reached (`acrOfAmr`), on every token minted
+   * from a sign-in. Any reference is accepted, so a later level never breaks an
+   * older verifier; a resource reads it with `UtsAcrSchema`, compares it with `acrSatisfies`, and
+   * answers a lower or unknown one with the RFC 9470 challenge.
+   */
+  acr: z.string().min(1).max(255).optional(),
   env: UtsEnvironmentSchema,
   bot_user: z.literal(true).optional(),
   sandbox_grant: z.literal(true).optional(),
@@ -269,10 +288,11 @@ type InteractiveGrantClaims = {
 };
 
 /**
- * Whether a verified UTS access token is an interactive user grant: a person acting in their own
- * browser session, with no delegation hop, workload request, bot identity, workflow, sandbox or
- * automation runtime. Only these tokens answer to the organization's live SSO policy; every
- * workload token keeps its own grant-based admission.
+ * Whether a verified UTS access token is an interactive user grant: any direct interactive user
+ * session or client (browser, CLI, mobile, extension, or consent-based user token), with no
+ * delegation hop, workload request, bot identity, workflow, sandbox or automation runtime. Only
+ * these tokens answer to the organization's live SSO policy; every workload token keeps its own
+ * grant-based admission.
  */
 export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boolean {
   return (

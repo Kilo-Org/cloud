@@ -37,6 +37,7 @@ import {
   sessionHashOf,
   verifyAssertion,
 } from './passkey/assertion';
+import { stepUpPasskeyFilter, stepUpRefusesPasskey } from './passkey/hardware';
 import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
@@ -343,6 +344,7 @@ export async function handleSecretCrudConfirmStart(
         rpId,
         sessionTokenHash,
         newUserHandle: null,
+        ...stepUpPasskeyFilter(deps.config),
       });
       return challengeResult.outcome === 'created'
         ? ({ outcome: 'created', passkeys: challengeResult.passkeys } as const)
@@ -398,6 +400,15 @@ export async function handleSecretCrudConfirmFinish(
         sessionTokenHash,
       });
       if (local.outcome !== 'ok') return local.outcome;
+      if (stepUpRefusesPasskey(deps.config, local)) {
+        await store.recordPasskeyFailure(
+          deps.config.environment,
+          local.passkeyId,
+          'step_up',
+          'hardware passkey required'
+        );
+        return 'hardware_passkey_required' as const;
+      }
       const result = await verifyAssertion(
         body.response,
         challenge.challenge,
@@ -413,6 +424,15 @@ export async function handleSecretCrudConfirmFinish(
           'assertion invalid'
         );
         return 'passkey_refused' as const;
+      }
+      if (stepUpRefusesPasskey(deps.config, result)) {
+        await store.recordPasskeyFailure(
+          deps.config.environment,
+          local.passkeyId,
+          'step_up',
+          'hardware passkey required'
+        );
+        return 'hardware_passkey_required' as const;
       }
       // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
       // this ceremony counts for this one decision alone.

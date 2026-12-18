@@ -1,6 +1,8 @@
 import {
+  UTS_ACR_VALUES,
   UTS_MAX_TOKENS_PER_CALL,
   UtsScopeSchema,
+  type UtsAcr,
   type UtsEnvironment,
   audienceOfResource,
   audienceOfScope,
@@ -96,6 +98,36 @@ export function parseRequestedScopes(value: string, max: number): string[] | nul
   }
   if (scopes.length === 0 || scopes.length > max) return null;
   return scopes;
+}
+
+/** The longest `acr_values` accepted: far above any list naming the levels UTS offers. */
+const MAX_ACR_VALUES_LENGTH = 1024;
+
+/** One authentication context class reference: RFC 6749 NQCHAR, so it quotes safely in a challenge. */
+const ACR_REFERENCE = /^[\x21\x23-\x5B\x5D-\x7E]+$/;
+
+/**
+ * What an `acr_values` request asks for (OIDC Core 3.1.2.1, RFC 9470 section 4): `required` is the
+ * weakest requested level UTS offers, which any sign-in at that level or above satisfies;
+ * `unmet` names none UTS offers; `invalid` breaks the shape (references separated by single
+ * spaces, each NQCHAR and named once, at most 1024 characters).
+ */
+export type AcrRequest =
+  | { status: 'required'; acr: UtsAcr }
+  | { status: 'unmet' }
+  | { status: 'invalid' };
+
+export function acrRequestOf(value: string): AcrRequest {
+  const references = value.split(' ');
+  if (
+    value.length > MAX_ACR_VALUES_LENGTH ||
+    new Set(references).size !== references.length ||
+    references.some(reference => !ACR_REFERENCE.test(reference))
+  ) {
+    return { status: 'invalid' };
+  }
+  const acr = UTS_ACR_VALUES.find(level => references.includes(level));
+  return acr === undefined ? { status: 'unmet' } : { status: 'required', acr };
 }
 
 /**

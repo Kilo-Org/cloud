@@ -123,8 +123,11 @@ describe('POST /api/auth/pending-link/email-code', () => {
     expect(mockRelease).toHaveBeenCalledWith('secret-1');
   });
 
-  it('refuses a foreign Origin before reading the link', async () => {
-    const response = await POST(codeRequest({ Origin: 'https://evil.example' }));
+  it.each<[string, Record<string, string>]>([
+    ['a foreign Origin', { Origin: 'https://evil.example' }],
+    ['a cross-site Fetch Metadata report', { 'Sec-Fetch-Site': 'cross-site' }],
+  ])('refuses %s before reading the link', async (_label, headers) => {
+    const response = await POST(codeRequest(headers));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'INVALID_ORIGIN' });

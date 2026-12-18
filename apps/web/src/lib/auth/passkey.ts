@@ -13,6 +13,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { decodeClientDataJSON, isoBase64URL } from '@simplewebauthn/server/helpers';
+import { describePasskeyAuthenticator } from '@kilocode/uts-contracts';
 import {
   kilocode_users,
   passkey_challenges,
@@ -440,6 +441,13 @@ async function verifyRegistrationWithAuthorization(
         device_type: credentialDeviceType,
         backed_up: credentialBackedUp,
         aaguid,
+        // Enrollment takes no name: a new passkey starts with its authenticator's name where the
+        // AAGUID lists one, and stays unnamed (shown as the generic default) otherwise.
+        name: describePasskeyAuthenticator({
+          aaguid,
+          backupEligible: credentialDeviceType === 'multiDevice',
+          backedUp: credentialBackedUp,
+        }).providerName,
       })
       .returning();
 

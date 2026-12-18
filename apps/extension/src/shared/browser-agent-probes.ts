@@ -353,10 +353,72 @@ export const SENSITIVE_TARGET_PROBE_FUNCTION = `function () {
   return probe('classify', '', this);
 }`;
 
-const focusedEvaluateSchema = z.object({
-  exceptionDetails: z.unknown().optional(),
-  result: z.object({ objectId: z.string().optional(), value: z.unknown().optional() }).optional(),
-});
+/**
+ * Reads focus through readable frame documents and classifies the focused
+ * element in the same isolated-world evaluation. A frame the page cannot read
+ * stays a node handle so its owner can be identified.
+ */
+const FOCUSED_ELEMENT_PROBE_EXPRESSION = `(() => {
+  var htmlName = function (element) {
+    return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
+  };
+  var doc = document;
+  var element = doc.activeElement;
+  while (element) {
+    var name = htmlName(element);
+    if (name !== 'iframe' && name !== 'frame') {
+      return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
+    }
+    var child = null;
+    try { child = element.contentDocument; } catch (error) { child = null; }
+    if (!child) { return element; }
+    doc = child;
+    element = doc.activeElement;
+  }
+  return null;
+})()`;
+
+interface FocusedEvaluateResult {
+  readonly exceptionDetails?: unknown;
+  readonly result?: {
+    readonly objectId?: string | undefined;
+    readonly value?: unknown;
+  };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- validates one debugger reply at its protocol boundary
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/** Reads the focused evaluation response without allocating a schema parse on every keypress. */
+const parseFocusedEvaluate = (value: unknown): FocusedEvaluateResult | undefined => {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+
+  const { exceptionDetails, result } = value;
+
+  if (result === undefined) {
+    return { exceptionDetails };
+  }
+
+  if (!isRecord(result)) {
+    return undefined;
+  }
+
+  const { objectId, value: resultValue } = result;
+
+  // eslint-disable-next-line anti-slop/no-runtime-typeof -- a debugger objectId is a string when present
+  if (objectId !== undefined && typeof objectId !== 'string') {
+    return undefined;
+  }
+
+  return {
+    exceptionDetails,
+    result: { objectId, value: resultValue },
+  };
+};
+
 const resolveObjectSchema = z.object({
   object: z.object({ objectId: z.string().optional() }).optional(),
 });
@@ -431,6 +493,18 @@ export const classifyProbeValue = (value: unknown): SensitiveVerdict => {
   return classifyProbePayload(parsed);
 };
 
+/** Releases a remote handle after its last use; cleanup failures never change a verdict. */
+const releaseObject = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  objectId: string
+): Promise<void> => {
+  try {
+    await session.send('Runtime.releaseObject', { objectId });
+  } catch {
+    // A destroyed context or closed tab has nothing left to release.
+  }
+};
+
 /** Classifies an element held as a remote object; a failed call is unknown. */
 const classifyObject = async (
   session: ProbeSession,
@@ -458,6 +532,42 @@ const focusedNodeSchema = z.object({
   nodeName: z.string().optional(),
 });
 const focusedDescriptionSchema = z.object({ node: focusedNodeSchema.optional() });
+
+/** Classifies a focused frame's node handle and releases it after its last use. */
+const classifyFocusedHandle = async (
+  session: ProbeSession,
+  objectId: string,
+  evaluationFailed: boolean
+): Promise<SensitiveVerdict> => {
+  try {
+    if (evaluationFailed) {
+      return { cause: 'the focused element could not be read', kind: 'unknown' };
+    }
+
+    // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
+    const described = focusedDescriptionSchema.safeParse(
+      await session.send('DOM.describeNode', { objectId })
+    );
+    const node = described.success ? described.data.node : undefined;
+    const nodeName = node?.nodeName?.toUpperCase();
+
+    if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
+      return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
+    }
+
+    if (node?.backendNodeId === undefined) {
+      return { cause: 'the focused frame has no owner node', kind: 'unknown' };
+    }
+
+    return {
+      frameBackendNodeId: node.backendNodeId,
+      kind: 'sensitive',
+      reason: 'typing into a field inside a frame the page cannot read',
+    };
+  } finally {
+    await releaseObject(session, objectId);
+  }
+};
 
 /**
  * Reads and classifies the focused element: `browser_press_key` without a target
@@ -501,60 +611,31 @@ export const classifyFocusedElement = async (
       return { cause: 'the main frame has no isolated world', kind: 'unknown' };
     }
 
-    const expression = `(() => {
-      var htmlName = function (element) {
-        return element.namespaceURI === 'http://www.w3.org/1999/xhtml' ? element.localName : '';
-      };
-      var doc = document;
-      var element = doc.activeElement;
-      while (element) {
-        var name = htmlName(element);
-        if (name !== 'iframe' && name !== 'frame') {
-          return (${SENSITIVE_TARGET_PROBE_FUNCTION}).call(element);
-        }
-        var child = null;
-        try { child = element.contentDocument; } catch (error) { child = null; }
-        if (!child) { return element; }
-        doc = child;
-        element = doc.activeElement;
-      }
-      return null;
-    })()`;
-    const evaluated = focusedEvaluateSchema.safeParse(
-      await session.send('Runtime.evaluate', { contextId, expression, returnByValue: false })
+    const evaluated = parseFocusedEvaluate(
+      await session.send('Runtime.evaluate', {
+        contextId,
+        expression: FOCUSED_ELEMENT_PROBE_EXPRESSION,
+        returnByValue: false,
+      })
     );
 
-    if (!evaluated.success || evaluated.data.exceptionDetails !== undefined) {
+    if (evaluated === undefined) {
       return { cause: 'the focused element could not be read', kind: 'unknown' };
     }
 
-    const { result } = evaluated.data;
-    const objectId = result?.objectId;
+    const objectId = evaluated.result?.objectId;
+
+    if (evaluated.exceptionDetails !== undefined) {
+      return objectId === undefined
+        ? { cause: 'the focused element could not be read', kind: 'unknown' }
+        : await classifyFocusedHandle(session, objectId, true);
+    }
 
     if (objectId === undefined) {
-      return classifyProbeValue(result?.value);
+      return classifyProbeValue(evaluated.result?.value);
     }
 
-    // Only a frame the page cannot read stays a node handle; anything else held as an object is not the focused element's probe result.
-    const described = focusedDescriptionSchema.safeParse(
-      await session.send('DOM.describeNode', { objectId })
-    );
-    const node = described.success ? described.data.node : undefined;
-    const nodeName = node?.nodeName?.toUpperCase();
-
-    if (nodeName !== 'IFRAME' && nodeName !== 'FRAME') {
-      return { cause: 'the focused node is not a readable element or frame', kind: 'unknown' };
-    }
-
-    if (node?.backendNodeId === undefined) {
-      return { cause: 'the focused frame has no owner node', kind: 'unknown' };
-    }
-
-    return {
-      frameBackendNodeId: node.backendNodeId,
-      kind: 'sensitive',
-      reason: 'typing into a field inside a frame the page cannot read',
-    };
+    return await classifyFocusedHandle(session, objectId, false);
   } catch {
     return { cause: 'the focused element could not be inspected', kind: 'unknown' };
   }

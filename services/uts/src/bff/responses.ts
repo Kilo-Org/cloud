@@ -3,6 +3,7 @@ import {
   UTS_BROWSER_INVALID_SESSION_ERROR,
   UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
 } from '@kilocode/uts-contracts';
+import { stepUpChallenge } from '../gates/challenge';
 import { oauthError } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { WebSession } from './store';
@@ -53,10 +54,15 @@ export function orgDenied(): Response {
 /** Design 5.11: a step-up lasts 10 minutes, so a scope that needs one asks for that `max_age`. */
 const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10 minutes';
 
-/** RFC 9470: the scope needs a fresher sign-in. */
+/**
+ * RFC 9470: the scope needs a fresher sign-in. No `acr_values`: only the session's own passkey
+ * step-up clears it, which an `/authorize` sign-in at any level does not.
+ */
 export function stepUpRequired(): Response {
   return oauthError('insufficient_user_authentication', 401, STEP_UP_DESCRIPTION, {
-    'WWW-Authenticate': `Bearer error="insufficient_user_authentication", error_description="${STEP_UP_DESCRIPTION}", max_age="${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS}"`,
+    'WWW-Authenticate': stepUpChallenge(STEP_UP_DESCRIPTION, {
+      maxAge: UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+    }),
   });
 }
 

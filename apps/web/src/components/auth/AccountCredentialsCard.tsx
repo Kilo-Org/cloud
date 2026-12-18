@@ -465,7 +465,7 @@ export function AccountCredentialsCard({
   }
 
   return (
-    <Card>
+    <Card id={organization ? undefined : 'personal-access-tokens'}>
       <CardHeader className="sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1.5">
           <CardTitle className="flex items-center gap-2">
@@ -475,7 +475,7 @@ export function AccountCredentialsCard({
           <CardDescription>
             {organization
               ? 'Use bot keys for inference billed to this organization.'
-              : 'Use personal access tokens for inference or enabled sandbox access.'}
+              : 'Personal Access Tokens are the recommended API keys. Each token has its own expiration and can be revoked individually without signing out or revoking other tokens. Use them for inference or enabled sandbox access.'}
           </CardDescription>
         </div>
         {createAvailable && load.status === 'ready' && (

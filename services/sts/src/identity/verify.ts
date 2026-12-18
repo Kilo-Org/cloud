@@ -359,6 +359,10 @@ function meetsGithubBindings(
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
   if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
+  // GitHub sends `ref_protected` as the string "true" or "false".
+  if (identity.requireRefProtected === true && claim(payload, 'ref_protected') !== 'true') {
+    return false;
+  }
   const event = claim(payload, 'event_name');
   const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
   if (!events.some(listed => listed === event)) return false;
@@ -625,6 +629,13 @@ export class IdentityVerifier {
       if (header.alg === undefined || !ALGORITHMS.includes(header.alg)) {
         return { status: 'denied', reason: 'identity_rejected' };
       }
+      // RFC 8725 3.11: every supported provider types its ID token `JWT` (case-insensitive,
+      // RFC 7519 5.1), so an explicitly typed other JWT (`at+jwt`, `secevent+jwt`, ...) is never
+      // a workload token. No provider uses JOSE `crit` extensions, so refuse any.
+      if (header.typ !== undefined && header.typ.toUpperCase() !== 'JWT') {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
+      if (header.crit !== undefined) return { status: 'denied', reason: 'identity_rejected' };
       unverified = decodeJwt(token);
     } catch {
       return { status: 'denied', reason: 'identity_rejected' };

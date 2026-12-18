@@ -19,6 +19,7 @@ import {
   user_affiliate_attributions,
   user_affiliate_events,
   user_auth_provider,
+  user_avatars,
   platform_bot_grants,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -2528,7 +2529,7 @@ describe('User', () => {
       const sessionId = await liveDeviceSession(user.id);
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_ACCOUNT_IMPORT_ENABLED: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         const result = await workosSignIn(user.google_user_email, 'conn_proven');
@@ -2590,7 +2591,7 @@ describe('User', () => {
       const externalId = `directory_user_${randomUUID()}`;
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_ACCOUNT_IMPORT_ENABLED: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         // The SCIM directory-sync call: no interactive SSO, so no connection, and no end user.
@@ -2979,24 +2980,29 @@ describe('User', () => {
       expect(second?.google_user_name).toBe('Different Name');
       expect(second?.google_user_image_url).toBe('https://lh3.googleusercontent.com/a/good-photo');
 
-      // Once the user edits their display name, subsequent WorkOS SSO sign-ins preserve it.
+      // Once the user edits their display name or uploads a custom avatar, subsequent WorkOS SSO
+      // sign-ins preserve both.
+      const customAvatarUrl = `https://app.kilo.ai/api/avatars/${randomUUID()}`;
       await db
         .update(kilocode_users)
         .set({
           google_user_name: 'Greg Custom',
           display_name_edited_at: new Date().toISOString(),
+          google_user_image_url: customAvatarUrl,
+          avatar_edited_at: new Date().toISOString(),
         })
         .where(eq(kilocode_users.id, existingUser.id));
 
       const third = await findAndSyncExistingUser({
         google_user_email: existingUser.google_user_email,
         google_user_name: 'Another IdP Name',
-        google_user_image_url: 'https://lh3.googleusercontent.com/a/good-photo',
+        google_user_image_url: 'https://lh3.googleusercontent.com/a/new-idp-photo',
         hosted_domain: 'example.com',
         provider: 'workos',
         provider_account_id: 'workos-backfill-id',
       });
       expect(third?.google_user_name).toBe('Greg Custom');
+      expect(third?.google_user_image_url).toBe(customAvatarUrl);
     });
 
     it('backfills blank google_user_name on existing-user sign-in without clobbering real names', async () => {
@@ -4567,6 +4573,39 @@ describe('User', () => {
       } finally {
         await db.delete(platform_bot_grants).where(eq(platform_bot_grants.grant_id, grantId));
       }
+    });
+
+    it('deletes custom user_avatars rows and resets avatar_edited_at on account deletion', async () => {
+      const user = await insertTestUser({
+        google_user_image_url: `https://app.kilo.ai/api/avatars/${randomUUID()}`,
+        avatar_edited_at: new Date().toISOString(),
+      });
+      await db.insert(user_avatars).values({
+        user_id: user.id,
+        content_type: 'image/png',
+        data_base64: Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64'),
+        size_bytes: 4,
+      });
+
+      await softDeleteUser(user.id);
+
+      const remainingAvatars = await db
+        .select({ id: user_avatars.id })
+        .from(user_avatars)
+        .where(eq(user_avatars.user_id, user.id));
+      expect(remainingAvatars).toHaveLength(0);
+
+      const [erasedUser] = await db
+        .select({
+          google_user_image_url: kilocode_users.google_user_image_url,
+          avatar_edited_at: kilocode_users.avatar_edited_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(erasedUser).toEqual({
+        google_user_image_url: '',
+        avatar_edited_at: null,
+      });
     });
 
     it('enqueues KMS signing key cleanup when deleting an account', async () => {

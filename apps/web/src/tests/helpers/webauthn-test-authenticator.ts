@@ -62,6 +62,7 @@ function buildAuthenticatorData(opts: {
   counter: number;
   credentialId?: Uint8Array;
   cosePublicKey?: Uint8Array;
+  aaguid?: Uint8Array;
 }): Buffer {
   const counterBytes = Buffer.alloc(4);
   counterBytes.writeUInt32BE(opts.counter);
@@ -71,7 +72,7 @@ function buildAuthenticatorData(opts: {
     const credentialIdLength = Buffer.alloc(2);
     credentialIdLength.writeUInt16BE(opts.credentialId.byteLength);
     parts.push(
-      Buffer.alloc(16), // zeroed AAGUID
+      opts.aaguid ? Buffer.from(opts.aaguid) : Buffer.alloc(16), // zeroed AAGUID by default
       credentialIdLength,
       Buffer.from(opts.credentialId),
       Buffer.from(opts.cosePublicKey)
@@ -97,6 +98,8 @@ export function buildRegistrationResponse(
     counter?: number;
     /** Defaults to UP | UV | AT (0x45). */
     flags?: number;
+    /** The authenticator model's 16-byte AAGUID; zeroed by default. */
+    aaguid?: Uint8Array;
   }
 ): RegistrationResponseJSON {
   const authData = buildAuthenticatorData({
@@ -105,6 +108,7 @@ export function buildRegistrationResponse(
     counter: opts.counter ?? 0,
     credentialId: isoBase64URL.toBuffer(authenticator.credentialId),
     cosePublicKey: authenticator.cosePublicKey,
+    aaguid: opts.aaguid,
   });
   const attestationObject = encodeCbor(
     new Map<string | number, unknown>([

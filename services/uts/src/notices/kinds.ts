@@ -41,6 +41,7 @@ export const NOTICE_CHANNEL_PLAN: Readonly<Record<NoticeKind, readonly OutOfBand
   suspicious_sign_in: ['push', 'email'],
   sign_in_code_stopped: ['push'],
   bot_key_flagged: ['push', 'email'],
+  credential_leaked: ['push', 'email'],
 };
 
 /** The kind of client that signed in, as the sign-in trigger records it; a closed list. */
@@ -192,6 +193,16 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in ${UTS_BOT_KEY_FLAGGED_GRACE_DAYS} days unless an owner or admin keeps them.`,
       };
     }
+    case 'credential_leaked':
+      return details.credential === 'bot_key'
+        ? {
+            title: 'Leaked organization bot key revoked',
+            line: 'GitHub secret scanning found an organization bot key you created in public content, so Kilo revoked it. Create a new key and remove the old one from where it was published.',
+          }
+        : {
+            title: 'Leaked personal access token revoked',
+            line: 'GitHub secret scanning found a personal access token of your Kilo account in public content, so Kilo revoked it. Create a new token and remove the old one from where it was published.',
+          };
   }
 }
 

@@ -60,6 +60,18 @@ export const UTS_ATTESTATION_PARAMS = {
   keyId: 'attestation_key_id',
 } as const;
 
+/**
+ * OAuth 2.0 Attestation-Based Client Authentication (draft-ietf-oauth-attestation-based-client-auth):
+ * the two request headers, their JWT `typ` values, and the token endpoint auth method name.
+ */
+export const UTS_CLIENT_ATTESTATION_HEADERS = {
+  attestation: 'OAuth-Client-Attestation',
+  pop: 'OAuth-Client-Attestation-PoP',
+} as const;
+export const UTS_CLIENT_ATTESTATION_TYP = 'oauth-client-attestation+jwt';
+export const UTS_CLIENT_ATTESTATION_POP_TYP = 'oauth-client-attestation-pop+jwt';
+export const UTS_ATTEST_JWT_CLIENT_AUTH = 'attest_jwt_client_auth';
+
 export const UTS_EMAIL_START_ATTESTATION_TYPES = [
   'app_attest_key',
   'app_attest_assertion',

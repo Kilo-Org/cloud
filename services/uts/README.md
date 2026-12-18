@@ -369,6 +369,8 @@ audit row. It mints only scopes the registry allows `kilo-cli`.
 | Endpoint | Behaviour | TypeScript owner |
 |---|---|---|
 | `GET /authorize` | Code with PKCE `S256`; `resource` is `urn:kilo:service:<audience>`; a first-party client binds the code to `dpop_jkt`; `state` and `iss` (RFC 9207) go back; a bad client or redirect URI is shown, never redirected; sign-in and consent come from the `AuthorizationHandoff` hook | `issueCode` (`src/grants/codes.ts`) |
+| `POST /par` | RFC 9126 pushed authorization request: the form body passes every `/authorize` check before the hand-off (refusals are JSON, never redirected); `kilo-web` authenticates with its client assertion, public clients by `client_id` alone; `request_uri` in the body is `invalid_request`. Answers `201` `{ request_uri, expires_in: 90 }`, `no-store`. The `urn:ietf:params:oauth:request_uri:` value seals the request under the server seal key, so no table holds it, and the pushed parameters hold at most 3072 characters; `/authorize?client_id=…&request_uri=…` spends it once in the `dpop_proofs` ledger (the row stays 60 seconds past the URI's expiry for clock skew) and ignores every other parameter; one network spends at most 60 pushed requests a minute per isolate, past which `/authorize` answers 429 with `Retry-After`. Served and listed in discovery only where the seal key is set; while STS gives no usable bundle both `/par` and the resolution answer 503 | `consumeJti` (`src/grants/store.ts`), `src/oauth/par.ts`, `src/oauth/pushed-request.ts` |
+| `GET /authorize` `acr_values` | RFC 9470 step-up: the levels in `acr_values_supported`, `urn:kilocode:acr:aal1` (any sign-in) and `urn:kilocode:acr:aal2` (at `/authorize`, a passkey sign-in only, so an account whose organization enforces SSO cannot reach it there; a BFF session exchange whose handle holds a passkey step-up states it too); the weakest requested level that UTS offers applies, and a higher one satisfies it. A list that names none of them answers `unmet_authentication_requirements` at once. A session below the level signs in again once on the sign-in page; a new sign-in that still misses it answers `unmet_authentication_requirements` instead of a code. Every access and ID token states the sign-in's level as the `acr` claim (`acrOfAmr`), and OIDC discovery lists `acr` in `claims_supported` | `handleAuthorize` (`src/oauth/authorize.ts`), `needsStepUp` (`src/signin/handoff.ts`) |
 | `POST /token` `authorization_code` | First party: DPoP proof, device session and `kilo_rt_` grant (desktop 30 days idle, 180 days total; mobile 60 and 365). Third party: grant family and its first rotating token. A first-party retry of the same request while the code's 60-second lifetime lasts gets the same grant and the same refresh token (below); any other second use of a code, a third-party one included, revokes the grant | `exchangeCode` (`src/grants/codes.ts`) |
 | `POST /token` `refresh_token` | First party: DPoP proof matched to the grant key; last use moves at most once per hour. Third party: rotation with no grace; any later use of a replaced token revokes the family and writes a feed entry, until the family's 90-day end | `refreshFirstParty` (`src/grants/first-party-refresh.ts`), `refreshThirdParty` (`src/grants/third-party-refresh.ts`) |
 | `POST /token` token exchange, refresh-token subject | The home-widget exchange (below): `kilo-mobile` exchanges its grant, with a DPoP proof of its key, for a widget grant that holds only `kilo-api:home-widget.use` | `exchangeHomeWidget` (`src/grants/store.ts`, `src/grants/widget.ts`) |
@@ -1558,7 +1560,7 @@ email in `recipient_email` when the row is written; an email change puts the rep
 
 | Kind | Channels, in order |
 |---|---|
-| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged` | push, then email |
+| `new_device_network`, `sign_in_method_changed`, `primary_email_changed`, `credential_created`, `device_sign_in_approved`, `ci_trust_policy_changed`, `third_party_client_approved`, `sessions_revoked`, `suspicious_sign_in`, `bot_key_flagged`, `credential_leaked` | push, then email |
 | `sign_in_code_stopped` | push (sign-in emails are what the stop is about) |
 
 Email always follows push: a device that receives push may be one a thief signed in, while the
@@ -1786,11 +1788,13 @@ account between its read and its insert answers `503`; the retry then quarantine
 is kept or added only when the connection serves the domain of
 `verified_email` as the live authority answers it, that address is the account's own primary
 address with no mailbox move pending, and no other account holds the identity; otherwise it is
-removed too and the account is quarantined (`409 refused credential_recovery_required`). A null
-`workos_connection_id` names no proven connection (a SCIM takeover): UTS asks no authority, removes
-the method too and quarantines the account. Every session and user credential is revoked when the
-relink removed something or quarantines the account; a relink that keeps the account active and
-removes nothing revokes nothing. An account
+removed too and the account is quarantined (`409 refused credential_recovery_required`). If the
+same account holds the identity on an older connection, a proven replacement retires the old
+method, adds it on the new connection, and revokes existing sessions and credentials. An unproven
+replacement still quarantines the account. A null `workos_connection_id` names no proven connection
+(a SCIM takeover): UTS asks no authority, removes the method too and quarantines the account. Every
+session and user credential is revoked when the relink removes something or quarantines the
+account; a relink that keeps the account active and removes nothing revokes nothing. An account
 already in recovery stays quarantined; an account Web never copied keeps its methods and is
 quarantined; an account UTS does not hold gets a tombstone. A replay of the same `operation_id`
 must carry the same `provider_subject`, `verified_email`, `workos_connection_id` and
@@ -2008,6 +2012,41 @@ retransmitted SET replays its stored result. The SSF `verification` event and ev
 are accepted and change nothing. A retryable store failure, a feed failure, or an unreachable key
 set answers `503` with `Retry-After`; a permanent store failure answers `500`.
 
+## GitHub secret scanning partner endpoint
+
+`POST /webhooks/github/secret-scanning` (`src/secret-scanning/`) receives GitHub's secret scanning
+partner alerts for `kilo_pat_` and `kilo_bot_` values found in public content. GitHub onboards the
+endpoint through its partner program: email `secret-scanning@github.com` with the token types, the
+format regular expressions (prefix, 43-character base64url body, 6-character CRC-32 checksum), a
+test account, and this endpoint's production URL. The route needs no config of its own; it serves
+`503` until the identity store is bound.
+
+- **Request**: HTTPS only (plain HTTP only on a loopback URL in `development`), no query string,
+  at most 1 MiB and 2048 matches of `{ token, type, url, source }`. Each isolate allows one network
+  (an IPv4 address or an IPv6 /48) 60 requests a minute, then answers `429` with `Retry-After`.
+- **Signature**: `Github-Public-Key-Signature` is a base64 DER ECDSA P-256 SHA-256 signature over
+  the raw body, by the key `Github-Public-Key-Identifier` names in
+  `https://api.github.com/meta/public_keys/secret_scanning`. It is checked before the body is
+  parsed; a missing header, unknown key or bad signature answers `401`. The isolate caches the key
+  set as plain data for an hour and revalidates it with `If-None-Match` (a `304` costs no quota).
+  An unknown key identifier refetches at most once per 10 minutes; after a failed fetch no request
+  fetches for 30 seconds, and a key that is not cached then answers `503`.
+- **Revocation**: each match passes the offline `parsePat` / `parseBotKey` check (prefix, length,
+  alphabet, CRC-32) or answers `false_positive` with no database work. A valid value is hashed with
+  SHA-256 in memory and never logged or stored. Matches are revoked 50 per transaction, each in its
+  own savepoint that also runs the credential lifecycle check, so one refused match never undoes
+  the others. A revoked credential writes its `uts.revocations` feed entry and an
+  `ai.kilo.uts.{pat,bot_key}.revoked` audit event (`reason: github_secret_scanning`, the
+  credential reference and GitHub's `source`), and the entries are published to the feed.
+- **Answer**: `200` with `[{ token_hash, token_type, label }]` in request order; `label` is
+  `true_positive` for a credential that is revoked now or already was, and `false_positive` for a
+  malformed value or a hash UTS never issued. A feed that takes no entry, or any match whose
+  revocation failed, answers `503` with `Retry-After` after the others committed: GitHub's retry
+  finds those `already_revoked`, republishes their live entries and retries the rest.
+- **Notice**: a newly revoked credential writes a `credential_leaked` notice for its owner (the
+  PAT's account or the bot key's creator), unless that account no longer exists. Up to 20 notices
+  per request are delivered after the answer; the minute cron delivers the rest.
+
 ## Tests
 
 - `pnpm test:unit`: pure-Node unit tests (`test/unit`, except the Workers-runtime cases in
@@ -2106,7 +2145,7 @@ sits in the memory of those isolates too, not only in the rotation object's. So 
 grants it only in the change that turns the rotation job on.
 
 Only the routes that use a secret read them, once per request: the sign-in pages and their calls,
-the provider, SSO and email routes, `/authorize`, the device pages, the issuer metadata, a
+the provider, SSO and email routes, `/authorize`, `/par`, the device pages, the issuer metadata, a
 `device_code` or `kilo-mobile` code exchange at `/token`, and, only where a mail var is set, a
 created credential's notice email (after the answer) and the minute cron's notice step. A refresh,
 `/revoke`, `/introspect`, `/tickets`, the browser-session API, the account API and the PAT routes
@@ -2156,6 +2195,7 @@ secrets have no Worker secret (Production sign-in providers).
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `WEBAUTHN_ANDROID_ORIGINS` | var | Comma-separated `android:apk-key-hash:<sha256 of the signing certificate>` origins the native Android passkey sign-in accepts, and only that route. Production lists the two release certificates `apps/web/public/.well-known/assetlinks.json` publishes (upload key, then release key) |
 | `KILO_WEB_CLIENT_JWKS` | var | A JSON string `{"keys":[…]}` of public Ed25519 client keys for `kilo-web`: `kty: OKP`, `crv: Ed25519`, `alg: EdDSA`, `use: sig`, `x` in unpadded base64url, and `kid` equal to `kilo-web-` plus the RFC 7638 SHA-256 thumbprint. Production publishes one public key; UTS accepts up to two for rotation. The matching private JWK (with `d`) is `UTS_KILO_WEB_CLIENT_KEY` in the environment's `/workloads/web` STS bundle, never a UTS var or secret. |
+| `UTS_CLIENT_ATTESTERS` | var | Optional. A JSON object from each trusted client attester's `iss` (an HTTPS URL) to its public key set `{"keys":[…]}`: one or two keys with distinct `kid`s, each either `kty: OKP`, `crv: Ed25519`, `alg: EdDSA` or `kty: EC`, `crv: P-256`, `alg: ES256`, with no private members (`src/attest/client-attestation.ts`). Set and valid, the token endpoint accepts the `OAuth-Client-Attestation` / `OAuth-Client-Attestation-PoP` header pair (draft-ietf-oauth-attestation-based-client-auth-11) and the metadata lists `attest_jwt_client_auth`; unset or invalid, both headers are refused with `invalid_client` and nothing is listed. The mobile `attestation_type` form parameters are unaffected. |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Production sets all five (Production sign-in providers) |
 | `SIGNIN_OPENAI_CLIENT_ID`, `SIGNIN_ANACONDA_CLIENT_ID`, `SIGNIN_ANTHROPIC_CLIENT_ID`, `SIGNIN_ANTHROPIC_ASSERTION_{AUDIENCE,ISSUER,SUBJECT,KEY_ID}`, `SIGNIN_APPLE_ENABLED` | var | Production only: the Web app's own OpenAI and Claude registrations and Claude federation identifiers, UTS's own Anaconda client, and the Apple switch (Production sign-in providers) |

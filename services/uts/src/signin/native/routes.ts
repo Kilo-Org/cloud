@@ -111,6 +111,7 @@ const STATUS: Readonly<Record<UtsNativeSignInError, number>> = {
   invalid_scope: 400,
   invalid_target: 400,
   invalid_grant: 400,
+  grant_limit: 400,
   link_required: 400,
   sso_required: 403,
   email_unverified: 403,
@@ -461,10 +462,7 @@ async function settledCode(
       return refusal('invalid_grant', 'the account cannot authorize this organization');
     }
     if (outcome.outcome === 'grant_limit') {
-      return refusal(
-        'invalid_grant',
-        grantLimitDescription(deps.config.environment, 'first_party')
-      );
+      return refusal('grant_limit', grantLimitDescription(deps.config.environment, 'first_party'));
     }
     if (outcome.outcome !== 'issued') {
       return refusal(

@@ -65,6 +65,7 @@ const focusedHandlers = (
 ) => ({
   'Page.createIsolatedWorld': () => ({ executionContextId: 9 }),
   'Runtime.evaluate': () => ({ result: { value: PASSWORD } }),
+  'Runtime.releaseObject': () => ({}),
   ...overrides,
 });
 
@@ -149,12 +150,16 @@ describe('page-side target probe source', () => {
       configurable: true,
       value: label,
     });
-    const { session } = createSession(evaluateDomHandlers(dom));
+    const { sends, session } = createSession(evaluateDomHandlers(dom));
 
     await expect(classifyFocusedElement(session, 'main')).resolves.toStrictEqual({
       kind: 'sensitive',
       reason: 'typing a password',
     });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+    ]);
   });
 });
 
@@ -266,6 +271,8 @@ describe('sensitive classification', () => {
       ),
       createSession(focusedHandlers({ 'Runtime.evaluate': () => ({ result: { value: '{}' } }) })),
       createSession(focusedHandlers({ 'Runtime.evaluate': () => ({ result: { value: null } }) })),
+      createSession(focusedHandlers({ 'Runtime.evaluate': () => ({ result: 'not an object' }) })),
+      createSession(focusedHandlers({ 'Runtime.evaluate': () => ({ result: { objectId: 7 } }) })),
       createSession(
         focusedHandlers({
           'DOM.describeNode': () => ({ node: { nodeName: 'VIDEO' } }),
@@ -385,7 +392,9 @@ describe('sensitive classification', () => {
         'Page.createIsolatedWorld',
         'Runtime.evaluate',
         'DOM.describeNode',
+        'Runtime.releaseObject',
       ]);
+      expect(sends[3]?.params).toStrictEqual({ objectId: 'obj-focused' });
     }
   );
 
@@ -440,6 +449,84 @@ describe('sensitive classification', () => {
       'Page.createIsolatedWorld',
       'Runtime.evaluate',
       'DOM.describeNode',
+      'Runtime.releaseObject',
+    ]);
+    expect(sends[3]?.params).toStrictEqual({ objectId: 'obj-frame' });
+  });
+
+  it('releases the focused frame handle exactly once when the description fails', async () => {
+    const { sends, session } = createSession(
+      focusedHandlers({
+        'DOM.describeNode': () => {
+          throw new Error('description failed');
+        },
+        'Runtime.evaluate': () => ({ result: { objectId: 'obj-frame' } }),
+      })
+    );
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-frame' } },
+    ]);
+  });
+
+  it('releases the focused frame handle when evaluation reports an exception', async () => {
+    const { sends, session } = createSession(
+      focusedHandlers({
+        'Runtime.evaluate': () => ({
+          exceptionDetails: { text: 'TypeError' },
+          result: { objectId: 'obj-exception' },
+        }),
+      })
+    );
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+    expect(sends.map(entry => entry.method)).toStrictEqual([
+      'Page.createIsolatedWorld',
+      'Runtime.evaluate',
+      'Runtime.releaseObject',
+    ]);
+    expect(sends[2]?.params).toStrictEqual({ objectId: 'obj-exception' });
+  });
+
+  it('releases the focused frame handle when its owner has no backend node id', async () => {
+    const { sends, session } = createSession(
+      focusedHandlers({
+        'DOM.describeNode': () => ({ node: { nodeName: 'IFRAME' } }),
+        'Runtime.evaluate': () => ({ result: { objectId: 'obj-frame' } }),
+      })
+    );
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toMatchObject({
+      kind: 'unknown',
+    });
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-frame' } },
+    ]);
+  });
+
+  it('keeps the frame verdict when releasing the focused handle fails', async () => {
+    const { sends, session } = createSession(
+      focusedHandlers({
+        'DOM.describeNode': () => ({ node: { backendNodeId: 41, nodeName: 'IFRAME' } }),
+        'Runtime.evaluate': () => ({ result: { objectId: 'obj-frame' } }),
+        'Runtime.releaseObject': () => {
+          throw new Error('context destroyed');
+        },
+      })
+    );
+
+    await expect(classifyFocusedElement(session, 'main')).resolves.toStrictEqual({
+      frameBackendNodeId: 41,
+      kind: 'sensitive',
+      reason: 'typing into a field inside a frame the page cannot read',
+    });
+    expect(sends.filter(entry => entry.method === 'Runtime.releaseObject')).toStrictEqual([
+      { method: 'Runtime.releaseObject', params: { objectId: 'obj-frame' } },
     ]);
   });
 });

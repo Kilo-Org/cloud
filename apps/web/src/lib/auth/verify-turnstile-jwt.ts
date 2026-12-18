@@ -1,9 +1,8 @@
 import { NextResponse } from 'next/server';
 import { cookies, headers } from 'next/headers';
-import jwt from 'jsonwebtoken';
 import type { UUID } from 'node:crypto';
 import { z } from 'zod';
-import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { verifyPurposeJwt } from '@/lib/auth/purpose-jwt-secret';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
@@ -27,8 +26,9 @@ export type TurnstileJwtVerification =
   | { ok: false; reason: 'ip_mismatch'; tokenIp: string; clientIp: string | undefined };
 
 /**
- * Verifies a `turnstile_jwt` value: an HS256 signature under the NextAuth
- * secret, the payload shape, and the trusted client address the token binds.
+ * Verifies a `turnstile_jwt` value: an HS256 signature under its purpose key
+ * (`purpose-jwt-secret.ts`), the payload shape, and the trusted client address
+ * the token binds.
  */
 export async function verifyTurnstileJwtValue(
   value: string | undefined,
@@ -37,7 +37,7 @@ export async function verifyTurnstileJwtValue(
   if (!value) return { ok: false, reason: 'missing' };
   let claim: unknown;
   try {
-    claim = jwt.verify(value, await readNextAuthSecret(), { algorithms: ['HS256'] });
+    claim = await verifyPurposeJwt('turnstile-jwt', value);
   } catch (error) {
     return { ok: false, reason: 'invalid', error };
   }

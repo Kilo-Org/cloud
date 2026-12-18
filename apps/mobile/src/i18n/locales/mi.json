@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Kua pau te wā mō te takiuru. Whakamātau anō.",
     "tooManySignInAttempts": "He nui rawa ngā whakamātau takiuru. Tatari, ka whakamātau anō.",
     "emailLinkSent": "Kua tukuna e mātou he hononga takiuru ki tō īmēra. Whakatuwheratia kia takiuru ai, whakamahia rānei te '$t(login.moreSignInOptions)'.",
-    "emailCodesStopped": "Kāore ngā waehere takiuru e wātea ana mō tēnei īmēra mō te wā. Whakamahia te hononga takiuru kei tō pounamu īmēra, te '$t(login.moreSignInOptions)' rānei."
+    "emailCodesStopped": "Kāore ngā waehere takiuru e wātea ana mō tēnei īmēra mō te wā. Whakamahia te hononga takiuru kei tō pounamu īmēra, te '$t(login.moreSignInOptions)' rānei.",
+    "grantLimit": "He nui rawa ngā takiuru hohe. Takiputa i tētahi pūrere i app.kilo.ai/account/sessions, ka whakamātau anō i roto i te āhua 20 meneti."
   },
   "models": {
     "auto": {

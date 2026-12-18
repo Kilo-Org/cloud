@@ -1799,6 +1799,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // Old-plane or first-access instance: wipe before anything reads it, then
       // write the generation so this is one-time (Contracts, "Storage cutover").
       await this.ctx.storage.deleteAll();
+      this.messageCallbacks.invalidate();
       await this.ctx.storage.put(GENERATION_KEY, GENERATION);
       await migrate(this.db, migrations);
       this.botRuntime.invalidate();
@@ -7441,6 +7442,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private clearSessionInMemoryState(): void {
     this.chatEventWaiters.wake('deleted');
     this.botRuntime.invalidate();
+    this.messageCallbacks.invalidate();
     this.registration = null;
     this.metadata = null;
     this.wipeLocator = null;

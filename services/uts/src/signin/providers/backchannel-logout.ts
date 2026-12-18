@@ -128,7 +128,7 @@ function nonemptyString(value: unknown): value is string {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const proto = Object.getPrototypeOf(value);
+  const proto: unknown = Object.getPrototypeOf(value);
   return proto === Object.prototype || proto === null;
 }
 
@@ -186,7 +186,11 @@ async function fetchJwksDocument(
   let response: Response;
   try {
     response = await fetchWithTimeout(
-      (input, init) => fetcher(String(input), init ?? {}),
+      (input, init) =>
+        fetcher(
+          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+          init ?? {}
+        ),
       jwksUrl,
       {
         method: 'GET',

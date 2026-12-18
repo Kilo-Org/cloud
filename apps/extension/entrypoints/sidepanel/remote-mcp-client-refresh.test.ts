@@ -710,11 +710,15 @@ describe('remote MCP mount refresh batching', () => {
     expect(pending.has('https://fast-3.example.com/mcp')).toBe(true);
     expect(pending.has(slow.url)).toBe(true);
 
+    const waitForProgress = async (target: number) => {
+      await vi.waitFor(() => {
+        expect(progressCount).toBe(target);
+      });
+    };
     for (const [index, server] of fast.slice(1).entries()) {
       pending.get(server.url)?.();
-      await vi.waitFor(() => {
-        expect(progressCount).toBe(index + 2);
-      });
+      // eslint-disable-next-line no-await-in-loop -- each completion is released in order so progress is asserted between pending connects
+      await waitForProgress(index + 2);
     }
     await vi.waitFor(() => {
       expect(fastReady()).toBe(true);
@@ -799,10 +803,11 @@ describe('remote MCP mount refresh batching', () => {
       url: 'https://broken.example.com/mcp',
     });
     const storage = createStorage([ok, broken]);
-    mocks.connect.mockImplementation(async transport => {
+    mocks.connect.mockImplementation(transport => {
       if (transport.url.href === broken.url) {
-        throw new Error('connection failed');
+        return Promise.reject(new Error('connection failed'));
       }
+      return Promise.resolve();
     });
     mocks.listTools.mockResolvedValue({ tools: [] });
     mocks.close.mockResolvedValue();

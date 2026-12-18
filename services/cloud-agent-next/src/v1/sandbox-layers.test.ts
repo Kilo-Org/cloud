@@ -11,6 +11,7 @@ import {
   environmentFromLoad,
   protectEnvironmentSecrets,
   resolveSandboxLayers,
+  resolveSandboxNetworkSecrets,
   type SandboxEnvironment,
   type SandboxLayerDeps,
 } from './sandbox-layers.js';
@@ -935,5 +936,89 @@ describe('the profile merge of a sandbox resolution', () => {
       }
     ).catch((error: unknown) => error);
     expect(failure).toMatchObject({ status: 403, code: 'profile_access_denied' });
+  });
+});
+
+describe('the network-secret references a sleeping sandbox renews from', () => {
+  const networkSecrets: NetworkSecrets = {
+    SERVICE_TOKEN: {
+      envelope: {
+        encryptedData: 'data',
+        encryptedDEK: 'dek',
+        algorithm: 'rsa-aes-256-gcm',
+        version: 1,
+      },
+      allowedHosts: ['api.example.com'],
+      locations: ['header'],
+    },
+  };
+
+  it('merges the explicit profile over the environment and mints no Git credential', async () => {
+    const resolveGitCredential = vi.fn(async () => ({ token: 'git-token' }));
+    const resolveDefaultBranch = vi.fn(async () => 'trunk');
+    const decryptSecrets = vi.fn(async () => {
+      throw new Error('An unrelated ordinary secret envelope is broken');
+    });
+    const mergeProfile = vi.fn(async (args: MergeProfileConfigurationArgs) => ({
+      ...mergedProfile,
+      networkSecrets: args.environment?.networkSecrets ?? networkSecrets,
+    }));
+
+    await expect(
+      resolveSandboxNetworkSecrets(
+        deps({
+          loadEnvironment: async () => oneRepositoryEnvironment({ layer: { networkSecrets } }),
+          mergeProfile,
+          resolveGitCredential,
+          resolveDefaultBranch,
+          decryptSecrets,
+        }),
+        { environmentId: ENVIRONMENT_ID, profileId: PROFILE_ID }
+      )
+    ).resolves.toEqual(networkSecrets);
+
+    expect(mergeProfile).toHaveBeenCalledExactlyOnceWith({
+      profileId: PROFILE_ID,
+      owner: OWNER,
+      environment: expect.objectContaining({ networkSecrets }),
+    });
+    expect(resolveGitCredential).not.toHaveBeenCalled();
+    expect(resolveDefaultBranch).not.toHaveBeenCalled();
+    // The network-secret references are not decrypted, so a broken ordinary
+    // secret never blocks the renewal.
+    expect(decryptSecrets).not.toHaveBeenCalled();
+  });
+
+  it('refuses an environment the caller does not hold', async () => {
+    const loadEnvironment = vi.fn(async () => null);
+
+    await expect(
+      resolveSandboxNetworkSecrets(deps({ loadEnvironment }), {
+        environmentId: ENVIRONMENT_ID,
+        profileId: undefined,
+      })
+    ).rejects.toMatchObject({ status: 403, code: 'environment_access_denied' });
+    expect(loadEnvironment).toHaveBeenCalledExactlyOnceWith(ENVIRONMENT_ID);
+  });
+
+  it('reads an explicit profile without an environment', async () => {
+    const loadEnvironment = vi.fn(async () => null);
+    const mergeProfile = vi.fn(async (_args: MergeProfileConfigurationArgs) => ({
+      ...mergedProfile,
+      networkSecrets,
+    }));
+
+    await expect(
+      resolveSandboxNetworkSecrets(deps({ loadEnvironment, mergeProfile }), {
+        environmentId: undefined,
+        profileId: PROFILE_ID,
+      })
+    ).resolves.toEqual(networkSecrets);
+
+    expect(loadEnvironment).not.toHaveBeenCalled();
+    expect(mergeProfile).toHaveBeenCalledExactlyOnceWith({
+      profileId: PROFILE_ID,
+      owner: OWNER,
+    });
   });
 });

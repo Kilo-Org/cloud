@@ -49,6 +49,7 @@ import {
   environmentOwner,
   loadSandboxEnvironment,
   resolveSandboxLayers,
+  resolveSandboxNetworkSecrets,
   samePinnedEnvironment,
 } from './sandbox-layers.js';
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
@@ -946,6 +947,59 @@ function layeredWakeNeedsRebuild(code: string): boolean {
   return code === 'layers_required' || code === 'credential_expired' || code === 'not_ready';
 }
 
+/**
+ * The network-secret references a wake renews the workspace grant from. The
+ * Durable Object still mints and expires every grant; this only reads the
+ * caller's current environment and profile. A refusal here is never a wake
+ * failure: the files on a verified disk stay reachable with the grants the
+ * workspace already holds.
+ */
+async function renewedNetworkSecrets(
+  env: Env,
+  auth: V1Auth,
+  handle: SandboxHandle,
+  pinnedSpec: WorkspaceSpecPayload
+): Promise<SandboxPrepareCredentials | undefined> {
+  const sessionId = workspaceAnchorSessionId(handle.row.worktreeId);
+  if (sessionId === undefined) return undefined;
+  try {
+    const networkSecrets = await withTimeout(
+      resolveSandboxNetworkSecrets(sandboxLayerDeps(env, auth), {
+        environmentId: pinnedSpec.environmentId ?? undefined,
+        profileId: pinnedSpec.profileId ?? undefined,
+      })
+    );
+    if (networkSecrets === undefined || Object.keys(networkSecrets).length === 0) return undefined;
+    return { sessionId: workspaceAnchorSessionIdSchema.parse(sessionId), networkSecrets };
+  } catch (error) {
+    logControlDiagnostic(
+      'sandbox_v1_wake_renewal_refused',
+      {
+        sandboxId: handle.sandboxId,
+        reason: 'network_secret_renewal_unavailable',
+        error: error instanceof V1Failure ? error.code : error instanceof Error ? error.name : null,
+      },
+      'warn'
+    );
+    return undefined;
+  }
+}
+
+/**
+ * Wakes the workspace with the renewed references. The Durable Object owns the
+ * drop of a reference it cannot apply, before any write, so an unusable renewal
+ * never keeps the files on a verified disk away. Any other wake failure is not a
+ * renewal refusal and propagates unchanged.
+ */
+function wakeWithRenewal(
+  handle: SandboxHandle,
+  credentials: SandboxPrepareCredentials | undefined
+): ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']> {
+  return credentials === undefined
+    ? handle.control.wakeWorkspaceSandbox({})
+    : handle.control.wakeWorkspaceSandbox({ credentials, renewNetworkSecrets: true });
+}
+
 /** Starts compute for a stopped workspace, re-establishing its persisted preparation. */
 export async function startSandbox(
   env: Env,
@@ -963,7 +1017,15 @@ export async function startSandbox(
   // preparation alone, so an environment edit or a deleted profile never blocks
   // access to the files that disk still holds.
   const layered = pinnedSpec !== null && hasWorkspaceLayers(pinnedSpec);
-  let result = await handle.control.wakeWorkspaceSandbox({});
+  // The preparation grant expires four hours after it is issued, so a sleeping
+  // sandbox renews its network-secret references from the environment and
+  // profile it is pinned to. The disk decision stays with the Durable Object: a
+  // refusal here leaves the files reachable and the aliases unresolved.
+  const renewal =
+    layered && pinnedSpec !== null
+      ? await renewedNetworkSecrets(env, auth, handle, pinnedSpec)
+      : undefined;
+  let result = await wakeWithRenewal(handle, renewal);
   if (
     result.error !== undefined &&
     layered &&

@@ -123,6 +123,33 @@ export function deleteNetworkSecretSnapshot(
   db.delete(networkSecretSnapshots).where(eq(networkSecretSnapshots.scope_id, scopeId)).run();
 }
 
+/**
+ * The hosts every retained chat route snapshot in this sandbox pins, apart from
+ * the workspace's own grant. A chat keeps its snapshot across a stop, so the
+ * next preparation for its scope reads these grants again.
+ */
+export function retainedRouteNetworkSecretHosts(
+  db: Pick<ReturnType<typeof drizzle>, 'select'>,
+  workspaceId: string
+): string[] {
+  const workspaceScope = workspaceSecretScope(workspaceId);
+  const hosts = new Set<string>();
+  for (const row of db
+    .select({ scopeId: networkSecretSnapshots.scope_id, secrets: networkSecretSnapshots.secrets })
+    .from(networkSecretSnapshots)
+    .all()) {
+    if (row.scopeId === workspaceScope) continue;
+    try {
+      for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
+        for (const host of grant.allowedHosts) hosts.add(host);
+      }
+    } catch {
+      // A malformed snapshot cannot prepare a route, so it pins no host.
+    }
+  }
+  return [...hosts];
+}
+
 export function routeNetworkSecretSnapshot(
   db: Pick<ReturnType<typeof drizzle>, 'select' | 'insert'>,
   input: {

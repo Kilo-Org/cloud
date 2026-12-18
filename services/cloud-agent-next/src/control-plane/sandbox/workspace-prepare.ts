@@ -1,5 +1,11 @@
-import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
+import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import {
+  assertNetworkSecretDestinations,
+  networkSecretProviderError,
+  networkSecretsSchema,
+} from '@kilocode/worker-utils/network-secrets';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -11,6 +17,7 @@ import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-contr
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
+  retainedRouteNetworkSecretHosts,
 } from './network-secret-snapshot.js';
 import {
   networkSecretEnvironment,
@@ -30,6 +37,8 @@ import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import { touchWorkspaceActivity, type WorkspaceTouchOwners } from './allocation-events.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
+import type { EnsureAllocationInput } from './provider-pin.js';
+import { launchEgressAllowlist } from './provider-pin.js';
 import { workspacePlacementInput } from './workspace-placement.js';
 import {
   parsePersistedPrepareSpec,
@@ -519,6 +528,11 @@ export async function startWorkspacePrepare(
           now + platform.timers().credentialGrantMs
         );
         if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
+        // An expired grant no longer authorizes the aliases in its snapshot,
+        // even while its cleanup alarm is still pending. Drop it before the new
+        // grant so a renewal mints fresh aliases instead of reviving the ones
+        // the expired grant left behind.
+        expireWorkspacePrepareGrant(platform, db);
         // restart_required is thrown inside the transaction, so the new grants roll back.
         try {
           db.transaction(() => {
@@ -531,14 +545,13 @@ export async function startWorkspacePrepare(
                   ? []
                   : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
             });
-            const pinnedHosts =
-              owners.provider.kind() === 'aws-ec2'
-                ? (owners.provider.pin()?.networkSecretHosts ?? [])
-                : owners.provider.pin()?.egressAllowlist;
             if (
-              state.kind !== 'stopped' &&
-              pinnedHosts !== undefined &&
-              grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
+              renewalRequiresHostRestart(
+                state,
+                owners.provider.kind(),
+                owners.provider.pin(),
+                grants.flatMap(grant => grant.allowedHosts)
+              )
             )
               throw startRefusal(
                 'restart_required',
@@ -926,6 +939,111 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
 }
 
 /**
+ * A live allocation may renew only the secret hosts its pinned policy already
+ * carries: a new host needs a restart, so a renewal must never install one.
+ */
+function renewalRequiresHostRestart(
+  state: AllocationState,
+  provider: AgentSandboxProvider,
+  pin: StoredProviderPin | null,
+  hosts: readonly string[]
+): boolean {
+  if (state.kind === 'stopped') return false;
+  const pinnedHosts =
+    provider === 'aws-ec2' ? (pin?.networkSecretHosts ?? []) : pin?.egressAllowlist;
+  return pinnedHosts !== undefined && hosts.some(host => !pinnedHosts.includes(host));
+}
+
+/**
+ * Whether the renewal references alone would install an AWS proxy allowlist the
+ * proxy refuses. The pinned policy is already valid, so only the added secret
+ * hosts can exceed the grant's host limit.
+ */
+function renewalExceedsAwsProxyAllowlist(
+  platform: Platform,
+  ensure: EnsureAllocationInput,
+  hosts: readonly string[],
+  repositoryUrl: string | undefined
+): boolean {
+  const policy = egressPolicySchema.safeParse(ensure);
+  if (!policy.success) throw new ProviderCreationError('invalid_configuration');
+  const allowlist = launchEgressAllowlist(policy.data, hosts, platform.env(), repositoryUrl);
+  return (
+    allowlist !== undefined &&
+    !awsStackProxyGrantSchema.shape.allowlist.safeParse(allowlist).success
+  );
+}
+
+/**
+ * Whether a retained chat route snapshot pins a secret host the renewed grants
+ * do not carry. The wake re-pins a stopped AWS stack proxy to the renewed
+ * hosts, so that chat's next preparation would fail with
+ * invalid_configuration. The renewal is declined instead, and the live grant
+ * keeps the hosts the retained route needs.
+ */
+function retainedRouteNeedsOtherHosts(
+  db: PrepareDatabase,
+  workspaceId: string,
+  hosts: readonly string[]
+): boolean {
+  return retainedRouteNetworkSecretHosts(db, workspaceId).some(host => !hosts.includes(host));
+}
+
+/**
+ * The renewal-only references a wake may use: the current network-secret
+ * references the caller re-read from the workspace's environment and profile.
+ * A reference that moved provider, names an excluded destination, cannot be
+ * minted, needs a host the live allocation does not carry, would push an AWS
+ * stack proxy past its grant host limit, or would leave a retained chat route
+ * snapshot needing a host the renewed grants do not carry is dropped before
+ * any write, so an unusable renewal never keeps the files on a verified disk
+ * away. Every other wake failure is not a renewal refusal and still fails the
+ * start.
+ */
+async function renewableNetworkSecretCredentials(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  spec: SandboxPrepareSpec,
+  credentials: SandboxPrepareCredentials | undefined
+): Promise<SandboxPrepareCredentials | undefined> {
+  const secrets = credentials?.networkSecrets;
+  if (credentials === undefined || Object.keys(secrets ?? {}).length === 0) return undefined;
+  const ensure = workspacePlacementInput(readWorkspaceSpec(db), platform.sandboxId);
+  const provider = ensure.provider ?? owners.provider.kind();
+  const state = await owners.allocation.read();
+  let reason: string | null = null;
+  try {
+    const parsed = networkSecretsSchema.parse(secrets);
+    const hosts = Object.values(parsed).flatMap(secret => secret.allowedHosts);
+    if (networkSecretProviderError(provider, secrets) !== null) reason = 'provider_mismatch';
+    else if (
+      provider === 'aws-ec2' &&
+      renewalExceedsAwsProxyAllowlist(platform, ensure, hosts, spec.git?.url)
+    )
+      reason = 'proxy_allowlist_too_large';
+    else if (provider === 'aws-ec2' && retainedRouteNeedsOtherHosts(db, spec.workspaceId, hosts))
+      reason = 'route_hosts_incompatible';
+    else if (renewalRequiresHostRestart(state, provider, owners.provider.pin(), hosts))
+      reason = 'hosts_require_restart';
+    else
+      assertNetworkSecretDestinations(parsed, [
+        ...networkSecretInfrastructureUrls(platform.env()),
+        ...workspaceGitUrls(spec),
+      ]);
+  } catch {
+    reason = 'invalid_configuration';
+  }
+  if (reason === null) return credentials;
+  logControlDiagnostic(
+    'sandbox_v1_wake_renewal_refused',
+    { sandboxId: platform.sandboxId, reason: `network_secret_renewal_${reason}` },
+    'warn'
+  );
+  return undefined;
+}
+
+/**
  * Starts or resumes compute for an adopted workspace and re-establishes the
  * workspace preparation. A fresh wrapper refuses exec and files until it
  * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
@@ -938,12 +1056,21 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
  * prepare a fresh disk and names no rebuilt `spec` is refused with
  * `layers_required` before compute starts, so its setup commands never run
  * without those values.
+ *
+ * `renewNetworkSecrets` marks credentials that carry only the network-secret
+ * references a wake renews. They are optional by nature: the Durable Object
+ * drops those it cannot apply before any write, and the wake proceeds
+ * without them.
  */
 export async function wakeWorkspace(
   platform: Platform,
   db: PrepareDatabase,
   owners: PrepareOwners,
-  input: { credentials?: SandboxPrepareCredentials; spec?: SandboxPrepareSpec }
+  input: {
+    credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
+    renewNetworkSecrets?: true;
+  }
 ): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
   const refused = (error: ControlPlaneRequestError) => ({
     generation: '',
@@ -986,7 +1113,14 @@ export async function wakeWorkspace(
   }
   const diskRefused = wakeDiskRefusal({ freshDisk: prepareFreshDisk, needsRebuiltLayers });
   if (diskRefused !== null) return refused(answerRefusal(platform, workspace, diskRefused).error);
-  const started = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
+  const credentials =
+    input.renewNetworkSecrets === true
+      ? await renewableNetworkSecretCredentials(platform, db, owners, parsed, input.credentials)
+      : input.credentials;
+  const started = await startWorkspacePrepare(platform, db, owners, {
+    spec: parsed,
+    ...(credentials === undefined ? {} : { credentials }),
+  });
   if ('error' in started) return refused(started.error);
   return { generation: started.generation, preparing: true };
 }

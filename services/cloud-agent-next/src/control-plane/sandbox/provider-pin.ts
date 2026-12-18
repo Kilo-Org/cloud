@@ -84,6 +84,13 @@ export function pinFromInput(
     throw new Error('This provider does not accept customer credentials');
   if (requiresCustomerCredential && !input.byoc)
     throw new ProviderLifecycleError('byoc_credential_missing');
+  const allowlist = launchEgressAllowlist(
+    policy.data,
+    networkSecrets.flatMap(secret => secret.allowedHosts),
+    env,
+    repositoryUrl,
+    cloudAgentMcp
+  );
   return {
     provider,
     allocationName: input.allocationName ?? sandboxId,
@@ -91,17 +98,7 @@ export function pinFromInput(
     billing: input.byoc ? null : (input.billing ?? null),
     containment: getWorktreeCredentialContainment(),
     ...(input.sandboxKind ? { sandboxKind: input.sandboxKind } : {}),
-    ...(policy.data.egressMode !== 'allowlist'
-      ? {}
-      : {
-          egressAllowlist: buildNativeEgressAllowlist({
-            allowlist: policy.data.egressAllowlist ?? [],
-            networkSecretHosts: networkSecrets.flatMap(secret => secret.allowedHosts),
-            env: env,
-            repositoryUrl,
-            cloudAgentMcp,
-          }),
-        }),
+    ...(allowlist === undefined ? {} : { egressAllowlist: allowlist }),
     ...(input.byoc ? { byoc: input.byoc } : {}),
     ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
     // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
@@ -113,6 +110,27 @@ export function pinFromInput(
         }
       : {}),
   };
+}
+
+/**
+ * The effective egress allowlist one launch installs: the stored policy plus the
+ * network-secret hosts and the runtime's own targets, in open mode no list.
+ */
+export function launchEgressAllowlist(
+  policy: z.output<typeof egressPolicySchema>,
+  networkSecretHosts: readonly string[],
+  env: Env,
+  repositoryUrl?: string,
+  cloudAgentMcp?: boolean
+): string[] | undefined {
+  if (policy.egressMode !== 'allowlist') return undefined;
+  return buildNativeEgressAllowlist({
+    allowlist: policy.egressAllowlist ?? [],
+    networkSecretHosts,
+    env,
+    repositoryUrl,
+    cloudAgentMcp,
+  });
 }
 export async function readProviderPin(
   db: ProviderPinDatabase,

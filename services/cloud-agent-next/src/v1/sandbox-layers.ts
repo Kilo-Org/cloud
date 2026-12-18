@@ -314,18 +314,22 @@ type ResolvedProfile = MergeProfileConfigurationResult & {
   envVars: Record<string, string>;
 };
 
-async function resolveProfile(
+/**
+ * The authorized profile merge of one resolution: the explicit profile over the
+ * environment layer. It decrypts nothing, so a caller that needs only the
+ * network-secret references never reads an ordinary environment secret.
+ */
+async function mergeProfileLayers(
   deps: SandboxLayerDeps,
-  input: SandboxLayerInput,
+  input: Pick<SandboxLayerInput, 'profileId'>,
   environment: EnvironmentForSession | undefined
-): Promise<ResolvedProfile | undefined> {
+): Promise<MergeProfileConfigurationResult | undefined> {
   if (environment === undefined && input.profileId === undefined) return undefined;
-  let merged: MergeProfileConfigurationResult;
   try {
     // A sandbox resolves profiles explicitly: only the profile it names is
     // layered. No repository binding and no default profile may contribute,
     // because a sandbox may only run the profile its caller chose.
-    merged = await deps.mergeProfile({
+    return await deps.mergeProfile({
       ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
       owner: environmentOwner(deps.principal),
       ...(deps.principal.orgId === null ? {} : { userId: deps.principal.userId }),
@@ -337,6 +341,15 @@ async function resolveProfile(
     }
     throw error;
   }
+}
+
+async function resolveProfile(
+  deps: SandboxLayerDeps,
+  input: Pick<SandboxLayerInput, 'profileId'>,
+  environment: EnvironmentForSession | undefined
+): Promise<ResolvedProfile | undefined> {
+  const merged = await mergeProfileLayers(deps, input, environment);
+  if (merged === undefined) return undefined;
   const encrypted = merged.encryptedSecrets ?? {};
   let secrets: Record<string, string>;
   try {
@@ -473,6 +486,38 @@ export async function loadChatEnvironment(
   return loaded;
 }
 
+/** The caller's environment, or the refusal a caller without access receives. */
+async function layerEnvironment(
+  deps: SandboxLayerDeps,
+  environmentId: string | undefined
+): Promise<SandboxEnvironment | undefined> {
+  if (environmentId === undefined) return undefined;
+  const environment = await deps.loadEnvironment(environmentId);
+  if (environment === null) {
+    throw forbidden('environment_access_denied', 'The environment is unavailable to this account');
+  }
+  return environment;
+}
+
+/**
+ * The network-secret references a sleeping sandbox renews its grants from: only
+ * the environment and the explicit profile that hold them. It resolves no
+ * repository and mints no Git credential, so a wake of a verified disk neither
+ * waits for a clone nor fails when a repository is unavailable.
+ */
+export async function resolveSandboxNetworkSecrets(
+  deps: SandboxLayerDeps,
+  input: { environmentId: string | undefined; profileId: string | undefined }
+): Promise<Record<string, unknown> | undefined> {
+  const environment = await layerEnvironment(deps, input.environmentId);
+  const merged = await mergeProfileLayers(
+    deps,
+    { profileId: input.profileId },
+    environment?.environment
+  );
+  return merged?.networkSecrets;
+}
+
 /**
  * Resolves everything one `/v1` sandbox create records: the environment and
  * profile layers, the repositories and their branches, the placement and egress,
@@ -483,13 +528,7 @@ export async function resolveSandboxLayers(
   deps: SandboxLayerDeps,
   input: SandboxLayerInput
 ): Promise<SandboxLayers> {
-  const environment =
-    input.environmentId === undefined
-      ? undefined
-      : ((await deps.loadEnvironment(input.environmentId)) ?? undefined);
-  if (input.environmentId !== undefined && environment === undefined) {
-    throw forbidden('environment_access_denied', 'The environment is unavailable to this account');
-  }
+  const environment = await layerEnvironment(deps, input.environmentId);
   const sources =
     environment === undefined
       ? (input.repositories ?? []).map(repository => ({

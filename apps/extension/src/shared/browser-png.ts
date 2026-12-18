@@ -76,23 +76,40 @@ const crc32 = (bytes: Uint8Array): number => {
   return (crc ^ CRC_ALL_ONES) >>> 0;
 };
 
-const concatBytes = (parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> => {
-  const joined = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
-  let offset = 0;
+/** Inflates and re-deflates IDAT payload views in one pass, without materializing scanlines. */
+const recompressIdat = async (
+  chunks: readonly Uint8Array<ArrayBuffer>[]
+): Promise<Uint8Array<ArrayBuffer>[]> => {
+  const source = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+      }
 
-  for (const part of parts) {
-    joined.set(part, offset);
-    offset += part.length;
-  }
+      controller.close();
+    },
+  });
+  const compressed: Uint8Array<ArrayBuffer>[] = [];
+  const reader = source
+    .pipeThrough(new DecompressionStream('deflate'))
+    .pipeThrough(new CompressionStream('deflate'))
+    .getReader();
 
-  return joined;
+  const collect = async (): Promise<void> => {
+    const { done, value } = await reader.read();
+
+    if (done) {
+      return;
+    }
+
+    compressed.push(value);
+    await collect();
+  };
+
+  await collect();
+
+  return compressed;
 };
-
-const transform = async (
-  bytes: Uint8Array<ArrayBuffer>,
-  stream: CompressionStream | DecompressionStream
-): Promise<Uint8Array<ArrayBuffer>> =>
-  new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 
 /** Where a PNG's image data sits: the bytes before its IDAT chunks, its IDAT payloads, and the bytes after. */
 interface PngImageData {
@@ -172,25 +189,6 @@ const idatFlevel = (chunks: readonly Uint8Array<ArrayBuffer>[]): number => {
   return 0;
 };
 
-/** Joins split IDAT payloads, keeping a single chunk as a view instead of copying it. */
-const joinIdat = (chunks: readonly Uint8Array<ArrayBuffer>[]): Uint8Array<ArrayBuffer> => {
-  const [first] = chunks;
-
-  return chunks.length === 1 && first !== undefined ? first : concatBytes(chunks);
-};
-
-const idatChunk = (data: Uint8Array): Uint8Array<ArrayBuffer> => {
-  const chunk = new Uint8Array(data.length + CHUNK_OVERHEAD);
-  const view = new DataView(chunk.buffer);
-
-  view.setUint32(0, data.length);
-  chunk.set([73, 68, 65, 84], 4);
-  chunk.set(data, CHUNK_HEADER);
-  view.setUint32(CHUNK_HEADER + data.length, crc32(chunk.subarray(4, CHUNK_HEADER + data.length)));
-
-  return chunk;
-};
-
 /**
  * The same PNG in fewer bytes: when its image data was deflated for speed, it
  * is inflated and deflated again at the default level, and the smaller of the
@@ -206,14 +204,39 @@ export const recompressPng = async (
   }
 
   try {
-    const scanlines = await transform(joinIdat(image.idat), new DecompressionStream('deflate'));
-    const recompressed = concatBytes([
-      image.before,
-      idatChunk(await transform(scanlines, new CompressionStream('deflate'))),
-      image.after,
-    ]);
+    const parts = await recompressIdat(image.idat);
+    let dataLength = 0;
 
-    return recompressed.length < png.length ? recompressed : png;
+    for (const part of parts) {
+      dataLength += part.length;
+    }
+
+    const beforeLength = image.before.length;
+    const totalLength = beforeLength + CHUNK_OVERHEAD + dataLength + image.after.length;
+
+    if (totalLength >= png.length) {
+      return png;
+    }
+
+    const recompressed = new Uint8Array(totalLength);
+    const view = new DataView(recompressed.buffer);
+    const dataStart = beforeLength + CHUNK_HEADER;
+    const dataEnd = dataStart + dataLength;
+    let offset = dataStart;
+
+    recompressed.set(image.before, 0);
+    view.setUint32(beforeLength, dataLength);
+    recompressed.set([73, 68, 65, 84], beforeLength + 4);
+
+    for (const part of parts) {
+      recompressed.set(part, offset);
+      offset += part.length;
+    }
+
+    view.setUint32(dataEnd, crc32(recompressed.subarray(beforeLength + 4, dataEnd)));
+    recompressed.set(image.after, dataEnd + 4);
+
+    return recompressed;
   } catch {
     // Image data that does not inflate: keep the bytes as they are.
     return png;

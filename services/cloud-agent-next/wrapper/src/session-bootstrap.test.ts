@@ -3696,15 +3696,45 @@ describe('prepareWrapperBootstrapWorkspace', () => {
     const fourStarted = new Promise<void>(resolve => {
       resolveFourStarted = resolve;
     });
+    let releaseSlowSibling!: () => void;
+    const slowSiblingRelease = new Promise<void>(resolve => {
+      releaseSlowSibling = resolve;
+    });
+    let slowSiblingRejected = false;
 
     const resultPromise = materializePromptAttachments(prompt, {
       fetch: asFetch(async (input, init) => {
-        started.push(typeof input === 'string' ? input : (input as Request).url);
+        const url = typeof input === 'string' ? input : (input as Request).url;
+        const attachmentIndex = attachments.findIndex(attachment => attachment.signedUrl === url);
+        started.push(url);
         const signal = init?.signal;
         if (signal) signals.push(signal);
         if (started.length === 4) resolveFourStarted();
+        if (attachmentIndex === 0) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('partial-body'));
+              },
+              pull() {
+                return new Promise<void>(() => {});
+              },
+            }),
+            { status: 200 }
+          );
+        }
         return await new Promise<Response>((_resolve, reject) => {
-          const onAbort = (): void => reject(signal?.reason ?? new Error('aborted'));
+          const onAbort = (): void => {
+            const reason = signal?.reason ?? new Error('aborted');
+            if (attachmentIndex === 3) {
+              void slowSiblingRelease.then(() => {
+                slowSiblingRejected = true;
+                reject(reason);
+              });
+              return;
+            }
+            reject(reason);
+          };
           if (signal?.aborted) {
             onAbort();
           } else {
@@ -3716,7 +3746,29 @@ describe('prepareWrapperBootstrapWorkspace', () => {
     });
 
     await fourStarted;
+    const partialPath = attachments[0].localPath;
+    for (let attempt = 0; attempt < 100 && !fs.existsSync(partialPath); attempt++) {
+      await Bun.sleep(1);
+    }
+    expect(fs.existsSync(partialPath)).toBe(true);
     controller.abort(abortReason);
+
+    let settled = false;
+    const settledPromise = resultPromise.then(
+      () => {
+        settled = true;
+      },
+      () => {
+        settled = true;
+      }
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    expect(slowSiblingRejected).toBe(false);
+
+    releaseSlowSibling();
+    await settledPromise;
+    expect(slowSiblingRejected).toBe(true);
 
     let caught: unknown;
     try {

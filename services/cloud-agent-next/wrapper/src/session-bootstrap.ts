@@ -1143,7 +1143,9 @@ export async function materializeMessageAttachments(
   const fetchImpl = deps.fetch ?? fetch;
 
   const attachments = message.attachments;
-  const parts: WrapperPromptPart[] = new Array(attachments.length);
+  // Explicit type argument keeps the preallocated array strongly typed instead
+  // of inferring `any[]` from the length-only `Array` constructor overload.
+  const parts = new Array<WrapperPromptPart>(attachments.length);
   let nextIndex = 0;
   const worker = async (): Promise<void> => {
     for (;;) {
@@ -1154,8 +1156,11 @@ export async function materializeMessageAttachments(
     }
   };
   const workerCount = Math.min(ATTACHMENT_DOWNLOAD_CONCURRENCY, attachments.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  const results = await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
   deps.signal?.throwIfAborted();
+  for (const result of results) {
+    if (result.status === 'rejected') throw result.reason;
+  }
 
   return {
     ...message,

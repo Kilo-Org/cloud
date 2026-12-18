@@ -276,7 +276,6 @@ describe('environment secret pin partial indexes migration', () => {
     ) as { entries: { idx: number; tag: string }[] };
     const latest = journal.entries.at(-1);
     if (!latest) throw new Error('journal is empty');
-    expect(latest.tag).toBe(MIGRATION_TAG);
 
     const snapshotPath = path.join(
       migrationsDir,

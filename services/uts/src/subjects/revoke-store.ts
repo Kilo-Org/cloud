@@ -1,6 +1,6 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
   endBrowserSessionsOf,
   endDeviceGrantsOf,
@@ -141,15 +141,16 @@ export async function revokePats(
     )
     .returning({ id: p.id, hash: p.tokenHash });
   if (ended.length)
-    await tx.execute(sql`
-    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    await tx.execute(
+      sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     SELECT 'pat', id, now() + interval '15 minutes'
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
-    ON CONFLICT (kind, subject_id) DO NOTHING
-  `);
-  if (environment !== undefined) {
-    for (const { id, hash } of ended) {
-      await writeAuditEvent(tx, {
+    ON CONFLICT (kind, subject_id) DO NOTHING`
+    );
+  if (environment !== undefined && ended.length)
+    await writeAuditEvents(
+      tx,
+      ended.map(({ id, hash }) => ({
         environment,
         accountId: subject,
         type: 'ai.kilo.uts.pat.revoked',
@@ -163,9 +164,8 @@ export async function revokePats(
           reason,
           ...(orgId === undefined ? {} : { org: orgId }),
         },
-      });
-    }
-  }
+      }))
+    );
   return ended.length;
 }
 
@@ -192,13 +192,16 @@ export async function flagBotKeys(
         proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
       )
     )
-    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+    .returning({
+      id: keys.id,
+      org: keys.orgId,
+      tokenHash: keys.tokenHash,
+      stopsAt: botKeyStopsAt,
+    });
   if (!flagged.length) return 0;
-  const {
-    rows: [{ stops_at: stopsAt }],
-  } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
-  for (const { id, org, tokenHash } of flagged) {
-    await writeAuditEvent(tx, {
+  await writeAuditEvents(
+    tx,
+    flagged.map(({ id, org, tokenHash, stopsAt }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.bot_key.flagged',
@@ -213,8 +216,8 @@ export async function flagBotKeys(
         reason,
         stopsAt,
       },
-    });
-  }
+    }))
+  );
   return flagged.length;
 }
 

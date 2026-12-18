@@ -32,7 +32,7 @@ export function assertBuildActive(
   deps: { store: Pick<BuildStore, 'build' | 'environment'>; now(): number },
   initial: BuildRow,
   environmentId: string
-): void {
+): BuildRow {
   const current = deps.store.build(initial.id);
   const environment = deps.store.environment();
   if (
@@ -49,6 +49,7 @@ export function assertBuildActive(
     environment.deletedAt != null
   )
     throw new BuildInactiveError();
+  return current;
 }
 
 /** The stored grant names this build's provider, allocation, actor, owner and outbound identity. */

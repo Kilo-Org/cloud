@@ -143,6 +143,64 @@ describe('createAwsBuildContexts', () => {
     );
   });
 
+  it('reuses the pinned input and refreshes build and provider state after authority', async () => {
+    let releaseReference = () => {};
+    const referenceGate = new Promise<void>(resolve => {
+      releaseReference = resolve;
+    });
+    const initialRow = buildRow('preparing');
+    const inputJson = initialRow.input;
+    const refreshedRow = { ...initialRow, launched_at: 1_234_567 } as BuildRow;
+    let row = initialRow;
+    let providerState: unknown = { format: 1 };
+    const reads = { build: 0, environment: 0, providerState: 0 };
+    const reference = vi.fn(async () => {
+      await referenceGate;
+      row = refreshedRow;
+      providerState = { format: 1, scm: 'retired' };
+      return input.reference as unknown as EnvironmentReference;
+    });
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const contexts = createAwsBuildContexts({
+        env: { BYOC_AWS_IDS: input.reference.owner.id } as unknown as Env,
+        store: {
+          build: () => {
+            reads.build += 1;
+            return row;
+          },
+          environment: () => {
+            reads.environment += 1;
+            return { environmentId, deletedAt: null };
+          },
+          providerState: () => {
+            reads.providerState += 1;
+            return providerState;
+          },
+          setProviderState: () => {},
+        },
+        transaction: write => write(),
+        reference,
+        actorAccess: async () => 'manage',
+        refuse: async () => {},
+        now: () => 1_000_000,
+      });
+
+      const pending = contexts.active(buildId);
+      await vi.waitFor(() => expect(reference).toHaveBeenCalledOnce());
+      releaseReference();
+      const context = await pending;
+
+      expect(context.build).toBe(refreshedRow);
+      expect(context.state).toEqual({ format: 1, scm: 'retired' });
+      expect(context.input).toEqual(input);
+      expect(reads).toEqual({ build: 2, environment: 2, providerState: 1 });
+      expect(parse.mock.calls.filter(([value]) => value === inputJson)).toHaveLength(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('reports an authority verification timeout as retryable', async () => {
     vi.useFakeTimers();
     try {

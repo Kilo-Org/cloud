@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { ZodError } from 'zod';
 import { MAX_RESTORE_MESSAGES, restoreKilo2History } from './kilo2-history.js';
 import type { Kilo2Api } from './kilo2-api.js';
 
@@ -232,5 +233,116 @@ describe('restoreKilo2History', async () => {
     expect(await rejection(restoreKilo2History(api, target.value))).toContain(
       'Cloud history pagination did not advance'
     );
+  });
+
+  it('parses each page and message entry exactly once', async () => {
+    const { api } = fakeApi();
+    const fields: Record<string, number> = {};
+    let indices = 0;
+    let messageFields = 0;
+    const items = [message(`msg_${'b'.repeat(26)}`, 2), message(`msg_${'c'.repeat(26)}`, 1)].map(
+      item => ({
+        get message() {
+          messageFields++;
+          return item.message;
+        },
+      })
+    );
+    const messages = new Proxy(items, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) indices++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const raw = v2Page(messages, null);
+    const page: Record<string, unknown> = {};
+    for (const key of Object.keys(raw)) {
+      Object.defineProperty(page, key, {
+        enumerable: true,
+        get() {
+          fields[key] = (fields[key] ?? 0) + 1;
+          return (raw as Record<string, unknown>)[key];
+        },
+      });
+    }
+    const target = input({ first: page });
+    expect(await restoreKilo2History(api, target.value)).toBe(true);
+    expect(fields).toEqual({
+      kind: 1,
+      source: 1,
+      info: 1,
+      messages: 1,
+      nextCursor: 1,
+      omittedItemCount: 1,
+    });
+    expect(indices).toBe(items.length);
+    expect(messageFields).toBe(items.length);
+  });
+
+  it('measures UTF-8 byte sizes without TextEncoder allocations', async () => {
+    const { api } = fakeApi();
+    const originalEncode = TextEncoder.prototype.encode;
+    let encodeCalls = 0;
+    TextEncoder.prototype.encode = function (
+      this: TextEncoder,
+      ...args: Parameters<TextEncoder['encode']>
+    ) {
+      encodeCalls++;
+      return originalEncode.apply(this, args);
+    };
+    try {
+      const target = input({
+        first: v2Page([message(`msg_${'b'.repeat(26)}`, 1)], null),
+      });
+      expect(await restoreKilo2History(api, target.value)).toBe(true);
+    } finally {
+      TextEncoder.prototype.encode = originalEncode;
+    }
+    expect(encodeCalls).toBe(0);
+  });
+
+  it('enforces the restore byte budget using UTF-8 byte length', async () => {
+    const { api, calls } = fakeApi();
+    const oversized = {
+      message: {
+        id: `msg_${'b'.repeat(26)}`,
+        type: 'user',
+        time: { created: 1 },
+        // Fewer than MAX_RESTORE_BYTES UTF-16 code units, but more UTF-8 bytes.
+        text: '😀'.repeat(8_500_000),
+      },
+    };
+    const target = input({ first: v2Page([oversized], null) });
+    expect(await restoreKilo2History(api, target.value)).toBe(false);
+    expect(target.restored).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('rejects malformed v2 sources and message entries', async () => {
+    const { api } = fakeApi();
+    const badSource = input({
+      first: {
+        ...v2Page([message(`msg_${'b'.repeat(26)}`, 1)], null),
+        source: { version: 'v2', session: { id: 42 } },
+      },
+    });
+    const sourceError = await restoreKilo2History(api, badSource.value).catch(error => error);
+    expect(sourceError).toBeInstanceOf(ZodError);
+
+    const badMessage = input({
+      first: v2Page([{ message: { type: 'user', time: { created: 1 } } }], null),
+    });
+    const messageError = await restoreKilo2History(api, badMessage.value).catch(error => error);
+    expect(messageError).toBeInstanceOf(ZodError);
+  });
+
+  it('does not reorder caller-provided page message arrays', async () => {
+    const { api } = fakeApi();
+    const newer = message(`msg_${'b'.repeat(26)}`, 2);
+    const older = message(`msg_${'c'.repeat(26)}`, 1);
+    const list = [newer, older];
+    const target = input({ first: v2Page(list, null) });
+    expect(await restoreKilo2History(api, target.value)).toBe(true);
+    expect(list.map(item => item.message.id)).toEqual([newer.message.id, older.message.id]);
   });
 });

@@ -1,5 +1,8 @@
 import { cli_sessions_v2, cloud_agent_sessions } from '@kilocode/db/schema';
-import { CloudAgentQueueReportSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
+import {
+  CloudAgentQueueReportSchema,
+  type CloudAgentQueueReport,
+} from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { eq } from 'drizzle-orm';
 
 import { getPgDb } from '../db/pg.js';
@@ -51,13 +54,18 @@ function parseReportWithoutInvalidDiagnostic(body: unknown) {
   return typedOnly;
 }
 
+const REPORT_BATCH_CONCURRENCY = 4;
+
+type ValidReportMessage = {
+  message: Message<unknown>;
+  report: CloudAgentQueueReport;
+};
+
 export async function consumeCloudAgentReportBatch(
   batch: MessageBatch<unknown>,
   env: Env
 ): Promise<void> {
-  const db = getPgDb(env);
-  const reportStore = createCloudAgentReportStore(db);
-
+  const groups = new Map<string, ValidReportMessage[]>();
   for (const message of batch.messages) {
     const parsed = parseReportWithoutInvalidDiagnostic(message.body);
     if (!parsed.success) {
@@ -67,12 +75,63 @@ export async function consumeCloudAgentReportBatch(
       message.ack();
       continue;
     }
-    try {
-      const result = await reportStore.saveReport(parsed.data);
-      if (result.outcome === 'applied' && env.NOTIFICATIONS) {
-        // Run liveness can change independently of session status. Refresh only after commit.
+    const cloudAgentSessionId = parsed.data.session.cloudAgentSessionId;
+    const group = groups.get(cloudAgentSessionId);
+    if (group) {
+      group.push({ message, report: parsed.data });
+    } else {
+      groups.set(cloudAgentSessionId, [{ message, report: parsed.data }]);
+    }
+  }
+
+  const sessionGroups = [...groups.values()];
+  let nextGroup = 0;
+  async function worker(): Promise<void> {
+    if (nextGroup >= sessionGroups.length) return;
+    const db = getPgDb(env);
+    const reportStore = createCloudAgentReportStore(db);
+    while (nextGroup < sessionGroups.length) {
+      const group = sessionGroups[nextGroup++];
+      if (!group) continue;
+      let refresh = false;
+      for (const { message, report } of group) {
         try {
-          const cloudAgentSessionId = parsed.data.session.cloudAgentSessionId;
+          const result = await reportStore.saveReport(report);
+          if (result.outcome === 'missing_parent') {
+            console.warn('Retrying Cloud Agent run report without a session anchor', {
+              cloudAgentSessionId: report.session.cloudAgentSessionId,
+              messageId: report.run.messageId,
+              status: report.run.status,
+              attempt: message.attempts,
+            });
+            message.retry();
+            continue;
+          }
+          if (result.outcome === 'conflict') {
+            console.error(
+              'Dropping Cloud Agent run report with conflicting session parent identity',
+              {
+                cloudAgentSessionId: report.session.cloudAgentSessionId,
+                messageId: report.run.messageId,
+              }
+            );
+            message.ack();
+            continue;
+          }
+          if (result.outcome === 'applied') refresh = true;
+          message.ack();
+        } catch {
+          console.error('Saving Cloud Agent report failed; message will retry', {
+            reportType: report.type,
+          });
+          message.retry();
+        }
+      }
+      if (refresh && env.NOTIFICATIONS) {
+        // Run liveness can change independently of session status. Refresh only after commit.
+        const cloudAgentSessionId = group[0]?.report.session.cloudAgentSessionId;
+        if (!cloudAgentSessionId) continue;
+        try {
           const [session] = await db
             .select({
               userId: cli_sessions_v2.kilo_user_id,
@@ -92,37 +151,13 @@ export async function consumeCloudAgentReportBatch(
             });
           }
         } catch {
-          console.warn('Cloud Agent glanceable refresh failed', {
-            cloudAgentSessionId: parsed.data.session.cloudAgentSessionId,
-          });
+          console.warn('Cloud Agent glanceable refresh failed', { cloudAgentSessionId });
         }
       }
-      if (result.outcome === 'missing_parent') {
-        console.warn('Retrying Cloud Agent run report without a session anchor', {
-          cloudAgentSessionId: parsed.data.session.cloudAgentSessionId,
-          messageId: parsed.data.run.messageId,
-          status: parsed.data.run.status,
-          attempt: message.attempts,
-        });
-        message.retry();
-        continue;
-      }
-      if (result.outcome === 'conflict') {
-        console.error('Dropping Cloud Agent run report with conflicting session parent identity', {
-          cloudAgentSessionId: parsed.data.session.cloudAgentSessionId,
-          messageId: parsed.data.run.messageId,
-        });
-        message.ack();
-        continue;
-      }
-      message.ack();
-    } catch {
-      console.error('Saving Cloud Agent report failed; message will retry', {
-        reportType: parsed.data.type,
-      });
-      message.retry();
     }
   }
+  const workerCount = Math.min(REPORT_BATCH_CONCURRENCY, sessionGroups.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
 }
 
 export async function removeExpiredCloudAgentReportData(env: Env): Promise<void> {

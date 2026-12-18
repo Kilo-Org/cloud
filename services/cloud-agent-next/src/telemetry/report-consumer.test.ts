@@ -8,6 +8,7 @@ vi.mock('./report-store.js', () => ({
   createCloudAgentReportStore: vi.fn(),
 }));
 
+import { getPgDb } from '../db/pg.js';
 import { createCloudAgentReportStore } from './report-store.js';
 import { CLOUD_AGENT_REPORT_QUEUE_NAMES, consumeCloudAgentReportBatch } from './report-consumer.js';
 
@@ -389,5 +390,63 @@ describe('Cloud Agent report consumer', () => {
 
     expect(message.retry).toHaveBeenCalledOnce();
     expect(message.ack).not.toHaveBeenCalled();
+  });
+
+  it('processes distinct sessions concurrently while preserving same-session order', async () => {
+    const firstSessionId = 'workspace_12345678-1234-4234-8234-123456789aaa';
+    const secondSessionId = 'workspace_12345678-1234-4234-8234-123456789bbb';
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    const saveReport = vi.fn(
+      async (incoming: {
+        session: { cloudAgentSessionId: string };
+        run: { messageId: string };
+      }) => {
+        const key = `${incoming.session.cloudAgentSessionId}:${incoming.run.messageId}`;
+        order.push(key);
+        if (key === `${firstSessionId}:msg_a1`) {
+          started.resolve();
+          await release.promise;
+        }
+        return { outcome: 'applied' as const };
+      }
+    );
+    vi.mocked(createCloudAgentReportStore).mockReturnValue({ saveReport } as never);
+    const firstA = makeMessage({
+      ...report,
+      session: { cloudAgentSessionId: firstSessionId },
+      run: { ...report.run, messageId: 'msg_a1' },
+    });
+    const secondA = makeMessage({
+      ...report,
+      session: { cloudAgentSessionId: firstSessionId },
+      run: { ...report.run, messageId: 'msg_a2' },
+    });
+    const firstB = makeMessage({
+      ...report,
+      session: { cloudAgentSessionId: secondSessionId },
+      run: { ...report.run, messageId: 'msg_b1' },
+    });
+
+    const consuming = consumeCloudAgentReportBatch(
+      { messages: [firstA, secondA, firstB] } as unknown as MessageBatch<unknown>,
+      env
+    );
+    await started.promise;
+    try {
+      await vi.waitFor(() => expect(firstB.ack).toHaveBeenCalledOnce(), { timeout: 1000 });
+    } finally {
+      release.resolve();
+    }
+    await consuming;
+
+    expect(order.indexOf(`${firstSessionId}:msg_a2`)).toBeGreaterThan(
+      order.indexOf(`${firstSessionId}:msg_a1`)
+    );
+    expect(firstA.ack).toHaveBeenCalledOnce();
+    expect(secondA.ack).toHaveBeenCalledOnce();
+    expect(firstB.ack).toHaveBeenCalledOnce();
+    expect(vi.mocked(getPgDb)).toHaveBeenCalledTimes(2);
   });
 });

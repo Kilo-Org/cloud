@@ -19,7 +19,7 @@ export type HomeWidgetRefreshModule = {
   /** Whether the platform can create the widget's device-bound key, probed by creating one. */
   utsWidgetKeySupport?: (environment: string) => Promise<boolean>;
   /** RFC 9449 section 8: `nonce` is the issuer's latest `DPoP-Nonce`; the proof omits it when absent. */
-  appUtsTokenProof?: (key: string, nonce?: string) => Promise<string>;
+  appUtsTokenProof?: (key: string, nonce: string | null) => Promise<string>;
   deleteUtsWidgetKey?: (key: string) => Promise<void>;
   /** Drops the credential and stops background refresh, keeping the rendered frame. */
   disableBackground?: () => Promise<void>;

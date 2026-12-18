@@ -67,9 +67,7 @@ export function appUtsTokenProof(
   if (!key.startsWith(`native:${environment}:`) || !module?.appUtsTokenProof) {
     throw new MobileUtsError('widget_signer_unavailable');
   }
-  return serverNonce === undefined
-    ? module.appUtsTokenProof(key)
-    : module.appUtsTokenProof(key, serverNonce);
+  return module.appUtsTokenProof(key, serverNonce ?? null);
 }
 
 export function deleteUtsWidgetKey(key: string): Promise<void> | undefined {

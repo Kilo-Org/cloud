@@ -314,11 +314,33 @@ describe('request cost admission', () => {
         pickerModelPricing(catalogEntry, openRouter, togetherPreferred, metadata, 'worstCase')
       ).resolves.toEqual(catalogEntry.pricing);
     });
-    it('falls back to the catalog price when the Vercel endpoint has no pricing', async () => {
-      const vercel = vercelMetadata({ provider_name: 'togetherai' });
-
+    it('uses the gateway catalog when the first available provider is unpriced', async () => {
+      const order = { rules: [{ includes: ['vendor/'], providers: ['together', 'novita'] }] };
+      const otherPrice = { prompt: '0.000003', completion: '0.000004' };
+      const vercel = vercelMetadata(
+        { provider_name: 'togetherai' },
+        { provider_name: 'novita', pricing: otherPrice }
+      );
+      const openRouter = {
+        [id]: {
+          id,
+          name: id,
+          endpoints: [{ tag: 'together' }, { tag: 'novita', pricing: otherPrice }],
+        },
+      };
+      const pricing = { input: '0.000005', output: '0.000006' };
+      const metadata = { ...vercel, models: { [id]: { ...vercel.models[id], pricing } } };
       await expect(
-        pickerModelPricing(catalogEntry, {}, togetherPreferred, vercel, 'shortContext')
+        pickerModelPricing(catalogEntry, openRouter, order, metadata, 'shortContext')
+      ).resolves.toEqual({ prompt: pricing.input, completion: pricing.output });
+      await expect(
+        pickerModelPricing(
+          catalogEntry,
+          openRouter,
+          order,
+          EMPTY_VERCEL_PRICING_METADATA,
+          'shortContext'
+        )
       ).resolves.toEqual(catalogEntry.pricing);
     });
     it('ignores Vercel for a free model id', async () => {

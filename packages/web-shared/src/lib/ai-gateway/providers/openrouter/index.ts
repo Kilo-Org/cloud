@@ -206,12 +206,15 @@ export async function pickerModelPricing(
       const vercelEndpoint = defaultVercel?.endpoints.find(e =>
         isVercelEndpointOfProvider(e, provider)
       );
-      if (defaultVercel && !vercelEndpoint) continue;
       const endpoint = openRouterEndpoint(endpoints, provider);
+      const servingEndpoint = defaultVercel ? vercelEndpoint : endpoint;
+      if (!servingEndpoint) continue;
+      // Missing prices don't cause routing to skip an available provider.
+      if (!servingEndpoint.pricing) break;
       const pricing =
         getProviderDisplayPricing(endpoint?.tag, endpoint?.pricing, defaultVercel, mode) ??
-        getEndpointPricing(vercelEndpoint?.pricing, mode);
-      if (pricing) return pricing;
+        getEndpointPricing(servingEndpoint.pricing, mode);
+      return pricing ?? servingEndpoint.pricing;
     }
     if (defaultVercel?.pricing) return vercelCatalogPricing(defaultVercel.pricing);
     return getEndpointPricing(model.pricing, mode) ?? model.pricing;

@@ -5,10 +5,8 @@ import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { TRPCError } from '@trpc/server';
 
 const mockVerify = jest.fn();
-const mockAssertOrganizationSso = jest.fn();
 const mockResolveOrganizationSsoPolicy = jest.fn();
 jest.mock('@kilocode/verify', () => ({ createVerifier: () => ({ verify: mockVerify }) }));
 jest.mock('@kilocode/web-shared/lib/user/uts-environment-transport', () => ({
@@ -27,10 +25,6 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
-  ...jest.requireActual<typeof import('@kilocode/app-shared/organizations/sso-policy')>(
-    '@kilocode/app-shared/organizations/sso-policy'
-  ),
-  assertOrganizationSso: (...args: unknown[]) => mockAssertOrganizationSso(...args),
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) =>
     mockResolveOrganizationSsoPolicy(...args),
 }));
@@ -61,7 +55,7 @@ it('requires Cloud Agent audience authentication and uses the authorized organiz
   expect(await response.json()).toEqual({ balance: 12, isDepleted: false });
 });
 
-it('bypasses organization SSO checks for personal balances', async () => {
+it('skips organization SSO checks for personal balances', async () => {
   const user = { id: 'user_123' };
   auth.mockResolvedValue({ user } as Awaited<ReturnType<typeof getUserFromAuth>>);
   balance.mockResolvedValue({ balance: 12 } as Awaited<
@@ -72,7 +66,6 @@ it('bypasses organization SSO checks for personal balances', async () => {
 
   expect(response.status).toBe(200);
   expect(mockResolveOrganizationSsoPolicy).not.toHaveBeenCalled();
-  expect(mockAssertOrganizationSso).not.toHaveBeenCalled();
   expect(balance).toHaveBeenCalledWith(undefined, user);
 });
 
@@ -128,82 +121,6 @@ it('fails closed when the header-resolved organization SSO policy cannot be read
 
   expect(response.status).toBe(503);
   expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(balance).not.toHaveBeenCalled();
-});
-
-it('enforces SSO policy for UTS bearers with an organization', async () => {
-  const user = { id: 'user_123' };
-  const utsInteractiveSso = { amr: ['sso'] };
-  auth.mockResolvedValue({
-    user,
-    organizationId: 'org_123',
-    userBearerFamily: 'uts',
-    utsInteractiveSso,
-    signedOrganizationId: 'org_123',
-  } as Awaited<ReturnType<typeof getUserFromAuth>>);
-  mockAssertOrganizationSso.mockRejectedValue(
-    new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
-  );
-
-  const response = await GET();
-
-  expect(response.status).toBe(403);
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
-    {
-      userBearerFamily: 'uts',
-      utsInteractiveSso,
-      signedOrganizationId: 'org_123',
-    },
-    'org_123'
-  );
-  expect(balance).not.toHaveBeenCalled();
-});
-
-it('maps SSO policy unavailability for UTS bearers to 503', async () => {
-  const user = { id: 'user_123' };
-  auth.mockResolvedValue({
-    user,
-    organizationId: 'org_123',
-    userBearerFamily: 'uts',
-    utsInteractiveSso: { amr: ['sso'] },
-  } as Awaited<ReturnType<typeof getUserFromAuth>>);
-  mockAssertOrganizationSso.mockRejectedValue(
-    new TRPCError({
-      code: 'SERVICE_UNAVAILABLE',
-      message: 'Organization SSO policy is unavailable',
-    })
-  );
-
-  const response = await GET();
-
-  expect(response.status).toBe(503);
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(balance).not.toHaveBeenCalled();
-});
-
-it('enforces SSO policy for browser sessions with an organization', async () => {
-  const user = { id: 'user_123' };
-  auth.mockResolvedValue({
-    user,
-    organizationId: 'org_123',
-    webSessionId: 'session-123',
-    ssoSourceOrganizationId: 'org_123',
-  } as Awaited<ReturnType<typeof getUserFromAuth>>);
-  mockAssertOrganizationSso.mockRejectedValue(
-    new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
-  );
-
-  const response = await GET();
-
-  expect(response.status).toBe(403);
-  expect(response.headers.get('cache-control')).toBe('no-store');
-  expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
-    {
-      browserSso: { ssoOrganizationId: 'org_123' },
-    },
-    'org_123'
-  );
   expect(balance).not.toHaveBeenCalled();
 });
 

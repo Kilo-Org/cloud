@@ -1,11 +1,7 @@
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
-import {
-  admitsSsoPolicy,
-  assertOrganizationSso,
-  NO_SSO_PROOF,
-  resolveEffectiveOrganizationSsoPolicy,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { admitsSsoPolicy, NO_SSO_PROOF } from '@kilocode/app-shared/organizations/sso-policy';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -22,7 +18,6 @@ import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-envir
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
-import { TRPCError } from '@trpc/server';
 
 const continuationSchema = z.strictObject({
   operation: z.enum(['answerQuestion', 'rejectQuestion', 'answerPermission']),
@@ -110,37 +105,13 @@ export async function GET(): Promise<
 
   if (organizationId !== undefined) {
     const canonicalOrganizationId = organizationId.toLowerCase();
-    const isBrowserSession = auth.webSessionId !== undefined;
-    if (auth.userBearerFamily === 'uts' || isBrowserSession) {
-      try {
-        await assertOrganizationSso(
-          {
-            ...(auth.userBearerFamily === 'uts' && { userBearerFamily: 'uts' as const }),
-            ...(auth.utsInteractiveSso !== undefined && {
-              utsInteractiveSso: auth.utsInteractiveSso,
-            }),
-            ...(auth.signedOrganizationId !== undefined && {
-              signedOrganizationId: auth.signedOrganizationId,
-            }),
-            ...(isBrowserSession &&
-              auth.userBearerFamily !== 'uts' && {
-                browserSso: {
-                  ...(auth.ssoSourceOrganizationId !== undefined && {
-                    ssoOrganizationId: auth.ssoSourceOrganizationId,
-                  }),
-                  ...(auth.browserSessionSsoOrganization !== undefined && {
-                    workosOrganizationId: auth.browserSessionSsoOrganization,
-                  }),
-                },
-              }),
-          },
-          canonicalOrganizationId
-        );
-      } catch (error) {
-        if (!(error instanceof TRPCError)) throw error;
-        return balanceRefusal(error.message, error.code === 'FORBIDDEN' ? 403 : 503);
-      }
-    } else if (auth.signedOrganizationId?.toLowerCase() !== canonicalOrganizationId) {
+    const isSignedOrganization =
+      auth.signedOrganizationId?.toLowerCase() === canonicalOrganizationId;
+    // This route authenticates control credentials without a UTS policy, and a
+    // browser session carries no organization context here. A signed organization
+    // binds the credential; any other organization context must satisfy the live
+    // policy with no SSO proof.
+    if (!isSignedOrganization) {
       let policy: Awaited<ReturnType<typeof resolveEffectiveOrganizationSsoPolicy>>;
       try {
         policy = await resolveEffectiveOrganizationSsoPolicy(canonicalOrganizationId);

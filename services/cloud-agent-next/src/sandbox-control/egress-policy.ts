@@ -38,6 +38,7 @@ type AllowlistContext = {
     R2_ENDPOINT?: string;
   };
   repositoryUrl?: string;
+  repositoryUrls?: readonly string[];
   networkSecretHosts?: readonly string[];
   cloudAgentMcp?: boolean;
 };
@@ -99,6 +100,7 @@ export function buildNativeEgressAllowlist(
       CLOUD_AGENT_SESSION_SYNC_ORIGIN,
       ...(input.providerRoutingTargets ?? []),
       ...(input.repositoryUrl === undefined ? [] : [input.repositoryUrl]),
+      ...(input.repositoryUrls ?? []),
     ]
   );
 }

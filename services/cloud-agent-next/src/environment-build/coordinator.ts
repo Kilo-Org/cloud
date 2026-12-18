@@ -234,6 +234,15 @@ type V1Check =
   | { kind: 'denied'; reason: string }
   | { kind: 'unavailable'; reason: string };
 
+function gitlabRepositoryUrls(reference: EnvironmentReference): string[] {
+  const urls: string[] = [];
+  for (const repository of reference.repositories ?? []) {
+    if (repository.identity.platform === 'gitlab') urls.push(repository.identity.cloneUrl);
+  }
+  if (reference.repository?.platform === 'gitlab') urls.push(reference.repository.cloneUrl);
+  return urls;
+}
+
 export class EnvironmentBuildCoordinator {
   private lastLeaseRenewalAt = 0;
 
@@ -1211,6 +1220,12 @@ export class EnvironmentBuildCoordinator {
     }
     const input = parseBuildInput(build);
     const target = this.targetOf(build, input);
+    const egressAllowlist =
+      input.egressPolicy?.egressMode === 'allowlist'
+        ? (input.egressPolicy.egressAllowlist ?? [])
+        : undefined;
+    const repositoryUrls =
+      egressAllowlist === undefined ? undefined : gitlabRepositoryUrls(input.reference);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
     // BYOC enrollment) after admission; it must not start compute the API would now refuse.
     // An unavailable lookup retries on the alarm instead of starting or stopping.
@@ -1248,6 +1263,9 @@ export class EnvironmentBuildCoordinator {
           networkSecretHosts: readBuildNetworkSecretGrants(build).flatMap(
             secret => secret.allowedHosts
           ),
+          ...(egressAllowlist === undefined
+            ? {}
+            : { egressAllowlist, ...(repositoryUrls === undefined ? {} : { repositoryUrls }) }),
           deadlineAt: build.deadline_at,
         },
         state

@@ -11,6 +11,7 @@ import {
   builderRuntimeUnsupportedReason,
   createBuilderProvider,
 } from './builder-provider.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 
 vi.mock('../sandbox-control/downloaded-startup.js', () => ({ downloadedStartup: vi.fn() }));
 const allocation = {
@@ -97,6 +98,62 @@ describe('environment builder startup selection', () => {
       })
     );
     expect(launchBuilder.mock.calls[0]?.[0]).toMatchObject({ command, runner, deadlineAt: 100 });
+  });
+
+  it('compiles and forwards a native builder egress allowlist', async () => {
+    const { provider, launchBuilder } = harness();
+    const launch = {
+      runner,
+      deadlineAt: 100,
+      egressAllowlist: ['registry.npmjs.org'],
+      networkSecretHosts: ['api.example.com'],
+      repositoryUrls: ['https://gitlab.example.com/acme/repo.git'],
+    };
+
+    await provider.bind(allocation).launch(launch, lifecycle);
+
+    const expected = buildNativeEgressAllowlist({
+      env: { WORKER_URL: 'https://worker.test', ...runtimeEnv } as Env,
+      allowlist: launch.egressAllowlist,
+      networkSecretHosts: launch.networkSecretHosts,
+      repositoryUrls: launch.repositoryUrls,
+    });
+    expect(launchBuilder.mock.calls[0]?.[0]).toMatchObject({ egressAllowlist: expected });
+    expect(expected).toEqual(
+      expect.arrayContaining([
+        'registry.npmjs.org',
+        'api.example.com',
+        'gitlab.example.com',
+        'github.com',
+        'worker.test',
+      ])
+    );
+  });
+
+  it('omits the allowlist for an unrestricted builder launch', async () => {
+    const { provider, launchBuilder } = harness();
+
+    await provider.bind(allocation).launch({ runner, deadlineAt: 100 }, lifecycle);
+
+    expect(launchBuilder.mock.calls[0]?.[0]).not.toHaveProperty('egressAllowlist');
+  });
+
+  it('fails closed for an invalid builder allowlist or missing Worker URL', async () => {
+    const invalid = harness();
+    await expect(
+      invalid
+        .provider.bind(allocation)
+        .launch({ runner, deadlineAt: 100, egressAllowlist: ['https://bad.example'] }, lifecycle)
+    ).rejects.toMatchObject({ code: 'invalid_configuration' });
+    expect(invalid.launchBuilder).not.toHaveBeenCalled();
+
+    const missingWorker = harness({ WORKER_URL: undefined });
+    await expect(
+      missingWorker
+        .provider.bind(allocation)
+        .launch({ runner, deadlineAt: 100, egressAllowlist: ['registry.npmjs.org'] }, lifecycle)
+    ).rejects.toMatchObject({ code: 'invalid_configuration' });
+    expect(missingWorker.launchBuilder).not.toHaveBeenCalled();
   });
 
   it('fails the builder launch when the container cannot take the initial lease', async () => {

@@ -91,7 +91,7 @@ type OctokitMock = {
   repos: {
     get: jest.Mock;
     getContent: jest.Mock;
-    listCommitStatusesForRef: jest.Mock;
+    getCombinedStatusForRef: jest.Mock;
   };
   checks: {
     listForRef: jest.Mock;
@@ -160,9 +160,12 @@ function buildOctokit(token: string): OctokitMock {
     repos: {
       get: jest.fn(),
       getContent: jest.fn(),
-      listCommitStatusesForRef: jest.fn(async () => ({
+      getCombinedStatusForRef: jest.fn(async () => ({
         headers: {},
-        data: commitStatusesFixture,
+        data: {
+          total_count: commitStatusesFixture.length,
+          statuses: commitStatusesFixture,
+        },
       })),
     },
     checks,
@@ -557,27 +560,17 @@ describe('githubPrReviewRouter infinite-query inputs accept the tRPC direction f
   it('listReviewThreads accepts direction: "forward"', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
-    // First page issues PrReviewThreads + PrReviewConversationComments in parallel.
+    // First page carries both threads and conversation comments in one query.
     buildOctokit('t1').request.mockImplementation(
       async (_path: string, body: { query: string }) => {
-        if (body.query.includes('PrReviewConversationComments')) {
-          return {
-            data: {
-              data: {
-                repository: {
-                  pullRequest: {
-                    comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-                  },
-                },
-              },
-            },
-          };
-        }
+        expect(body.query).toContain('@include(if: $includeConversation)');
+        expect(body.query).not.toContain('PrReviewConversationComments');
         return {
           data: {
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                 },
               },
@@ -615,6 +608,7 @@ describe('githubPrReviewRouter infinite-query inputs accept the tRPC direction f
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: {
                     pageInfo: { hasNextPage: false, endCursor: null },
                     nodes: [
@@ -733,6 +727,7 @@ describe('githubPrReviewRouter infinite-query inputs accept the tRPC direction f
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: {
                     pageInfo: { hasNextPage: false, endCursor: null },
                     nodes: [
@@ -885,10 +880,19 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
           };
         }
         if (body.query.includes('query PrReviewThreads')) {
-          const payload = handlers.threads?.(body.variables) ?? emptyThreads;
+          const payload = handlers.threads ? handlers.threads(body.variables) : emptyThreads;
+          let comments: unknown = null;
+          if (body.variables.includeConversation) {
+            comments = handlers.conversation?.(body.variables) ?? {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            };
+          }
           return {
             data: {
-              data: { repository: { pullRequest: { reviewThreads: payload } } },
+              data: {
+                repository: { pullRequest: { reviewThreads: payload, comments } },
+              },
             },
           };
         }
@@ -897,10 +901,11 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     );
   }
 
-  it('returns mapped conversation comments on the first page', async () => {
+  it('returns mapped conversation comments on the first page in a single GraphQL request', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
-    mockGraphqlByOperation(buildOctokit('t1'), {
+    const octokit = buildOctokit('t1');
+    mockGraphqlByOperation(octokit, {
       conversation: () => ({
         nodes: [conversationNode({ databaseId: 42, id: 'IC_42', body: 'top-level' })],
         pageInfo: { hasNextPage: false, endCursor: null },
@@ -924,6 +929,13 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
       },
     ]);
     expect(result.threads).toEqual([]);
+    expect(octokit.request).toHaveBeenCalledTimes(1);
+    const [, requestBody] = octokit.request.mock.calls[0] as [
+      string,
+      { query: string; variables: Record<string, unknown> },
+    ];
+    expect(requestBody.query).toContain('@include(if: $includeConversation)');
+    expect(requestBody.variables.includeConversation).toBe(true);
   });
 
   it('returns conversation: [] when the PR has no conversation comments', async () => {
@@ -1205,6 +1217,43 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
 
     expect(result).toEqual({ threads: [], conversation: [], nextCursor: null });
   });
+
+  it('fetches conversation comment follow-up pages when reviewThreads is null', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    let conversationCalls = 0;
+    mockGraphqlByOperation(octokit, {
+      threads: () => null,
+      conversation: vars => {
+        conversationCalls += 1;
+        if (vars.after == null) {
+          return {
+            nodes: [conversationNode({ databaseId: 1, id: 'IC_1', body: 'page-1' })],
+            pageInfo: { hasNextPage: true, endCursor: 'cursor-1' },
+          };
+        }
+        if (vars.after === 'cursor-1') {
+          return {
+            nodes: [conversationNode({ databaseId: 2, id: 'IC_2', body: 'page-2' })],
+            pageInfo: { hasNextPage: false, endCursor: 'cursor-2' },
+          };
+        }
+        throw new Error(`unexpected after cursor: ${String(vars.after)}`);
+      },
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(conversationCalls).toBe(2);
+    expect(result.threads).toEqual([]);
+    expect(result.conversation.map((c: { commentId: number }) => c.commentId)).toEqual([1, 2]);
+    expect('truncated' in result).toBe(false);
+  });
 });
 
 describe('githubPrReviewRouter.listReviewThreads review thread comment pagination', () => {
@@ -1289,6 +1338,7 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
               data: {
                 repository: {
                   pullRequest: {
+                    comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                     reviewThreads: {
                       nodes,
                       pageInfo: { hasNextPage: false, endCursor: null },
@@ -1379,6 +1429,7 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: {
                     nodes: [
                       {
@@ -1458,6 +1509,7 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: {
                     nodes: [
                       {
@@ -1518,6 +1570,9 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     let conversationCalls = 0;
     octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
       if (body.query.includes('query PrReviewConversationComments')) {
+        throw new Error('conversation follow-up page should not be issued after byte truncation');
+      }
+      if (body.query.includes('query PrReviewThreads')) {
         conversationCalls += 1;
         return {
           data: {
@@ -1537,18 +1592,6 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
                     ],
                     pageInfo: { hasNextPage: true, endCursor: 'cursor_1' },
                   },
-                },
-              },
-            },
-          },
-        };
-      }
-      if (body.query.includes('query PrReviewThreads')) {
-        return {
-          data: {
-            data: {
-              repository: {
-                pullRequest: {
                   reviewThreads: {
                     nodes: [],
                     pageInfo: { hasNextPage: false, endCursor: null },
@@ -1583,6 +1626,13 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     let followUpRequests = 0;
     octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
       if (body.query.includes('query PrReviewConversationComments')) {
+        throw new Error('conversation follow-up should not be issued when page one is complete');
+      }
+      if (body.query.includes('query PrReviewThreadComments(')) {
+        followUpRequests += 1;
+        throw new Error('follow-up request should not be issued past the byte ceiling');
+      }
+      if (body.query.includes('query PrReviewThreads')) {
         return {
           data: {
             data: {
@@ -1601,22 +1651,6 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
                     ],
                     pageInfo: { hasNextPage: false, endCursor: null },
                   },
-                },
-              },
-            },
-          },
-        };
-      }
-      if (body.query.includes('query PrReviewThreadComments(')) {
-        followUpRequests += 1;
-        throw new Error('follow-up request should not be issued past the byte ceiling');
-      }
-      if (body.query.includes('query PrReviewThreads')) {
-        return {
-          data: {
-            data: {
-              repository: {
-                pullRequest: {
                   reviewThreads: {
                     nodes: [
                       {
@@ -1704,6 +1738,7 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
             data: {
               repository: {
                 pullRequest: {
+                  comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
                   reviewThreads: {
                     nodes: [
                       {
@@ -1797,17 +1832,65 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     }
   });
 
-  it('aborts the sibling first-page leg when the other leg rejects', async () => {
+  it('runs conversation and thread-comment follow-up legs concurrently and aborts the sibling on rejection', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
     const octokit = buildOctokit('t1');
+    let threadFollowUpStarted = false;
     let threadsSignalAborted = false;
     octokit.request.mockImplementation(
       async (_path: string, body: { query: string; request?: { signal?: AbortSignal } }) => {
+        if (body.query.includes('query PrReviewThreads')) {
+          return {
+            data: {
+              data: {
+                repository: {
+                  pullRequest: {
+                    comments: {
+                      nodes: [],
+                      pageInfo: { hasNextPage: true, endCursor: 'conv-cursor' },
+                    },
+                    reviewThreads: {
+                      nodes: [
+                        {
+                          id: 'PRRT_1',
+                          isResolved: false,
+                          isOutdated: false,
+                          subjectType: 'LINE',
+                          path: 'src/foo.ts',
+                          line: 1,
+                          startLine: null,
+                          originalLine: 1,
+                          originalStartLine: null,
+                          diffSide: 'RIGHT',
+                          comments: {
+                            nodes: [
+                              {
+                                databaseId: 10,
+                                id: 'PRRC_10',
+                                body: 'initial',
+                                createdAt: '2026-01-01T00:00:00Z',
+                                author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+                                reactionGroups: [],
+                              },
+                            ],
+                            pageInfo: { hasNextPage: true, endCursor: 'thread-cursor' },
+                          },
+                        },
+                      ],
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+            },
+          };
+        }
         if (body.query.includes('query PrReviewConversationComments')) {
           throw new TRPCError({ code: 'BAD_GATEWAY', message: 'conversation failed' });
         }
-        if (body.query.includes('query PrReviewThreads')) {
+        if (body.query.includes('query PrReviewThreadComments(')) {
+          threadFollowUpStarted = true;
           const signal = body.request?.signal;
           return new Promise((_resolve, reject) => {
             const onAbort = () => {
@@ -1825,7 +1908,141 @@ describe('githubPrReviewRouter.listReviewThreads review thread comment paginatio
     await expect(
       caller.listReviewThreads({ owner: 'octocat', repo: 'hello', number: 1 })
     ).rejects.toMatchObject({ code: 'BAD_GATEWAY', message: 'conversation failed' });
+    expect(threadFollowUpStarted).toBe(true);
     expect(threadsSignalAborted).toBe(true);
+  });
+
+  it('re-clamps review threads when conversation follow-up pages grow the shared byte budget', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const initialThreadComment = 'r'.repeat(800_000);
+    const followUpThreadComment = 's'.repeat(100_000);
+    const diffHunk = 'd'.repeat(3_000_000);
+    octokit.request.mockImplementation(async (_path: string, body: { query: string }) => {
+      if (body.query.includes('query PrReviewThreads')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  comments: {
+                    nodes: [
+                      {
+                        databaseId: 7,
+                        id: 'IC_7',
+                        body: 'top-level',
+                        createdAt: '2026-01-01T00:00:00Z',
+                        author: { login: 'alice', avatarUrl: 'https://avatars.example/alice' },
+                        reactionGroups: [],
+                      },
+                    ],
+                    pageInfo: { hasNextPage: true, endCursor: 'conv-1' },
+                  },
+                  reviewThreads: {
+                    nodes: [
+                      {
+                        id: 'PRRT_shared',
+                        isResolved: false,
+                        isOutdated: false,
+                        subjectType: 'LINE',
+                        path: 'src/foo.ts',
+                        line: 4,
+                        startLine: null,
+                        originalLine: 4,
+                        originalStartLine: null,
+                        diffSide: 'RIGHT',
+                        comments: {
+                          pageInfo: { hasNextPage: true, endCursor: 'tc-1' },
+                          nodes: [
+                            {
+                              databaseId: 1,
+                              id: 'PRRC_1',
+                              body: initialThreadComment,
+                              diffHunk,
+                              createdAt: '2026-01-01T00:00:00Z',
+                              author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+                              reactionGroups: [],
+                            },
+                          ],
+                        },
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('query PrReviewConversationComments')) {
+        return {
+          data: {
+            data: {
+              repository: {
+                pullRequest: {
+                  comments: {
+                    nodes: [
+                      {
+                        databaseId: 8,
+                        id: 'IC_8',
+                        body: 'c'.repeat(1_500_000),
+                        createdAt: '2026-01-01T00:00:00Z',
+                        author: { login: 'alice', avatarUrl: 'https://avatars.example/alice' },
+                        reactionGroups: [],
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        };
+      }
+      if (body.query.includes('query PrReviewThreadComments(')) {
+        return {
+          data: {
+            data: {
+              node: {
+                comments: {
+                  nodes: [
+                    {
+                      databaseId: 2,
+                      id: 'PRRC_2',
+                      body: followUpThreadComment,
+                      createdAt: '2026-01-01T00:00:00Z',
+                      author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+                      reactionGroups: [],
+                    },
+                  ],
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                },
+              },
+            },
+          },
+        };
+      }
+      throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    expect(result.conversation).toHaveLength(2);
+    expect(result.threads).toHaveLength(1);
+    expect(result.threads[0]?.diffHunk?.length).toBeLessThan(diffHunk.length);
+    expect(result.threads[0]?.comments).toEqual([]);
+    expect(result.threadsTruncated).toBe(true);
+    expect(result.threadCommentsTruncated).toBe(true);
+    expect('truncated' in result).toBe(false);
+    expect(Buffer.byteLength(JSON.stringify(result), 'utf8')).toBeLessThanOrEqual(
+      REVIEW_THREADS_MAX_BYTES
+    );
   });
 
   it('answers a spent mobile budget retryably before asking GitHub', async () => {
@@ -2136,7 +2353,7 @@ describe('githubPrReviewRouter.getPullRequest and listChecks parallel legs (P2-G
 
     // The commit-status walk asked for its first page before the check-run
     // page resolved.
-    expect(octokit.repos.listCommitStatusesForRef).toHaveBeenCalledTimes(1);
+    expect(octokit.repos.getCombinedStatusForRef).toHaveBeenCalledTimes(1);
 
     resolveChecks({
       headers: {},
@@ -2238,12 +2455,15 @@ describe('githubPrReviewRouter.listChecks page ceiling', () => {
 
   function fullStatusesPage(page: number) {
     return {
-      data: Array.from({ length: CHECKS_PAGE_SIZE }, (_, index) => ({
-        context: `context-${page}-${index}`,
-        state: 'success',
-        target_url: null,
-        updated_at: '2026-01-01T00:00:00Z',
-      })),
+      data: {
+        total_count: CHECKS_PAGE_SIZE * (CHECKS_MAX_PAGES + 1),
+        statuses: Array.from({ length: CHECKS_PAGE_SIZE }, (_, index) => ({
+          context: `context-${page}-${index}`,
+          state: 'success',
+          target_url: null,
+          updated_at: '2026-01-01T00:00:00Z',
+        })),
+      },
       headers: nextPageHeader(page),
     };
   }
@@ -2257,14 +2477,14 @@ describe('githubPrReviewRouter.listChecks page ceiling', () => {
       expect(params.per_page).toBe(CHECKS_PAGE_SIZE);
       return fullCheckRunsPage(params.page);
     });
-    octokit.repos.listCommitStatusesForRef.mockImplementation(async params =>
+    octokit.repos.getCombinedStatusForRef.mockImplementation(async params =>
       fullStatusesPage(params.page)
     );
 
     const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
 
     expect(octokit.checks.listForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
-    expect(octokit.repos.listCommitStatusesForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
+    expect(octokit.repos.getCombinedStatusForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
     const expectedPages = Array.from({ length: CHECKS_MAX_PAGES }, (_, index) => index + 1);
     expect(octokit.checks.listForRef.mock.calls.map(([params]) => params.page)).toEqual(
       expectedPages
@@ -2344,16 +2564,260 @@ describe('githubPrReviewRouter.listChecks page ceiling', () => {
     const caller = createCaller({ user: { id: 'user-1' } as User });
     const octokit = buildOctokit('t1');
 
-    octokit.repos.listCommitStatusesForRef.mockImplementation(async params =>
+    octokit.repos.getCombinedStatusForRef.mockImplementation(async params =>
       fullStatusesPage(params.page)
     );
 
     const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
 
     expect(octokit.checks.listForRef).toHaveBeenCalledTimes(1);
-    expect(octokit.repos.listCommitStatusesForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
+    expect(octokit.repos.getCombinedStatusForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
     expect(result.truncated).toBe(true);
     expect(result.rollup.total).toBe(1 + CHECKS_PAGE_SIZE * CHECKS_MAX_PAGES);
+  });
+
+  it('fetches the advertised remaining check-run pages in parallel and keeps page order', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const pending = new Map<number, () => void>();
+    octokit.checks.listForRef.mockImplementation(async params => {
+      if (params.page === 1) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * 3,
+            check_runs: [filledCheckRun('run-1')],
+          },
+          headers: {
+            link: '<https://api.github.com/...?page=2>; rel="next", <https://api.github.com/...?page=3>; rel="last"',
+          },
+        };
+      }
+      return new Promise(resolve => {
+        pending.set(params.page, () =>
+          resolve({
+            data: {
+              total_count: CHECKS_PAGE_SIZE * 3,
+              check_runs: [filledCheckRun(`run-${params.page}`)],
+            },
+            headers: {},
+          })
+        );
+      });
+    });
+
+    const resultPromise = caller.listChecks({
+      owner: 'octocat',
+      repo: 'hello',
+      ref: 'heads/main',
+    });
+    for (let attempt = 0; attempt < 100 && pending.size < 2; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    expect([...pending.keys()].sort()).toEqual([2, 3]);
+
+    // Resolve page 3 first; the response still keeps page order.
+    pending.get(3)?.();
+    pending.get(2)?.();
+    const result = await resultPromise;
+
+    expect(octokit.checks.listForRef.mock.calls.map(([params]) => params.page)).toEqual([1, 2, 3]);
+    expect(result.checkRuns.slice(0, 3).map((run: { name: string }) => run.name)).toEqual([
+      'run-1',
+      'run-2',
+      'run-3',
+    ]);
+    expect(result.truncated).toBeUndefined();
+  });
+
+  it('falls back to sequential paging when page 1 has no last-page hint', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+
+    octokit.checks.listForRef.mockImplementation(async params => {
+      if (params.page === 1) {
+        return {
+          data: { total_count: 1, check_runs: [filledCheckRun('run-1')] },
+          headers: nextPageHeader(1),
+        };
+      }
+      if (params.page === 2) {
+        return {
+          data: { total_count: 1, check_runs: [filledCheckRun('run-2')] },
+          headers: {},
+        };
+      }
+      throw new Error(`unexpected page ${params.page}`);
+    });
+
+    const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
+
+    expect(octokit.checks.listForRef.mock.calls.map(([params]) => params.page)).toEqual([1, 2]);
+    expect(result.truncated).toBeUndefined();
+    expect(result.checkRuns.map((run: { name: string }) => run.name)).toEqual([
+      'run-1',
+      'run-2',
+      'continuous-integration',
+    ]);
+  });
+
+  it('continues sequentially when the advertised last page has a next link', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+
+    octokit.checks.listForRef.mockImplementation(async params => {
+      if (params.page === 1) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * 3,
+            check_runs: [filledCheckRun('run-1')],
+          },
+          headers: {
+            link: '<https://api.github.com/...?page=2>; rel="next", <https://api.github.com/...?page=3>; rel="last"',
+          },
+        };
+      }
+      if (params.page === 3) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * 3,
+            check_runs: [filledCheckRun('run-3')],
+          },
+          headers: nextPageHeader(3),
+        };
+      }
+      if (params.page === 4) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * 3,
+            check_runs: [filledCheckRun('run-4')],
+          },
+          headers: {},
+        };
+      }
+      return {
+        data: {
+          total_count: CHECKS_PAGE_SIZE * 3,
+          check_runs: [filledCheckRun(`run-${params.page}`)],
+        },
+        headers: {},
+      };
+    });
+
+    const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
+
+    expect(octokit.checks.listForRef.mock.calls.map(([params]) => params.page)).toEqual([
+      1, 2, 3, 4,
+    ]);
+    expect(result.truncated).toBeUndefined();
+    expect(result.checkRuns.slice(0, 4).map((run: { name: string }) => run.name)).toEqual([
+      'run-1',
+      'run-2',
+      'run-3',
+      'run-4',
+    ]);
+  });
+
+  it('does not mark truncated when the advertised final page has no next link', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+
+    octokit.checks.listForRef.mockImplementation(async params => {
+      if (params.page === 1) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * (CHECKS_MAX_PAGES + 1),
+            check_runs: [filledCheckRun('run-1')],
+          },
+          headers: {
+            link: `<https://api.github.com/...?page=2>; rel="next", <https://api.github.com/...?page=${CHECKS_MAX_PAGES + 1}>; rel="last"`,
+          },
+        };
+      }
+      return {
+        data: {
+          total_count: CHECKS_PAGE_SIZE * (CHECKS_MAX_PAGES + 1),
+          check_runs: [filledCheckRun(`run-${params.page}`)],
+        },
+        headers: params.page === CHECKS_MAX_PAGES ? {} : nextPageHeader(params.page),
+      };
+    });
+
+    const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
+
+    expect(octokit.checks.listForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
+    expect(result.truncated).toBeUndefined();
+    expect(result.checkRuns).toHaveLength(CHECKS_MAX_PAGES + 1);
+  });
+
+  it('marks truncated when the advertised final page still has a next link', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+
+    octokit.checks.listForRef.mockImplementation(async params => {
+      if (params.page === 1) {
+        return {
+          data: {
+            total_count: CHECKS_PAGE_SIZE * CHECKS_MAX_PAGES,
+            check_runs: [filledCheckRun('run-1')],
+          },
+          headers: nextPageHeader(1),
+        };
+      }
+      return {
+        data: {
+          total_count: CHECKS_PAGE_SIZE * CHECKS_MAX_PAGES,
+          check_runs: [filledCheckRun(`run-${params.page}`)],
+        },
+        headers: params.page === CHECKS_MAX_PAGES ? nextPageHeader(params.page) : {},
+      };
+    });
+
+    const result = await caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' });
+
+    expect(octokit.checks.listForRef).toHaveBeenCalledTimes(CHECKS_MAX_PAGES);
+    expect(result.truncated).toBe(true);
+  });
+
+  it('rethrows the first rejected parallel page in page order without unhandled rejections', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      octokit.checks.listForRef.mockImplementation(async params => {
+        if (params.page === 1) {
+          return {
+            data: {
+              total_count: CHECKS_PAGE_SIZE * 3,
+              check_runs: [filledCheckRun('run-1')],
+            },
+            headers: {
+              link: '<https://api.github.com/...?page=2>; rel="next", <https://api.github.com/...?page=3>; rel="last"',
+            },
+          };
+        }
+        if (params.page === 2) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          throw { status: 404, message: 'page 2 failed' };
+        }
+        throw { status: 500, message: 'page 3 failed' };
+      });
+
+      await expect(
+        caller.listChecks({ owner: 'octocat', repo: 'hello', ref: 'heads/main' })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });
 

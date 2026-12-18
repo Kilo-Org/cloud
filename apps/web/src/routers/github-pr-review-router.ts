@@ -334,9 +334,33 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
     $number: Int!
     $first: Int!
     $after: String
+    $includeConversation: Boolean!
   ) {
     repository(owner: $owner, name: $name) {
       pullRequest(number: $number) {
+        comments(first: ${CONVERSATION_COMMENTS_PAGE_SIZE}) @include(if: $includeConversation) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            databaseId
+            id
+            body
+            createdAt
+            author {
+              login
+              avatarUrl
+            }
+            reactionGroups {
+              content
+              viewerHasReacted
+              reactors(first: 0) {
+                totalCount
+              }
+            }
+          }
+        }
         reviewThreads(first: $first, after: $after) {
           pageInfo {
             hasNextPage
@@ -1187,25 +1211,56 @@ async function fetchConversationCommentsPage(args: {
   return response.data.data?.repository?.pullRequest?.comments ?? null;
 }
 
-// First-page-only conversation comments. Loops against pageInfo up to
+// Conversation comments arrive on the first REVIEW_THREADS_QUERY page; any
+// follow-up pages (2..CONVERSATION_COMMENTS_MAX_PAGES) are fetched here up to
 // CONVERSATION_COMMENTS_MAX_PAGES × CONVERSATION_COMMENTS_PAGE_SIZE (5 × 100).
 // Past the cap, remaining pages are dropped and the result carries
 // `truncated: true` — same ceiling spirit as bot review-comment
 // pagination (bot/platforms/github.ts).
-export async function fetchAllConversationComments(args: {
+type ConversationCommentsState = {
+  comments: ReturnType<typeof normalizeComment>[];
+  budget: CommentByteBudget;
+  cursor: string | null;
+  hasNext: boolean;
+  pagesLoaded: number;
+};
+
+function initialConversationCommentsState(
+  connection: GraphQlCommentConnection | null,
+  maxBytes: number
+): ConversationCommentsState {
+  const budget = createCommentByteBudget(maxBytes);
+  const comments: ReturnType<typeof normalizeComment>[] = [];
+  if (connection) {
+    for (const node of connection.nodes ?? []) {
+      appendCommentWithinBudget(comments, normalizeComment(node), budget);
+    }
+  }
+  const cursor = connection?.pageInfo.endCursor ?? null;
+  return {
+    comments,
+    budget,
+    cursor,
+    hasNext: Boolean(!budget.truncated && connection?.pageInfo.hasNextPage && cursor),
+    pagesLoaded: 1,
+  };
+}
+
+async function fetchConversationCommentsFollowUps(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   owner: string;
   repo: string;
   number: number;
-  maxBytes?: number;
+  state: ConversationCommentsState;
   signal?: AbortSignal;
 }): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, owner, repo, number, signal } = args;
-  const budget = createCommentByteBudget(args.maxBytes ?? CONVERSATION_COMMENTS_MAX_BYTES);
-  const collected: ReturnType<typeof normalizeComment>[] = [];
-  let cursor: string | null = null;
-  for (let page = 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
-    if (budget.truncated) return { comments: collected, truncated: true };
+  const { octokit, owner, repo, number, state, signal } = args;
+  if (!state.hasNext || !state.cursor) {
+    return { comments: state.comments, truncated: state.budget.truncated };
+  }
+  let cursor = state.cursor;
+  for (let page = state.pagesLoaded + 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
+    if (state.budget.truncated) return { comments: state.comments, truncated: true };
     assertNotAborted(signal);
     const connection = await fetchConversationCommentsPage({
       octokit,
@@ -1215,19 +1270,20 @@ export async function fetchAllConversationComments(args: {
       cursor,
       signal,
     });
-    if (!connection) return { comments: collected, truncated: budget.truncated };
-    for (const node of connection.nodes) {
-      appendCommentWithinBudget(collected, normalizeComment(node), budget);
+    if (!connection) return { comments: state.comments, truncated: state.budget.truncated };
+    for (const node of connection.nodes ?? []) {
+      appendCommentWithinBudget(state.comments, normalizeComment(node), state.budget);
     }
-    if (budget.truncated) return { comments: collected, truncated: true };
+    if (state.budget.truncated) return { comments: state.comments, truncated: true };
     if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) {
-      return { comments: collected, truncated: false };
+      return { comments: state.comments, truncated: false };
     }
     cursor = connection.pageInfo.endCursor;
+    state.pagesLoaded = page;
   }
   // Fall-through means the cap exhausted every page while GitHub kept
-  // reporting another one; anything else returned above with `truncated: false`.
-  return { comments: collected, truncated: true };
+  // reporting another one.
+  return { comments: state.comments, truncated: true };
 }
 
 async function fetchReviewThreadsPage(args: {
@@ -1236,9 +1292,10 @@ async function fetchReviewThreadsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  includeConversation: boolean;
   signal?: AbortSignal;
 }) {
-  const { octokit, owner, repo, number, cursor, signal } = args;
+  const { octokit, owner, repo, number, cursor, includeConversation, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: REVIEW_THREADS_QUERY,
     variables: {
@@ -1247,6 +1304,7 @@ async function fetchReviewThreadsPage(args: {
       number,
       first: REVIEW_THREADS_PAGE_SIZE,
       after: cursor ?? null,
+      includeConversation,
     },
     ...(signal ? { request: { signal } } : {}),
   })) as {
@@ -1258,6 +1316,7 @@ async function fetchReviewThreadsPage(args: {
               pageInfo: { hasNextPage: boolean; endCursor: string | null };
               nodes: GraphQlReviewThreadNode[];
             };
+            comments?: GraphQlCommentConnection | null;
           } | null;
         } | null;
       } | null;
@@ -1265,7 +1324,11 @@ async function fetchReviewThreadsPage(args: {
     };
   };
   throwTrpcFromGraphQlErrors(response.data.errors as never);
-  return response.data.data?.repository?.pullRequest?.reviewThreads ?? null;
+  const pullRequest = response.data.data?.repository?.pullRequest ?? null;
+  return {
+    reviewThreads: pullRequest?.reviewThreads ?? null,
+    conversationComments: pullRequest?.comments ?? null,
+  };
 }
 
 // Octokit's `request('POST /graphql', …)` resolves to `{ data: { data, errors } }`
@@ -2189,12 +2252,43 @@ function assertFileWithinReadBudget(bytes: number): void {
 }
 
 // One page of a REST listing, plus the provider's own "there is more" signal:
-// `Link: rel="next"` is present exactly while another page exists.
-type CheckListPage = { items: unknown[]; linkHasNext: boolean | undefined };
+// `Link: rel="next"` is present exactly while another page exists. The last
+// page hint (`Link: rel="last"`) or `total_count` lets us fetch the remaining
+// pages in parallel.
+type CheckListPage = {
+  items: unknown[];
+  linkHasNext: boolean | undefined;
+  linkLastPage?: number | undefined;
+  totalCount?: number | undefined;
+};
 
 function readLinkHasNext(headers: { link?: string } | undefined): boolean | undefined {
   const link = headers?.link;
   return typeof link === 'string' ? link.includes('rel="next"') : undefined;
+}
+
+function readLinkLastPage(headers: { link?: string } | undefined): number | undefined {
+  const link = headers?.link;
+  if (typeof link !== 'string') return undefined;
+  for (const part of link.split(',')) {
+    if (!part.includes('rel="last"')) continue;
+    const url = /<([^>]+)>/.exec(part)?.[1];
+    const page = url ? /[?&]page=(\d+)/.exec(url)?.[1] : undefined;
+    if (!page) continue;
+    const parsed = Number(page);
+    if (Number.isInteger(parsed) && parsed >= 1) return parsed;
+  }
+  return undefined;
+}
+
+function advertisedCheckListLastPage(page: CheckListPage): number | undefined {
+  if (typeof page.linkLastPage === 'number' && page.linkLastPage >= 1) {
+    return page.linkLastPage;
+  }
+  if (typeof page.totalCount === 'number' && page.totalCount >= 0) {
+    return Math.ceil(page.totalCount / CHECKS_PAGE_SIZE);
+  }
+  return undefined;
 }
 
 /**
@@ -2206,16 +2300,48 @@ function readLinkHasNext(headers: { link?: string } | undefined): boolean | unde
 async function fetchBoundedCheckList(args: {
   fetchPage: (page: number) => Promise<CheckListPage>;
 }): Promise<{ items: unknown[]; truncated: boolean }> {
-  const items: unknown[] = [];
-  for (let page = 1; page <= CHECKS_MAX_PAGES; page += 1) {
+  const firstPage = await args.fetchPage(1);
+  const items: unknown[] = [...firstPage.items];
+  // The Link header decides, so a page shorter than the requested size can
+  // still have more pages behind it. A response with no Link header (an
+  // older proxy, a test double) falls back to the page-length heuristic,
+  // the same rule listFiles uses.
+  const hasNext = firstPage.linkHasNext ?? firstPage.items.length === CHECKS_PAGE_SIZE;
+  if (!hasNext) return { items, truncated: false };
+  let nextPage = 2;
+  const advertisedLastPage = advertisedCheckListLastPage(firstPage);
+  if (advertisedLastPage !== undefined && advertisedLastPage > 1) {
+    const lastPage = Math.min(advertisedLastPage, CHECKS_MAX_PAGES);
+    const pageNumbers: number[] = [];
+    for (let page = 2; page <= lastPage; page += 1) pageNumbers.push(page);
+    const results = await Promise.allSettled(pageNumbers.map(page => args.fetchPage(page)));
+    // Rethrow the first rejection in page order; allSettled keeps a later
+    // rejection from becoming an unhandled rejection.
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+    let lastFetchedPage: CheckListPage | undefined;
+    for (const result of results) {
+      if (result.status === 'fulfilled') {
+        items.push(...result.value.items);
+        lastFetchedPage = result.value;
+      }
+    }
+    // The advertised last page can underestimate or overestimate the real end
+    // (page size changes, concurrent writes), so the final fetched page's own
+    // next signal decides whether the walk is complete or should continue.
+    const lastPageHasNext =
+      lastFetchedPage &&
+      (lastFetchedPage.linkHasNext ?? lastFetchedPage.items.length === CHECKS_PAGE_SIZE);
+    if (!lastPageHasNext) return { items, truncated: false };
+    if (lastPage >= CHECKS_MAX_PAGES) return { items, truncated: true };
+    nextPage = lastPage + 1;
+  }
+  for (let page = nextPage; page <= CHECKS_MAX_PAGES; page += 1) {
     const { items: pageItems, linkHasNext } = await args.fetchPage(page);
     items.push(...pageItems);
-    // The Link header decides, so a page shorter than the requested size can
-    // still have more pages behind it. A response with no Link header (an
-    // older proxy, a test double) falls back to the page-length heuristic,
-    // the same rule listFiles uses.
-    const hasNext = linkHasNext ?? pageItems.length === CHECKS_PAGE_SIZE;
-    if (!hasNext) return { items, truncated: false };
+    const pageHasNext = linkHasNext ?? pageItems.length === CHECKS_PAGE_SIZE;
+    if (!pageHasNext) return { items, truncated: false };
   }
   return { items, truncated: true };
 }
@@ -2297,12 +2423,14 @@ export const githubPrReviewRouter = createTRPCRouter({
               return {
                 items: response.data.check_runs,
                 linkHasNext: readLinkHasNext(response.headers),
+                linkLastPage: readLinkLastPage(response.headers),
+                totalCount: response.data.total_count,
               };
             },
           });
           const statusesPromise = fetchBoundedCheckList({
             fetchPage: async page => {
-              const response = await octokit.repos.listCommitStatusesForRef({
+              const response = await octokit.repos.getCombinedStatusForRef({
                 owner: input.owner,
                 repo: input.repo,
                 ref: input.ref,
@@ -2310,8 +2438,10 @@ export const githubPrReviewRouter = createTRPCRouter({
                 page,
               });
               return {
-                items: response.data,
+                items: response.data.statuses,
                 linkHasNext: readLinkHasNext(response.headers),
+                linkLastPage: readLinkLastPage(response.headers),
+                totalCount: response.data.total_count,
               };
             },
           });
@@ -2439,67 +2569,38 @@ export const githubPrReviewRouter = createTRPCRouter({
           call: async octokit => {
             assertNotAborted(signal);
             const isFirstPage = input.cursor == null;
-            const firstPageController = new AbortController();
-            const forwardOuterAbort = () => firstPageController.abort(signal.reason);
-            if (signal.aborted) {
-              firstPageController.abort(signal.reason);
-            } else {
-              signal.addEventListener('abort', forwardOuterAbort);
-            }
-            let connection: Awaited<ReturnType<typeof fetchReviewThreadsPage>> = null;
-            let conversation: {
-              comments: ReturnType<typeof normalizeComment>[];
-              truncated: boolean;
-            } = { comments: [], truncated: false };
-            try {
-              const threadsLeg = fetchReviewThreadsPage({
-                octokit,
-                owner: input.owner,
-                repo: input.repo,
-                number: input.number,
-                cursor: input.cursor ?? null,
-                signal: firstPageController.signal,
-              });
-              // Conversation comments only on the first page; cursored pages
-              // get an empty, complete list.
-              const conversationLeg = isFirstPage
-                ? fetchAllConversationComments({
+            const page = await fetchReviewThreadsPage({
+              octokit,
+              owner: input.owner,
+              repo: input.repo,
+              number: input.number,
+              cursor: input.cursor ?? null,
+              includeConversation: isFirstPage,
+              signal,
+            });
+            const connection = page.reviewThreads;
+            // Conversation comments only on the first page; cursored pages get
+            // an empty, complete list and never issue a conversation query.
+            const conversationState = initialConversationCommentsState(
+              isFirstPage ? page.conversationComments : null,
+              CONVERSATION_COMMENTS_MAX_BYTES
+            );
+            if (!connection) {
+              // No review threads, but first-page conversation comments may
+              // still need follow-up pages before the result is complete.
+              const conversation = conversationState.hasNext
+                ? await fetchConversationCommentsFollowUps({
                     octokit,
                     owner: input.owner,
                     repo: input.repo,
                     number: input.number,
-                    maxBytes: CONVERSATION_COMMENTS_MAX_BYTES,
-                    signal: firstPageController.signal,
+                    state: conversationState,
+                    signal,
                   })
-                : Promise.resolve({ comments: [], truncated: false });
-              // Cancel the sibling leg immediately when either leg rejects, so
-              // no orphaned pagination loop keeps running after the other fails.
-              const firstRejection: { hasError: boolean; error: unknown } = {
-                hasError: false,
-                error: undefined,
-              };
-              const abortSiblingOnRejection = (error: unknown) => {
-                if (!firstRejection.hasError) {
-                  firstRejection.hasError = true;
-                  firstRejection.error = error;
-                }
-                firstPageController.abort(error);
-              };
-              void threadsLeg.catch(abortSiblingOnRejection);
-              void conversationLeg.catch(abortSiblingOnRejection);
-              const [threadsResult, conversationResult] = await Promise.allSettled([
-                threadsLeg,
-                conversationLeg,
-              ]);
-              if (firstRejection.hasError) throw firstRejection.error;
-              if (threadsResult.status === 'rejected') throw threadsResult.reason;
-              if (conversationResult.status === 'rejected') throw conversationResult.reason;
-              connection = threadsResult.value;
-              conversation = conversationResult.value;
-            } finally {
-              signal.removeEventListener('abort', forwardOuterAbort);
-            }
-            if (!connection) {
+                : {
+                    comments: conversationState.comments,
+                    truncated: conversationState.budget.truncated,
+                  };
               return buildReviewThreadsResult({
                 threads: [],
                 conversation: conversation.comments,
@@ -2516,25 +2617,117 @@ export const githubPrReviewRouter = createTRPCRouter({
               0,
               REVIEW_THREADS_MAX_BYTES - reviewThreadsEnvelopeByteLength(nextCursor)
             );
-            const conversationBytes = conversation.comments.reduce(
+            const initialConversationBytes = conversationState.comments.reduce(
               (total, comment) => total + serializedCommentByteSize(comment),
               0
             );
             const retainedThreads = retainThreadsWithinByteBudget(
               connection.nodes,
-              Math.max(0, contentBudget - conversationBytes)
+              Math.max(0, contentBudget - initialConversationBytes)
             );
             const threadCommentBudget = Math.max(
               0,
-              contentBudget - conversationBytes - retainedThreads.usedBytes
+              contentBudget - initialConversationBytes - retainedThreads.usedBytes
             );
-            const allThreadComments = await fetchAllThreadsComments({
-              octokit,
-              threads: retainedThreads.threads.map(entry => entry.node),
-              maxBytes: threadCommentBudget,
-              signal,
-            });
-            const threads = retainedThreads.threads.map((entry, index) => ({
+
+            // Conversation follow-up pages and review-thread comment follow-up
+            // batches are independent; run them concurrently and cancel the
+            // sibling leg immediately when either rejects.
+            const followUpController = new AbortController();
+            const forwardOuterAbort = () => followUpController.abort(signal.reason);
+            if (signal.aborted) {
+              followUpController.abort(signal.reason);
+            } else {
+              signal.addEventListener('abort', forwardOuterAbort);
+            }
+            let conversationComments!: ReturnType<typeof normalizeComment>[];
+            let conversationTruncated!: boolean;
+            let allThreadComments!: Awaited<ReturnType<typeof fetchAllThreadsComments>>;
+            try {
+              const threadCommentsLeg = fetchAllThreadsComments({
+                octokit,
+                threads: retainedThreads.threads.map(entry => entry.node),
+                maxBytes: threadCommentBudget,
+                signal: followUpController.signal,
+              });
+              const conversationLeg = conversationState.hasNext
+                ? fetchConversationCommentsFollowUps({
+                    octokit,
+                    owner: input.owner,
+                    repo: input.repo,
+                    number: input.number,
+                    state: conversationState,
+                    signal: followUpController.signal,
+                  })
+                : Promise.resolve({
+                    comments: conversationState.comments,
+                    truncated: conversationState.budget.truncated,
+                  });
+              const firstRejection: { hasError: boolean; error: unknown } = {
+                hasError: false,
+                error: undefined,
+              };
+              const abortSiblingOnRejection = (error: unknown) => {
+                if (!firstRejection.hasError) {
+                  firstRejection.hasError = true;
+                  firstRejection.error = error;
+                }
+                followUpController.abort(error);
+              };
+              void threadCommentsLeg.catch(abortSiblingOnRejection);
+              void conversationLeg.catch(abortSiblingOnRejection);
+              const [threadResult, conversationResult] = await Promise.allSettled([
+                threadCommentsLeg,
+                conversationLeg,
+              ]);
+              if (firstRejection.hasError) throw firstRejection.error;
+              if (threadResult.status === 'rejected') throw threadResult.reason;
+              if (conversationResult.status === 'rejected') throw conversationResult.reason;
+              allThreadComments = threadResult.value;
+              conversationComments = conversationResult.value.comments;
+              conversationTruncated = conversationResult.value.truncated;
+            } finally {
+              signal.removeEventListener('abort', forwardOuterAbort);
+            }
+
+            const finalConversationBytes = conversationComments.reduce(
+              (total, comment) => total + serializedCommentByteSize(comment),
+              0
+            );
+            let finalRetainedThreads = retainedThreads;
+            let finalCommentsByThread = allThreadComments.commentsByThread;
+            let threadCommentsTruncated = allThreadComments.truncated;
+            if (finalConversationBytes > initialConversationBytes) {
+              // Conversation follow-up pages grew the shared budget after the
+              // thread legs started; re-clamp thread metadata and trim comments
+              // so the combined response still fits REVIEW_THREADS_MAX_BYTES.
+              const reclamped = retainThreadsWithinByteBudget(
+                connection.nodes,
+                Math.max(0, contentBudget - finalConversationBytes)
+              );
+              const commentsBudget = createCommentByteBudget(
+                Math.max(0, contentBudget - finalConversationBytes - reclamped.usedBytes)
+              );
+              const commentsById = new Map<string, ReturnType<typeof normalizeComment>[]>();
+              retainedThreads.threads.forEach((entry, index) => {
+                commentsById.set(entry.node.id, allThreadComments.commentsByThread[index] ?? []);
+              });
+              finalCommentsByThread = reclamped.threads.map(entry => {
+                const trimmed: ReturnType<typeof normalizeComment>[] = [];
+                for (const comment of commentsById.get(entry.node.id) ?? []) {
+                  appendCommentWithinBudget(trimmed, comment, commentsBudget);
+                }
+                return trimmed;
+              });
+              finalRetainedThreads = {
+                threads: reclamped.threads,
+                usedBytes: reclamped.usedBytes,
+                truncated: retainedThreads.truncated || reclamped.truncated,
+              };
+              threadCommentsTruncated = threadCommentsTruncated || commentsBudget.truncated;
+            }
+
+            const threads = finalRetainedThreads.threads.map((entry, index) => ({
               id: entry.node.id,
               isResolved: entry.node.isResolved,
               isOutdated: entry.node.isOutdated,
@@ -2546,17 +2739,17 @@ export const githubPrReviewRouter = createTRPCRouter({
               originalStartLine: entry.node.originalStartLine,
               diffSide: entry.node.diffSide,
               diffHunk: entry.diffHunk,
-              comments: allThreadComments.commentsByThread[index] ?? [],
+              comments: finalCommentsByThread[index] ?? [],
             }));
             return buildReviewThreadsResult({
               threads: threads as never,
-              conversation: conversation.comments,
+              conversation: conversationComments,
               page: 1,
               hasNextPage: connection.pageInfo.hasNextPage,
               endCursor: connection.pageInfo.endCursor,
-              conversationTruncated: conversation.truncated,
-              threadCommentsTruncated: allThreadComments.truncated,
-              threadsTruncated: retainedThreads.truncated,
+              conversationTruncated,
+              threadCommentsTruncated,
+              threadsTruncated: finalRetainedThreads.truncated,
             });
           },
         });

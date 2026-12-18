@@ -56,6 +56,54 @@ export function matchesKiloPermissionPattern(input: string, pattern: string): bo
 
 type GlobToken = { kind: 'literal'; value: string } | { kind: 'one' } | { kind: 'run' };
 
+const GLOB_ANALYSIS_WORK_PER_CALL = 100_000;
+const GLOB_ANALYSIS_MEMORY_PER_CALL = 500_000;
+const GLOB_ANALYSIS_WORK_PER_NARROW = 1_000_000;
+const GLOB_ANALYSIS_MEMORY_PER_NARROW = 10_000_000;
+
+type GlobAnalysisBudget = { work: number; memory: number };
+
+type GlobCallBudget = {
+  work: number;
+  memory: number;
+  parent: GlobAnalysisBudget;
+  exceeded: boolean;
+};
+
+function startGlobCall(parent: GlobAnalysisBudget): GlobCallBudget {
+  const call: GlobCallBudget = {
+    work: Math.min(GLOB_ANALYSIS_WORK_PER_CALL, Math.max(0, parent.work)),
+    memory: Math.min(GLOB_ANALYSIS_MEMORY_PER_CALL, Math.max(0, parent.memory)),
+    parent,
+    exceeded: parent.work <= 0 || parent.memory <= 0,
+  };
+  return call;
+}
+
+function chargeGlobWork(call: GlobCallBudget, amount = 1): boolean {
+  if (call.exceeded) return false;
+  call.work -= amount;
+  call.parent.work -= amount;
+  if (call.work < 0 || call.parent.work < 0) {
+    call.exceeded = true;
+    if (call.parent.work < 0) call.parent.work = 0;
+    return false;
+  }
+  return true;
+}
+
+function chargeGlobMemory(call: GlobCallBudget, amount: number): boolean {
+  if (call.exceeded) return false;
+  call.memory -= amount;
+  call.parent.memory -= amount;
+  if (call.memory < 0 || call.parent.memory < 0) {
+    call.exceeded = true;
+    if (call.parent.memory < 0) call.parent.memory = 0;
+    return false;
+  }
+  return true;
+}
+
 /**
  * The token sequence a pattern stands for. The matcher treats a trailing ` *`
  * as an optional group, so such a pattern is one of two plain globs.
@@ -91,7 +139,11 @@ function isWildcardAll(tokens: readonly GlobToken[]): boolean {
   return tokens.length === 1 && tokens[0]?.kind === 'run';
 }
 
-function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+function globsOverlap(
+  left: readonly GlobToken[],
+  right: readonly GlobToken[],
+  budget: GlobAnalysisBudget
+): boolean | null {
   const leftLength = left.length;
   const rightLength = right.length;
   if (leftLength === 0) return rightLength === 0 || isWildcardAll(right);
@@ -116,8 +168,11 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     return false;
   }
 
+  const call = startGlobCall(budget);
   const width = rightLength + 1;
-  const visited = new Uint8Array((leftLength + 1) * width);
+  const cells = (leftLength + 1) * width;
+  if (!chargeGlobMemory(call, cells) || !chargeGlobWork(call)) return null;
+  const visited = new Uint8Array(cells);
   const stack: number[] = [0];
   visited[0] = 1;
   const push = (i: number, j: number): void => {
@@ -127,6 +182,7 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
     stack.push(state);
   };
   while (stack.length > 0) {
+    if (!chargeGlobWork(call)) return null;
     const state = stack.pop() as number;
     const i = Math.floor(state / width);
     const j = state - i * width;
@@ -156,9 +212,18 @@ function globsOverlap(left: readonly GlobToken[], right: readonly GlobToken[]): 
 /** Two anchored patterns describe a common command only when their globs overlap. */
 function patternsMayCover(
   leftTokens: readonly GlobToken[][],
-  rightTokens: readonly GlobToken[][]
+  rightTokens: readonly GlobToken[][],
+  budget: GlobAnalysisBudget
 ): boolean {
-  return leftTokens.some(left => rightTokens.some(right => globsOverlap(left, right)));
+  for (const left of leftTokens) {
+    for (const right of rightTokens) {
+      const result = globsOverlap(left, right, budget);
+      // Fail closed: an exhausted budget assumes the patterns may overlap, so
+      // session refusals are carried rather than omitted.
+      if (result === null || result) return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -174,7 +239,11 @@ function patternsMayCover(
  * command the right pattern misses, so the walk reports the pair as not
  * covered; exhausting the search without one reports it as covered.
  */
-function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]): boolean {
+function globCoveredBy(
+  left: readonly GlobToken[],
+  right: readonly GlobToken[],
+  budget: GlobAnalysisBudget
+): boolean | null {
   if (tokensEqual(left, right)) return true;
   if (isWildcardAll(right)) return true;
   if (isWildcardAll(left)) return false;
@@ -254,6 +323,14 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
   const trimmedLeftLength = leftLength - prefix - suffix;
   const rightStart = prefix;
   const trimmedRightLength = rightLength - prefix - suffix;
+  const call = startGlobCall(budget);
+  const estimatedStates = (trimmedLeftLength + 1) * (trimmedRightLength + 1);
+  if (
+    !chargeGlobMemory(call, estimatedStates) ||
+    !chargeGlobWork(call, trimmedLeftLength + trimmedRightLength + 1)
+  ) {
+    return null;
+  }
 
   let runMask = 0n;
   let oneMask = 0n;
@@ -307,6 +384,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
   const stackPosition: number[] = [0];
   const stackMask: bigint[] = [startMask];
   while (stackPosition.length > 0) {
+    if (!chargeGlobWork(call)) return null;
     const position = stackPosition.pop() as number;
     const mask = stackMask.pop() as bigint;
     if (position === trimmedLeftLength) {
@@ -318,6 +396,7 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     const masks = seen[position];
     let subsumed = false;
     for (const existing of masks) {
+      if (!chargeGlobWork(call)) return null;
       if ((mask & existing) === existing) {
         subsumed = true;
         break;
@@ -326,10 +405,12 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
     if (subsumed) continue;
     let kept = 0;
     for (const existing of masks) {
+      if (!chargeGlobWork(call)) return null;
       if ((mask & existing) === mask) continue;
       masks[kept++] = existing;
     }
     masks.length = kept;
+    if (!chargeGlobMemory(call, 1)) return null;
     masks.push(mask);
 
     const token = left[leftStart + position];
@@ -363,9 +444,23 @@ function globCoveredBy(left: readonly GlobToken[], right: readonly GlobToken[]):
 /** Every command the left pattern matches is also matched by the right pattern. */
 function patternIsCoveredBy(
   leftTokens: readonly GlobToken[][],
-  rightTokens: readonly GlobToken[][]
+  rightTokens: readonly GlobToken[][],
+  budget: GlobAnalysisBudget
 ): boolean {
-  return leftTokens.every(left => rightTokens.some(right => globCoveredBy(left, right)));
+  for (const left of leftTokens) {
+    let covered = false;
+    for (const right of rightTokens) {
+      const result = globCoveredBy(left, right, budget);
+      // Fail closed: an unproven coverage keeps refusals and never widens.
+      if (result === null) return false;
+      if (result) {
+        covered = true;
+        break;
+      }
+    }
+    if (!covered) return false;
+  }
+  return true;
 }
 
 type ActiveDeny = { index: number; pattern: string };
@@ -390,6 +485,10 @@ type PolicyContext = {
  * maps, so it is bounded by the input and collected when the call returns.
  */
 function createPolicyContext(session: PermissionMap): PolicyContext {
+  const analysisBudget: GlobAnalysisBudget = {
+    work: GLOB_ANALYSIS_WORK_PER_NARROW,
+    memory: GLOB_ANALYSIS_MEMORY_PER_NARROW,
+  };
   const tokenCache = new Map<string, GlobToken[][]>();
   const tokens = (pattern: string): GlobToken[][] => {
     let result = tokenCache.get(pattern);
@@ -408,7 +507,11 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     let result = row.get(right);
     if (result === undefined) {
-      result = patternIsCoveredBy(tokens(left), tokens(right));
+      if (analysisBudget.work <= 0 || analysisBudget.memory <= 0) {
+        result = false;
+      } else {
+        result = patternIsCoveredBy(tokens(left), tokens(right), analysisBudget);
+      }
       row.set(right, result);
     }
     return result;
@@ -422,7 +525,11 @@ function createPolicyContext(session: PermissionMap): PolicyContext {
     }
     let result = row.get(right);
     if (result === undefined) {
-      result = patternsMayCover(tokens(left), tokens(right));
+      if (analysisBudget.work <= 0 || analysisBudget.memory <= 0) {
+        result = true;
+      } else {
+        result = patternsMayCover(tokens(left), tokens(right), analysisBudget);
+      }
       row.set(right, result);
     }
     return result;

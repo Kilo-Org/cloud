@@ -761,14 +761,14 @@ export async function finishWrapperHello(
   decision: ProviderHelloDecision
 ): Promise<void> {
   const { frame, credential } = admission;
-  const attachment = owners.wrapper.attachment(ws);
+  let attachment = owners.wrapper.attachment(ws);
   if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
   if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
     owners.wrapper.expireUnbound(Date.now());
     await platform.reschedule();
     return;
   }
-  const admittedAllocation = await owners.allocation.read();
+  let admittedAllocation = await owners.allocation.read();
   if (
     owners.provider.adapter() !== admission.provider ||
     admittedAllocation.providerRef !== admission.providerRef ||
@@ -833,6 +833,39 @@ export async function finishWrapperHello(
       }
       return;
     }
+    if (
+      ws.readyState !== WebSocket.OPEN ||
+      owners.wrapper.attachment(ws)?.connectionId !== undefined
+    )
+      return;
+    if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
+      owners.wrapper.expireUnbound(Date.now());
+      await platform.reschedule();
+      return;
+    }
+    const currentAllocation = await owners.allocation.read();
+    const currentAttachment = owners.wrapper.attachment(ws);
+    if (
+      owners.provider.adapter() !== admission.provider ||
+      currentAllocation.providerRef !== admission.providerRef ||
+      currentAllocation.connectionId !== admission.connectionId ||
+      (currentAllocation.kind !== 'connected' && currentAllocation.kind !== 'disconnected') ||
+      currentAllocation.allocationId !== admittedAllocation.allocationId ||
+      currentAttachment?.credential !== credential ||
+      currentAttachment?.helloDeadlineAt !== admission.deadlineAt ||
+      !(await validateAllocationCredential(
+        platform,
+        owners,
+        frame.allocationId,
+        credential,
+        currentAttachment?.runtimeHarness
+      ))
+    ) {
+      ws.close(1008, 'Provider admission changed');
+      return;
+    }
+    attachment = currentAttachment;
+    admittedAllocation = currentAllocation;
   }
   const disk = readWorkspaceSnapshotAllocation(db);
   if (

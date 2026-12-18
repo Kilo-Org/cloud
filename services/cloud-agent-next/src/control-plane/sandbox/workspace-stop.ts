@@ -295,7 +295,7 @@ export function workspaceLeaseStopAt(owners: Pick<StopOwners, 'stop'>, state: Al
   const stop = owners.stop.lease();
   return stop &&
     ((stop.allocationId === state.allocationId && state.kind !== 'stopping') ||
-      (state.kind === 'stopped' && state.unconfirmedProviderRef === null))
+      state.kind === 'stopped')
     ? stop.forceAt
     : null;
 }

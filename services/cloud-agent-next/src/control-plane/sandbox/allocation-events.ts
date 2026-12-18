@@ -266,8 +266,8 @@ export async function applyAllocationEvent(
   const leaseStop = isSandboxV1Workspace(workspaceSpec) ? owners.stop.lease() : undefined;
   if (
     leaseStop &&
-    ((state.allocationId !== null && state.allocationId !== leaseStop.allocationId) ||
-      (state.kind === 'stopped' && state.unconfirmedProviderRef === null))
+    (state.kind === 'stopped' ||
+      (state.allocationId !== null && state.allocationId !== leaseStop.allocationId))
   )
     owners.stop.setLease(null);
   // Every stop and every new allocation ends the repository access issued to the old one.

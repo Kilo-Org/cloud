@@ -385,6 +385,23 @@ describe('forceWorkspaceLeaseStop', () => {
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
+  it('clears the durable record when a stop ladder ends unconfirmed', async () => {
+    const stopped: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: null,
+      unconfirmedProviderRef: 'i-1',
+    };
+    const h = harness({
+      state: stopped,
+      leaseStop: { allocationId: 'alloc-1', forceAt: Date.now() - 1 },
+    });
+    await forceWorkspaceLeaseStop(h.platform as never, {} as never, h.owners as never, stopped);
+    expect(h.setLease).toHaveBeenCalledWith(null);
+    expect(h.owners.snapshots.abortCapture).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
   it('clears a lease stop record that belongs to a factory workspace', async () => {
     const h = harness({
       workspace: { contract: 'sandbox_v1', desiredState: 'ready', spec: { factoryGrantId: 'g-1' } },
@@ -420,5 +437,18 @@ describe('forceWorkspaceLeaseStop', () => {
     };
     expect(workspaceLeaseStopAt(owners as never, disconnected)).toBe(123);
     expect(workspaceLeaseStopAt(owners as never, { ...disconnected, kind: 'stopping' })).toBeNull();
+  });
+
+  it('exposes the deadline for a stopped allocation with an unconfirmed provider ref', () => {
+    const owners = {
+      stop: { lease: () => ({ allocationId: 'alloc-1', forceAt: 123 }) },
+    };
+    const stopped: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: null,
+      unconfirmedProviderRef: 'i-1',
+    };
+    expect(workspaceLeaseStopAt(owners as never, stopped)).toBe(123);
   });
 });

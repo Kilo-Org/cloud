@@ -12,6 +12,7 @@ import {
 import { finishWrapperHello } from './wrapper-frames.js';
 import { applyAllocationEvent } from './allocation-events.js';
 import { armSandboxAlarm } from './sandbox-alarm.js';
+import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 
 const workspaceSpec = vi.hoisted(() => ({ current: null as unknown }));
 
@@ -373,6 +374,7 @@ describe('workspace lease stops', () => {
     await recheckWorkspaceLease(h.platform as never, {} as never, h.owners as never, connected);
     expect(ensureLeaseAtLeast).not.toHaveBeenCalled();
     expect(h.setLease).not.toHaveBeenCalled();
+    expect(h.lease.nextCheckAt()).toBeGreaterThan(Date.now());
   });
 
   it('records a retry window for a retryable admission failure while disconnected', async () => {
@@ -406,16 +408,121 @@ describe('workspace lease stops', () => {
     expect(h.setLease).not.toHaveBeenCalled();
   });
 
+  it('schedules a disconnected check in the future despite an expired provider lease', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+    try {
+      const h = deniedHarness({
+        admission: { ok: true },
+        initialLease: { allocationId: 'alloc-1', expiresAt: AT - 120_000 },
+      });
+      await recheckWorkspaceLease(
+        h.platform as never,
+        {} as never,
+        h.owners as never,
+        disconnected
+      );
+      expect(h.lease.nextCheckAt()).toBe(AT + INTERVAL_MS);
+      expect(h.setLease).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('clears a non-factory lease stop record when the stop ladder ends unconfirmed', async () => {
+    workspaceSpec.current = {
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      workspaceId: 'ws-1',
+      spec: {
+        owner: { userId: 'user-1', orgId: null },
+        providerBinding: { kind: 'cloudflare-containers' },
+        allocation: 'cloudflare-containers-standard-3',
+      },
+    };
+    const stopAttempt = CONTROL_PLANE_TIMERS.sandbox.providerStopLadderMs.length + 1;
+    const stopping: AllocationState = {
+      ...connected,
+      kind: 'stopping',
+      stopAttempt,
+      stopPending: false,
+      stopAt: AT,
+    };
+    let leaseStop: { allocationId: string; forceAt: number | null } | undefined = {
+      allocationId: 'alloc-1',
+      forceAt: AT + 20_000,
+    };
+    const setLease = vi.fn((stop: { allocationId: string; forceAt: number | null } | null) => {
+      leaseStop = stop ?? undefined;
+    });
+    const db = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            get: () => undefined,
+          }),
+        }),
+      }),
+    } as never;
+    const owners = {
+      allocation: { read: vi.fn(async () => stopping), commit: vi.fn(async () => {}) },
+      provider: {
+        adapter: () => ({}),
+        pin: () => null,
+        allocationName: () => 'sbx-test',
+      },
+      workspace: { idleTimeoutMs: () => 60_000 },
+      snapshots: { abortCapture: vi.fn() },
+      stop: { lease: vi.fn(() => leaseStop), setLease },
+      workspaceScm: { issueForConnected: vi.fn() },
+      routes: { failPreparing: vi.fn(async () => {}), applyEffects: vi.fn(async () => {}) },
+    };
+    const platform = {
+      sandboxId: 'sbx-test',
+      timers: () => CONTROL_PLANE_TIMERS.sandbox,
+      waitUntil: vi.fn(),
+      reschedule: vi.fn(async () => {}),
+    };
+    await applyAllocationEvent(
+      platform as never,
+      {} as never,
+      db,
+      owners as never,
+      {
+        type: 'stop-result',
+        at: AT,
+        allocationId: 'alloc-1',
+        stopAttempt,
+        confirmed: false,
+      }
+    );
+    expect(owners.allocation.commit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'stopped',
+        allocationId: null,
+        unconfirmedProviderRef: 'i-1',
+      }),
+      stopping
+    );
+    expect(setLease).toHaveBeenCalledWith(null);
+  });
+
   describe('finishWrapperHello reconnect admission', () => {
-    function reconnectHarness(admission: WorkspaceAdmissionResult) {
+    function reconnectHarness(
+      admission: WorkspaceAdmissionResult,
+      options: { deadlineAt?: number } = {}
+    ) {
       const h = deniedHarness({ admission, state: disconnected });
       const provider = h.owners.provider.adapter();
       const ws = { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn() };
-      const attachment = { credential: 'credential-1' };
+      const attachment = {
+        credential: 'credential-1',
+        ...(options.deadlineAt === undefined ? {} : { helloDeadlineAt: options.deadlineAt }),
+      };
       const wrapper = {
         attachment: vi.fn(() => attachment),
         send: vi.fn(() => true),
         bind: vi.fn(),
+        expireUnbound: vi.fn(),
       };
       const owners = {
         ...h.owners,
@@ -438,7 +545,7 @@ describe('workspace lease stops', () => {
         providerRef: 'i-1',
         connectionId: 'conn-1',
         credential: 'credential-1',
-        deadlineAt: undefined,
+        deadlineAt: options.deadlineAt,
       };
       return { h, ws, wrapper, owners, platform, helloAdmission };
     }
@@ -488,6 +595,68 @@ describe('workspace lease stops', () => {
       );
       expect(t.wrapper.bind).not.toHaveBeenCalled();
       expect(t.h.setLease).not.toHaveBeenCalled();
+    });
+
+    it('does not bind when the socket closes during reconnect admission', async () => {
+      const t = reconnectHarness({ ok: true });
+      (t.h.owners.lease.admit as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+        t.ws.readyState = WebSocket.CLOSED;
+        return { ok: true };
+      });
+      await finishWrapperHello(
+        t.platform as never,
+        {} as never,
+        {} as never,
+        t.owners as never,
+        t.ws as never,
+        t.helloAdmission as never,
+        { kind: 'bind' }
+      );
+      expect(t.wrapper.bind).not.toHaveBeenCalled();
+    });
+
+    it('expires an unbound socket whose hello deadline passes during reconnect admission', async () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(AT);
+      try {
+        const deadlineAt = AT + 1_000;
+        const t = reconnectHarness({ ok: true }, { deadlineAt });
+        (t.h.owners.lease.admit as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+          nowSpy.mockReturnValue(AT + 2_000);
+          return { ok: true };
+        });
+        await finishWrapperHello(
+          t.platform as never,
+          {} as never,
+          {} as never,
+          t.owners as never,
+          t.ws as never,
+          t.helloAdmission as never,
+          { kind: 'bind' }
+        );
+        expect(t.wrapper.bind).not.toHaveBeenCalled();
+        expect(t.wrapper.expireUnbound).toHaveBeenCalledWith(AT + 2_000);
+        expect(t.platform.reschedule).toHaveBeenCalled();
+      } finally {
+        nowSpy.mockRestore();
+      }
+    });
+
+    it('rejects a hello whose allocation changes during reconnect admission', async () => {
+      const t = reconnectHarness({ ok: true });
+      t.owners.allocation.read
+        .mockResolvedValueOnce(disconnected)
+        .mockResolvedValueOnce({ ...disconnected, providerRef: 'i-2' });
+      await finishWrapperHello(
+        t.platform as never,
+        {} as never,
+        {} as never,
+        t.owners as never,
+        t.ws as never,
+        t.helloAdmission as never,
+        { kind: 'bind' }
+      );
+      expect(t.ws.close).toHaveBeenCalledWith(1008, 'Provider admission changed');
+      expect(t.wrapper.bind).not.toHaveBeenCalled();
     });
   });
 

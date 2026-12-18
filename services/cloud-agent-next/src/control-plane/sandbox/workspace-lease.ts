@@ -506,13 +506,16 @@ async function checkWorkspaceLease(
     if (!connected && latest.kind !== 'disconnected' && !(stop && latest.kind === 'stopping'))
       return;
     owners.lease.write({ allocationId, expiresAt, retryUntil });
+    const nextCheck = connected
+      ? Math.min(
+          now + COMPUTE_ADMISSION_INTERVAL_MS,
+          (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
+        )
+      : now + COMPUTE_ADMISSION_INTERVAL_MS;
     const checkAt = stop
       ? now + COMPUTE_ADMISSION_RETRY_MS
       : retryUntil === undefined
-        ? Math.min(
-            now + COMPUTE_ADMISSION_INTERVAL_MS,
-            (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
-          )
+        ? Math.max(now + COMPUTE_ADMISSION_RETRY_MS, nextCheck)
         : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
     owners.lease.scheduleCheck(checkAt);
     if (stop) {

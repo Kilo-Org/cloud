@@ -38,6 +38,7 @@ import {
 
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const FACTORY_WORKSPACE_STOP_KEY = 'factory_workspace_stop';
+const WORKSPACE_LEASE_STOP_KEY = 'workspace_lease_stop';
 export const FACTORY_EXPLICIT_STOP_PREFIX = 'factory_explicit_stop/';
 const FACTORY_STOP_TARGET_KEY = 'factory_session_stop_target';
 const FACTORY_STOP_GRACE_MS = 20_000;
@@ -46,6 +47,10 @@ type FactoryWorkspaceStop = {
   allocationId: string | null;
   forceAt: number | null;
   grantDenied?: true;
+};
+type WorkspaceLeaseStop = {
+  allocationId: string;
+  forceAt: number | null;
 };
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
 type WorkspaceReconnectRetry = {
@@ -73,17 +78,23 @@ type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
 export function createWorkspaceStopState(storage: DurableObjectStorage) {
   let flight: Promise<boolean> | null = null;
   const factory = () => storage.kv.get<FactoryWorkspaceStop>(FACTORY_WORKSPACE_STOP_KEY);
+  const lease = () => storage.kv.get<WorkspaceLeaseStop>(WORKSPACE_LEASE_STOP_KEY);
   const read = async (): Promise<WorkspaceStop> => {
     const parsed = workspaceStopSchema.safeParse(await storage.get<unknown>(WORKSPACE_STOP_KEY));
     return parsed.success ? parsed.data : { epoch: 0, at: 0 };
   };
   return {
     /** True from the start of a stop until its tail has run on the queue. */
-    inFlight: () => flight !== null || factory()?.forceAt != null,
+    inFlight: () => flight !== null || factory()?.forceAt != null || lease()?.forceAt != null,
     factoryGrantDenied: () => factory()?.grantDenied === true,
     read,
     factory,
     setFactory: (stop: FactoryWorkspaceStop) => storage.kv.put(FACTORY_WORKSPACE_STOP_KEY, stop),
+    lease,
+    setLease: (stop: WorkspaceLeaseStop | null) => {
+      if (stop === null) storage.kv.delete(WORKSPACE_LEASE_STOP_KEY);
+      else storage.kv.put(WORKSPACE_LEASE_STOP_KEY, stop);
+    },
     /**
      * Starts a new stop epoch at `at`. The retained disk stays unless the stop retained another.
      */
@@ -205,6 +216,24 @@ export async function beginFactoryWorkspaceStop(
   platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
 }
 
+/**
+ * Records the bounded graceful-stop window for a non-factory lease stop and starts it. Called on
+ * the serial queue. The forced-stop deadline survives losing the graceful stop flight.
+ */
+export async function beginWorkspaceLeaseStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  allocationId: string
+): Promise<void> {
+  const existing = owners.stop.lease();
+  if (existing?.allocationId === allocationId && existing.forceAt !== null) return;
+  const forceAt = Date.now() + FACTORY_STOP_GRACE_MS;
+  await platform.armBy(forceAt);
+  owners.stop.setLease({ allocationId, forceAt });
+  platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+}
+
 /** Called on the serial queue, after the Sandbox validates the claim. */
 export async function requestFactoryAllocationStop(
   platform: Platform,
@@ -260,6 +289,42 @@ export function factoryWorkspaceStopAt(owners: Pick<StopOwners, 'stop'>, state: 
       (state.kind === 'stopped' && state.unconfirmedProviderRef === null))
     ? stop.forceAt
     : null;
+}
+
+export function workspaceLeaseStopAt(owners: Pick<StopOwners, 'stop'>, state: AllocationState) {
+  const stop = owners.stop.lease();
+  return stop &&
+    ((stop.allocationId === state.allocationId && state.kind !== 'stopping') ||
+      (state.kind === 'stopped' && state.unconfirmedProviderRef === null))
+    ? stop.forceAt
+    : null;
+}
+
+/** Called on the serial queue after the bounded quiesce/capture chance. */
+export async function forceWorkspaceLeaseStop(
+  platform: Platform,
+  db: StopDatabase,
+  owners: StopOwners,
+  state: AllocationState
+): Promise<AllocationState> {
+  const stop = owners.stop.lease();
+  if (!stop) return state;
+  const at = workspaceLeaseStopAt(owners, state);
+  if (at === null || at > Date.now()) return state;
+  const workspace = readWorkspaceSpec(db);
+  if (!isSandboxV1Workspace(workspace) || workspace?.spec.factoryGrantId !== undefined) {
+    owners.stop.setLease(null);
+    return state;
+  }
+  if (state.kind === 'stopped') {
+    owners.stop.setLease(null);
+    return state;
+  }
+  owners.snapshots.abortCapture();
+  if (workspaceMutable(db)) await commitWorkspaceStop(platform, db, owners);
+  else
+    await platform.dispatch({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
+  return owners.allocation.read();
 }
 
 /** Called on the serial queue after the bounded quiesce/capture chance. */

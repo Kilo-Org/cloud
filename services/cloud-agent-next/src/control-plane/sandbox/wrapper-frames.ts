@@ -41,7 +41,13 @@ import {
 } from './routes.js';
 import type { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
+import {
+  beginFactoryWorkspaceStop,
+  beginWorkspaceLeaseStop,
+  startWorkspaceStop,
+  type StopOwners,
+} from './workspace-stop.js';
+import { workspaceReconnectAdmission } from './workspace-lease.js';
 import { confirmRepositoryLaunch } from './repository-launch.js';
 import { type SessionPeers } from './session-peers.js';
 import {
@@ -793,6 +799,40 @@ export async function finishWrapperHello(
   if (decision.kind === 'retry') {
     ws.close(1013, 'Provider validation is temporarily unavailable');
     return;
+  }
+  if (
+    requiresSandboxV1(db) &&
+    owners.provider.durable() &&
+    (admittedAllocation.kind === 'connected' || admittedAllocation.kind === 'disconnected') &&
+    admittedAllocation.allocationId !== null
+  ) {
+    const computeAdmission = await workspaceReconnectAdmission(
+      platform,
+      db,
+      owners,
+      admittedAllocation.allocationId
+    );
+    if (!computeAdmission.ok) {
+      if (computeAdmission.retryable === true) {
+        ws.close(1013, 'Workspace compute admission is temporarily unavailable');
+        return;
+      }
+      owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      ws.close(1008, 'Workspace compute admission denied');
+      const current = await owners.allocation.read();
+      if (
+        current.allocationId === admittedAllocation.allocationId &&
+        (current.kind === 'connected' || current.kind === 'disconnected')
+      ) {
+        if (readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined) {
+          await beginFactoryWorkspaceStop(platform, db, owners, admittedAllocation.allocationId);
+        } else {
+          await beginWorkspaceLeaseStop(platform, db, owners, admittedAllocation.allocationId);
+        }
+        await platform.reschedule();
+      }
+      return;
+    }
   }
   const disk = readWorkspaceSnapshotAllocation(db);
   if (

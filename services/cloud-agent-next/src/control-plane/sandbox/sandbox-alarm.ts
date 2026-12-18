@@ -41,6 +41,8 @@ import { type WorkspaceLeaseState } from './workspace-lease.js';
 import {
   factoryWorkspaceStopAt,
   forceFactoryWorkspaceStop,
+  forceWorkspaceLeaseStop,
+  workspaceLeaseStopAt,
   workspaceReconnectAt,
   type StopOwners,
 } from './workspace-stop.js';
@@ -179,6 +181,14 @@ export async function runSandboxAlarm(
           SANDBOX_ALARM_OBLIGATIONS.factoryStop,
           async () => {
             state = await forceFactoryWorkspaceStop(platform, db, owners, state);
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          backoff,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceLeaseStop,
+          async () => {
+            state = await forceWorkspaceLeaseStop(platform, db, owners, state);
           }
         );
         await runAlarmObligation(
@@ -460,12 +470,18 @@ function allocationAlarmAt(
 ): number | null {
   const factoryStopAt = factoryWorkspaceStopAt(owners, state);
   if (factoryStopAt !== null) return null;
+  const leaseStopAt = workspaceLeaseStopAt(owners, state);
+  if (leaseStopAt !== null) return null;
   const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
   if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
     const reconnectAt = workspaceReconnectAt(platform, owners, state);
-    return reconnectAt !== null && owners.stop.inFlight()
-      ? Date.now() + platform.timers().providerStopAttemptMs
-      : reconnectAt;
+    const reconnectAlarmAt =
+      reconnectAt !== null && owners.stop.inFlight()
+        ? Date.now() + platform.timers().providerStopAttemptMs
+        : reconnectAt;
+    const checkAt = owners.lease.nextCheckAt() ?? owners.lease.scheduleFirstCheck(Date.now());
+    const next = firstAlarmAt(reconnectAlarmAt, checkAt);
+    return Number.isFinite(next) ? next : null;
   }
   const idleMs = workspaceOwned ? owners.workspace.idleTimeoutMs(state) : platform.timers().idleMs;
   if (workspaceOwned && state.kind === 'connected') {
@@ -571,6 +587,10 @@ async function alarmCandidates(
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.factoryStop],
       at: factoryWorkspaceStopAt(owners, state),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceLeaseStop],
+      at: workspaceLeaseStopAt(owners, state),
     },
     {
       obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],

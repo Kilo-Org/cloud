@@ -28,6 +28,7 @@ const env = {
   ENVIRONMENT: 'test',
   HYPERDRIVE: { connectionString: 'postgres://unused' },
   SANDBOX_V1_ENABLED_IDS: '*',
+  BYOC_AWS_IDS: '*',
 } as unknown as Env;
 const credentialId = '00000000-0000-4000-8000-000000000001';
 
@@ -268,6 +269,109 @@ describe('managed workspace admission', () => {
         recordedAdmission: { admitted: true, billingGeneration: 'gen-1' },
       })
     ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
+  });
+});
+
+describe('AWS BYOC enrollment', () => {
+  it('denies an unenrolled owner with a ready connection without a backend lookup', async () => {
+    const unenrolledEnv = { ...env, BYOC_AWS_IDS: '' } as unknown as Env;
+    const owner = { userId: 'user-unenrolled', orgId: null };
+    vi.mocked(fetchAwsByocConnection).mockResolvedValue({
+      credentialId,
+      setupStatus: 'ready',
+      userId: owner.userId,
+    } as never);
+
+    await expect(
+      resolvePlacement(unenrolledEnv, owner, { provider: 'aws-ec2' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    await expect(
+      admitWorkspaceCompute({
+        env: unenrolledEnv,
+        owner,
+        providerBinding: awsBinding(owner.userId),
+        allocation: 'aws-ec2-4g',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
+    await expect(
+      assertWorkspaceEntitled(unenrolledEnv, owner, workspace(awsBinding(owner.userId)))
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
+
+  it('enrolls organizations with org:* and denies personal owners', async () => {
+    const orgOnlyEnv = { ...env, BYOC_AWS_IDS: 'org:*' } as unknown as Env;
+    vi.mocked(fetchAwsByocConnection).mockResolvedValue({
+      credentialId,
+      setupStatus: 'ready',
+      organizationId: 'org-enrolled',
+    } as never);
+
+    await expect(
+      resolvePlacement(
+        orgOnlyEnv,
+        { userId: 'user-personal', orgId: null },
+        { provider: 'aws-ec2' }
+      )
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+
+    await expect(
+      resolvePlacement(
+        orgOnlyEnv,
+        { userId: 'user-org-member', orgId: 'org-enrolled' },
+        { provider: 'aws-ec2' }
+      )
+    ).resolves.toMatchObject({ provider: 'aws-ec2', binding: { kind: 'aws-ec2' } });
+  });
+
+  it('does not enroll an organization when only a personal userId is listed', async () => {
+    const personalOnlyEnv = { ...env, BYOC_AWS_IDS: 'user-personal-only' } as unknown as Env;
+    const owner = { userId: 'user-personal-only', orgId: 'org-not-enrolled' };
+    vi.mocked(fetchAwsByocConnection).mockResolvedValue({
+      credentialId,
+      setupStatus: 'ready',
+      organizationId: owner.orgId,
+    } as never);
+
+    await expect(
+      resolvePlacement(personalOnlyEnv, owner, { provider: 'aws-ec2' })
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
+
+  it('revokes a cached ready connection immediately after de-enrollment', async () => {
+    const owner = { userId: 'user-deenrolled', orgId: null };
+    const enrolledEnv = { ...env, BYOC_AWS_IDS: owner.userId } as unknown as Env;
+    const deenrolledEnv = { ...env, BYOC_AWS_IDS: '' } as unknown as Env;
+    vi.mocked(fetchAwsByocConnection).mockResolvedValue({
+      credentialId,
+      setupStatus: 'ready',
+      userId: owner.userId,
+    } as never);
+
+    await expect(
+      admitWorkspaceCompute({
+        env: enrolledEnv,
+        owner,
+        providerBinding: awsBinding(owner.userId),
+        allocation: 'aws-ec2-4g',
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(fetchAwsByocConnection).toHaveBeenCalledOnce();
+
+    await expect(
+      admitWorkspaceCompute({
+        env: deenrolledEnv,
+        owner,
+        providerBinding: awsBinding(owner.userId),
+        allocation: 'aws-ec2-4g',
+      })
+    ).resolves.toEqual({ ok: false, reason: 'byoc_not_ready' });
+    await expect(
+      assertWorkspaceEntitled(deenrolledEnv, owner, workspace(awsBinding(owner.userId)))
+    ).rejects.toMatchObject({ status: 403, code: 'byoc_or_paid_compute_required' });
+    expect(fetchAwsByocConnection).toHaveBeenCalledOnce();
   });
 });
 

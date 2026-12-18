@@ -148,6 +148,20 @@ describe('admitEnvironmentBuildTarget', () => {
     ).resolves.toEqual({ policy: null, skipComputeBalance: false });
   });
 
+  it('refuses an unenrolled AWS builder without a backend lookup', async () => {
+    enrolledByocOwner.mockReturnValue(undefined);
+    const error = await refusal(
+      admitEnvironmentBuildTarget(env, principal('user-aws-unenrolled'), {
+        provider: 'aws-ec2',
+        instance: 'aws-ec2-8g',
+        credentialId: '00000000-0000-4000-8000-0000000000ca',
+        baseImage: `aws-ec2-image:v1:00000000-0000-4000-8000-0000000000ca/00000000-0000-4000-8000-000000000000/ami-0123456789abcdef0`,
+      } as never)
+    );
+    expect(error.code).toBe('byoc_or_paid_compute_required');
+    expect(fetchAwsByocConnection).not.toHaveBeenCalled();
+  });
+
   it('refuses an AWS builder whose connection is not ready', async () => {
     fetchAwsByocConnection.mockResolvedValue({
       credentialId: '00000000-0000-4000-8000-0000000000c2',

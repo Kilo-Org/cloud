@@ -203,6 +203,14 @@ async function byocEntitlement(
   principal: V1Principal
 ): Promise<{ credentialId: string; owner: ByocOwner } | null> {
   const key = `${env.ENVIRONMENT}:aws-ec2:${principal.orgId ?? `user:${principal.userId}`}`;
+  const enrolled = enrolledByocOwner(env.BYOC_AWS_IDS, {
+    userId: principal.userId,
+    ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+  });
+  if (enrolled === undefined) {
+    entitlementCache.delete(key);
+    return null;
+  }
   const cached = entitlementCache.get(key);
   if (cached !== undefined && Date.now() - cached.at < ENTITLEMENT_TTL_MS) {
     return cached.credentialId === null

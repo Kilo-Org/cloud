@@ -190,6 +190,22 @@ const RsaJwkSchema = z.object({
   d: z.never().optional(),
 });
 
+const MIN_RSA_EXPONENT = 65_537;
+const MAX_RSA_EXPONENT = 0x7fff_ffff;
+
+/**
+ * Validates an RSA JWK public exponent (`e`): canonical unsigned big-endian bytes, odd, and in
+ * `[65537, 2^31 - 1]` so weak exponents such as `e = 1` or `e = 3` are refused.
+ */
+function isSafeRsaExponent(encoded: string): boolean {
+  const bytes = Buffer.from(encoded, 'base64url');
+  if (bytes.length === 0 || bytes.length > 4 || bytes[0] === 0) return false;
+  if (bytes.toString('base64url') !== encoded) return false;
+  let value = 0;
+  for (const byte of bytes) value = value * 256 + byte;
+  return value >= MIN_RSA_EXPONENT && value <= MAX_RSA_EXPONENT && value % 2 === 1;
+}
+
 /** Only the public members are imported; a JWK that carries a private member is refused. */
 function publicKeyFromJwk(alg: DbscAlgorithm, jwk: unknown): DbscPublicKey | null {
   try {
@@ -202,6 +218,7 @@ function publicKeyFromJwk(alg: DbscAlgorithm, jwk: unknown): DbscPublicKey | nul
     const parsed = RsaJwkSchema.safeParse(jwk);
     if (!parsed.success) return null;
     const { kty, n, e } = parsed.data;
+    if (!isSafeRsaExponent(e)) return null;
     return dbscPublicKey(alg, createPublicKey({ key: { kty, n, e }, format: 'jwk' }));
   } catch {
     return null;

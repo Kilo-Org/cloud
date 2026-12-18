@@ -210,6 +210,18 @@ describe('registration proofs', () => {
     expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
   });
 
+  test.each([
+    ['e = 1', 'AQ'],
+    ['e = 3', 'Aw'],
+    ['even exponent (65536)', 'AQAA'],
+    ['exponent above 2^31 - 1', 'gAAAAA'],
+    ['leading zero byte', 'AAABAA'],
+  ])('an RSA JWK with unsafe exponent (%s) is refused', (_label, badExponent) => {
+    const badJwk = { ...jwkOf(rsa.publicKey), e: badExponent };
+    const proof = signProof(rsa.privateKey, 'RS256', { jwk: badJwk }, { jti: challenge });
+    expect(verifyDbscRegistrationProof(proof, REGISTER_URL)).toBeNull();
+  });
+
   test('a validly signed proof over another challenge fails the challenge check', () => {
     const foreign = mintDbscChallenge(SECRET, dbscRegistrationScope(APP, 'user-other'), NOW);
     const proof = signProof(ec.privateKey, 'ES256', { jwk: jwkOf(ec.publicKey) }, { jti: foreign });

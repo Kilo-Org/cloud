@@ -254,15 +254,14 @@ describe('selection split', () => {
     expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
-  test('classifies the same way when the hour reads the routing rollup', async () => {
+  test('reads the general rollup, not the routing rollup, when task labels are unused', async () => {
     await recordRoutingHourComparison(HOUR_10, 7);
-    // Routing rows replace the routed general rows, so a change there shows.
-    await db.execute(sql`
-      UPDATE usage_hourly SET request_count = request_count * 1000
-      WHERE auto_model_id IS NOT NULL
-        OR model_id = (SELECT usage_model_id FROM usage_model WHERE usage_model = ${ROUTING_CLASSIFIER_MODEL})
-    `);
-    const summary = await summaryOf();
+    // The summary never reads task labels, so a change to the routing rollup
+    // must not show: it reads the general usage rows.
+    await db.execute(
+      sql`UPDATE auto_routing_usage_hourly SET request_count = request_count * 1000`
+    );
+    const summary = await expectReconciles({});
     expect(splitOf(summary)).toEqual(split);
     expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
@@ -674,6 +673,12 @@ describe('row sources', () => {
     for (const call of selectionCalls('2026-12-14T09:15:00.000Z', 1000)) await insertRawUsage(call);
     await buildHour('2026-12-14T09:00:00.000Z');
     await rebuildUsageDailyDay('2026-12-14', { db });
+    // The complete day is built in usage_daily; a later change to the hourly
+    // rollup shows only if the read bypasses usage_daily.
+    await db.execute(sql`
+      UPDATE usage_hourly SET request_count = request_count * 1000
+      WHERE hour = '2026-12-14T09:00:00.000Z'
+    `);
     const summary = await expectReconciles({ ...today, startDate: '2026-12-14T00:00:00.000Z' });
     expect(splitOf(summary)).toEqual(expectedSplit(1000, 10, 100));
   });

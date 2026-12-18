@@ -40,9 +40,11 @@ const appleProofBodySchema = z.object({
 /**
  * A token POST that carried a fresh iOS attestation: the request whose 2xx
  * answer means the server has persisted the key. Assertions reuse a stored
- * key, and Android carries no key id.
+ * key, Android carries no key id, and a passkey ticket skips server-side key
+ * persistence, so a passkey response must never store the key locally.
  */
 const persistentAttestationBodySchema = z.object({
+  provider: z.enum(['apple', 'google', 'email']),
   admission: z.object({
     platform: z.literal('ios'),
     kind: z.literal('attestation'),

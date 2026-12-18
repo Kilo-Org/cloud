@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one auth-fetch suite covers transport, timeout, refusal classification, unknown-key recovery and key persistence */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { AUTH_REQUEST_TIMEOUT_MS, postAuth } from '@/lib/auth/auth-fetch';
@@ -370,6 +371,18 @@ describe('postAuth', () => {
       vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ok: true }));
 
       await postAuth(path, freshAttestationBody);
+
+      expect(persistAttestKey).not.toHaveBeenCalled();
+    });
+
+    it('does not persist the key id after a successful passkey token response', async () => {
+      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ token: 't' }));
+
+      await postAuth('/api/auth/native/token', {
+        provider: 'passkey',
+        ticket: 'ticket-1',
+        admission: freshAttestationBody.admission,
+      });
 
       expect(persistAttestKey).not.toHaveBeenCalled();
     });

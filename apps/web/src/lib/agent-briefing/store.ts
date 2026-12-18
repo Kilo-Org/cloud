@@ -316,9 +316,12 @@ export async function listBriefings(
     cursor?: string;
     limit?: number;
     currentOnly?: boolean;
-  } = {}
+  } = {},
+  options?: { contexts?: readonly BriefingContext[] }
 ) {
-  const contexts = new Map((await briefingContexts(userId)).map(context => [context.id, context]));
+  const contexts = new Map(
+    (options?.contexts ?? (await briefingContexts(userId))).map(context => [context.id, context])
+  );
   if (input.organizationId && !contexts.has(input.organizationId))
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Briefing context is no longer accessible' });
   const now = new Date().toISOString();

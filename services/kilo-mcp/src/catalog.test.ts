@@ -115,6 +115,12 @@ describe('byok catalog', () => {
     ).toBe(true);
     expect(validator.validate({ provider_id: 'venice', api_key: 'sk-test' }).valid).toBe(false);
     expect(validator.validate({ provider_id: 'cloudflare', api_key: 'sk-test' }).valid).toBe(false);
+    expect(
+      validator.validate({ provider_id: 'xprivate-a1b2c3d4e5', api_key: 'sk-test' }).valid
+    ).toBe(false);
+    expect(
+      validator.validate({ provider_id: 'private-a1b2c3d4e5x', api_key: 'sk-test' }).valid
+    ).toBe(false);
   });
 
   it.each(['byok.list', 'byok.listProviders'])(

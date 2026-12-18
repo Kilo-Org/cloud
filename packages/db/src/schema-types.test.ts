@@ -1524,12 +1524,15 @@ describe('ByokPrivateProviderIdSchema', () => {
     expect(ByokPrivateProviderIdSchema.safeParse('private-UPPER12345').success).toBe(false);
   });
 
-  it('emits a constrained JSON Schema pattern instead of an unconstrained empty schema', () => {
+  it('emits an anchored JSON Schema pattern instead of an unconstrained empty schema', () => {
     const schema = z
       .object({ type: z.literal('string'), pattern: z.string() })
       .parse(z.toJSONSchema(ByokPrivateProviderIdSchema, { io: 'input', unrepresentable: 'any' }));
+    expect(schema.pattern).toBe('^private-[a-z0-9]{10}$');
     const pattern = new RegExp(schema.pattern);
     expect(pattern.test('private-a1b2c3d4e5')).toBe(true);
     expect(pattern.test('venice')).toBe(false);
+    expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
+    expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
   });
 });

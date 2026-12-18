@@ -247,8 +247,18 @@ describe('restored history migration bundle', () => {
       isUnique: false,
       where: expectedWhere,
     });
+    const malformedName = 'idx_events_malformed_messages';
+    const malformedWhere = `"events"."stream_event_type" = 'kilocode' AND "events"."entity_id" >= 'message/' AND "events"."entity_id" < 'message0' AND json_valid("events"."payload") = 0`;
+    expect(final?.tables.events.indexes[malformedName]).toEqual({
+      name: malformedName,
+      columns: ['session_id'],
+      isUnique: false,
+      where: malformedWhere,
+    });
     expect(migrations.migrations.m0011.trim()).toBe(
-      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.properties.sessionID'),json_extract(\`payload\`, '$.properties.message.time.created'),json_extract(\`payload\`, '$.properties.message.id'),\`id\`,\`mutation_cursor\`,octet_length(\`payload\`)) WHERE ${expectedWhere};`
+      `CREATE INDEX \`${name}\` ON \`events\` (\`session_id\`,json_extract(\`payload\`, '$.properties.sessionID'),json_extract(\`payload\`, '$.properties.message.time.created'),json_extract(\`payload\`, '$.properties.message.id'),\`id\`,\`mutation_cursor\`,octet_length(\`payload\`)) WHERE ${expectedWhere};
+--> statement-breakpoint
+CREATE INDEX \`${malformedName}\` ON \`events\` (\`session_id\`) WHERE ${malformedWhere};`
     );
   });
 

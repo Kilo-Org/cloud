@@ -50,6 +50,11 @@ export const events = sqliteTable(
       .where(
         sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) AND json_extract(${table.payload}, '$.event') = 'conversation.message.updated'`
       ),
+    index('idx_events_malformed_messages')
+      .on(table.session_id)
+      .where(
+        sql`${table.stream_event_type} = 'kilocode' AND ${table.entity_id} >= 'message/' AND ${table.entity_id} < 'message0' AND json_valid(${table.payload}) = 0`
+      ),
   ]
 );
 

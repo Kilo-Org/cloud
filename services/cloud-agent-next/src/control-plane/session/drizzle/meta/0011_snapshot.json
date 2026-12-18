@@ -404,6 +404,14 @@
           ],
           "isUnique": false,
           "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") AND json_extract(\"events\".\"payload\", '$.event') = 'conversation.message.updated'"
+        },
+        "idx_events_malformed_messages": {
+          "name": "idx_events_malformed_messages",
+          "columns": [
+            "session_id"
+          ],
+          "isUnique": false,
+          "where": "\"events\".\"stream_event_type\" = 'kilocode' AND \"events\".\"entity_id\" >= 'message/' AND \"events\".\"entity_id\" < 'message0' AND json_valid(\"events\".\"payload\") = 0"
         }
       },
       "foreignKeys": {},

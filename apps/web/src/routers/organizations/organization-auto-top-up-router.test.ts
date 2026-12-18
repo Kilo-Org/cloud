@@ -19,7 +19,31 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
+import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+import { CHARGE_GATE_BLOCKED_MESSAGE } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import type Stripe from 'stripe';
+
+// The charge gate asks bouncer before checkout. The stub answers "unavailable" by default, which
+// fails open; a test that states a verdict overrides it.
+type ChargeVerdict = {
+  enforced: boolean;
+  code?: 'charge_blocked';
+  flags: {
+    name: string;
+    decision: 'review' | 'throttle' | 'block';
+    enforced: boolean;
+    until: number | null;
+  }[];
+};
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
+  const actual = jest.requireActual<typeof BouncerClient>(
+    '@kilocode/web-shared/lib/bouncer/client'
+  );
+  return { __esModule: true, ...actual, chargeDecide: jest.fn(async () => null) };
+});
+const mockChargeDecide = jest.requireMock<typeof BouncerClient>(
+  '@kilocode/web-shared/lib/bouncer/client'
+).chargeDecide as jest.MockedFunction<(request: unknown) => Promise<ChargeVerdict | null>>;
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -96,6 +120,7 @@ describe('organization auto-top-up router', () => {
   });
 
   beforeEach(async () => {
+    mockChargeDecide.mockReset().mockResolvedValue(null);
     // Reset org state
     await db
       .update(organizations)
@@ -232,6 +257,73 @@ describe('organization auto-top-up router', () => {
         where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
       });
       expect(config?.disabled_reason).toBeNull();
+    });
+
+    it('refuses to re-enable a saved payment method when bouncer blocks the payer', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_bouncer_blocked',
+        amount_cents: 50000,
+        disabled_reason: 'card_declined',
+      });
+      mockChargeDecide.mockResolvedValue({
+        enforced: true,
+        code: 'charge_blocked',
+        flags: [{ name: 'card_testing', decision: 'block', enforced: true, until: null }],
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE });
+
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBe('card_declined');
+      expect(config?.attempt_started_at).toBeNull();
+      expect(jest.mocked(client.checkout.sessions.create)).not.toHaveBeenCalled();
+      const events = await db
+        .select()
+        .from(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, ownerUser.id));
+      expect(events).toHaveLength(0);
+    });
+
+    it('refuses to re-enable a dispute-disabled saved payment method even when bouncer fails open', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_dispute_disabled',
+        amount_cents: 50000,
+        disabled_reason: 'stripe_dispute_accepted:dp_test_123',
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await expect(
+        caller.organizations.autoTopUp.toggle({
+          organizationId: testOrg.id,
+          currentEnabled: false,
+        })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN', message: CHARGE_GATE_BLOCKED_MESSAGE });
+
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(false);
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.disabled_reason).toBe('stripe_dispute_accepted:dp_test_123');
+      expect(config?.attempt_started_at).toBeNull();
     });
 
     it('returns redirectUrl when no payment method exists', async () => {

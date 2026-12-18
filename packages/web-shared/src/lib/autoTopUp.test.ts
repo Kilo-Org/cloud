@@ -37,6 +37,29 @@ import {
 import crypto from 'node:crypto';
 import Stripe from 'stripe';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
+import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+
+// The charge gate asks bouncer before an off-session invoice. The stub answers "unavailable" by
+// default, which fails open; a test that states a verdict overrides it.
+type ChargeVerdict = {
+  enforced: boolean;
+  code?: 'charge_blocked';
+  flags: {
+    name: string;
+    decision: 'review' | 'throttle' | 'block';
+    enforced: boolean;
+    until: number | null;
+  }[];
+};
+jest.mock('@kilocode/web-shared/lib/bouncer/client', () => {
+  const actual = jest.requireActual<typeof BouncerClient>(
+    '@kilocode/web-shared/lib/bouncer/client'
+  );
+  return { __esModule: true, ...actual, chargeDecide: jest.fn(async () => null) };
+});
+const mockChargeDecide = jest.requireMock<typeof BouncerClient>(
+  '@kilocode/web-shared/lib/bouncer/client'
+).chargeDecide as jest.MockedFunction<(request: unknown) => Promise<ChargeVerdict | null>>;
 
 // Convert dollars to microdollars
 const toMicrodollars = (dollars: number) => dollars * 1_000_000;
@@ -285,6 +308,10 @@ describe('autoTopUp', () => {
   });
 
   describe('maybePerformOrganizationAutoTopUp', () => {
+    afterEach(() => {
+      mockChargeDecide.mockReset().mockResolvedValue(null);
+    });
+
     beforeEach(async () => {
       // Reset org state before each test
       await db
@@ -476,6 +503,105 @@ describe('autoTopUp', () => {
         where: eq(organizations.id, testOrg.id),
       });
       expect(updatedOrg?.auto_top_up_enabled).toBe(true);
+    });
+
+    it('refuses to create an invoice for a dispute-disabled organization', async () => {
+      jest.clearAllMocks();
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        stripe_payment_method_id: 'pm_test_dispute_off_session',
+        amount_cents: 5000,
+        created_by_user_id: orgOwner.id,
+        disabled_reason: 'stripe_dispute_accepted:dp_test_123',
+      });
+      await db
+        .update(organizations)
+        .set({
+          auto_top_up_enabled: true,
+          stripe_customer_id: `cus_dispute_${Date.now()}`,
+          total_microdollars_acquired: 0,
+          microdollars_used: toMicrodollars(10),
+        })
+        .where(eq(organizations.id, testOrg.id));
+      await db
+        .delete(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, orgOwner.id));
+
+      await maybePerformOrganizationAutoTopUp({
+        id: testOrg.id,
+        auto_top_up_enabled: true,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      });
+
+      expect(client.invoices.create).not.toHaveBeenCalled();
+      expect(client.invoices.pay).not.toHaveBeenCalled();
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
+      expect(config?.disabled_reason).toBe('stripe_dispute_accepted:dp_test_123');
+      const events = await db
+        .select()
+        .from(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, orgOwner.id));
+      expect(events).toHaveLength(0);
+    });
+
+    it('refuses to create an invoice when bouncer blocks the payer', async () => {
+      jest.clearAllMocks();
+      mockChargeDecide.mockResolvedValue({
+        enforced: true,
+        code: 'charge_blocked',
+        flags: [{ name: 'card_testing', decision: 'block', enforced: true, until: null }],
+      });
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        stripe_payment_method_id: 'pm_test_bouncer_off_session',
+        amount_cents: 5000,
+        created_by_user_id: null,
+        disabled_reason: null,
+      });
+      await db
+        .update(organizations)
+        .set({
+          auto_top_up_enabled: true,
+          stripe_customer_id: `cus_bouncer_${Date.now()}`,
+          total_microdollars_acquired: 0,
+          microdollars_used: toMicrodollars(10),
+        })
+        .where(eq(organizations.id, testOrg.id));
+      await db
+        .delete(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, orgOwner.id));
+
+      await maybePerformOrganizationAutoTopUp({
+        id: testOrg.id,
+        auto_top_up_enabled: true,
+        total_microdollars_acquired: 0,
+        microdollars_used: toMicrodollars(10),
+      });
+
+      expect(client.invoices.create).not.toHaveBeenCalled();
+      expect(client.invoices.pay).not.toHaveBeenCalled();
+      const request = mockChargeDecide.mock.calls.at(-1)?.[0] as Record<string, unknown>;
+      expect(request.accountId).toBe(`org:${testOrg.id}`);
+      expect(request.userId).toBeUndefined();
+      expect(request.flow).toBe('auto_topup');
+      const config = await db.query.auto_top_up_configs.findFirst({
+        where: eq(auto_top_up_configs.owned_by_organization_id, testOrg.id),
+      });
+      expect(config?.attempt_started_at).toBeNull();
+      expect(config?.disabled_reason).toBeNull();
+      const org = await db.query.organizations.findFirst({
+        where: eq(organizations.id, testOrg.id),
+      });
+      expect(org?.auto_top_up_enabled).toBe(true);
+      const events = await db
+        .select()
+        .from(bouncer_credit_event_outbox)
+        .where(eq(bouncer_credit_event_outbox.user_id, orgOwner.id));
+      expect(events).toHaveLength(0);
     });
   });
 

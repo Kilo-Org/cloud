@@ -18,6 +18,7 @@ import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-ca
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ModelAccess from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type { GatewaySettingsRouting } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
@@ -57,7 +58,7 @@ const DENIAL_SOURCES: Record<string, string> = {
   'provider/ungranted-catalog': 'no_grant',
 };
 let mockProviderRoutes: Record<string, ReadonlySet<string>>;
-const mockDecision = jest.fn(async (_policy: unknown, id: string) =>
+const mockDecision = jest.fn(async (_policy: unknown, id: string, _providerLookup?: unknown) =>
   DENIAL_SOURCES[id]
     ? { allowed: false, denialSource: DENIAL_SOURCES[id] }
     : {
@@ -65,6 +66,9 @@ const mockDecision = jest.fn(async (_policy: unknown, id: string) =>
         ...(mockProviderRoutes[id] && { eligibleProviderRoutes: mockProviderRoutes[id] }),
       }
 );
+const mockGetProviderSlugsForModels = jest.fn(async (modelIds: readonly string[]) => {
+  return new Map(modelIds.map(modelId => [modelId, new Set(['groq'])]));
+});
 const mockIsNonTrialEnterprise = jest.fn(async (_organizationId: string, _db: unknown) => false);
 const INFERENCE_PROVIDER_BYOK_MODELS = new Set([
   'provider/ceiling-inference',
@@ -145,14 +149,27 @@ jest.mock(
   })
 );
 jest.mock(
-  '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
+  '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server',
   () => ({
-    allowsInferenceProviderUserByok: jest.requireActual<Record<string, unknown>>(
-      '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server'
-    ).allowsInferenceProviderUserByok,
-    evaluateEffectiveModelAccessPolicy: mockEvaluatePolicy,
-    getEffectiveModelDecision: mockDecision,
+    ...jest.requireActual<object>(
+      '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server'
+    ),
+    getProviderSlugsForModels: mockGetProviderSlugsForModels,
   })
+);
+jest.mock(
+  '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
+  () => {
+    const actual = jest.requireActual<typeof ModelAccess>(
+      '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server'
+    );
+    return {
+      allowsInferenceProviderUserByok: actual.allowsInferenceProviderUserByok,
+      getProviderLookupForModels: actual.getProviderLookupForModels,
+      evaluateEffectiveModelAccessPolicy: mockEvaluatePolicy,
+      getEffectiveModelDecision: mockDecision,
+    };
+  }
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/listAvailableCustomLlms', () => ({
   listAvailableCustomLlms: mockCustom,
@@ -336,6 +353,12 @@ beforeEach(async () => {
   mockReplicaRows.mockReset().mockResolvedValue([entry(), entry('provider/blocked')]);
   mockReplicaSelect.mockClear();
   expectedReplicaLoads = 0;
+  mockGetProviderSlugsForModels
+    .mockReset()
+    .mockImplementation(
+      async (modelIds: readonly string[]) =>
+        new Map(modelIds.map(modelId => [modelId, new Set(['groq'])]))
+    );
   mockByok.mockReset().mockResolvedValue([catalogModel('morph-byok/private')]);
   mockCustom
     .mockReset()
@@ -603,8 +626,26 @@ describe('organization model producer publication', () => {
       getEnhancedOpenRouterModels: jest.Mock;
     }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
     const { db } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
-    expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({ countryCode: 'CU', fromDb: db });
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({
+      countryCode: 'CU',
+      fromDb: db,
+      includeEnkrypt: false,
+    });
     expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], 'CU');
+  });
+
+  it('batches provider slug lookups once across the catalog', async () => {
+    await resultFor();
+
+    expect(mockGetProviderSlugsForModels).toHaveBeenCalledTimes(1);
+    expect(mockGetProviderSlugsForModels).toHaveBeenCalledWith(
+      mockCatalog.data.map(model => model.id)
+    );
+    const providerLookup = mockDecision.mock.calls[0]?.[2] as
+      | ((modelId: string) => Promise<ReadonlySet<string>>)
+      | undefined;
+    expect(providerLookup).toEqual(expect.any(Function));
+    await expect(providerLookup?.('provider/allowed')).resolves.toEqual(new Set(['groq']));
   });
 
   it('does not freshen new score content with an old mismatched verification', async () => {

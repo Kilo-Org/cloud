@@ -35,7 +35,7 @@ export async function loadAvailableModelsForOrganization(params: {
 }): Promise<OpenRouterModelsResponse> {
   const { userId, organizationId, audience, headersList, fromDb, allowNonMember = true } = params;
 
-  const result = await getAvailableModelsForOrganization(
+  const resultPromise = getAvailableModelsForOrganization(
     organizationId,
     {
       type: 'member',
@@ -52,7 +52,7 @@ export async function loadAvailableModelsForOrganization(params: {
       scopeProvidersToMember: params.scopeProvidersToMember,
     }
   );
-  const routers = await listUsableCustomRouters({
+  const routersPromise = listUsableCustomRouters({
     userId,
     organizationId,
   }).catch(error => {
@@ -62,6 +62,7 @@ export async function loadAvailableModelsForOrganization(params: {
     });
     return [];
   });
+  const [result, routers] = await Promise.all([resultPromise, routersPromise]);
   return {
     ...result,
     data: addCustomRouterModels(

@@ -665,6 +665,261 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'quota_exceeded' });
   });
 
+  it('blocks repeated equal-size replacements while queued orphan bytes remain', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    for (let index = 0; index < 10; index += 1) {
+      const relativePath = `bulk/${index}.bin`;
+      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+      expect(
+        (
+          await stub.commitWorkspaceArtifact(who, {
+            relativePath,
+            objectKey: reserved.objectKey,
+            contentHash: `${index}`.padStart(64, '0'),
+            sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            contentType: 'application/octet-stream',
+          })
+        ).status
+      ).toBe('committed');
+    }
+
+    const first = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'bulk/0.bin',
+      sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+    });
+    if (first.status !== 'ok') throw new Error('first replacement reserve failed');
+    expect(
+      (
+        await stub.commitWorkspaceArtifact(who, {
+          relativePath: 'bulk/0.bin',
+          objectKey: first.objectKey,
+          contentHash: HASH_B,
+          sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+          contentType: 'application/octet-stream',
+        })
+      ).status
+    ).toBe('committed');
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'bulk/0.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('counts upload-and-delete orphans against the byte quota', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    for (let index = 0; index < 9; index += 1) {
+      const relativePath = `committed/${index}.bin`;
+      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+      expect(
+        (
+          await stub.commitWorkspaceArtifact(who, {
+            relativePath,
+            objectKey: reserved.objectKey,
+            contentHash: `${index}`.padStart(64, '0'),
+            sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            contentType: 'application/octet-stream',
+          })
+        ).status
+      ).toBe('committed');
+    }
+
+    const temporary = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'temporary.bin',
+      sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+    });
+    if (temporary.status !== 'ok') throw new Error('temporary reserve failed');
+    expect(
+      (
+        await stub.commitWorkspaceArtifact(who, {
+          relativePath: 'temporary.bin',
+          objectKey: temporary.objectKey,
+          contentHash: HASH_A,
+          sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+          contentType: 'application/octet-stream',
+        })
+      ).status
+    ).toBe('committed');
+    expect(
+      await stub.deleteWorkspaceArtifactForUser({
+        relativePath: 'temporary.bin',
+        expectedHash: HASH_A,
+      })
+    ).toEqual({ status: 'deleted', revision: expect.any(Number) });
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'next.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('counts released and expired orphans against the byte quota but reports active uploads busy', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    for (let index = 0; index < 9; index += 1) {
+      const relativePath = `committed/${index}.bin`;
+      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+      expect(
+        (
+          await stub.commitWorkspaceArtifact(who, {
+            relativePath,
+            objectKey: reserved.objectKey,
+            contentHash: `${index}`.padStart(64, '0'),
+            sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            contentType: 'application/octet-stream',
+          })
+        ).status
+      ).toBe('committed');
+    }
+
+    const active = await stub.reserveWorkspaceArtifactUpload(who, {
+      relativePath: 'inflight.bin',
+      sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+    });
+    if (active.status !== 'ok') throw new Error('active reserve failed');
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'after-active.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'busy' });
+
+    await stub.releaseWorkspaceArtifactReservation(who, active.objectKey);
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'after-release.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+
+    const expiredSandboxId = `artifacts_${crypto.randomUUID()}`;
+    const expiredStub = newSandbox(expiredSandboxId);
+    const expiredWho = identity(expiredSandboxId);
+    await setAllocation(expiredStub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+    for (let index = 0; index < 9; index += 1) {
+      const relativePath = `committed/${index}.bin`;
+      const reserved = await expiredStub.reserveWorkspaceArtifactUpload(expiredWho, {
+        relativePath,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+      if (reserved.status !== 'ok') throw new Error(`expired sandbox reserve ${index} failed`);
+      expect(
+        (
+          await expiredStub.commitWorkspaceArtifact(expiredWho, {
+            relativePath,
+            objectKey: reserved.objectKey,
+            contentHash: `${index}`.padStart(64, '0'),
+            sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            contentType: 'application/octet-stream',
+          })
+        ).status
+      ).toBe('committed');
+    }
+    const expired = await expiredStub.reserveWorkspaceArtifactUpload(expiredWho, {
+      relativePath: 'expiring.bin',
+      sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+    });
+    if (expired.status !== 'ok') throw new Error('expiring reserve failed');
+    await expireReservation(expiredStub, expired.objectKey);
+    expect(
+      await expiredStub.reserveWorkspaceArtifactUpload(expiredWho, {
+        relativePath: 'after-expiry.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
+  it('charges legacy rows without size_bytes at the maximum file size', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+
+    for (let index = 0; index < 9; index += 1) {
+      const relativePath = `committed/${index}.bin`;
+      const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath,
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      });
+      if (reserved.status !== 'ok') throw new Error(`reserve ${index} failed`);
+      expect(
+        (
+          await stub.commitWorkspaceArtifact(who, {
+            relativePath,
+            objectKey: reserved.objectKey,
+            contentHash: `${index}`.padStart(64, '0'),
+            sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+            contentType: 'application/octet-stream',
+          })
+        ).status
+      ).toBe('committed');
+    }
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.insert(workspaceArtifactOrphans)
+        .values({
+          object_key: `${sandboxId}/legacy`,
+          queued_at: Date.now(),
+        })
+        .run();
+    });
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'after-legacy.bin',
+        sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
+      })
+    ).toEqual({ status: 'quota_exceeded' });
+  });
+
   it('bounds pending reservations for uploads that never commit', async () => {
     const sandboxId = `artifacts_${crypto.randomUUID()}`;
     const stub = newSandbox(sandboxId);
@@ -847,14 +1102,14 @@ describe('workspace artifact index', () => {
     expect(await reservationExists(stub, released)).toBe(false);
     expect((await rows(stub)).orphans.map(row => row.object_key)).toContain(released);
 
-    // 7 in-flight uploads hold 350 MiB; after 150 MiB is committed, another 50 MiB
-    // would exceed the 500 MiB quota although committed storage alone has room.
+    // 7 in-flight uploads hold 350 MiB and the released upload's orphan holds another
+    // 50 MiB; after 100 MiB is committed, another 50 MiB would exceed the 500 MiB quota.
     for (let index = 0; index < 4; index += 1) {
       const reserved = await stub.reserveWorkspaceArtifactUpload(who, {
         relativePath: `committed/${index}.bin`,
         sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
       });
-      if (index < 3) {
+      if (index < 2) {
         if (reserved.status !== 'ok') throw new Error(`reserve committed ${index} failed`);
         expect(
           (
@@ -876,11 +1131,11 @@ describe('workspace artifact index', () => {
     expect(
       (
         await stub.reserveWorkspaceArtifactUpload(who, {
-          relativePath: 'committed/3.bin',
+          relativePath: 'committed/2.bin',
           sizeBytes: WORKSPACE_ARTIFACT_MAX_FILE_BYTES,
         })
       ).status
-    ).toBe('ok');
+    ).toBe('quota_exceeded');
   });
 
   it('ignores a release from a stale wrapper', async () => {

@@ -152,14 +152,11 @@ test('a nested opening tag matches the leftmost closing tag', () => {
   });
 });
 
-test.each(['', ' \n\t '])(
-  'a message with no reminder blocks %j remains user content',
-  text => {
-    const display = readKilo2Messages(session, [reminder(text)])[0];
+test.each(['', ' \n\t '])('a message with no reminder blocks %j remains user content', text => {
+  const display = readKilo2Messages(session, [reminder(text)])[0];
 
-    expect(display?.info.role).toBe('user');
-  }
-);
+  expect(display?.info.role).toBe('user');
+});
 
 test('repeated unclosed reminder tags are rejected in linear time', () => {
   const unclosed = '<system-reminder>'.repeat(50000);

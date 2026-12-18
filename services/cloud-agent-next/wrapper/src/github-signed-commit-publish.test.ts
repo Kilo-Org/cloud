@@ -185,15 +185,20 @@ describe('publishSignedCommit remote URL resolution', () => {
       'https://github.com/kilo-org/fallback.git',
       'refs/heads/feature/work',
     ]);
-    expect(
-      fallback.calls
-        .filter(args => args[0] === 'fetch')
-        .every(
-          args =>
-            args[2] === 'https://github.com/kilo-org/fallback.git' &&
-            args[3] === '+refs/heads/feature/work:refs/remotes/origin/feature/work'
-        )
-    ).toBe(true);
+    expect(fallback.calls.filter(args => args[0] === 'fetch')).toEqual([
+      [
+        'fetch',
+        '--no-tags',
+        'https://github.com/kilo-org/fallback.git',
+        '+refs/heads/feature/work:refs/remotes/origin/feature/work',
+      ],
+      [
+        'fetch',
+        '--no-tags',
+        'https://github.com/kilo-org/fallback.git',
+        '+refs/heads/feature/work:refs/remotes/origin/feature/work',
+      ],
+    ]);
     expect(fallback.requests[0]?.body.variables.input.branch.repositoryNameWithOwner).toBe(
       'kilo-org/fallback'
     );

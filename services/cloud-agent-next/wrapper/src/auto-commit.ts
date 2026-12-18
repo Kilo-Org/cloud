@@ -100,8 +100,12 @@ function parseNullConfigEntries(output: string): ConfigEntry[] | undefined {
   for (const raw of output.split('\0')) {
     if (raw === '') continue;
     const separator = raw.indexOf('\n');
-    if (separator <= 0) return undefined;
-    entries.push({ key: raw.slice(0, separator), value: raw.slice(separator + 1) });
+    if (separator === 0) return undefined;
+    entries.push(
+      separator < 0
+        ? { key: raw, value: '' }
+        : { key: raw.slice(0, separator), value: raw.slice(separator + 1) }
+    );
   }
   return entries;
 }

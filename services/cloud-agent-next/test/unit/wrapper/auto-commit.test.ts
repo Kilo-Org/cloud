@@ -1547,6 +1547,54 @@ describe('runAutoCommit', () => {
     }
   });
 
+  it('accepts valueless remote configuration entries when resolving the push destination', async () => {
+    const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'valueless-remote-autocommit-'));
+    const workspacePath = path.join(root, 'workspace');
+    const trusted = path.join(root, 'trusted.git');
+    const home = path.join(root, 'home');
+    const env = {
+      PATH: process.env.PATH,
+      HOME: home,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    };
+    const run = async (args: string[]) => {
+      const result = await actual.git(args, { cwd: workspacePath, env, inheritEnv: false });
+      expect(result.exitCode).toBe(0);
+      return result.stdout.trim();
+    };
+    try {
+      await fs.mkdir(workspacePath);
+      await fs.mkdir(home);
+      await run(['init', '--bare', trusted]);
+      await run(['init', '--initial-branch=work']);
+      await run(['config', 'user.name', 'Test Agent']);
+      await run(['config', 'user.email', 'test@example.com']);
+      await run(['config', 'commit.gpgsign', 'false']);
+      await run(['remote', 'add', 'origin', trusted]);
+      await fs.appendFile(
+        path.join(workspacePath, '.git', 'config'),
+        '\n[remote "origin"]\n\tprune\n'
+      );
+      await fs.writeFile(path.join(workspacePath, 'result.txt'), 'valueless config\n');
+      mockGetCurrentBranch.mockImplementation(actual.getCurrentBranch);
+      mockHasGitUpstream.mockImplementation(actual.hasGitUpstream);
+      mockGit.mockImplementation(actual.git);
+
+      const { opts } = createOpts({ workspacePath, env, remoteUrl: trusted });
+      await expect(runAutoCommit(opts)).resolves.toEqual({ success: true });
+      expect(await run(['--git-dir', trusted, 'show', 'refs/heads/work:result.txt'])).toBe(
+        'valueless config'
+      );
+    } finally {
+      mockGit.mockReset();
+      mockGetCurrentBranch.mockReset();
+      mockHasGitUpstream.mockReset();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a push destination redirected by a local URL rewrite', async () => {
     const actual = await vi.importActual<typeof Utils>('../../../wrapper/src/utils.js');
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'rewritten-origin-autocommit-'));

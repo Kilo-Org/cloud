@@ -1,4 +1,5 @@
 import type { User } from '@kilocode/db/schema';
+import type * as ZodModule from 'zod';
 import { personalReviewAgentRouter } from './code-reviews-router';
 
 const mockCreateManualCodeReviewJob = jest.fn();
@@ -21,7 +22,7 @@ const mockSetCodeReviewEnabled = jest.fn();
 const mockReviewWorkGrantConsent = jest.fn();
 
 jest.mock('@/lib/code-reviews/manual-code-review-jobs', () => {
-  const z = jest.requireActual<typeof import('zod')>('zod');
+  const z = jest.requireActual<typeof ZodModule>('zod');
   return {
     ManualCodeReviewJobInputSchema: z.object({
       platform: z.enum(['github', 'gitlab']),
@@ -95,6 +96,8 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 const user = { id: 'user-personal-tenant-isolation' } as User;
+const signedOrganizationId = crypto.randomUUID();
+const utsSignedOrganizationId = crypto.randomUUID();
 
 type Caller = ReturnType<typeof personalReviewAgentRouter.createCaller>;
 
@@ -192,9 +195,18 @@ beforeEach(() => {
 });
 
 describe('personalReviewAgent tenant isolation', () => {
+  it('exercises every procedure on the router', () => {
+    expect(procedures.map(procedure => procedure.name).sort()).toEqual(
+      Object.keys(personalReviewAgentRouter._def.procedures).sort()
+    );
+  });
+
   it.each([
-    ['signedOrganizationId', { signedOrganizationId: crypto.randomUUID() }],
-    ['utsSignedOrganizationId', { utsSignedOrganizationId: crypto.randomUUID() }],
+    ['signedOrganizationId', { signedOrganizationId, organizationId: signedOrganizationId }],
+    [
+      'utsSignedOrganizationId',
+      { utsSignedOrganizationId, organizationId: utsSignedOrganizationId },
+    ],
   ] as const)('rejects %s credentials across every procedure', async (_field, scope) => {
     const caller = personalReviewAgentRouter.createCaller({ user, ...scope });
 
@@ -211,8 +223,11 @@ describe('personalReviewAgent tenant isolation', () => {
   });
 
   it.each([
-    ['personal bearer', {}],
-    ['utsPersonalScopeOnly', { utsPersonalScopeOnly: true as const }],
+    ['personal bearer', { organizationId: crypto.randomUUID() }],
+    [
+      'utsPersonalScopeOnly',
+      { utsPersonalScopeOnly: true as const, organizationId: crypto.randomUUID() },
+    ],
   ] as const)('allows %s credentials across every procedure', async (_label, scope) => {
     const caller = personalReviewAgentRouter.createCaller({ user, ...scope });
 

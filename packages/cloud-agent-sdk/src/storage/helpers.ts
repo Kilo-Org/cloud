@@ -26,9 +26,16 @@ function insertSortedBy<T>(arr: readonly T[], item: T, key: (value: T) => string
     else high = mid;
   }
   const result = new Array<T>(arr.length + 1);
-  for (let i = 0; i < low; i += 1) result[i] = arr[i];
-  result[low] = item;
-  for (let i = low; i < arr.length; i += 1) result[i + 1] = arr[i];
+  let write = 0;
+  for (const value of arr) {
+    if (write === low) {
+      result[write] = item;
+      write += 1;
+    }
+    result[write] = value;
+    write += 1;
+  }
+  if (write === low) result[write] = item;
   return result;
 }
 

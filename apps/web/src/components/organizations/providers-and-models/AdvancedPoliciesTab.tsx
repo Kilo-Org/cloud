@@ -193,7 +193,10 @@ function GatewayPoliciesCard({
               aria-describedby={`${id}-openrouter-help`}
               onCheckedChange={checked => onChange({ disable_openrouter: !checked })}
             />
-            <Label htmlFor={`${id}-openrouter`}>Allow OpenRouter</Label>
+            <Label htmlFor={`${id}-openrouter`}>
+              Allow OpenRouter
+              <img src="/logos/openrouter.svg" alt="" width={18} height={13} />
+            </Label>
           </div>
           <p id={`${id}-openrouter-help`} className="text-muted-foreground ml-12 text-sm">
             {regionName

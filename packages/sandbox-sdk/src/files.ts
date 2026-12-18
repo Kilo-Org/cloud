@@ -1,5 +1,12 @@
 import { routes } from './endpoints.js';
-import { SandboxError, bufferBody, within, type Operation, type Transport } from './transport.js';
+import {
+  SandboxError,
+  readBytes,
+  readText,
+  within,
+  type Operation,
+  type Transport,
+} from './transport.js';
 import { wire, type FileListQuery, type FileWriteQuery, type RequestOptions } from './types.js';
 
 const maxFileBytes = 10 * 1024 * 1024;
@@ -13,24 +20,46 @@ function tooLarge(): never {
   );
 }
 
-async function bufferUpload(op: Operation, content: FileContent): Promise<Blob> {
-  if (content instanceof ReadableStream) return bufferBody(op, content, maxFileBytes);
-  if (
-    typeof content !== 'string' &&
-    !(content instanceof Blob) &&
-    content.byteLength > maxFileBytes
-  )
-    tooLarge();
-  const blob =
-    content instanceof Blob
-      ? content
-      : new Blob([content instanceof Uint8Array ? Uint8Array.from(content).buffer : content]);
-  if (blob.size > maxFileBytes) tooLarge();
-  return blob;
+function checkStringSize(value: string): void {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && index + 1 < value.length) {
+      const next = value.charCodeAt(index + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        index++;
+      } else bytes += 3;
+    } else bytes += 3;
+    if (bytes > maxFileBytes) tooLarge();
+  }
 }
 
-export function bufferFile(op: Operation, response: Response): Promise<Blob> {
-  return bufferBody(op, response.body, maxFileBytes);
+async function bufferUpload(
+  op: Operation,
+  content: FileContent
+): Promise<string | Blob | ArrayBuffer | Uint8Array<ArrayBuffer>> {
+  if (content instanceof ReadableStream) return readBytes(op, content, maxFileBytes);
+  if (typeof content === 'string') {
+    checkStringSize(content);
+    return content;
+  }
+  if (content instanceof Blob) {
+    if (content.size > maxFileBytes) tooLarge();
+    return content;
+  }
+  if (content.byteLength > maxFileBytes) tooLarge();
+  if (content instanceof Uint8Array) {
+    if (content.buffer instanceof ArrayBuffer) return content as Uint8Array<ArrayBuffer>;
+    return new Uint8Array(content);
+  }
+  return content;
+}
+
+export function readFileBytes(op: Operation, response: Response): Promise<Uint8Array<ArrayBuffer>> {
+  return readBytes(op, response.body, maxFileBytes);
 }
 
 export function fileCollection(
@@ -54,9 +83,8 @@ export function fileCollection(
           accept: 'application/octet-stream',
         })
       );
-      const body = await bufferFile(op, response);
-      if (format === 'text') return op.run(() => body.text());
-      return new Uint8Array(await op.run(() => body.arrayBuffer()));
+      if (format === 'text') return readText(op, response.body, maxFileBytes);
+      return readFileBytes(op, response);
     });
   }
   return {

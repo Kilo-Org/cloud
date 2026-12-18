@@ -160,31 +160,101 @@ export async function within<T>(
 
 export const maxJsonBytes = 16 * 1024 * 1024;
 
+function bodyTooLarge(): never {
+  throw new SandboxError(
+    'The body exceeds the size limit.',
+    'PayloadTooLarge',
+    'payload_too_large'
+  );
+}
+
+export async function readBytes(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (!body) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  let completed = false;
+  try {
+    return await op.run(async () => {
+      for (;;) {
+        const part = await reader.read();
+        op.signal.throwIfAborted();
+        if (part.done) {
+          completed = true;
+          break;
+        }
+        bytes += part.value.byteLength;
+        if (bytes > limit) bodyTooLarge();
+        chunks.push(part.value);
+      }
+      if (chunks.length === 0) return new Uint8Array(0);
+      if (chunks.length === 1) {
+        const only = chunks[0];
+        const buffer = only.buffer;
+        if (
+          buffer instanceof ArrayBuffer &&
+          only.byteOffset === 0 &&
+          only.byteLength === buffer.byteLength
+        ) {
+          return new Uint8Array(buffer);
+        }
+      }
+      const result = new Uint8Array(bytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        result.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return result;
+    });
+  } finally {
+    if (!completed) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
 export async function bufferBody(
   op: Operation,
   body: ReadableStream<Uint8Array> | null,
   limit: number
 ): Promise<Blob> {
   if (!body) return new Blob();
+  return new Blob([await readBytes(op, body, limit)]);
+}
+
+export async function readText(
+  op: Operation,
+  body: ReadableStream<Uint8Array> | null,
+  limit: number
+): Promise<string> {
+  if (!body) return '';
   const reader = body.getReader();
-  const parts: ArrayBuffer[] = [];
+  const decoder = new TextDecoder();
+  const parts: string[] = [];
   let bytes = 0;
+  let completed = false;
   try {
-    for (;;) {
-      const part = await op.run(() => reader.read());
-      if (part.done) return new Blob(parts);
-      bytes += part.value.byteLength;
-      if (bytes > limit) {
-        throw new SandboxError(
-          'The body exceeds the size limit.',
-          'PayloadTooLarge',
-          'payload_too_large'
-        );
+    return await op.run(async () => {
+      for (;;) {
+        const part = await reader.read();
+        op.signal.throwIfAborted();
+        if (part.done) {
+          completed = true;
+          break;
+        }
+        bytes += part.value.byteLength;
+        if (bytes > limit) bodyTooLarge();
+        parts.push(decoder.decode(part.value, { stream: true }));
       }
-      parts.push(Uint8Array.from(part.value).buffer);
-    }
+      parts.push(decoder.decode());
+      return parts.join('');
+    });
   } finally {
-    void reader.cancel().catch(() => undefined);
+    if (!completed) void reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
@@ -221,7 +291,7 @@ type WireRequest = {
   params?: Record<string, string>;
   query?: Query;
   json?: unknown;
-  raw?: Blob;
+  raw?: string | Blob | ArrayBuffer | Uint8Array<ArrayBuffer>;
   idempotencyKey?: string;
   scope?: SandboxV1Scope;
   accept?: string;
@@ -238,8 +308,7 @@ function retryDelay(header: string | null): number | undefined {
 async function httpError(response: Response, op: Operation): Promise<SandboxError> {
   let value: unknown;
   try {
-    const body = await bufferBody(op, response.body, maxJsonBytes);
-    value = JSON.parse(await op.run(() => body.text()));
+    value = JSON.parse(await readText(op, response.body, maxJsonBytes));
   } catch {
     op.signal.throwIfAborted();
   }
@@ -349,7 +418,10 @@ export function createTransport(options: ClientOptions) {
     }
     const body = args.raw ?? (args.json === undefined ? undefined : JSON.stringify(args.json));
     if (body !== undefined) {
-      headers.set('content-type', args.raw ? 'application/octet-stream' : 'application/json');
+      headers.set(
+        'content-type',
+        args.raw !== undefined ? 'application/octet-stream' : 'application/json'
+      );
     }
 
     const safe = args.idempotencyKey !== undefined || route.method === 'GET';
@@ -439,8 +511,7 @@ async function readJson<Schema extends z.ZodType>(
   if (response.status === 204) return parseResponse(schema, undefined);
   let text: string;
   try {
-    const body = await bufferBody(op, response.body, maxJsonBytes);
-    text = await op.run(() => body.text());
+    text = await readText(op, response.body, maxJsonBytes);
   } catch (error) {
     op.signal.throwIfAborted();
     if (error instanceof SandboxError && error.code === 'payload_too_large') throw error;

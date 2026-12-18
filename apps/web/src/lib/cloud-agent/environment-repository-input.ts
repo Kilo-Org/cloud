@@ -21,19 +21,30 @@ export const createRepositorySchema = z.discriminatedUnion('platform', [
 
 export const environmentRepositoryListSchema = z.array(createRepositorySchema).min(1).max(100);
 
-export async function canonicalGitLabProjectUrl(
-  projectPath: string,
+async function resolveGitLabInstanceUrl(
   userId: string,
   organizationId: string | undefined
 ): Promise<string> {
-  const instanceUrl = organizationId
-    ? await getGitLabInstanceUrlForOrganization(organizationId)
-    : await getGitLabInstanceUrlForUser(userId);
+  return organizationId
+    ? getGitLabInstanceUrlForOrganization(organizationId)
+    : getGitLabInstanceUrlForUser(userId);
+}
+
+function canonicalGitLabProjectUrlForInstance(projectPath: string, instanceUrl: string): string {
   const cloneUrl = canonicalGitLabCloneUrl(buildGitLabCloneUrl(projectPath, instanceUrl));
   if (!cloneUrl) {
     throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid GitLab project path' });
   }
   return cloneUrl;
+}
+
+export async function canonicalGitLabProjectUrl(
+  projectPath: string,
+  userId: string,
+  organizationId: string | undefined
+): Promise<string> {
+  const instanceUrl = await resolveGitLabInstanceUrl(userId, organizationId);
+  return canonicalGitLabProjectUrlForInstance(projectPath, instanceUrl);
 }
 
 /**
@@ -68,4 +79,46 @@ export async function toEnvironmentRepositoryEntry(
         bitbucketRepositoryUuid: repository.repositoryUuid,
       };
   }
+}
+
+/**
+ * Converts a batch of submitted repositories, resolving the owner's GitLab
+ * instance URL at most once for the whole batch regardless of how many GitLab
+ * entries it contains.
+ */
+export async function toEnvironmentRepositoryEntries(
+  repositories: z.infer<typeof createRepositorySchema>[],
+  userId: string,
+  organizationId: string | undefined
+): Promise<EnvironmentRepositoryEntry[]> {
+  let instanceUrl: Promise<string> | undefined;
+  const getInstanceUrl = () => {
+    instanceUrl ??= resolveGitLabInstanceUrl(userId, organizationId);
+    return instanceUrl;
+  };
+
+  return Promise.all(
+    repositories.map(async repository => {
+      switch (repository.platform) {
+        case 'github':
+          return { platform: 'github', repoFullName: repository.fullName };
+        case 'gitlab':
+          return {
+            platform: 'gitlab',
+            repoFullName: repository.projectPath,
+            gitlabCloneUrl: canonicalGitLabProjectUrlForInstance(
+              repository.projectPath,
+              await getInstanceUrl()
+            ),
+          };
+        case 'bitbucket':
+          return {
+            platform: 'bitbucket',
+            repoFullName: repository.fullName,
+            bitbucketWorkspaceUuid: repository.workspaceUuid,
+            bitbucketRepositoryUuid: repository.repositoryUuid,
+          };
+      }
+    })
+  );
 }

@@ -38,6 +38,7 @@ import {
 import {
   adoptWorkspaceSpec,
   markWorkspaceDeleted,
+  markWorkspacePrepareFailed,
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
@@ -1615,8 +1616,93 @@ describe('sandbox v1 workspace spec', () => {
     expect(results.toSorted()).toEqual(['chat_conflict', 'reserved']);
     const [winner, loser] = results[0] === 'reserved' ? [first, second] : [second, first];
     await evictDurableObject(stub);
+    await expect(stub.getFactoryChatClaim()).resolves.toEqual(winner);
     await expect(stub.claimFactoryChat(winner)).resolves.toBe('reserved');
     await expect(stub.claimFactoryChat(loser)).resolves.toBe('chat_conflict');
+  });
+
+  it('confirms the original Factory stop after eviction without stopping a running replacement', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    const request = { grantId, keyHash: 'a'.repeat(64) };
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const providerStop = vi.spyOn(provider.adapter, 'stop');
+    await expect(
+      stub.stopFactoryWorkspace({ ...request, grantId: crypto.randomUUID() })
+    ).resolves.toBe('not_owned');
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('pending');
+    await waitFor(async () => {
+      expect(await stub.getAllocationState()).toMatchObject({
+        kind: 'stopped',
+        unconfirmedProviderRef: null,
+      });
+    });
+    expect(providerStop).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ intentId: allocationId })
+    );
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
+    wrapper.close();
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const replacement = await connect(provider, 1);
+    expect(replacement.allocationId).not.toBe(allocationId);
+    await replacement.wrapper.hello({
+      wrapperId: 'wr_stop_replacement',
+      allocationId: replacement.allocationId,
+      sandboxV1: true,
+    });
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
+    await expect(stub.getAllocationState()).resolves.toMatchObject({
+      kind: 'connected',
+      allocationId: replacement.allocationId,
+    });
+    expect(providerStop).toHaveBeenCalledOnce();
+    replacement.wrapper.close();
+  });
+
+  it('prunes Factory sandbox stop receipts in batches only after permanent deletion', async () => {
+    const grantId = crypto.randomUUID();
+    const { stub, provider } = await adoptedStub({ factoryGrantId: grantId });
+    const request = { grantId, keyHash: 'a'.repeat(64) };
+    const prefix = 'factory_explicit_stop/';
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('confirmed');
+    await runInDurableObject(stub, (_, state) => {
+      for (let index = 0; index < 128; index++) {
+        state.storage.kv.put(prefix + index.toString(16).padStart(64, '0'), {
+          allocationId: null,
+        });
+      }
+      state.storage.kv.put('unrelated_test_data', true);
+    });
+    const count = () =>
+      runInDurableObject(stub, (_, state) => [...state.storage.kv.list({ prefix })].length);
+    await alarmAt(stub);
+    await expect(count()).resolves.toBe(129);
+
+    await expect(
+      stub.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+    ).resolves.toEqual({ deleted: true, cleanup: 'complete' });
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(count()).resolves.toBe(1);
+
+    await evictDurableObject(stub);
+    await installTestDoubles(stub, provider);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
+    await expect(stub.stopFactoryWorkspace({ ...request, keyHash: 'b'.repeat(64) })).resolves.toBe(
+      'not_owned'
+    );
+    await expect(count()).resolves.toBe(0);
+    await runInDurableObject(stub, (_, state) => {
+      expect(state.storage.kv.get('unrelated_test_data')).toBe(true);
+      expect(
+        markWorkspacePrepareFailed(sandboxDb(state), { error: 'late launch failure' })
+      ).toMatchObject({ desiredState: 'deleted' });
+    });
+    await expect(stub.stopFactoryWorkspace(request)).resolves.toBe('not_owned');
   });
 
   it('releases only the exact Factory claim that still belongs to one attempt', async () => {
@@ -1811,6 +1897,47 @@ describe('sandbox v1 workspace spec', () => {
       return claims.exp * 1_000;
     };
     const firstExpiry = await attachChat();
+    const status = await stub.status({ sessionId: claim.sessionId });
+    if (status.view.state !== 'ready') throw new Error('Expected the claimed route');
+    const factory = { grantId, allocationId, attemptId: status.view.attemptId };
+    const reply = { action: 'reject' as const, questionId: 'q1' };
+    await expect(
+      stub.answer({
+        sessionId: claim.sessionId,
+        reply,
+        factory: { ...factory, grantId: crypto.randomUUID() },
+      })
+    ).resolves.toBe('not_connected');
+    await expect(
+      stub.answer({
+        sessionId: claim.sessionId,
+        reply,
+        factory: { ...factory, attemptId: 'stale-route' },
+      })
+    ).resolves.toBe('not_connected');
+    await expect(
+      stub.answer({
+        sessionId: claim.sessionId,
+        reply,
+        factory: { ...factory, allocationId: 'stale-allocation' },
+      })
+    ).resolves.toBe('not_connected');
+    await expect(
+      stub.answer({
+        sessionId: claim.sessionId,
+        reply: { action: 'permission', permissionId: 'q1', response: 'always' },
+        factory,
+      })
+    ).resolves.toBe('not_connected');
+    await expect(stub.answer({ sessionId: claim.sessionId, reply, factory })).resolves.toBe('sent');
+    await expect(
+      wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit'])
+    ).resolves.toEqual({
+      type: 'session.answer',
+      sessionId: claim.sessionId,
+      reply,
+      factory: true,
+    });
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(firstExpiry);

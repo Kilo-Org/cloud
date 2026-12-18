@@ -1,5 +1,6 @@
 import {
   type FactoryWorkflowBinding,
+  FactoryWorkflowBindingSchema,
   SANDBOX_V1_SCOPES,
   type SandboxV1Allowlist,
   type UtsEnvironment,
@@ -9,7 +10,6 @@ import {
   UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
   UtsScopeSchema,
   UtsWorkflowPurposeSchema,
-  WorkflowGrantRequestSchema,
   sandboxV1AllowlistAdmits,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -44,32 +44,41 @@ export type WorkflowTokenPolicy = z.infer<typeof WorkflowTokenPolicySchema>;
 
 const WorkflowTokenPoliciesSchema = z.array(WorkflowTokenPolicySchema).max(64);
 
-/** Apply the same consent shape and live rollout to both a new and a stored grant. */
-export function factoryWorkflowBinding(grant: {
-  environment: UtsEnvironment;
-  sandboxV1EnabledIds?: SandboxV1Allowlist;
-  accountId: string;
+type FactoryGrant = {
   purpose: string;
   requestingWorkload: string;
   scopes: readonly string[];
   orgId: string | null;
   factory?: unknown;
-}): FactoryWorkflowBinding | null {
+};
+
+export function factoryGrantBinding(grant: FactoryGrant): FactoryWorkflowBinding | null {
   if (
-    grant.environment !== 'development' ||
     grant.purpose !== 'factory-workflow' ||
     grant.requestingWorkload !== UTS_WORKFLOW_PURPOSES['factory-workflow'] ||
+    !z.uuid().safeParse(grant.orgId).success ||
+    grant.scopes.length !== 1 ||
+    grant.scopes[0] !== SANDBOX_V1_SCOPES.use
+  )
+    return null;
+  const result = FactoryWorkflowBindingSchema.safeParse(grant.factory);
+  return result.success ? result.data : null;
+}
+
+export function factoryWorkflowBinding(
+  grant: FactoryGrant & {
+    environment: UtsEnvironment;
+    sandboxV1EnabledIds?: SandboxV1Allowlist;
+    accountId: string;
+  }
+): FactoryWorkflowBinding | null {
+  if (
+    grant.environment !== 'development' ||
     !grant.sandboxV1EnabledIds ||
     !sandboxV1AllowlistAdmits(grant.sandboxV1EnabledIds, grant.accountId, grant.orgId)
   )
     return null;
-  const result = WorkflowGrantRequestSchema.safeParse({
-    purpose: grant.purpose,
-    scopes: grant.scopes,
-    org: grant.orgId,
-    factory: grant.factory,
-  });
-  return result.success ? (result.data.factory ?? null) : null;
+  return factoryGrantBinding(grant);
 }
 
 /** The problems of a whole policy list, each as a message that names no value. */

@@ -1312,6 +1312,13 @@ export const controlPlaneAnswerPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
     reply: controlPlaneAnswerReplySchema,
+    factory: z
+      .strictObject({
+        grantId: z.uuid(),
+        attemptId: z.string().min(1),
+        allocationId: z.string().min(1),
+      })
+      .optional(),
   })
   .strict();
 
@@ -1885,6 +1892,7 @@ const controlPlaneSessionAnswerFrameSchema = z
     type: z.literal('session.answer'),
     sessionId: z.string().min(1),
     reply: controlPlaneAnswerReplySchema,
+    factory: z.literal(true).optional(),
   })
   .strict();
 

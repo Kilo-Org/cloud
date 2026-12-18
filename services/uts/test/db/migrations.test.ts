@@ -15,6 +15,19 @@ import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
 import * as schema from '../../src/db/schema';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
+const factoryBindingCatalog = `SELECT
+  format_type(atttypid, atttypmod) AS type,
+  attnotnull AS required,
+  has_column_privilege(attrelid, attnum, 'SELECT') AS read,
+  has_column_privilege(attrelid, attnum, 'INSERT') AS insert,
+  has_column_privilege(attrelid, attnum, 'UPDATE') AS update
+  FROM pg_attribute
+  WHERE attrelid = 'uts.workflow_grants'::regclass
+    AND attname = 'factory_binding' AND NOT attisdropped`;
+const expectedFactoryBinding = [
+  { type: 'jsonb', required: false, read: true, insert: true, update: false },
+];
+
 describe('identity-store migrations', () => {
   let db: TestDatabase;
   let migrations: Migration[];
@@ -55,7 +68,10 @@ describe('identity-store migrations', () => {
        GROUP BY 1`
     );
     expect(owners.rows.map(row => row.owner)).toEqual(['uts_owner']);
-  });
+
+    const app = await db.connect('uts_app_a');
+    expect((await app.query(factoryBindingCatalog)).rows).toEqual(expectedFactoryBinding);
+  }, 60_000);
 
   it('retries the Factory binding migration without blocking readers, then applies after contention', async () => {
     const index = migrations.findIndex(migration =>
@@ -103,10 +119,7 @@ describe('identity-store migrations', () => {
       }
       expect(await applyMigrations(admin, pending)).toMatchObject({ applied: [name] });
       const app = await empty.connect('uts_app_a');
-      const { rows } = await app.query(`SELECT
-        has_column_privilege('uts.workflow_grants', 'factory_binding', 'INSERT') AS insert,
-        has_column_privilege('uts.workflow_grants', 'factory_binding', 'UPDATE') AS update`);
-      expect(rows).toEqual([{ insert: true, update: false }]);
+      expect((await app.query(factoryBindingCatalog)).rows).toEqual(expectedFactoryBinding);
     } finally {
       await empty.drop();
     }

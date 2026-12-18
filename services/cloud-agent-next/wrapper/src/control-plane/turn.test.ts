@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, mock } from 'bun:test';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   type ControlPlanePromptPayload,
@@ -5820,6 +5820,32 @@ describe('non-interactive review questions', () => {
 });
 
 describe('turn answers', () => {
+  it('accepts only an owned native question for Factory and suppresses concurrent duplicate delivery', async () => {
+    const h = createHarness();
+    const spec = routeSpec();
+    h.registerRoute(spec);
+    const client = h.client(spec);
+    const pending = Promise.withResolvers<Awaited<ReturnType<WrapperKiloClient['getQuestions']>>>();
+    const getQuestions = mock(() => pending.promise);
+    client.client.reads.getQuestions = getQuestions;
+    await h.manager.answer(
+      SESSION_ID,
+      { action: 'permission', permissionId: 'q1', response: 'once' },
+      true
+    );
+    const first = h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q1' }, true);
+    await h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q1' }, true);
+    pending.resolve([
+      { id: 'q1', sessionID: KILO_SESSION, questions: [] },
+      { id: 'q_other', sessionID: 'another-kilo-session', questions: [] },
+    ]);
+    await first;
+    expect(getQuestions).toHaveBeenCalledTimes(1);
+    await h.manager.answer(SESSION_ID, { action: 'reject', questionId: 'q_other' }, true);
+    expect(client.questionRejections).toEqual([{ questionId: 'q1', directory: DIRECTORY }]);
+    expect(client.permissionAnswers).toEqual([]);
+  });
+
   it('delivers a question answer to the Kilo client for the route directory', async () => {
     const h = createHarness();
     h.registerRoute(routeSpec());

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
@@ -237,7 +237,12 @@ function update(
 ): WorkspaceSpecRecord | null {
   db.update(workspaceSpecTable)
     .set({ ...set, updated_at: Date.now() })
-    .where(eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID))
+    .where(
+      and(
+        eq(workspaceSpecTable.id, WORKSPACE_SPEC_ROW_ID),
+        ne(workspaceSpecTable.desired_state, 'deleted')
+      )
+    )
     .run();
   return readWorkspaceSpec(db);
 }

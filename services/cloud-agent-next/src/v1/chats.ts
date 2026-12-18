@@ -17,7 +17,9 @@ import {
   cloudAgentWorktreeIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { readPendingInteractions } from '../sandbox-session/session-rpc.js';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { getSandboxControlStub } from '../sandbox-control/stub.js';
+import { readFactoryQuestions, readPendingInteractions } from '../sandbox-session/session-rpc.js';
 import { answerWithAdmission, type AnswerAdmissionOutcome } from '../session/answer-admission.js';
 import { generateSessionId } from '../session-identity.js';
 import { fetchSessionMetadata, InvalidSessionMetadataError } from '../session/metadata.js';
@@ -69,6 +71,7 @@ import {
 } from '@kilocode/cloud-agent-profile';
 import { environmentOwner, loadChatEnvironment } from './sandbox-layers.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import { assertFactoryRequestLive } from './factory-workflow.js';
 
 type SessionStub = ReturnType<typeof getSandboxSessionStub>;
 
@@ -478,6 +481,7 @@ export type ChatHandle = {
   cloudAgentSessionId: string;
   worktreeId: string;
   stub: SessionStub;
+  factorySandbox?: SandboxHandle;
 };
 
 /** One chat for its exact owner and tenant, with its Session DO stub. */
@@ -486,30 +490,45 @@ export async function requireChat(env: Env, auth: V1Auth, id: string): Promise<C
   const row = await loadChat(env, auth, id);
   if (row === null || row.cloudAgentSessionId === '') throw notFound('No such chat');
   const stub = sessionStub(env, auth.principal.userId, row.cloudAgentSessionId);
+  let factorySandbox: SandboxHandle | undefined;
   if (auth.factory) {
-    const metadata = await fetchSessionMetadata(
-      env,
-      auth.principal.userId,
-      row.cloudAgentSessionId
-    ).catch((error: unknown) => {
+    factorySandbox = await requireSandbox(env, auth, row.worktreeId);
+    const { sandboxId } = factorySandbox;
+    const deadlineAt = Date.now() + 5_000;
+    const [metadata, claim] = await Promise.all([
+      fetchSessionMetadata(env, auth.principal.userId, row.cloudAgentSessionId, { deadlineAt }),
+      withCallScope({ deadlineAt }, () =>
+        getSandboxControlStub(env, sandboxId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }).getFactoryChatClaim()
+      ),
+    ]).catch((error: unknown) => {
       if (error instanceof InvalidSessionMetadataError) throw error;
       throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
     });
     if (
+      claim?.grantId !== auth.factory.grantId ||
+      claim.sessionId !== row.cloudAgentSessionId ||
+      claim.kiloSessionId !== row.sessionId ||
       metadata?.auth.factoryGrantId !== auth.factory.grantId ||
+      metadata.auth.kiloSessionId !== row.sessionId ||
+      metadata.identity.sessionId !== row.cloudAgentSessionId ||
       metadata.identity.userId !== auth.principal.userId ||
       metadata.identity.orgId !== auth.principal.orgId ||
+      metadata.workspace?.sandboxId !== sandboxId ||
       metadata.workspace?.worktreeId !== row.worktreeId ||
       metadata.repository?.type !== 'github' ||
       metadata.repository.repo.toLowerCase() !== auth.factory.repository
     )
       throw notFound('No such chat');
+    await assertFactoryRequestLive(auth);
   }
   return {
     sessionId: row.sessionId,
     cloudAgentSessionId: row.cloudAgentSessionId,
     worktreeId: row.worktreeId,
     stub,
+    factorySandbox,
   };
 }
 
@@ -582,7 +601,22 @@ function interactionId(value: unknown, keys: readonly string[]): string | null {
   return null;
 }
 
-export async function getInteractions(chat: ChatHandle): Promise<InteractionInfo[]> {
+export async function getInteractions(
+  chat: ChatHandle,
+  factoryGrantId?: string
+): Promise<InteractionInfo[]> {
+  if (factoryGrantId !== undefined) {
+    const questions = await readFactoryQuestions(chat.stub, factoryGrantId).catch(() => {
+      throw unavailable('chat_unavailable', 'The chat could not be read; retry the request', 1);
+    });
+    if (questions === null) throw notFound('No such chat');
+    return questions.map(question => ({
+      id: question.id,
+      kind: 'question',
+      createdAt: null,
+      payload: question,
+    }));
+  }
   const pending = await readPendingInteractions(chat.stub);
   const items: InteractionInfo[] = [];
   for (const question of pending.questions) {

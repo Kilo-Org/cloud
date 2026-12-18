@@ -38,6 +38,7 @@ import {
 
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const FACTORY_WORKSPACE_STOP_KEY = 'factory_workspace_stop';
+export const FACTORY_EXPLICIT_STOP_PREFIX = 'factory_explicit_stop/';
 const FACTORY_STOP_TARGET_KEY = 'factory_session_stop_target';
 const FACTORY_STOP_GRACE_MS = 20_000;
 type FactoryWorkspaceStop = {

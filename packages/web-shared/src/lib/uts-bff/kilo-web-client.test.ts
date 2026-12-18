@@ -91,6 +91,7 @@ it('signs the local issuer identifier and preserves both fixed work scopes', asy
 it('sends the approved Factory activation and repository in the local grant form', async () => {
   const grantId = crypto.randomUUID();
   const org = crypto.randomUUID();
+  const idempotencyKey = crypto.randomUUID();
   const factory = {
     workspaceId: crypto.randomUUID(),
     workflowId: crypto.randomUUID(),
@@ -109,6 +110,7 @@ it('sends the approved Factory activation and repository in the local grant form
       expect(body.getAll('scope')).toEqual([SANDBOX_V1_SCOPES.use]);
       expect(body.get('org')).toBe(org);
       expect(body.get('factory')).toBe(JSON.stringify(factory));
+      expect(body.get('idempotency_key')).toBe(idempotencyKey);
       expect(body.has('target')).toBe(false);
       return Response.json({ grant_id: grantId }, { headers: { 'Cache-Control': 'no-store' } });
     },
@@ -119,6 +121,7 @@ it('sends the approved Factory activation and repository in the local grant form
       scopes: [SANDBOX_V1_SCOPES.use],
       org,
       factory,
+      idempotency_key: idempotencyKey,
     })
   ).resolves.toEqual({ kind: 'ok', value: grantId });
 });

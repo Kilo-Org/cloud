@@ -2,9 +2,11 @@ import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
+  FactoryWorkflowManageRequestSchema,
   FactoryWorkflowVerifyRequestSchema,
   FactoryWorkflowVerifyResponseSchema,
   SANDBOX_V1_SCOPES,
+  UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
   UTS_FACTORY_WORKFLOW_VERIFY_SCOPE,
   UTS_SANDBOX_WORKLOAD,
   UTS_WORKFLOW_PURPOSES,
@@ -160,6 +162,7 @@ async function createGrant(
   const orgParam = params.one('org');
   const targetParam = params.one('target');
   const factoryParam = params.one('factory');
+  const idempotencyParam = params.one('idempotency_key');
   let factory: unknown;
   if (factoryParam.status === 'present') {
     try {
@@ -174,13 +177,15 @@ async function createGrant(
     org: orgParam.status === 'present' ? orgParam.value : undefined,
     target: targetParam.status === 'present' ? targetParam.value : undefined,
     factory,
+    idempotency_key: idempotencyParam.status === 'present' ? idempotencyParam.value : undefined,
   });
   if (
     !parsed.success ||
     new Set(parsed.data.scopes).size !== parsed.data.scopes.length ||
     orgParam.status === 'repeated' ||
     targetParam.status === 'repeated' ||
-    factoryParam.status === 'repeated'
+    factoryParam.status === 'repeated' ||
+    idempotencyParam.status === 'repeated'
   ) {
     return oauthError('invalid_request', 400, 'invalid workflow grant parameters');
   }
@@ -243,6 +248,9 @@ async function createGrant(
         store.create({
           ...input,
           factory: parsed.data.factory,
+          ...(parsed.data.idempotency_key === undefined
+            ? {}
+            : { idempotencyKey: parsed.data.idempotency_key }),
           sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
         })
       );
@@ -263,6 +271,8 @@ async function createGrant(
       return orgDenied();
     case 'assertion_replay':
       return invalidClient();
+    case 'consent_conflict':
+      return jsonResponse({ error: 'consent_conflict' }, 409);
   }
 }
 
@@ -477,6 +487,55 @@ export async function handleFactoryWorkflowVerifyRequest(
     return jsonResponse(FactoryWorkflowVerifyResponseSchema.parse({ factory }), 200);
   } catch (error) {
     return failureResponse(error, 'workflow_grant_verify_factory');
+  }
+}
+
+export async function handleFactoryWorkflowManageRequest(
+  request: Request,
+  action: 'recover' | 'revoke',
+  deps: WorkflowGrantServiceDeps & { publish: FeedPublish }
+): Promise<Response> {
+  if (deps.config.environment !== 'development') return jsonResponse({ error: 'not_found' }, 404);
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_FACTORY_WORKFLOW_MANAGE_SCOPE,
+    workload => workload === 'web'
+  );
+  if (caller instanceof Response) return caller;
+  const body = FactoryWorkflowManageRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
+  if (!body.success) return oauthError('invalid_request', 400);
+  if (action === 'recover') {
+    if (deps.policies.status === 'misconfigured') return temporarilyUnavailable();
+    if (!factoryWorkflowEnabled(deps)) return jsonResponse({ error: 'not_found' }, 404);
+  }
+  if (deps.grants === null) return temporarilyUnavailable();
+  const input = {
+    environment: deps.config.environment,
+    sandboxV1EnabledIds: deps.config.sandboxV1EnabledIds,
+    accountId: body.data.user_id,
+    orgId: body.data.org,
+    idempotencyKey: body.data.idempotency_key,
+    factory: body.data.factory,
+  };
+  try {
+    if (action === 'recover') {
+      const grantId = await deps.grants(store => store.recoverFactory(input));
+      return grantId === null
+        ? jsonResponse({ error: 'not_found' }, 404)
+        : jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: grantId }), 200);
+    }
+    const entries = await deps.grants(store => store.revokeFactory(input));
+    if (entries === null) return jsonResponse({ error: 'not_found' }, 404);
+    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    return failureResponse(error, `workflow_grant_${action}_factory`);
   }
 }
 

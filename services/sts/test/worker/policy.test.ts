@@ -2410,6 +2410,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:grants.live.read': 'UTS',
     'uts:workflow-token.mint': 'UTS',
     'uts:workflow-grant.verify': 'UTS',
+    'uts:workflow-grant.factory-manage': 'UTS development-only consent recovery and revocation',
     'uts:workflow-grant.migrate-git-forge': 'UTS',
     'uts:keys.revoke-kid': 'UTS',
     'uts:recovery.clear': 'UTS credential-recovery clear',

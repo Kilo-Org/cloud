@@ -36,6 +36,8 @@ import {
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH,
   UTS_WORKFLOW_TOKENS_PATH,
+  UTS_FACTORY_WORKFLOW_RECOVER_PATH,
+  UTS_FACTORY_WORKFLOW_REVOKE_PATH,
   UTS_FACTORY_WORKFLOW_VERIFY_PATH,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -186,6 +188,7 @@ import {
   type WorkflowGrantServiceDeps,
   type WorkflowTokenDeps,
   handleBitbucketGrantRevoke,
+  handleFactoryWorkflowManageRequest,
   handleFactoryWorkflowVerifyRequest,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
@@ -1258,6 +1261,19 @@ async function handleMintRequest(
     return await handleFactoryWorkflowVerifyRequest(
       request,
       workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts())
+    );
+  }
+  if (
+    pathname === UTS_FACTORY_WORKFLOW_RECOVER_PATH ||
+    pathname === UTS_FACTORY_WORKFLOW_REVOKE_PATH
+  ) {
+    return await handleFactoryWorkflowManageRequest(
+      request,
+      pathname === UTS_FACTORY_WORKFLOW_RECOVER_PATH ? 'recover' : 'revoke',
+      {
+        ...workflowGrantServiceDeps(env, ctx, config, mintOf(), lightPorts()),
+        publish: feedPublisher(env, config, ctx),
+      }
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {

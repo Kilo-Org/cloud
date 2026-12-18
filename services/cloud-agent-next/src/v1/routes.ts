@@ -12,7 +12,8 @@ import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
 import { requestContext } from '../request-context.js';
 import { authenticateV1, type V1Auth } from './auth.js';
-import { assertFactoryRepository } from './factory-workflow.js';
+import { assertFactoryRepository, assertFactoryRequestLive } from './factory-workflow.js';
+import { answerFactoryInteraction, sendFactoryMessage, stopFactoryChat } from './factory-chat.js';
 import { readChangeFile, readChangesCapture } from './changes.js';
 import type { V1Size } from './admission.js';
 import {
@@ -42,6 +43,7 @@ import {
   parseBody,
   parseQuery,
   readJsonBody,
+  unavailable,
 } from './errors.js';
 import {
   auditQuerySchema,
@@ -133,12 +135,23 @@ function idempotentHeaders(key: string | null): Record<string, string> {
   return key === null ? {} : { 'idempotency-key': key };
 }
 
-function creationKey(request: Request, auth: V1Auth): string | null {
+function mutationKey(request: Request, auth: V1Auth & { credential: 'workflow' }): string;
+function mutationKey(request: Request, auth: V1Auth): string | null;
+function mutationKey(request: Request, auth: V1Auth): string | null {
   const key = readIdempotencyKey(request);
   if (auth.factory && key === null) {
     throw invalid('invalid_idempotency_key', 'Workflow requests require an Idempotency-Key');
   }
   return key;
+}
+
+async function validateFactoryEmptyBody(request: Request): Promise<void> {
+  const body = await readJsonBody(request, SANDBOX_BODY_BYTES);
+  if (body !== undefined) parseBody(rejectInteractionSchema, body);
+}
+
+function factoryOperationId(hash: string): string {
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-8${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
 
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
@@ -192,7 +205,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const key = creationKey(c.req.raw, auth);
+      const key = mutationKey(c.req.raw, auth);
       const claim =
         key === null
           ? null
@@ -287,10 +300,19 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
+      const key = auth.factory ? mutationKey(c.req.raw, auth) : null;
+      if (auth.factory) {
+        await validateFactoryEmptyBody(c.req.raw);
+        await assertFactoryRequestLive(auth);
+      }
       await deleteSandbox(c.env, auth, handle);
       return accepted(
         {
-          operationId: crypto.randomUUID(),
+          operationId: auth.factory
+            ? factoryOperationId(
+                await requestHash([auth.factory.grantId, handle.row.worktreeId, 'delete', key])
+              )
+            : crypto.randomUUID(),
           retryAfterSeconds: 2,
           status: 'deleting',
         },
@@ -318,6 +340,29 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id, 'cleanup');
+      if (auth.credential === 'workflow') {
+        const key = mutationKey(c.req.raw, auth);
+        await validateFactoryEmptyBody(c.req.raw);
+        await assertFactoryRequestLive(auth);
+        const keyHash = await requestHash([
+          auth.factory.grantId,
+          handle.row.worktreeId,
+          'stop',
+          key,
+        ]);
+        const operationId = factoryOperationId(keyHash);
+        const result = await handle.control
+          .stopFactoryWorkspace({ grantId: auth.factory.grantId, keyHash })
+          .catch(() => {
+            throw unavailable('stop_unconfirmed', 'Retry the sandbox stop with the same key', 1);
+          });
+        if (result === 'not_owned') throw notFound('No such sandbox');
+        if (result === 'confirmed') return json({ operationId, status: 'stopped' });
+        return accepted(
+          { operationId, retryAfterSeconds: 2, status: 'stopping' },
+          `/v1/sandboxes/${publicSandboxId(handle.row.worktreeId)}`
+        );
+      }
       const result = await stopSandbox(handle);
       return accepted(
         {
@@ -637,7 +682,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(createChatSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const handle = await requireSandbox(c.env, auth, id);
-      const key = creationKey(c.req.raw, auth);
+      const key = mutationKey(c.req.raw, auth);
       const claim =
         key === null
           ? null
@@ -702,7 +747,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
-      return json(await getChat(chat));
+      const view = await getChat(chat);
+      await assertFactoryRequestLive(auth);
+      return json(view);
     },
 
     'DELETE /v1/chats/:id': async c => {
@@ -759,8 +806,21 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const body = parseBody(sendMessageSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       if (body.model === undefined) throw invalid('model_required', 'A model is required');
       const chat = await requireChat(c.env, auth, id);
+      if (auth.credential === 'workflow') {
+        return sendFactoryMessage(
+          c.env,
+          auth,
+          chat,
+          mutationKey(c.req.raw, auth),
+          {
+            ...body,
+            model: body.model,
+          },
+          requestContext(c)
+        );
+      }
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
-      const key = creationKey(c.req.raw, auth);
+      const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
           ? null
@@ -819,6 +879,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const chat = await requireChat(c.env, auth, id);
       const turn = await getTurn(chat, messageId);
       if (turn === null) throw notFound('No such turn');
+      await assertFactoryRequestLive(auth);
       return json(turn);
     },
 
@@ -826,7 +887,9 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
-      return json(interactionsResponse.parse({ items: await getInteractions(chat) }));
+      const items = await getInteractions(chat, auth.factory?.grantId);
+      await assertFactoryRequestLive(auth);
+      return json(interactionsResponse.parse({ items }));
     },
 
     'POST /v1/chats/:id/interactions/:iid/reply': async c => {
@@ -838,6 +901,19 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       const chat = await requireChat(c.env, auth, id);
+      if (auth.credential === 'workflow') {
+        const key = mutationKey(c.req.raw, auth);
+        await assertWorkspaceEntitled(
+          c.env,
+          auth.principal,
+          chat.factorySandbox?.runtime?.workspace ?? null
+        );
+        return answerFactoryInteraction(auth, chat, key, {
+          action: 'answer',
+          questionId: iid,
+          answers: body.answers,
+        });
+      }
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
       await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
       // No balance check: a live answer queues nothing, and the shared answer admission checks
@@ -852,6 +928,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       parseBody(rejectInteractionSchema, await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES));
       const chat = await requireChat(c.env, auth, id);
+      if (auth.credential === 'workflow') {
+        return answerFactoryInteraction(auth, chat, mutationKey(c.req.raw, auth), {
+          action: 'reject',
+          questionId: iid,
+        });
+      }
       await rejectInteraction(c.env, auth, chat, iid, requestContext(c));
       return json({ rejected: true });
     },
@@ -867,6 +949,12 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const id = c.req.param('id') ?? '';
       const auth = requireAuth(c);
       const chat = await requireChat(c.env, auth, id);
+      if (auth.credential === 'workflow') {
+        const key = mutationKey(c.req.raw, auth);
+        await validateFactoryEmptyBody(c.req.raw);
+        await assertFactoryRequestLive(auth);
+        return json(await stopFactoryChat(auth, chat, key));
+      }
       return json(await stopChat(chat));
     },
   };

@@ -727,9 +727,10 @@ export function createKiloWebClient(config: {
         const form = new URLSearchParams({ session_handle: handle, purpose: grant.purpose });
         for (const scope of grant.scopes) form.append('scope', scope);
         if (grant.org !== undefined) form.set('org', grant.org);
-        if (grant.purpose === 'factory-workflow')
+        if (grant.purpose === 'factory-workflow') {
           form.set('factory', JSON.stringify(grant.factory));
-        else if (grant.target !== undefined) form.set('target', grant.target);
+          form.set('idempotency_key', grant.idempotency_key);
+        } else if (grant.target !== undefined) form.set('target', grant.target);
         const answer = await call(UTS_WORKFLOW_GRANTS_PATH, form, WorkflowGrantResponseSchema);
         return answer.kind === 'ok' ? { kind: 'ok', value: answer.value.grant_id } : answer;
       }),

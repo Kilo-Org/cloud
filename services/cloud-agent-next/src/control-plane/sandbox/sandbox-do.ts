@@ -221,6 +221,8 @@ import {
 import { createWorkspaceLeaseState, previewWorkspaceComputeAdmission } from './workspace-lease.js';
 import {
   createWorkspaceStopState,
+  beginFactoryWorkspaceStop,
+  FACTORY_EXPLICIT_STOP_PREFIX,
   requestFactoryAllocationStop,
   stopWorkspace,
 } from './workspace-stop.js';
@@ -403,6 +405,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.getAllocationState,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
+      this.prototype.getFactoryChatClaim,
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
@@ -744,6 +747,46 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  async stopFactoryWorkspace(input: {
+    grantId: string;
+    keyHash: string;
+  }): Promise<FactoryStopResult> {
+    await this.initialized;
+    const { grantId, keyHash } = z
+      .strictObject({ grantId: z.uuid(), keyHash: z.hash('sha256') })
+      .parse(input);
+    return this.enqueue(async () => {
+      const workspace = readWorkspaceSpec(this.db);
+      if (
+        !isSandboxV1Workspace(workspace) ||
+        workspace?.desiredState === 'deleted' ||
+        workspace?.spec.factoryGrantId !== grantId
+      )
+        return 'not_owned';
+      const state = await this.owners.allocation.read();
+      const storage = this.ctx.storage.kv;
+      const key = FACTORY_EXPLICIT_STOP_PREFIX + keyHash;
+      const value = storage.get(key);
+      const receipt =
+        value === undefined
+          ? undefined
+          : z.strictObject({ allocationId: z.string().nullable() }).parse(value);
+      const allocationId = receipt ? receipt.allocationId : state.allocationId;
+      if (
+        !receipt &&
+        allocationId === null &&
+        (this.owners.launch.busy() || state.unconfirmedProviderRef !== null)
+      )
+        return 'pending';
+      if (!receipt) storage.put(key, { allocationId });
+      if (allocationId !== null && state.allocationId === allocationId) {
+        await beginFactoryWorkspaceStop(this.platform, this.db, this.owners, allocationId);
+        return 'pending';
+      }
+      return state.unconfirmedProviderRef === null ? 'confirmed' : 'pending';
+    });
+  }
+
   /**
    * Worker-facing status RPC (spec §10, the sandbox status badge). Projects the V2 allocation
    * state into the public snapshot; it never probes the provider or the wrapper.
@@ -944,13 +987,35 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneDispatchResult> {
     await this.initialized;
     const parsed = controlPlaneAnswerPayloadSchema.parse(payload);
-    return this.enqueue(() =>
-      dispatchToWrapper(this.platform, this.db, this.owners, {
-        type: 'session.answer',
-        sessionId: parsed.sessionId,
-        reply: parsed.reply,
-      })
-    );
+    return this.enqueue(async () => {
+      if (parsed.factory) {
+        const workspace = readWorkspaceSpec(this.db);
+        const claim = readFactoryChatClaim(this.ctx.storage.kv);
+        const route = await readRoute(this.db, parsed.sessionId);
+        if (
+          parsed.reply.action === 'permission' ||
+          workspace?.spec.factoryGrantId !== parsed.factory.grantId ||
+          claim?.grantId !== parsed.factory.grantId ||
+          claim.sessionId !== parsed.sessionId ||
+          claim.kiloSessionId !== route?.spec.kiloSessionId ||
+          route.attemptId !== parsed.factory.attemptId ||
+          route.state !== 'ready'
+        )
+          return 'not_connected';
+      }
+      return dispatchToWrapper(
+        this.platform,
+        this.db,
+        this.owners,
+        {
+          type: 'session.answer',
+          sessionId: parsed.sessionId,
+          reply: parsed.reply,
+          ...(parsed.factory ? { factory: true as const } : {}),
+        },
+        parsed.factory?.allocationId
+      );
+    });
   }
 
   async release(payload: ControlPlaneReleasePayload): Promise<void> {
@@ -2535,6 +2600,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ReturnType<typeof reserveFactoryChat>> {
     await this.initialized;
     return reserveFactoryChat(this.ctx.storage, this.db, input);
+  }
+
+  async getFactoryChatClaim(): Promise<ReturnType<typeof readFactoryChatClaim>> {
+    await this.initialized;
+    return readFactoryChatClaim(this.ctx.storage.kv);
   }
 
   async releaseFactoryChat(

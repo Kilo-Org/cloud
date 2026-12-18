@@ -31,6 +31,13 @@ export async function readPendingInteractions(
   return await Promise.resolve(stub.getPendingInteractions());
 }
 
+export async function readFactoryQuestions(
+  stub: SessionStub,
+  grantId: string
+): Promise<Array<{ id: string }> | null> {
+  return await stub.getFactoryQuestions(grantId);
+}
+
 export async function readChatEvents(
   stub: SessionStub,
   ...args: Parameters<SessionStub['pollChatEvents']>

@@ -10,10 +10,15 @@ import { readStsToken, type HonoExecutionContext } from '@kilocode/worker-utils/
 import { stsBrokerProof } from '../secrets.js';
 import type { Env } from '../types.js';
 import type { WorkspaceSpecPayload } from '../control-plane/sandbox/workspace-spec.js';
-import { authenticationUnavailable, forbidden, notFound } from './errors.js';
+import { authenticationUnavailable, forbidden, notFound, unauthorized } from './errors.js';
+import type { V1Auth } from './auth.js';
 import type { CreateSandboxInput } from './workspaces.js';
 
 export type FactoryGrant = FactoryWorkflowBinding & { grantId: string };
+
+export async function assertFactoryRequestLive(auth: V1Auth): Promise<void> {
+  if (auth.factory && !(await auth.revalidate())) throw unauthorized('Workflow access expired');
+}
 
 // Only UTS can check the original SSO connection and the live grant together.
 export async function verifyFactoryGrant(

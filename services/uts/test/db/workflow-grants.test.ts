@@ -427,6 +427,7 @@ describe('Factory grant binding', () => {
       scopes: [SANDBOX_V1_SCOPES.use],
       orgId,
       factory,
+      idempotencyKey: randomUUID(),
       sandboxV1EnabledIds,
     };
     const result = await grants.create(consent);
@@ -442,8 +443,109 @@ describe('Factory grant binding', () => {
       purposes: ['factory-workflow'],
       lifetimeSeconds: 300,
     };
-    return { consent, mint, verify };
+    return {
+      consent,
+      mint,
+      verify,
+      management: { ...verify, idempotencyKey: consent.idempotencyKey, factory },
+    };
   }
+
+  it('serializes exact consent retries across sessions without creating a second grant or audit event', async () => {
+    const { consent, verify } = await enroll();
+    const otherSession = await sessionFor(verify.accountId);
+    const other = identityStoreWorkflowGrants(
+      new IdentityStore(await db.connect('uts_app_a')),
+      authorityFixture.ports
+    );
+    const raced = await Promise.all([
+      grants.create({ ...consent, assertion: assertion() }),
+      other.create({ ...consent, handleHash: sha256(otherSession.handle), assertion: assertion() }),
+    ]);
+    expect(raced).toEqual(Array(2).fill({ outcome: 'created', grantId: verify.grantId }));
+    expect(await grants.create(consent)).toEqual({ outcome: 'assertion_replay' });
+    const otherOrg = randomUUID();
+    authorityFixture.member(verify.accountId, otherOrg, 'member');
+    for (const edit of [
+      { factory: { ...factory, repository: 'kilo-org/changed' } },
+      { factory: { ...factory, activationVersion: randomUUID() } },
+      { orgId: otherOrg, sandboxV1EnabledIds: readSandboxV1Allowlist(otherOrg) },
+    ]) {
+      expect(await grants.create({ ...consent, ...edit, assertion: assertion() })).toEqual({
+        outcome: 'consent_conflict',
+      });
+    }
+    expect(
+      (await auditRows(verify.accountId)).filter(
+        row => row.type === 'ai.kilo.uts.workflow_grant.created'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('recovers the exact consent after sign-out and revokes it even after authority or rollout removal', async () => {
+    const { consent, mint, verify, management } = await enroll();
+    await sessions.end({ environment, handleHash: consent.handleHash, assertion: assertion() });
+    expect(await grants.recoverFactory(management)).toBe(verify.grantId);
+    for (const edit of [
+      { accountId: 'different-user' },
+      { orgId: randomUUID() },
+      { factory: { ...factory, workspaceId: randomUUID() } },
+      { factory: { ...factory, workflowId: randomUUID() } },
+      { factory: { ...factory, activationVersion: randomUUID() } },
+      { factory: { ...factory, repository: 'kilo-org/different' } },
+      { environment: 'production' as const },
+    ]) {
+      expect(await grants.recoverFactory({ ...management, ...edit })).toBeNull();
+      expect(await grants.revokeFactory({ ...management, ...edit })).toBeNull();
+    }
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    authorityFixture.removeMember(verify.accountId, verify.orgId);
+    expect(await grants.recoverFactory(management)).toBeNull();
+    const retirement = { ...management, sandboxV1EnabledIds: undefined };
+    const entries = await grants.revokeFactory(retirement);
+    expect(entries).toMatchObject([{ kind: 'workflow_grant', id: verify.grantId }]);
+    expect(await grants.revokeFactory(retirement)).toEqual(entries);
+    expect(await grants.verifyFactory(verify)).toBeNull();
+    expect(await grants.mint(mint)).toEqual({ outcome: 'grant_inactive' });
+    authorityFixture.member(verify.accountId, verify.orgId, 'member');
+    const { handle } = await sessionFor(verify.accountId);
+    expect(
+      await grants.create({ ...consent, handleHash: sha256(handle), assertion: assertion() })
+    ).toEqual({ outcome: 'consent_conflict' });
+    expect(
+      (await auditRows(verify.accountId)).filter(
+        row => row.type === 'ai.kilo.uts.workflow_grant.revoked'
+      )
+    ).toHaveLength(1);
+  });
+
+  it('fences a missing receipt before a delayed create can issue it', async () => {
+    const { consent, mint, verify, management } = await enroll();
+    const idempotencyKey = randomUUID();
+    const cancelled = { ...management, idempotencyKey };
+    const entries = await grants.revokeFactory(cancelled);
+    expect(entries).toMatchObject([{ kind: 'workflow_grant', id: expect.any(String) }]);
+    const grantId = entries?.[0]?.id;
+    if (!grantId) throw new Error('Missing cancelled consent receipt');
+    expect(grantId).not.toBe(verify.grantId);
+    expect(await grants.revokeFactory(cancelled)).toEqual(entries);
+    expect(await grants.recoverFactory(cancelled)).toBeNull();
+    expect(await grants.verifyFactory({ ...verify, grantId })).toBeNull();
+    expect(await grants.mint({ ...mint, grantId })).toEqual({ outcome: 'grant_inactive' });
+    expect(await grants.create({ ...consent, idempotencyKey, assertion: assertion() })).toEqual({
+      outcome: 'consent_conflict',
+    });
+    expect(await grants.verifyFactory(verify)).toEqual(factory);
+    const creation = (await auditRows(verify.accountId)).filter(
+      row => row.type === 'ai.kilo.uts.workflow_grant.created'
+    );
+    expect(creation).toHaveLength(2);
+    expect(creation[1]?.event.data).toMatchObject({
+      actor: { kind: 'workload', id: 'web' },
+      attributes: { grantId, reason: 'consent_cancelled_before_issuance' },
+    });
+    expect(creation[1]?.event.data.attributes).not.toHaveProperty('sessionId');
+  });
 
   it('survives sign-out, verifies without issuing, and ends with device revocation', async () => {
     const { consent, mint, verify } = await enroll();
@@ -497,6 +599,9 @@ describe('Factory grant binding', () => {
     authorityFixture.removeMember(accountId, orgId);
     expect((await grants.mint(mint)).outcome).toBe('membership_denied');
     expect(await grants.verifyFactory(verify)).toBeNull();
+    expect(await grants.create({ ...consent, assertion: assertion() })).toEqual({
+      outcome: 'org_denied',
+    });
     authorityFixture.member(accountId, orgId, 'member');
     authorityFixture.policy(orgId, 'required');
     authorityFixture.connection(orgId, {

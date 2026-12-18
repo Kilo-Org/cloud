@@ -1,4 +1,5 @@
 import {
+  STS_UTS_FACTORY_WORKFLOW_MANAGE,
   STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
   STS_UTS_WORKFLOW_GRANT_VERIFY,
   STS_UTS_WORKFLOW_TOKEN_MINT,
@@ -50,11 +51,16 @@ export const UTS_WORKFLOW_GRANTS_PATH = '/account/workflow-grants';
 export const UTS_WORKFLOW_TOKENS_PATH = '/internal/workflow-tokens';
 export const UTS_FACTORY_WORKFLOW_VERIFY_PATH = '/internal/workflow-grants/verify-factory';
 export const UTS_FACTORY_WORKFLOW_VERIFY_SCOPE = STS_UTS_WORKFLOW_GRANT_VERIFY.scope;
+export const UTS_FACTORY_WORKFLOW_RECOVER_PATH = '/internal/workflow-grants/recover-factory';
+export const UTS_FACTORY_WORKFLOW_REVOKE_PATH = '/internal/workflow-grants/revoke-factory';
+export const UTS_FACTORY_WORKFLOW_MANAGE_SCOPE = STS_UTS_FACTORY_WORKFLOW_MANAGE.scope;
+
+const canonicalUuid = z.uuid().transform(value => value.toLowerCase());
 
 export const FactoryWorkflowBindingSchema = z.strictObject({
-  workspaceId: z.uuid(),
-  workflowId: z.uuid(),
-  activationVersion: z.uuid(),
+  workspaceId: canonicalUuid,
+  workflowId: canonicalUuid,
+  activationVersion: canonicalUuid,
   repository: z
     .string()
     .regex(/^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}$/)
@@ -71,6 +77,13 @@ export const FactoryWorkflowVerifyRequestSchema = z.strictObject({
   org: z.uuid(),
 });
 export const FactoryWorkflowVerifyResponseSchema = z.strictObject({
+  factory: FactoryWorkflowBindingSchema,
+});
+
+export const FactoryWorkflowManageRequestSchema = z.strictObject({
+  idempotency_key: canonicalUuid,
+  user_id: z.string().min(1).max(255),
+  org: canonicalUuid,
   factory: FactoryWorkflowBindingSchema,
 });
 /**
@@ -219,6 +232,25 @@ export async function deriveMigratedGitForgeGrantId(input: {
     [...input.scopes].sort().join(','),
     input.idempotencyKey,
   ]);
+  return workflowGrantId(canonical);
+}
+
+export function deriveFactoryWorkflowGrantId(input: {
+  environment: UtsEnvironment;
+  accountId: string;
+  idempotencyKey: string;
+}): Promise<string> {
+  return workflowGrantId(
+    JSON.stringify([
+      'kilo:uts:factory-consent:v1',
+      input.environment,
+      input.accountId,
+      input.idempotencyKey.toLowerCase(),
+    ])
+  );
+}
+
+async function workflowGrantId(canonical: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
   const bytes = new Uint8Array(digest).slice(0, 16);
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x50;
@@ -293,13 +325,15 @@ export const WorkflowGrantRequestSchema = z.discriminatedUnion('purpose', [
     org: z.uuid().optional(),
     target: UtsWorkGrantTargetSchema.optional(),
     factory: z.never().optional(),
+    idempotency_key: z.never().optional(),
   }),
   z.strictObject({
     purpose: z.literal('factory-workflow'),
     scopes: z.tuple([z.literal(SANDBOX_V1_SCOPES.use)]),
-    org: z.uuid(),
+    org: canonicalUuid,
     target: z.never().optional(),
     factory: FactoryWorkflowBindingSchema,
+    idempotency_key: canonicalUuid,
   }),
 ]);
 export type WorkflowGrantRequest = z.infer<typeof WorkflowGrantRequestSchema>;

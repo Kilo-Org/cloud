@@ -25,7 +25,7 @@ import type {
 import type { SessionIngestBinding } from '../session-ingest-binding.js';
 import { createMessageId } from '../session/message-id.js';
 import type * as WorkspacesModule from './workspaces.js';
-import { loadChat, type SandboxHandle } from './workspaces.js';
+import { loadChat, requireSandbox, type SandboxHandle } from './workspaces.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { CurrentSessionMetadataSchema } from '../persistence/session-metadata.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
@@ -45,6 +45,7 @@ vi.mock('../session/answer-admission.js', async importOriginal => ({
 vi.mock('./workspaces.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspacesModule>()),
   loadChat: vi.fn(),
+  requireSandbox: vi.fn(),
 }));
 vi.mock('../session/metadata.js', () => ({ fetchSessionMetadata: vi.fn() }));
 const registerSessionFromMetadata = vi.hoisted(() => vi.fn());
@@ -275,6 +276,7 @@ describe('the metadata of a chat on a pinned sandbox', () => {
       ...auth,
       principal: { userId: 'user-1', orgId },
       factory,
+      revalidate: async () => true,
       credential: 'workflow',
       previewCredential: { kind: 'workflow', exp: 1 },
     } satisfies V1Auth;
@@ -307,16 +309,38 @@ describe('the metadata of a chat on a pinned sandbox', () => {
       worktreeId: handle.row.worktreeId,
     });
     vi.mocked(fetchSessionMetadata).mockResolvedValue(metadata);
-    await expect(requireChat(env, workflow, cloudAgentSessionId)).resolves.toMatchObject({
+    vi.mocked(requireSandbox).mockResolvedValue(handle);
+    const getFactoryChatClaim = vi.fn().mockResolvedValue({
+      grantId: factory.grantId,
+      sessionId: cloudAgentSessionId,
+      kiloSessionId: 'ses_1',
+    });
+    const boundEnv = {
+      ...env,
+      SANDBOX_CONTROL: { getByName: () => ({ getFactoryChatClaim }) },
+    } as unknown as Env;
+    await expect(requireChat(boundEnv, workflow, cloudAgentSessionId)).resolves.toMatchObject({
       cloudAgentSessionId,
     });
     for (const other of [{ grantId: crypto.randomUUID() }, { repository: 'o/another' }]) {
       await expect(
-        requireChat(env, { ...workflow, factory: { ...factory, ...other } }, cloudAgentSessionId)
+        requireChat(
+          boundEnv,
+          { ...workflow, factory: { ...factory, ...other } },
+          cloudAgentSessionId
+        )
       ).rejects.toMatchObject({ status: 404 });
     }
+    getFactoryChatClaim.mockResolvedValueOnce({
+      grantId: factory.grantId,
+      sessionId: cloudAgentSessionId,
+      kiloSessionId: 'foreign-chat',
+    });
+    await expect(requireChat(boundEnv, workflow, cloudAgentSessionId)).rejects.toMatchObject({
+      status: 404,
+    });
     delete metadata.auth.factoryGrantId;
-    await expect(requireChat(env, workflow, cloudAgentSessionId)).rejects.toMatchObject({
+    await expect(requireChat(boundEnv, workflow, cloudAgentSessionId)).rejects.toMatchObject({
       status: 404,
     });
   });

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { workflowGrantScopeRefusal } from '../../src/scopes/policy';
 import {
   WorkflowTokenPolicySchema,
+  factoryGrantBinding,
   factoryWorkflowBinding,
   workflowTokenLifetimeSeconds,
   workflowTokenPolicies,
@@ -96,6 +97,11 @@ describe('workflow-token policies', () => {
       { factory: { ...factory, repository: 'https://github.com/org/repo' } },
     ])
       expect(factoryWorkflowBinding({ ...grant, ...edit })).toBeNull();
+    const rolledBack = { ...grant, sandboxV1EnabledIds: undefined };
+    expect(factoryWorkflowBinding(rolledBack)).toBeNull();
+    expect(factoryGrantBinding(rolledBack)).toEqual(factory);
+    expect(factoryGrantBinding({ ...rolledBack, orgId: '' })).toBeNull();
+    expect(factoryGrantBinding({ ...rolledBack, requestingWorkload: 'web' })).toBeNull();
   });
 
   it('memoizes the last (raw, scopes) without leaking across registries', () => {

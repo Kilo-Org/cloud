@@ -6,6 +6,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
@@ -595,6 +596,18 @@ export async function admitWorkspaceCompute(input: {
       }
     }
     await assertAccountHealthy(input.env, input.owner.userId);
+    if (principal.orgId !== null) {
+      let member: boolean;
+      try {
+        member = await hasEffectiveOrganizationAccess(getPgDb(input.env), {
+          kiloUserId: principal.userId,
+          organizationId: principal.orgId,
+        });
+      } catch {
+        return { ok: false, reason: 'organization_membership_unavailable', retryable: true };
+      }
+      if (!member) return { ok: false, reason: 'organization_access_revoked' };
+    }
     const recordedAdmission = input.loadRecordedAdmission
       ? await input.loadRecordedAdmission()
       : input.recordedAdmission;

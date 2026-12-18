@@ -242,4 +242,137 @@ describe('preview service discovery scanner', () => {
     );
     expect(error).toBeInstanceOf(PreviewServiceScanTimeoutError);
   });
+
+  it('overlaps process and fd scans while keeping lowest-PID ownership deterministic', async () => {
+    const root = makeProcRoot([
+      { pid: 200, argv: ['node', 'next'] },
+      { pid: 100, argv: ['node', 'vite'] },
+    ]);
+    writeTcp(root, [tcpLine(5000, 70)]);
+
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeReadlink = 0;
+    let peakReadlink = 0;
+    const pendingReaddir = new Map<string, (names: string[]) => void>();
+    const pendingReadlink = new Map<string, (target: string) => void>();
+    let releaseBothReaddir!: () => void;
+    const bothReaddirStarted = new Promise<void>(resolve => {
+      releaseBothReaddir = resolve;
+    });
+    let releaseLinks!: () => void;
+    const linksStarted = new Promise<void>(resolve => {
+      releaseLinks = resolve;
+    });
+
+    const scan = scanPreviewServices({
+      procRoot: root,
+      readdir: path => {
+        activeReaddir += 1;
+        peakReaddir = Math.max(peakReaddir, activeReaddir);
+        return new Promise<string[]>(resolve => {
+          pendingReaddir.set(path, names => {
+            activeReaddir -= 1;
+            resolve(names);
+          });
+          if (pendingReaddir.size === 2) releaseBothReaddir();
+        });
+      },
+      readlink: path => {
+        activeReadlink += 1;
+        peakReadlink = Math.max(peakReadlink, activeReadlink);
+        return new Promise<string>(resolve => {
+          pendingReadlink.set(path, target => {
+            activeReadlink -= 1;
+            resolve(target);
+          });
+          if (pendingReadlink.size === 4) releaseLinks();
+        });
+      },
+    });
+
+    await bothReaddirStarted;
+    expect(peakReaddir).toBeGreaterThan(1);
+    expect(peakReaddir).toBeLessThanOrEqual(16);
+    for (const resolve of pendingReaddir.values()) resolve(['3', '4']);
+    pendingReaddir.clear();
+
+    await linksStarted;
+    expect(peakReadlink).toBeGreaterThan(1);
+    expect(peakReadlink).toBeLessThanOrEqual(32);
+
+    const pathOf = (pid: number, fd: string): string => join(root, String(pid), 'fd', fd);
+    // The higher-PID process resolves its socket first...
+    pendingReadlink.get(pathOf(200, '3'))!('socket:[70]');
+    await Promise.resolve();
+    await Promise.resolve();
+    // ...but the lower-PID process must still win when it resolves later.
+    pendingReadlink.get(pathOf(100, '3'))!('socket:[70]');
+    await Promise.resolve();
+    await Promise.resolve();
+    pendingReadlink.get(pathOf(200, '4'))!('/dev/null');
+    pendingReadlink.get(pathOf(100, '4'))!('/dev/null');
+    pendingReadlink.clear();
+
+    expect(await scan).toEqual([{ port: 5000, name: 'Vite' }]);
+  });
+
+  it('caps in-flight process and fd scans', async () => {
+    const processes = Array.from({ length: 20 }, (_, index) => ({
+      pid: 100 + index,
+      argv: ['node', 'serve'],
+    }));
+    const root = makeProcRoot(processes);
+    // Unowned listener prevents early exit so every candidate process is scanned.
+    writeTcp(root, [tcpLine(5000, 999)]);
+    const fdNames = Array.from({ length: 70 }, (_, index) => String(index + 3));
+
+    let activeReaddir = 0;
+    let peakReaddir = 0;
+    let activeReadlink = 0;
+    let peakReadlink = 0;
+    const pending: Array<() => void> = [];
+    let finished = false;
+
+    const scan = scanPreviewServices({
+      procRoot: root,
+      readdir: () => {
+        activeReaddir += 1;
+        peakReaddir = Math.max(peakReaddir, activeReaddir);
+        return new Promise<string[]>(resolve => {
+          pending.push(() => {
+            activeReaddir -= 1;
+            resolve(fdNames);
+          });
+        });
+      },
+      readlink: () => {
+        activeReadlink += 1;
+        peakReadlink = Math.max(peakReadlink, activeReadlink);
+        return new Promise<string>(resolve => {
+          pending.push(() => {
+            activeReadlink -= 1;
+            resolve('/dev/null');
+          });
+        });
+      },
+    }).then(services => {
+      finished = true;
+      return services;
+    });
+
+    for (let iteration = 0; iteration < 10_000 && !finished; iteration += 1) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      if (pending.length > 0) {
+        for (const resolve of pending.splice(0)) resolve();
+      }
+    }
+
+    expect(finished).toBe(true);
+    expect(await scan).toEqual([]);
+    expect(peakReaddir).toBeGreaterThan(1);
+    expect(peakReaddir).toBeLessThanOrEqual(16);
+    expect(peakReadlink).toBeGreaterThan(1);
+    expect(peakReadlink).toBeLessThanOrEqual(32);
+  });
 });

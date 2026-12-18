@@ -17,7 +17,7 @@ import {
   projectKilo2Question,
 } from './kilo2-reads.js';
 import type { HarnessActivity } from './harness-activity.js';
-import { kilo2MessageActivity, kilo2PartId } from './kilo2-message-activity.js';
+import { kilo2MessageActivity, kilo2MessageRole, kilo2PartId } from './kilo2-message-activity.js';
 import type { Kilo2Message } from '../../../src/shared/kilo2-conversation.js';
 import { nativeErrorSchema, nativeTurnError } from './kilo2-native-error.js';
 import { logToFile } from '../utils.js';
@@ -66,9 +66,25 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   // Each projection re-reads recent messages; forward only assistant messages that changed.
   // A digest keeps change detection from retaining every full native message.
   // `parentUnresolved` records a lookup that history cannot satisfy, so later projections skip it.
-  type Projection = { digest?: string; parentID?: string; parentUnresolved?: boolean };
+  type Projection = {
+    digest?: string;
+    parentID?: string;
+    parentUnresolved?: boolean;
+    settled?: boolean;
+    completedAt?: number;
+  };
   const projected = new Map<string, Projection>();
   const emittedPermissions = new Map<string, string>();
+  function isSettledMessage(message: Kilo2Message) {
+    if (message.type === 'compaction') return message.status === 'completed';
+    if (message.type !== 'assistant') return false;
+    if (message.time.completed === undefined || message.retry !== undefined) return false;
+    return !(message.content ?? []).some(
+      item =>
+        item.type === 'tool' &&
+        (!item.state || item.state.status === 'streaming' || item.state.status === 'running')
+    );
+  }
   function recordProjection(
     sessionId: string,
     message: Kilo2Message,
@@ -76,11 +92,30 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
     parentUnresolved = false
   ) {
     const key = `${sessionId}/${message.id}`;
-    const digest = createHash('sha256').update(JSON.stringify({ message, parentID })).digest('hex');
     const previous = projected.get(key);
+    const settled = isSettledMessage(message);
+    const completedAt = message.time.completed;
+    if (
+      settled &&
+      previous?.settled === true &&
+      previous.digest !== undefined &&
+      previous.parentID === parentID &&
+      previous.completedAt === completedAt
+    ) {
+      if ((previous.parentUnresolved ?? false) !== parentUnresolved)
+        trackProjection(key, { ...previous, parentUnresolved });
+      return false;
+    }
+    const digest = createHash('sha256').update(JSON.stringify({ message, parentID })).digest('hex');
     const changed = previous?.digest !== digest;
-    if (changed || (previous?.parentUnresolved ?? false) !== parentUnresolved)
-      trackProjection(key, { digest, parentID, parentUnresolved });
+    if (
+      changed ||
+      (previous?.parentUnresolved ?? false) !== parentUnresolved ||
+      previous?.settled !== settled ||
+      previous?.completedAt !== completedAt ||
+      previous?.parentID !== parentID
+    )
+      trackProjection(key, { digest, parentID, parentUnresolved, settled, completedAt });
     return changed;
   }
   function trackProjection(key: string, projection: Projection) {
@@ -286,12 +321,11 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
         let parentID: string | undefined;
         let parentUnresolved = false;
         for (const message of page.messages) {
-          const activity = kilo2MessageActivity(id, message);
-          if (!activity) continue;
-          const { parts, ...summary } = activity;
+          const role = kilo2MessageRole(message);
+          if (!role) continue;
           const key = `${id}/${message.id}`;
           const cached = projected.get(key);
-          if (summary.role === 'user') {
+          if (role === 'user') {
             parentID = message.id;
             parentUnresolved = false;
           } else {
@@ -301,19 +335,14 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
           // A database read can overtake this event and include the next queued
           // prompt. Only its own delivery event may acknowledge a user message.
           if (
-            summary.role === 'user' &&
+            role === 'user' &&
             (event.type !== 'session.inbox.delivered' || message.id !== event.data.inboxID)
           )
             continue;
           // A step start reports only its assistant message and omits parts.
           // It must not suppress a later full projection.
           if (stepStart && message.id !== event.data.assistantMessageID) continue;
-          if (
-            summary.role === 'assistant' &&
-            parentID === undefined &&
-            !parentUnresolved &&
-            lookback
-          ) {
+          if (role === 'assistant' && parentID === undefined && !parentUnresolved && lookback) {
             try {
               const found = await findEarlierParent(
                 id,
@@ -335,16 +364,21 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
             }
             lookback = undefined;
           }
-          if (summary.role === 'assistant') {
+          if (role === 'assistant') {
             const unresolved = parentID === undefined && parentUnresolved;
             if (stepStart) {
               if (
                 (parentID !== undefined && cached?.parentID !== parentID) ||
-                (cached?.parentUnresolved ?? false) !== unresolved
+                (cached?.parentUnresolved ?? false) !== unresolved ||
+                cached?.digest !== undefined ||
+                cached?.settled === true
               )
-                trackProjection(key, { ...cached, parentID, parentUnresolved: unresolved });
+                trackProjection(key, { parentID, parentUnresolved: unresolved });
             } else if (!recordProjection(id, message, parentID, unresolved)) continue;
           }
+          const activity = kilo2MessageActivity(id, message);
+          if (!activity) continue;
+          const { parts, ...summary } = activity;
           report({ type: 'message', message: summary }, nativeDirectory);
           emit(
             'conversation.message.updated',

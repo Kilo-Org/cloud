@@ -1,6 +1,7 @@
 import {
   buildExaUsageLogPartitionIndexDefinitions,
   buildExaUsageLogPartitionIndexDropStatement,
+  provisionAutoRoutingSessionHourlyPartitions,
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
@@ -578,5 +579,263 @@ describe('daily usage partitions', () => {
       ORDER BY child.relname
     `);
     expect(result.rows).toEqual(expected);
+  });
+});
+
+describe('Auto routing session partitions', () => {
+  const migrationsDir = join(process.cwd(), '../../packages/db/src/migrations');
+  const migrationTag = (
+    JSON.parse(readFileSync(join(migrationsDir, 'meta/_journal.json'), 'utf8')) as {
+      entries: { tag: string }[];
+    }
+  ).entries.find(entry => entry.tag.endsWith('_auto_routing_session_hourly'))?.tag;
+  const utcMonth = (now: Date, offset: number) =>
+    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + offset, 1));
+  const partitionName = (month: Date) =>
+    `auto_routing_session_hourly_${month.toISOString().slice(0, 7).replace('-', '_')}`;
+  const partitionBounds = (month: Date) =>
+    `FOR VALUES FROM ('${month.toISOString().slice(0, 10)} 00:00:00+00') TO ('${utcMonth(month, 1).toISOString().slice(0, 10)} 00:00:00+00')`;
+
+  async function partitions(tx: Pick<typeof db, 'execute'>) {
+    // Bounds print in the session time zone.
+    await tx.execute(sql`SET LOCAL TIME ZONE 'UTC'`);
+    const result = await tx.execute<{ name: string; bounds: string }>(sql`
+      SELECT child.relname AS name, pg_get_expr(child.relpartbound, child.oid) AS bounds
+      FROM pg_inherits
+      JOIN pg_class child ON child.oid = pg_inherits.inhrelid
+      WHERE pg_inherits.inhparent = 'public.auto_routing_session_hourly'::regclass
+      ORDER BY child.relname
+    `);
+    return result.rows;
+  }
+
+  test.each([
+    { now: new Date('2026-11-30T23:59:00Z'), months: ['2026-11', '2026-12', '2027-01', '2027-02'] },
+    { now: new Date('2026-12-31T23:59:00Z'), months: ['2026-12', '2027-01', '2027-02', '2027-03'] },
+    {
+      now: new Date('2026-11-30T23:30:00-01:00'),
+      months: ['2026-12', '2027-01', '2027-02', '2027-03'],
+    },
+  ])('provisions complete UTC months from $now', async ({ now, months }) => {
+    const statements: string[] = [];
+    const dialect = new PgDialect();
+    const fakeDb = {
+      execute: async (query: SQL) => {
+        statements.push(dialect.sqlToQuery(query).sql);
+        return { rows: [] };
+      },
+    };
+
+    const result = await provisionAutoRoutingSessionHourlyPartitions(fakeDb as never, now);
+    const names = months
+      .slice(0, 3)
+      .map(month => `auto_routing_session_hourly_${month.replace('-', '_')}`);
+
+    expect(result).toEqual({ created: names, errors: [] });
+    expect(statements).toEqual(
+      names.map(
+        (name, index) =>
+          `CREATE TABLE IF NOT EXISTS "public"."${name}" PARTITION OF "public"."auto_routing_session_hourly" FOR VALUES FROM ('${months[index]}-01T00:00:00.000Z') TO ('${months[index + 1]}-01T00:00:00.000Z')`
+      )
+    );
+  });
+
+  test('reports a failed month and continues provisioning later months', async () => {
+    const error = new Error('permission denied');
+    const fakeDb = {
+      execute: jest
+        .fn()
+        .mockResolvedValueOnce({ rows: [] })
+        .mockRejectedValueOnce(error)
+        .mockResolvedValue({ rows: [] }),
+    };
+
+    await expect(
+      provisionAutoRoutingSessionHourlyPartitions(fakeDb as never, new Date('2026-11-15T12:00:00Z'))
+    ).resolves.toEqual({
+      created: ['auto_routing_session_hourly_2026_11', 'auto_routing_session_hourly_2027_01'],
+      errors: [{ name: 'auto_routing_session_hourly_2026_12', error }],
+    });
+  });
+
+  test('the migration created the current and next UTC months', async () => {
+    const now = new Date();
+    const rollback = new Error('rollback session partitions');
+    await expect(
+      db.transaction(async tx => {
+        const rows = await partitions(tx);
+        for (const month of [utcMonth(now, 0), utcMonth(now, 1)]) {
+          expect(rows).toContainEqual({
+            name: partitionName(month),
+            bounds: partitionBounds(month),
+          });
+        }
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('maintenance creates the month after the migration window and routes rows into it', async () => {
+    const next = utcMonth(new Date(), 3);
+    const rollback = new Error('rollback session partitions');
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`SELECT set_config('TimeZone', 'America/New_York', true)`);
+        const result = await provisionAutoRoutingSessionHourlyPartitions(tx, next);
+        expect(result).toEqual({
+          created: [0, 1, 2].map(offset => partitionName(utcMonth(next, offset))),
+          errors: [],
+        });
+        expect(await provisionAutoRoutingSessionHourlyPartitions(tx, next)).toEqual(result);
+        expect(await partitions(tx)).toContainEqual({
+          name: partitionName(next),
+          bounds: partitionBounds(next),
+        });
+        await tx.execute(sql`
+          INSERT INTO auto_routing_session_hourly (
+            hour, user_numeric_id, organization_numeric_id, session_key, routing_type, request_count
+          ) VALUES
+            (${next.toISOString()}, 1, 2, 9223372036854775807, 1, 3),
+            (${new Date(next.getTime() - 3_600_000).toISOString()}, 1, NULL, NULL, 2, 1)
+        `);
+        const routed = await tx.execute<{ partition: string }>(sql`
+          SELECT tableoid::regclass::text AS partition FROM auto_routing_session_hourly
+          ORDER BY hour
+        `);
+        expect(routed.rows).toEqual([
+          { partition: partitionName(utcMonth(next, -1)) },
+          { partition: partitionName(next) },
+        ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
+  });
+
+  test('rejects routing types outside Auto, Manual and Unknown', async () => {
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`
+          INSERT INTO auto_routing_session_hourly (hour, routing_type, request_count)
+          VALUES (date_trunc('hour', now()), 4, 1)
+        `);
+      })
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({
+        constraint: 'auto_routing_session_hourly_routing_type_check',
+      }),
+    });
+  });
+
+  test('rejects a duplicate key, treating NULL organization and session key as one value', async () => {
+    const insert = (
+      tx: Pick<typeof db, 'execute'>,
+      organization: number | null,
+      session: string | null
+    ) =>
+      tx.execute(sql`
+        INSERT INTO auto_routing_session_hourly (
+          hour, user_numeric_id, organization_numeric_id, session_key, routing_type, request_count
+        ) VALUES ('2026-12-10T14:00:00Z', 42, ${organization}, ${session}, 2, 1)
+      `);
+    for (const [organization, session] of [
+      [7, '9001'],
+      [null, null],
+    ] as const) {
+      await expect(
+        db.transaction(async tx => {
+          const result = await provisionAutoRoutingSessionHourlyPartitions(
+            tx,
+            new Date('2026-12-10T14:00:00Z')
+          );
+          expect(result.errors).toEqual([]);
+          await insert(tx, organization, session);
+          await insert(tx, organization, session);
+        })
+      ).rejects.toMatchObject({
+        // Partitions name their copy of the constraint, so match the unique violation.
+        cause: expect.objectContaining({
+          code: '23505',
+          table: 'auto_routing_session_hourly_2026_12',
+        }),
+      });
+    }
+  });
+
+  test('the migration applies on a database with existing rollups and leaves them unchanged', async () => {
+    const statements = readFileSync(join(migrationsDir, `${migrationTag}.sql`), 'utf8')
+      .split('--> statement-breakpoint')
+      .map(statement => statement.trim());
+    const now = new Date();
+    const hour = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 5)).toISOString();
+    const snapshot = async (tx: Pick<typeof db, 'execute'>) => {
+      const counts: string[] = [];
+      for (const table of ['usage_hourly', 'auto_routing_usage_hourly', 'usage_hourly_hours']) {
+        const result = await tx.execute<{ rows: string }>(
+          sql`SELECT count(*)::text AS rows FROM ${sql.identifier(table)} WHERE hour = ${hour}`
+        );
+        counts.push(result.rows[0].rows);
+      }
+      return counts;
+    };
+    const rollback = new Error('rollback session migration');
+    await expect(
+      db.transaction(async tx => {
+        await tx.execute(sql`
+          INSERT INTO usage_hourly (
+            hour, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            cost_microdollars, market_cost_microdollars, latency_ms_sum, generation_time_ms_sum,
+            user_numeric_id, request_count, error_count, cancelled_count, latency_count,
+            generation_time_count, is_user_byok, is_free
+          ) VALUES (${hour}, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, false, false)
+        `);
+        await tx.execute(sql`
+          INSERT INTO auto_routing_usage_hourly (
+            hour, input_tokens, output_tokens, cache_write_tokens, cache_hit_tokens,
+            cost_microdollars, market_cost_microdollars, latency_ms_sum, generation_time_ms_sum,
+            user_numeric_id, request_count, error_count, cancelled_count, latency_count,
+            generation_time_count
+          ) VALUES (${hour}, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1)
+        `);
+        await tx.execute(sql`
+          INSERT INTO usage_hourly_hours (hour, rows) VALUES (${hour}, 1) ON CONFLICT DO NOTHING
+        `);
+        const before = await snapshot(tx);
+        await tx.execute(
+          sql`DROP TABLE auto_routing_session_hourly, auto_routing_session_hourly_hours`
+        );
+        await tx.execute(sql`SET LOCAL TIME ZONE 'America/Los_Angeles'`);
+        for (const statement of statements) await tx.execute(sql.raw(statement));
+
+        expect(await snapshot(tx)).toEqual(before);
+        expect(await partitions(tx)).toEqual(
+          [0, 1, 2].map(offset => ({
+            name: partitionName(utcMonth(now, offset)),
+            bounds: partitionBounds(utcMonth(now, offset)),
+          }))
+        );
+        const indexes = await tx.execute<{ indexname: string }>(sql`
+          SELECT indexname FROM pg_indexes
+          WHERE schemaname = 'public' AND tablename = 'auto_routing_session_hourly'
+          ORDER BY indexname
+        `);
+        expect(indexes.rows.map(row => row.indexname)).toEqual([
+          'IDX_auto_routing_session_hourly_hour',
+          'IDX_auto_routing_session_hourly_org_hour',
+          'IDX_auto_routing_session_hourly_user_hour',
+          'UQ_auto_routing_session_hourly',
+        ]);
+        await tx.execute(sql`
+          INSERT INTO auto_routing_session_hourly_hours (hour, rows) VALUES (${hour}, 0)
+        `);
+        const marker = await tx.execute(sql`
+          SELECT general_usage_built_at, general_usage_matches, build_version
+          FROM auto_routing_session_hourly_hours WHERE hour = ${hour}
+        `);
+        expect(marker.rows).toEqual([
+          { general_usage_built_at: null, general_usage_matches: false, build_version: 1 },
+        ]);
+        throw rollback;
+      })
+    ).rejects.toBe(rollback);
   });
 });

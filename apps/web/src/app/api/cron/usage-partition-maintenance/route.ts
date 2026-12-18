@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  provisionAutoRoutingSessionHourlyPartitions,
   provisionComputeUsageChargePartitions,
   provisionEnkryptUsagePartitions,
   provisionExaUsageLogPartitions,
@@ -27,12 +28,14 @@ export async function GET(request: Request) {
     { created: enkryptCreated, errors: enkryptErrors },
     { created: usageHourlyCreated, errors: usageHourlyErrors },
     { created: usageDailyCreated, errors: usageDailyErrors },
+    { created: sessionHourlyCreated, errors: sessionHourlyErrors },
   ] = await Promise.all([
     provisionExaUsageLogPartitions(db),
     provisionComputeUsageChargePartitions(db),
     provisionEnkryptUsagePartitions(db),
     provisionUsageHourlyPartitions(db),
     provisionUsageDailyPartitions(db),
+    provisionAutoRoutingSessionHourlyPartitions(db),
   ]);
   const created = [
     ...exaCreated,
@@ -40,6 +43,7 @@ export async function GET(request: Request) {
     ...enkryptCreated,
     ...usageHourlyCreated,
     ...usageDailyCreated,
+    ...sessionHourlyCreated,
   ];
   const partitionErrors = [
     ...exaErrors,
@@ -47,6 +51,7 @@ export async function GET(request: Request) {
     ...enkryptErrors,
     ...usageHourlyErrors,
     ...usageDailyErrors,
+    ...sessionHourlyErrors,
   ];
   const errors: string[] = [];
 

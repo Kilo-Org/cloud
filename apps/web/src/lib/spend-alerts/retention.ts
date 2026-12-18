@@ -6,7 +6,8 @@ import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import type { db as defaultDb } from '@kilocode/web-shared/lib/drizzle';
 
 /**
- * Retention for the `spend_alert_hourly` rollup.
+ * Drain historical `spend_alert_hourly` rows after the switch to scoped reads.
+ * Retain this job and account erasure until the legacy table is retired.
  *
  * The longest window a rule can use is 720 h (30 days), so a bucket older than
  * the retention window can never change a decision: the window sums only read

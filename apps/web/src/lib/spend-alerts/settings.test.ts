@@ -1,8 +1,8 @@
-import { afterAll, describe, expect, it } from '@jest/globals';
-import { eq, inArray } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
-  spend_alert_hourly,
+  microdollar_usage,
   organizations,
   user_notification_preferences,
 } from '@kilocode/db/schema';
@@ -39,11 +39,16 @@ function ruleConfig(
   };
 }
 
-/** Start of the hour `hoursAgo` hours before now, in the storage timestamp shape. */
-function hourBucket(hoursAgo: number): string {
-  const instant = new Date(Date.now() - hoursAgo * 60 * 60 * 1000);
-  instant.setUTCMinutes(0, 0, 0);
-  return instant.toISOString();
+function modelUsage(userId: string, hoursAgo: number, cost: number) {
+  return {
+    kilo_user_id: userId,
+    created_at: sql`date_trunc('hour', now(), 'UTC') - ${hoursAgo} * interval '1 hour'`,
+    cost,
+    input_tokens: 1,
+    output_tokens: 1,
+    cache_write_tokens: 0,
+    cache_hit_tokens: 0,
+  };
 }
 
 describe('spend alert scope keys', () => {
@@ -117,6 +122,11 @@ describe('spend alert push category agreement', () => {
 });
 
 describe('readSpendAlertSettings', () => {
+  beforeAll(async () => {
+    // The raw model fixtures below must be in hours without rollup completion markers.
+    await cleanupDbForTest();
+  });
+
   it('returns the feature off with schema defaults for a scope that has never been saved', async () => {
     const user = await insertTestUser();
 
@@ -141,51 +151,44 @@ describe('readSpendAlertSettings', () => {
     });
   });
 
-  it('sums rolling spend over the trailing windows', async () => {
+  it('shows rolling spend before the user has saved any rules', async () => {
     const user = await insertTestUser();
-    const scopeKey = personalScopeKey(user.id);
-    await db.insert(spend_alert_hourly).values([
-      { scope_key: scopeKey, hour_start: hourBucket(0), cost_microdollars: 5 },
-      { scope_key: scopeKey, hour_start: hourBucket(48), cost_microdollars: 7 },
-    ]);
+    await db
+      .insert(microdollar_usage)
+      .values([
+        modelUsage(user.id, 0, 5),
+        modelUsage(user.id, 48, 7),
+        modelUsage(user.id, 192, 20),
+      ]);
 
     const settings = await readSpendAlertSettings(db, { type: 'personal', userId: user.id });
 
-    expect(settings.spend.spend24hMicrodollars).toBe(5);
-    expect(settings.spend.spend7dMicrodollars).toBe(12);
+    expect(settings.enabled).toBe(false);
+    expect(settings.spend).toEqual({
+      spend24hMicrodollars: 5,
+      spend7dMicrodollars: 12,
+      baselineHourlyMicrodollars: null,
+    });
   });
 
-  it('withholds the p95 baseline until the 24-bucket floor, excluding the current partial hour', async () => {
-    const fewBucketsUser = await insertTestUser();
-    const enoughBucketsUser = await insertTestUser();
-    const fewScopeKey = personalScopeKey(fewBucketsUser.id);
-    const enoughScopeKey = personalScopeKey(enoughBucketsUser.id);
+  it('requires 24 complete hours within 14 days for the p95 baseline', async () => {
+    const user = await insertTestUser();
+    const scope = { type: 'personal', userId: user.id } as const;
+    await db.transaction(async tx => {
+      await tx
+        .insert(microdollar_usage)
+        .values([
+          ...Array.from({ length: 23 }, (_, i) => modelUsage(user.id, i + 1, (i + 1) * 100)),
+          modelUsage(user.id, 0, 9_999_999),
+          modelUsage(user.id, 20 * 24, 5_000_000),
+        ]);
+      const few = await readSpendAlertSettings(tx, scope);
+      expect(few.spend.baselineHourlyMicrodollars).toBeNull();
 
-    const buckets = (scopeKey: string, count: number) =>
-      Array.from({ length: count }, (_unused, index) => ({
-        scope_key: scopeKey,
-        hour_start: hourBucket(index + 1),
-        cost_microdollars: 100,
-      }));
-
-    await db.insert(spend_alert_hourly).values([
-      ...buckets(fewScopeKey, 23),
-      ...buckets(enoughScopeKey, 24),
-      // The current partial hour is filling and must not drag the baseline down.
-      { scope_key: fewScopeKey, hour_start: hourBucket(0), cost_microdollars: 9_999_999 },
-      { scope_key: enoughScopeKey, hour_start: hourBucket(0), cost_microdollars: 9_999_999 },
-      // Older than the 14-day baseline window.
-      { scope_key: enoughScopeKey, hour_start: hourBucket(20 * 24), cost_microdollars: 5_000_000 },
-    ]);
-
-    const few = await readSpendAlertSettings(db, { type: 'personal', userId: fewBucketsUser.id });
-    const enough = await readSpendAlertSettings(db, {
-      type: 'personal',
-      userId: enoughBucketsUser.id,
+      await tx.insert(microdollar_usage).values(modelUsage(user.id, 24, 2_400));
+      const enough = await readSpendAlertSettings(tx, scope);
+      expect(enough.spend.baselineHourlyMicrodollars).toBe(2_285);
     });
-
-    expect(few.spend.baselineHourlyMicrodollars).toBeNull();
-    expect(enough.spend.baselineHourlyMicrodollars).toBe(100);
   });
 });
 

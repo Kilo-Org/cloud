@@ -1,3 +1,4 @@
+import { parseISO } from 'date-fns';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { formatDollars, formatLargeNumber } from '@/lib/utils';
 import { formatMicrodollars } from '@/lib/admin-utils';
@@ -58,7 +59,7 @@ export function humanize(value: string): string {
     .join(' ');
 }
 
-const utcDateTimeFormat = new Intl.DateTimeFormat(undefined, {
+const utcDateTimeOptions: Intl.DateTimeFormatOptions = {
   timeZone: 'UTC',
   month: 'short',
   day: 'numeric',
@@ -66,9 +67,19 @@ const utcDateTimeFormat = new Intl.DateTimeFormat(undefined, {
   hour: '2-digit',
   minute: '2-digit',
   hourCycle: 'h23',
+};
+const utcDateTimeFormat = new Intl.DateTimeFormat(undefined, utcDateTimeOptions);
+const utcRequestTimeFormat = new Intl.DateTimeFormat(undefined, {
+  ...utcDateTimeOptions,
+  second: '2-digit',
+  fractionalSecondDigits: 3,
 });
 
-/** A UTC date and time such as "Nov 1, 2026, 00:00"; callers append "UTC". */
-export function formatUtcDateTime(iso: string): string {
-  return utcDateTimeFormat.format(new Date(iso));
+/** Callers label the time zone in the surrounding text or table header. */
+export function formatUtcDateTime(
+  iso: string,
+  precision: 'minute' | 'millisecond' = 'minute'
+): string {
+  const formatter = precision === 'millisecond' ? utcRequestTimeFormat : utcDateTimeFormat;
+  return formatter.format(parseISO(iso));
 }

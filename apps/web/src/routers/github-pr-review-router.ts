@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { RequestDeadlineError, withDeadline } from '@kilocode/event-service';
 import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
@@ -21,7 +22,10 @@ import {
   type OutboxEventInput,
 } from '@kilocode/db/operation-ledger';
 import type { createGitHubPrReviewOctokit } from '@/lib/github-pr-review/client';
-import { withControlPlaneReadBudget } from '@/lib/control-plane-read-budget';
+import {
+  controlPlaneReadBudgetMs,
+  withControlPlaneReadBudget,
+} from '@/lib/control-plane-read-budget';
 import {
   buildChecksResult,
   buildFilesPage,
@@ -35,6 +39,7 @@ import {
 import {
   CHECKS_MAX_PAGES,
   CHECKS_PAGE_SIZE,
+  CONVERSATION_COMMENTS_MAX_BYTES,
   CONVERSATION_COMMENTS_MAX_PAGES,
   CONVERSATION_COMMENTS_PAGE_SIZE,
   FILE_LINES_MAX,
@@ -46,7 +51,9 @@ import {
   REVIEW_THREAD_COMMENTS_BATCH_SIZE,
   REVIEW_THREAD_COMMENTS_MAX_PAGES,
   REVIEW_THREAD_COMMENTS_PAGE_SIZE,
+  REVIEW_THREADS_MAX_BYTES,
   REVIEW_THREADS_PAGE_SIZE,
+  REVIEW_THREADS_READ_TIMEOUT_MS,
 } from '@/lib/github-pr-review/dtos';
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
 import { classifyGitHubHttpError } from '@/lib/github-pr-review/errors';
@@ -704,15 +711,139 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
 export const normalizeReactions_FOR_TEST = normalizeReactions;
 export const normalizeComment_FOR_TEST = normalizeComment;
 
+const REVIEW_THREADS_UNAVAILABLE_MESSAGE = 'Review threads took too long to load. Try again.';
+// Fixed per-comment/thread overhead beyond the dynamic text fields, so the byte
+// ceiling bounds the whole retained DTO rather than only comment bodies.
+const COMMENT_METADATA_OVERHEAD_BYTES = 256;
+const THREAD_METADATA_OVERHEAD_BYTES = 128;
+
+function stringByteLength(value: string | null | undefined): number {
+  return value ? Buffer.byteLength(value, 'utf8') : 0;
+}
+
+function normalizedCommentByteSize(comment: ReturnType<typeof normalizeComment>): number {
+  let reactionBytes = 0;
+  for (const reaction of comment.reactions) {
+    reactionBytes += stringByteLength(reaction.content) + 16;
+  }
+  return (
+    COMMENT_METADATA_OVERHEAD_BYTES +
+    stringByteLength(comment.id) +
+    stringByteLength(comment.body) +
+    stringByteLength(comment.createdAt) +
+    stringByteLength(comment.author?.login) +
+    stringByteLength(comment.author?.avatarUrl) +
+    reactionBytes
+  );
+}
+
+function sliceUtf8ToByteLength(value: string, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (stringByteLength(value) <= maxBytes) return value;
+  let result = '';
+  let used = 0;
+  for (const character of value) {
+    const size = Buffer.byteLength(character, 'utf8');
+    if (used + size > maxBytes) break;
+    used += size;
+    result += character;
+  }
+  return result;
+}
+
+// Allocates each retained thread's metadata (id, path, diffHunk) from the
+// shared byte budget. Oversized diffHunks/paths are clamped rather than
+// retained whole, and a thread whose identifier + overhead cannot fit is
+// dropped, so the serialized result never exceeds REVIEW_THREADS_MAX_BYTES.
+function retainThreadsWithinByteBudget(
+  nodes: GraphQlReviewThreadNode[],
+  maxBytes: number
+): {
+  threads: Array<{ node: GraphQlReviewThreadNode; path: string | null; diffHunk: string | null }>;
+  usedBytes: number;
+  truncated: boolean;
+} {
+  const threads: Array<{
+    node: GraphQlReviewThreadNode;
+    path: string | null;
+    diffHunk: string | null;
+  }> = [];
+  let usedBytes = 0;
+  let truncated = false;
+  for (const node of nodes) {
+    const remaining = maxBytes - usedBytes;
+    const baseBytes = THREAD_METADATA_OVERHEAD_BYTES + stringByteLength(node.id);
+    if (baseBytes > remaining) {
+      truncated = true;
+      continue;
+    }
+    let left = remaining - baseBytes;
+    const originalPath = node.path ?? null;
+    const pathBytes = stringByteLength(originalPath);
+    let path = originalPath;
+    if (pathBytes > left) {
+      path = sliceUtf8ToByteLength(originalPath ?? '', left);
+      truncated = true;
+    }
+    left -= stringByteLength(path);
+    const originalDiffHunk = node.comments.nodes[0]?.diffHunk ?? null;
+    const diffHunkBytes = stringByteLength(originalDiffHunk);
+    let diffHunk = originalDiffHunk;
+    if (diffHunkBytes > left) {
+      diffHunk = sliceUtf8ToByteLength(originalDiffHunk ?? '', left);
+      truncated = true;
+    }
+    usedBytes += baseBytes + stringByteLength(path) + stringByteLength(diffHunk);
+    threads.push({ node, path, diffHunk });
+  }
+  return { threads, usedBytes, truncated };
+}
+
+type CommentByteBudget = {
+  maxBytes: number;
+  usedBytes: number;
+  truncated: boolean;
+};
+
+function createCommentByteBudget(maxBytes: number): CommentByteBudget {
+  return { maxBytes, usedBytes: 0, truncated: false };
+}
+
+function appendCommentWithinBudget(
+  comments: ReturnType<typeof normalizeComment>[],
+  comment: ReturnType<typeof normalizeComment>,
+  budget: CommentByteBudget
+): void {
+  if (budget.truncated) return;
+  const bytes = normalizedCommentByteSize(comment);
+  if (budget.usedBytes + bytes > budget.maxBytes) {
+    budget.truncated = true;
+    return;
+  }
+  budget.usedBytes += bytes;
+  comments.push(comment);
+}
+
+function assertNotAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+    });
+  }
+}
+
 async function fetchThreadCommentsPage(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   cursor: string;
+  signal?: AbortSignal;
 }): Promise<GraphQlCommentConnection | null> {
-  const { octokit, threadId, cursor } = args;
+  const { octokit, threadId, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
     variables: { threadId, first: REVIEW_THREAD_COMMENTS_PAGE_SIZE, after: cursor },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: { node: { comments: GraphQlCommentConnection } | null } | null;
@@ -726,8 +857,9 @@ async function fetchThreadCommentsPage(args: {
 async function fetchThreadCommentsBatchPage(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   requests: Array<{ threadId: string; cursor: string }>;
+  signal?: AbortSignal;
 }): Promise<Array<GraphQlCommentConnection | null>> {
-  const { octokit, requests } = args;
+  const { octokit, requests, signal } = args;
   if (requests.length === 1) {
     const singleRequest = requests[0];
     if (singleRequest) {
@@ -736,6 +868,7 @@ async function fetchThreadCommentsBatchPage(args: {
           octokit,
           threadId: singleRequest.threadId,
           cursor: singleRequest.cursor,
+          signal,
         }),
       ];
     }
@@ -750,6 +883,7 @@ async function fetchThreadCommentsBatchPage(args: {
   const response = (await octokit.request('POST /graphql', {
     query: getThreadCommentsBatchQuery(requests.length),
     variables,
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: Record<string, { comments: GraphQlCommentConnection } | null> | null;
@@ -771,24 +905,28 @@ type ThreadCommentsState = {
   pagesLoaded: number;
 };
 
-function initialThreadCommentsState(connection: GraphQlCommentConnection): ThreadCommentsState {
+function initialThreadCommentsState(
+  connection: GraphQlCommentConnection,
+  budget: CommentByteBudget
+): ThreadCommentsState {
   const cursor = connection.pageInfo.endCursor;
   const nodes = connection.nodes ?? [];
   const collected: ReturnType<typeof normalizeComment>[] = [];
   for (const node of nodes) {
-    collected.push(normalizeComment(node));
+    appendCommentWithinBudget(collected, normalizeComment(node), budget);
   }
   return {
     collected,
     cursor,
-    hasNext: connection.pageInfo.hasNextPage && Boolean(cursor),
+    hasNext: connection.pageInfo.hasNextPage && Boolean(cursor) && !budget.truncated,
     pagesLoaded: 1,
   };
 }
 
 function advanceThreadCommentsState(
   state: ThreadCommentsState,
-  connection: GraphQlCommentConnection | null
+  connection: GraphQlCommentConnection | null,
+  budget: CommentByteBudget
 ): void {
   if (!connection || !connection.nodes) {
     state.hasNext = false;
@@ -796,7 +934,11 @@ function advanceThreadCommentsState(
     return;
   }
   for (const node of connection.nodes) {
-    state.collected.push(normalizeComment(node));
+    appendCommentWithinBudget(state.collected, normalizeComment(node), budget);
+  }
+  if (budget.truncated) {
+    state.hasNext = false;
+    return;
   }
   const nextCursor = connection.pageInfo.endCursor;
   if (!connection.pageInfo.hasNextPage || !nextCursor || nextCursor === state.cursor) {
@@ -812,33 +954,46 @@ export async function fetchAllThreadComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   initialConnection: GraphQlCommentConnection;
+  maxBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, threadId, initialConnection } = args;
-  const state = initialThreadCommentsState(initialConnection);
-  // Follow the comment cursor until GitHub reports no next page or the
-  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments) is reached.
-  while (state.hasNext && state.cursor && state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES) {
+  const { octokit, threadId, initialConnection, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
+  const state = initialThreadCommentsState(initialConnection, budget);
+  // Follow the comment cursor until GitHub reports no next page, the
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments), or the byte cap.
+  while (
+    state.hasNext &&
+    state.cursor &&
+    state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES &&
+    !budget.truncated
+  ) {
+    assertNotAborted(signal);
     const connection = await fetchThreadCommentsPage({
       octokit,
       threadId,
       cursor: state.cursor,
+      signal,
     });
     state.pagesLoaded += 1;
-    advanceThreadCommentsState(state, connection);
+    advanceThreadCommentsState(state, connection, budget);
   }
   // A thread that still reports a next page after the loop hit the ceiling.
-  return { comments: state.collected, truncated: state.hasNext };
+  return { comments: state.collected, truncated: budget.truncated || state.hasNext };
 }
 
 export async function fetchAllThreadsComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threads: Array<{ id: string; comments: GraphQlCommentConnection }>;
+  maxBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ commentsByThread: ReturnType<typeof normalizeComment>[][]; truncated: boolean }> {
-  const { octokit, threads } = args;
+  const { octokit, threads, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? REVIEW_THREADS_MAX_BYTES);
   const states: ThreadCommentsState[] = [];
   let hasFollowUp = false;
   for (const thread of threads) {
-    const state = initialThreadCommentsState(thread.comments);
+    const state = initialThreadCommentsState(thread.comments, budget);
     states.push(state);
     if (state.hasNext && state.cursor) hasFollowUp = true;
   }
@@ -846,13 +1001,17 @@ export async function fetchAllThreadsComments(args: {
   for (const state of states) {
     collected.push(state.collected);
   }
-  if (!hasFollowUp) return { commentsByThread: collected, truncated: false };
+  if (!hasFollowUp) {
+    return { commentsByThread: collected, truncated: budget.truncated };
+  }
 
   // Each outer pass advances every thread that still has a bounded follow-up
   // page; threads are grouped into sequential batches so overflow bursts never
   // fan out into one request per thread.
   const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
   for (;;) {
+    if (budget.truncated) break;
+    assertNotAborted(signal);
     overflow.length = 0;
     for (let index = 0; index < states.length; index += 1) {
       const state = states[index];
@@ -870,6 +1029,8 @@ export async function fetchAllThreadsComments(args: {
     }
     if (overflow.length === 0) break;
     for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+      if (budget.truncated) break;
+      assertNotAborted(signal);
       const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
       const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
       for (let index = offset; index < end; index += 1) {
@@ -877,17 +1038,20 @@ export async function fetchAllThreadsComments(args: {
         if (!entry) continue;
         requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
       }
-      const connections = await fetchThreadCommentsBatchPage({ octokit, requests });
+      const connections = await fetchThreadCommentsBatchPage({ octokit, requests, signal });
       for (let index = offset; index < end; index += 1) {
         const entry = overflow[index];
         if (!entry) continue;
         entry.state.pagesLoaded += 1;
-        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null);
+        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null, budget);
       }
     }
   }
   // Any thread left with a next page after the loop reached the ceiling.
-  return { commentsByThread: collected, truncated: states.some(state => state.hasNext) };
+  return {
+    commentsByThread: collected,
+    truncated: budget.truncated || states.some(state => state.hasNext),
+  };
 }
 
 async function fetchConversationCommentsPage(args: {
@@ -896,8 +1060,9 @@ async function fetchConversationCommentsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  signal?: AbortSignal;
 }): Promise<GraphQlCommentConnection | null> {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: CONVERSATION_COMMENTS_QUERY,
     variables: {
@@ -907,6 +1072,7 @@ async function fetchConversationCommentsPage(args: {
       first: CONVERSATION_COMMENTS_PAGE_SIZE,
       after: cursor ?? null,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -933,20 +1099,29 @@ export async function fetchAllConversationComments(args: {
   owner: string;
   repo: string;
   number: number;
+  maxBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ comments: ReturnType<typeof normalizeComment>[]; truncated: boolean }> {
-  const { octokit, owner, repo, number } = args;
+  const { octokit, owner, repo, number, signal } = args;
+  const budget = createCommentByteBudget(args.maxBytes ?? CONVERSATION_COMMENTS_MAX_BYTES);
   const collected: ReturnType<typeof normalizeComment>[] = [];
   let cursor: string | null = null;
   for (let page = 1; page <= CONVERSATION_COMMENTS_MAX_PAGES; page += 1) {
+    if (budget.truncated) return { comments: collected, truncated: true };
+    assertNotAborted(signal);
     const connection = await fetchConversationCommentsPage({
       octokit,
       owner,
       repo,
       number,
       cursor,
+      signal,
     });
-    if (!connection) return { comments: collected, truncated: false };
-    collected.push(...connection.nodes.map(normalizeComment));
+    if (!connection) return { comments: collected, truncated: budget.truncated };
+    for (const node of connection.nodes) {
+      appendCommentWithinBudget(collected, normalizeComment(node), budget);
+    }
+    if (budget.truncated) return { comments: collected, truncated: true };
     if (!connection.pageInfo.hasNextPage || !connection.pageInfo.endCursor) {
       return { comments: collected, truncated: false };
     }
@@ -963,8 +1138,9 @@ async function fetchReviewThreadsPage(args: {
   repo: string;
   number: number;
   cursor: string | null;
+  signal?: AbortSignal;
 }) {
-  const { octokit, owner, repo, number, cursor } = args;
+  const { octokit, owner, repo, number, cursor, signal } = args;
   const response = (await octokit.request('POST /graphql', {
     query: REVIEW_THREADS_QUERY,
     variables: {
@@ -974,6 +1150,7 @@ async function fetchReviewThreadsPage(args: {
       first: REVIEW_THREADS_PAGE_SIZE,
       after: cursor ?? null,
     },
+    ...(signal ? { request: { signal } } : {}),
   })) as {
     data: {
       data: {
@@ -2158,67 +2335,143 @@ export const githubPrReviewRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListReviewThreadsInput)
     .query(async ({ ctx, input }) => {
-      return withGitHubUserTokenRetry({
-        kiloUserId: ctx.user.id,
-        call: async octokit => {
-          const isFirstPage = input.cursor == null;
-          const [connection, conversation] = await Promise.all([
-            fetchReviewThreadsPage({
+      const execute = (signal: AbortSignal) =>
+        withGitHubUserTokenRetry({
+          kiloUserId: ctx.user.id,
+          call: async octokit => {
+            assertNotAborted(signal);
+            const isFirstPage = input.cursor == null;
+            const firstPageController = new AbortController();
+            const forwardOuterAbort = () => firstPageController.abort(signal.reason);
+            if (signal.aborted) {
+              firstPageController.abort(signal.reason);
+            } else {
+              signal.addEventListener('abort', forwardOuterAbort);
+            }
+            let connection: Awaited<ReturnType<typeof fetchReviewThreadsPage>> = null;
+            let conversation: {
+              comments: ReturnType<typeof normalizeComment>[];
+              truncated: boolean;
+            } = { comments: [], truncated: false };
+            try {
+              const threadsLeg = fetchReviewThreadsPage({
+                octokit,
+                owner: input.owner,
+                repo: input.repo,
+                number: input.number,
+                cursor: input.cursor ?? null,
+                signal: firstPageController.signal,
+              });
+              // Conversation comments only on the first page; cursored pages
+              // get an empty, complete list.
+              const conversationLeg = isFirstPage
+                ? fetchAllConversationComments({
+                    octokit,
+                    owner: input.owner,
+                    repo: input.repo,
+                    number: input.number,
+                    maxBytes: CONVERSATION_COMMENTS_MAX_BYTES,
+                    signal: firstPageController.signal,
+                  })
+                : Promise.resolve({ comments: [], truncated: false });
+              // Cancel the sibling leg immediately when either leg rejects, so
+              // no orphaned pagination loop keeps running after the other fails.
+              const firstRejection: { hasError: boolean; error: unknown } = {
+                hasError: false,
+                error: undefined,
+              };
+              const abortSiblingOnRejection = (error: unknown) => {
+                if (!firstRejection.hasError) {
+                  firstRejection.hasError = true;
+                  firstRejection.error = error;
+                }
+                firstPageController.abort(error);
+              };
+              threadsLeg.catch(abortSiblingOnRejection);
+              conversationLeg.catch(abortSiblingOnRejection);
+              const [threadsResult, conversationResult] = await Promise.allSettled([
+                threadsLeg,
+                conversationLeg,
+              ]);
+              if (firstRejection.hasError) throw firstRejection.error;
+              if (threadsResult.status === 'rejected') throw threadsResult.reason;
+              if (conversationResult.status === 'rejected') throw conversationResult.reason;
+              connection = threadsResult.value;
+              conversation = conversationResult.value;
+            } finally {
+              signal.removeEventListener('abort', forwardOuterAbort);
+            }
+            if (!connection) {
+              return buildReviewThreadsResult({
+                threads: [],
+                conversation: conversation.comments,
+                page: 1,
+                hasNextPage: false,
+                endCursor: null,
+                conversationTruncated: conversation.truncated,
+              });
+            }
+            const conversationBytes = conversation.comments.reduce(
+              (total, comment) => total + normalizedCommentByteSize(comment),
+              0
+            );
+            const retainedThreads = retainThreadsWithinByteBudget(
+              connection.nodes,
+              Math.max(0, REVIEW_THREADS_MAX_BYTES - conversationBytes)
+            );
+            const threadCommentBudget = Math.max(
+              0,
+              REVIEW_THREADS_MAX_BYTES - conversationBytes - retainedThreads.usedBytes
+            );
+            const allThreadComments = await fetchAllThreadsComments({
               octokit,
-              owner: input.owner,
-              repo: input.repo,
-              number: input.number,
-              cursor: input.cursor ?? null,
-            }),
-            // Conversation comments only on the first page; cursored pages get
-            // an empty, complete list.
-            isFirstPage
-              ? fetchAllConversationComments({
-                  octokit,
-                  owner: input.owner,
-                  repo: input.repo,
-                  number: input.number,
-                })
-              : Promise.resolve({ comments: [], truncated: false }),
-          ]);
-          if (!connection) {
+              threads: retainedThreads.threads.map(entry => entry.node),
+              maxBytes: threadCommentBudget,
+              signal,
+            });
+            const threads = retainedThreads.threads.map((entry, index) => ({
+              id: entry.node.id,
+              isResolved: entry.node.isResolved,
+              isOutdated: entry.node.isOutdated,
+              subjectType: entry.node.subjectType,
+              path: entry.path,
+              line: entry.node.line,
+              startLine: entry.node.startLine,
+              originalLine: entry.node.originalLine,
+              originalStartLine: entry.node.originalStartLine,
+              diffSide: entry.node.diffSide,
+              diffHunk: entry.diffHunk,
+              comments: allThreadComments.commentsByThread[index] ?? [],
+            }));
             return buildReviewThreadsResult({
-              threads: [],
+              threads: threads as never,
               conversation: conversation.comments,
               page: 1,
-              hasNextPage: false,
-              endCursor: null,
+              hasNextPage: connection.pageInfo.hasNextPage,
+              endCursor: connection.pageInfo.endCursor,
               conversationTruncated: conversation.truncated,
+              threadCommentsTruncated: allThreadComments.truncated || retainedThreads.truncated,
+            });
+          },
+        });
+      if (controlPlaneReadBudgetMs(ctx) === null) {
+        try {
+          return await withDeadline(REVIEW_THREADS_READ_TIMEOUT_MS, signal => execute(signal));
+        } catch (error) {
+          if (error instanceof RequestDeadlineError) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+              cause: error,
             });
           }
-          const allThreadComments = await fetchAllThreadsComments({
-            octokit,
-            threads: connection.nodes,
-          });
-          const threads = connection.nodes.map((node, index) => ({
-            id: node.id,
-            isResolved: node.isResolved,
-            isOutdated: node.isOutdated,
-            subjectType: node.subjectType,
-            path: node.path,
-            line: node.line,
-            startLine: node.startLine,
-            originalLine: node.originalLine,
-            originalStartLine: node.originalStartLine,
-            diffSide: node.diffSide,
-            diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
-            comments: allThreadComments.commentsByThread[index] ?? [],
-          }));
-          return buildReviewThreadsResult({
-            threads: threads as never,
-            conversation: conversation.comments,
-            page: 1,
-            hasNextPage: connection.pageInfo.hasNextPage,
-            endCursor: connection.pageInfo.endCursor,
-            conversationTruncated: conversation.truncated,
-            threadCommentsTruncated: allThreadComments.truncated,
-          });
-        },
+          throw error;
+        }
+      }
+      return withControlPlaneReadBudget({
+        clock: ctx,
+        message: REVIEW_THREADS_UNAVAILABLE_MESSAGE,
+        read: signal => execute(signal),
       });
     }),
 

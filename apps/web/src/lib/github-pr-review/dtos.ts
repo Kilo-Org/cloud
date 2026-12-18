@@ -263,3 +263,12 @@ export const REVIEW_THREAD_COMMENTS_BATCH_SIZE = 10;
 // `truncated: true` instead of the remaining pages.
 export const CONVERSATION_COMMENTS_PAGE_SIZE = 100;
 export const CONVERSATION_COMMENTS_MAX_PAGES = 5;
+// Cumulative UTF-8 byte ceiling for one listReviewThreads response across
+// conversation comments, thread metadata/diffHunks, and review thread comments.
+export const REVIEW_THREADS_MAX_BYTES = 4 * 1024 * 1024;
+// First-page conversation comments are independently capped so a huge issue
+// comment thread never starves the review threads of the remainder.
+export const CONVERSATION_COMMENTS_MAX_BYTES = 2 * 1024 * 1024;
+// Backstop deadline for non-mobile listReviewThreads callers (mobile callers
+// use the shared control-plane read budget instead).
+export const REVIEW_THREADS_READ_TIMEOUT_MS = 30_000;

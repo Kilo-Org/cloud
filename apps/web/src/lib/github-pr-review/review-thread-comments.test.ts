@@ -392,4 +392,126 @@ describe('fetchAllThreadsComments', () => {
     // The thread still reported another page when the cap stopped the walk.
     expect(truncated).toBe(true);
   });
+
+  it('drops comments past the cumulative byte budget and issues no follow-up requests', async () => {
+    const request = jest.fn();
+    const oversizedThread = {
+      id: 'thread_overflow',
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: 'c_0' },
+        nodes: [{ ...commentNode(1), body: 'x'.repeat(5_000) }],
+      },
+    };
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [oversizedThread],
+      maxBytes: 1_000,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(results).toHaveLength(1);
+    expect(results[0]).toEqual([]);
+  });
+
+  it('enforces one cumulative budget across initial pages of multiple threads', async () => {
+    const request = jest.fn();
+    const bigComment = (id: number) => ({ ...commentNode(id), body: 'b'.repeat(600) });
+    const threads = [0, 1, 2].map(index => ({
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [bigComment(index)],
+      },
+    }));
+
+    const { commentsByThread, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads,
+      maxBytes: 1_500,
+    });
+
+    expect(request).not.toHaveBeenCalled();
+    expect(truncated).toBe(true);
+    expect(commentsByThread).toHaveLength(3);
+    expect(commentsByThread[0]).toHaveLength(1);
+    expect(commentsByThread[1]).toEqual([]);
+    expect(commentsByThread[2]).toEqual([]);
+  });
+
+  it('stops follow-up batches mid-walk once the cumulative budget is exhausted', async () => {
+    const request = jest.fn().mockImplementation(async (_path, body) => {
+      const data: Record<string, unknown> = {};
+      for (const key of Object.keys(body.variables)) {
+        if (!key.startsWith('id')) continue;
+        const index = key.slice(2);
+        data[`t${index}`] = {
+          comments: {
+            pageInfo: { hasNextPage: true, endCursor: `c_${index}_more` },
+            nodes: [{ ...commentNode(100 + Number(index)), body: 'y'.repeat(2_000) }],
+          },
+        };
+      }
+      return { data: { data } };
+    });
+    const threads = [0, 1, 2].map(index => ({
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: `c_${index}` },
+        nodes: [commentNode(index)],
+      },
+    }));
+
+    const { commentsByThread, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads,
+      maxBytes: 4_000,
+    });
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(truncated).toBe(true);
+    expect(commentsByThread).toHaveLength(3);
+    expect(commentsByThread[0]).toHaveLength(2);
+    expect(commentsByThread[1]).toHaveLength(1);
+    expect(commentsByThread[2]).toHaveLength(1);
+  });
+
+  it('forwards the AbortSignal to follow-ups and refuses an already-aborted walk', async () => {
+    const controller = new AbortController();
+    const request = jest.fn().mockResolvedValue({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [commentNode(2)],
+            },
+          },
+        },
+      },
+    });
+
+    await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [overflowThread(0)],
+      signal: controller.signal,
+    });
+
+    expect((request.mock.calls[0]?.[1] as { request?: { signal?: unknown } }).request?.signal).toBe(
+      controller.signal
+    );
+
+    const abortedRequest = jest.fn();
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(
+      fetchAllThreadsComments({
+        octokit: { request: abortedRequest } as never,
+        threads: [overflowThread(0)],
+        signal: aborted.signal,
+      })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(abortedRequest).not.toHaveBeenCalled();
+  });
 });

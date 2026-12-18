@@ -12,6 +12,7 @@ const originalFetch = global.fetch;
 const mockInfoLogger = jest.fn();
 const mockWarningLogger = jest.fn();
 const mockErrorLogger = jest.fn();
+const mockWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: (_scope: string, level: string) => {
@@ -19,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
     if (level === 'warning') return mockWarningLogger;
     return mockInfoLogger;
   },
+  warnExceptInTest: (...args: unknown[]) => mockWarnExceptInTest(...args),
 }));
 
 describe('affiliate-events', () => {
@@ -1154,6 +1156,18 @@ describe('affiliate-events', () => {
     expect(Date.parse(recentAttempt?.last_attempt_at ?? '')).toBe(Date.parse(recentAttemptAt));
     expect(byChargeId.get('ch_fresh_pending')?.attempt_count).toBe(1);
     expect(byChargeId.get('ch_backoff_elapsed')?.attempt_count).toBe(2);
+
+    const warnedChargeIds = mockWarnExceptInTest.mock.calls.map(
+      ([, fields]) => (fields as { stripe_charge_id?: string } | undefined)?.stripe_charge_id
+    );
+    expect(warnedChargeIds).toEqual(
+      expect.arrayContaining(['ch_fresh_pending', 'ch_backoff_elapsed'])
+    );
+    expect(warnedChargeIds).not.toContain('ch_recent_attempt');
+    expect(mockWarningLogger).not.toHaveBeenCalledWith(
+      'Pending Impact sale reversal still waiting for sale row',
+      expect.anything()
+    );
   });
 
   it('deletes pending placeholder when parent sale exists but reversal requires manual follow-up', async () => {

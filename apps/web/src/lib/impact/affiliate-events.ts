@@ -17,7 +17,7 @@ import {
   sendImpactConversionPayload,
 } from '@/lib/impact';
 import { logImpactReferralDebug } from '@/lib/impact/debug';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   kilocode_users,
   type AffiliateEventPayloadJson,
@@ -1113,7 +1113,7 @@ async function reconcilePendingSaleReversals(
       .where(eq(pending_impact_sale_reversals.stripe_charge_id, pending.stripe_charge_id));
 
     if (!parentSaleEvent) {
-      logWarning('Pending Impact sale reversal still waiting for sale row', {
+      warnExceptInTest('Pending Impact sale reversal still waiting for sale row', {
         source: 'affiliate-events',
         affiliate_provider: 'impact',
         affiliate_event_type: 'sale_reversal',

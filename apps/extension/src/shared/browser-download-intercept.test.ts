@@ -51,6 +51,14 @@ describe('the response pause', () => {
     ]);
   });
 
+  it('reads the optional network id that matches the Network document request', () => {
+    const paused = pausedOf({ ...attachmentPause('r-network'), networkId: 'net-1' });
+
+    expect(paused.requestId).toBe('r-network');
+    expect(paused.networkId).toBe('net-1');
+    expect(pausedOf(attachmentPause('r-plain')).networkId).toBeUndefined();
+  });
+
   it('continues a rendered page and fails a file, with the protocol reason that writes nothing', () => {
     const page = pausedOf({
       documentURL: 'https://app.example/dashboard',
@@ -300,8 +308,8 @@ describe('the settle that keeps the pause armed', () => {
       step: 'hold',
     });
     expect(interceptWait(start, reading({ now: 1000 + INTERCEPT_POLL_MS }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
@@ -335,26 +343,23 @@ describe('the settle that keeps the pause armed', () => {
         answeredIds: answered('nav-1'),
         now: first + INTERCEPT_POLL_MS * 6,
       })
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 
-  it('releases an unanswered Document at the bound rather than holding the page forever', () => {
+  it('stops waiting for an unanswered Document at the bound while keeping the tab armed', () => {
     const documents = [{ requestId: 'nav-1' }];
     const state: InterceptWaitState = { deadline: 2000, kind: 'owed' };
 
     expect(interceptWait(state, reading({ documents, now: 1999 })).step).toBe('hold');
     expect(interceptWait(state, reading({ documents, now: 2000 }))).toStrictEqual({
-      state: { kind: 'released' },
-      step: 'release',
+      state: { kind: 'armed' },
+      step: 'keep_armed',
     });
   });
 
-  it('stays released whatever a later read says', () => {
+  it('stays armed whatever a later read says', () => {
     expect(
-      interceptWait(
-        { kind: 'released' },
-        reading({ documents: [{ requestId: 'nav-1' }], now: 1001 })
-      )
-    ).toStrictEqual({ state: { kind: 'released' }, step: 'release' });
+      interceptWait({ kind: 'armed' }, reading({ documents: [{ requestId: 'nav-1' }], now: 1001 }))
+    ).toStrictEqual({ state: { kind: 'armed' }, step: 'keep_armed' });
   });
 });

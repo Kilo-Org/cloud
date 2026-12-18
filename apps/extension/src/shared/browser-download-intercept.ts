@@ -56,13 +56,13 @@ export type InterceptWaitState =
    * `deadline` passes. The response that becomes a file is one of these, and its pause arrives after the tool returned.
    */
   | { readonly deadline: number; readonly kind: 'owed' }
-  /** Every one of the call's Documents is answered, or the bound is spent: the pauses are released. */
-  | { readonly kind: 'released' };
+  /** The call's bounded wait is over: the call stops blocking, while the tab's interception stays armed. */
+  | { readonly kind: 'armed' };
 
 /** One step of the settle: whether the pause stays armed, and the state it waits in. */
 export interface InterceptWaitStep {
   readonly state: InterceptWaitState;
-  readonly step: 'hold' | 'release';
+  readonly step: 'hold' | 'keep_armed';
 }
 
 /**
@@ -75,18 +75,18 @@ export const interceptWait = (
   state: InterceptWaitState,
   reading: InterceptWaitReading
 ): InterceptWaitStep => {
-  if (state.kind === 'released') {
-    return { state, step: 'release' };
+  if (state.kind === 'armed') {
+    return { state, step: 'keep_armed' };
   }
 
   if (reading.documents.some(document => !reading.answeredIds.has(document.requestId))) {
     // The bound runs from the settle's own entry, never from this poll: a call that keeps seeing its Document
-    // Unanswered must still release inside {@link INTERCEPT_WAIT_MS}, or the page hangs behind a pause nobody answers.
+    // Unanswered must still stop blocking inside {@link INTERCEPT_WAIT_MS}, but the tab's interception stays armed.
     const deadline = state.kind === 'owed' ? state.deadline : reading.now + INTERCEPT_WAIT_MS;
 
     return reading.now < deadline
       ? { state: { deadline, kind: 'owed' }, step: 'hold' }
-      : { state: { kind: 'released' }, step: 'release' };
+      : { state: { kind: 'armed' }, step: 'keep_armed' };
   }
 
   // The first poll after the tool answered confirms: the call's own navigation request can be recorded last.
@@ -94,7 +94,7 @@ export const interceptWait = (
     return { state, step: 'hold' };
   }
 
-  return { state: { kind: 'released' }, step: 'release' };
+  return { state: { kind: 'armed' }, step: 'keep_armed' };
 };
 
 /** Media types Chrome renders inline as a document; anything else with a body is a file. */
@@ -141,6 +141,7 @@ const headerSchema = z.object({ name: z.string(), value: z.string() });
 /** The pause's own fields: the request to answer, and what names the file it would write. */
 const pauseSchema = z.object({
   documentURL: z.string().optional(),
+  networkId: z.string().optional(),
   request: z.object({ url: z.string().optional() }).optional(),
   requestId: z.string(),
   responseHeaders: z.array(headerSchema).optional(),
@@ -154,6 +155,8 @@ export interface DownloadResponsePause {
   readonly dispositions?: readonly string[] | undefined;
   /** The response's media type, without parameters. */
   readonly mediaType?: string | undefined;
+  /** The CDP Network request id, when Chrome reports it: it matches `Network.requestWillBeSent`. */
+  readonly networkId?: string | undefined;
   readonly requestId: string;
   /** The response's url: the name the report falls back to, and what the approval would name. */
   readonly url: string;
@@ -204,13 +207,14 @@ export const downloadResponsePause = (
     return undefined;
   }
 
-  const { documentURL, request, requestId, responseHeaders } = parsed.data;
+  const { documentURL, networkId, request, requestId, responseHeaders } = parsed.data;
   const dispositions = headersOf(responseHeaders, 'content-disposition');
 
   return {
     disposition: dispositions[0],
     dispositions,
     mediaType: contentTypeOf(responseHeaders),
+    ...(networkId === undefined ? {} : { networkId }),
     requestId,
     url: documentURL ?? request?.url ?? '',
   };

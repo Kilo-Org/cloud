@@ -14,6 +14,12 @@ import { redirect } from 'next/navigation';
 import type { JSX } from 'react';
 import { getLiveOrganizationName } from '@/lib/organizations/organization-name';
 import { supportAccessNeededContent } from '@/lib/organizations/support-access-needed-content';
+import { resolveOrganizationTrialStatus } from '@/lib/organizations/organization-trial-status';
+import { captureException } from '@sentry/nextjs';
+import { dehydrate, HydrationBoundary, QueryClient } from '@tanstack/react-query';
+import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import { OrganizationTrialWrapper } from './OrganizationTrialWrapper';
 import { SupportAccessBanner } from './SupportAccessBanner';
 import { SupportAccessNeeded } from './SupportAccessNeeded';
@@ -88,7 +94,20 @@ export async function OrganizationByPageLayout({
     }
     redirect('/profile');
   }
-  const { user, organization, access } = result.data;
+  const {
+    user,
+    organization,
+    access,
+    userBearerFamily,
+    utsInteractiveSso,
+    signedOrganizationId,
+    organizationId: signedContextOrganizationId,
+    utsPersonalScopeOnly,
+    webSessionId,
+    browserSessionFamily,
+    ssoSourceOrganizationId,
+    browserSessionSsoOrganization,
+  } = result.data;
   const isSupport = access.kind === 'support';
   // The authorization result already carries any guarded staff grant.
   const role = user.role;
@@ -100,9 +119,57 @@ export async function OrganizationByPageLayout({
   );
   // A read-only support report must not prompt staff to upgrade a customer's trial.
   if (isSupport && supportRead === '/organizations/[id]/usage-details') return content;
+
+  const trialContext: TRPCContext = {
+    user,
+    ...(userBearerFamily === undefined ? {} : { userBearerFamily }),
+    ...(utsInteractiveSso === undefined ? {} : { utsInteractiveSso }),
+    ...(signedOrganizationId === undefined ? {} : { signedOrganizationId }),
+    ...(signedContextOrganizationId === undefined
+      ? {}
+      : { organizationId: signedContextOrganizationId }),
+    ...(utsPersonalScopeOnly === true ? { utsPersonalScopeOnly: true } : {}),
+    ...(webSessionId !== undefined &&
+      browserSessionFamily !== 'uts' && {
+        browserSso: {
+          ...(ssoSourceOrganizationId === undefined
+            ? {}
+            : { ssoOrganizationId: ssoSourceOrganizationId }),
+          ...(browserSessionSsoOrganization === undefined
+            ? {}
+            : { workosOrganizationId: browserSessionSsoOrganization }),
+        },
+      }),
+  };
+
+  const queryClient = new QueryClient();
+  try {
+    const trialStatus = await resolveOrganizationTrialStatus({
+      organization,
+      organizationAccess: access,
+      includeCheckoutTarget: true,
+      ctx: trialContext,
+    });
+    const trpc = createTRPCOptionsProxy({ router: rootRouter, ctx: trialContext, queryClient });
+    queryClient.setQueryData(
+      trpc.organizations.trialStatus.queryKey({ organizationId: organization.id }),
+      trialStatus
+    );
+  } catch (error) {
+    // Trial prefetch failures are non-fatal; the client query can still recover.
+    captureException(error);
+  }
+
   return (
-    <OrganizationTrialWrapper organizationId={organization.id} role={role} fullBleed={fullBleed}>
-      {content}
-    </OrganizationTrialWrapper>
+    <HydrationBoundary state={dehydrate(queryClient)}>
+      <OrganizationTrialWrapper
+        organizationId={organization.id}
+        organizationName={organization.name}
+        role={role}
+        fullBleed={fullBleed}
+      >
+        {content}
+      </OrganizationTrialWrapper>
+    </HydrationBoundary>
   );
 }

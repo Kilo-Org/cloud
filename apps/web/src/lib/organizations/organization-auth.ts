@@ -83,6 +83,11 @@ type AuthorizedOrgData = {
   browserSessionFamily?: 'uts';
   utsBrowserSession?: GetAuthResponse['utsBrowserSession'];
   browserSessionSsoOrganization?: string;
+  ssoSourceOrganizationId?: string;
+  organizationId?: string;
+  signedOrganizationId?: string;
+  utsPersonalScopeOnly?: true;
+  utsInteractiveSso?: GetAuthResponse['utsInteractiveSso'];
 };
 const UUIDSchema = z.uuid();
 
@@ -131,6 +136,9 @@ function browserSession(auth: Awaited<ReturnType<typeof getUserFromAuth>>) {
     ...(auth.browserSessionSsoOrganization === undefined
       ? {}
       : { browserSessionSsoOrganization: auth.browserSessionSsoOrganization }),
+    ...(auth.ssoSourceOrganizationId === undefined
+      ? {}
+      : { ssoSourceOrganizationId: auth.ssoSourceOrganizationId }),
   };
 }
 
@@ -247,8 +255,16 @@ export async function getAuthorizedOrgContext(
     };
   }
   const { user } = auth;
-  // Only the UTS branch carries this marker; every other result shape stays exactly as before.
-  const utsBearer = auth.userBearerFamily === 'uts' ? ({ userBearerFamily: 'uts' } as const) : {};
+  // Credential provenance needed by downstream SSO and role checks; absent fields stay unset.
+  const utsBearer = {
+    ...(auth.userBearerFamily === 'uts' ? ({ userBearerFamily: 'uts' } as const) : {}),
+    ...(auth.utsInteractiveSso === undefined ? {} : { utsInteractiveSso: auth.utsInteractiveSso }),
+    ...(auth.signedOrganizationId === undefined
+      ? {}
+      : { signedOrganizationId: auth.signedOrganizationId }),
+    ...(auth.organizationId === undefined ? {} : { organizationId: auth.organizationId }),
+    ...(auth.utsPersonalScopeOnly === true ? ({ utsPersonalScopeOnly: true } as const) : {}),
+  };
   const { success, data, error } = UUIDSchema.safeParse(id);
   if (!success) {
     return {

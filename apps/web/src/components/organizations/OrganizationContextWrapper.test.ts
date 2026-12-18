@@ -22,8 +22,10 @@ jest.mock('@/components/auth/UtsSessionProvider', () => ({
   useBrowserViewer: () => ({ isAdmin: mockIsKiloAdmin, email: 'parent@example.com' }),
 }));
 
+const mockUseOrganizationWithMembers = jest.fn(() => ({ data: mockOrganization }));
+
 jest.mock('@/app/api/organizations/hooks', () => ({
-  useOrganizationWithMembers: () => ({ data: mockOrganization }),
+  useOrganizationWithMembers: () => mockUseOrganizationWithMembers(),
   useOrganizationTrial: () => ({
     data: { ...mockTrial, checkoutOrganization: mockCheckoutOrganization },
   }),
@@ -110,6 +112,7 @@ afterAll(() => {
 });
 
 beforeEach(() => {
+  mockUseOrganizationWithMembers.mockClear();
   mockAssumedRole = null;
   mockIsKiloAdmin = false;
   mockPathname = '/organizations/child';
@@ -148,6 +151,7 @@ function renderTrial(role: OrganizationRole, organizationId = mockOrganization.i
   return renderToStaticMarkup(
     createElement(OrganizationTrialWrapper, {
       organizationId,
+      organizationName: mockOrganization.name,
       role,
       children: createElement(
         React.Fragment,
@@ -321,6 +325,21 @@ describe('OrganizationTrialWrapper effective roles', () => {
       expect(html).toContain('Access Blocked');
       expect(html).not.toContain('View Invoices');
     });
+  });
+
+  it('uses the SSR organization name in the dialog without fetching withMembers', () => {
+    mockTrial = {
+      status: 'trial_expired_hard',
+      plan: 'enterprise',
+      trialEndsAt: '2026-07-09T12:00:00.000Z',
+      daysRemaining: -5,
+      isParentManaged: false,
+    };
+    const html = renderTrial('owner');
+
+    expect(html).toContain('Child organization');
+    expect(html).toContain('Access Blocked');
+    expect(mockUseOrganizationWithMembers).not.toHaveBeenCalled();
   });
 
   it('keeps soft-expired trial dialogs unchanged on payment details', () => {

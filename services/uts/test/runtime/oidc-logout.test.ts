@@ -74,7 +74,7 @@ async function idToken(): Promise<string> {
     iat,
     exp: iat + 300,
     auth_time: iat - 60,
-    amr: ['passkey'],
+    amr: ['mfa', 'pop', 'user'],
     at_hash: 'A'.repeat(43),
   });
   if (signed.status !== 'signed') throw new Error(`signing failed: ${signed.status}`);

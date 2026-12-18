@@ -60,6 +60,11 @@ export const OpenIdProviderMetadataSchema = AuthorizationServerMetadataSchema.ex
   request_parameter_supported: z.literal(false),
   request_uri_parameter_supported: z.literal(false),
   claims_parameter_supported: z.literal(false),
+  /**
+   * Initiating User Registration via OpenID Connect 1.0 section 4.2: every `prompt` value the
+   * provider supports; `create` among them says it supports that specification.
+   */
+  prompt_values_supported: z.array(z.string().min(1)).min(1).optional(),
   /** OIDC RP-Initiated Logout 1.0 section 2.1. Optional so a reader accepts an older document. */
   end_session_endpoint: z.url().optional(),
   /** OIDC Back-Channel Logout 1.0 section 2.1. */

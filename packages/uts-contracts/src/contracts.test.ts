@@ -1726,6 +1726,18 @@ describe('OpenIdProviderMetadataSchema', () => {
     ).toBe(false);
   });
 
+  it('takes prompt_values_supported when present and refuses an empty or malformed list', () => {
+    const withPrompts = { ...document, prompt_values_supported: ['none', 'login', 'create'] };
+    expect(OpenIdProviderMetadataSchema.parse(withPrompts)).toEqual(withPrompts);
+    for (const prompts of [[], [''], 'create', [1]]) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...document, prompt_values_supported: prompts })
+          .success,
+        JSON.stringify(prompts)
+      ).toBe(false);
+    }
+  });
+
   it('refuses a document that claims request objects or the claims parameter', () => {
     for (const member of [
       'request_parameter_supported',

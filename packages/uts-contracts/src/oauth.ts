@@ -26,6 +26,11 @@ export const UTS_END_SESSION_PATH = '/logout';
 export const UTS_LOGOUT_TOKEN_JWT_TYPE = 'logout+jwt';
 /** OIDC Back-Channel Logout 1.0 section 2.4: the one member of a Logout Token's `events`. */
 export const OIDC_BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+/**
+ * The OIDC `prompt` values `/authorize` honors (OIDC Core 1.0 section 3.1.2.1; `create` from
+ * Initiating User Registration via OpenID Connect 1.0); `select_account` is not offered.
+ */
+export const OIDC_PROMPT_VALUES = ['none', 'login', 'consent', 'create'] as const;
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 

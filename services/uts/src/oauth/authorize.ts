@@ -4,6 +4,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  OIDC_PROMPT_VALUES,
   UtsOAuthProviderSchema,
   type OAuthErrorCode,
   type UtsOAuthProvider,
@@ -131,7 +132,10 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
 /** OIDC Core 3.1.2.1 `nonce`: the bound the code's stored value keeps. */
 const MAX_NONCE_LENGTH = 512;
 
-/** How long a sealed re-authentication cookie for `prompt=login` or `max_age=0` stays usable. */
+/**
+ * How long a sealed re-authentication cookie for `prompt=login`, `prompt=create` or `max_age=0`
+ * stays usable.
+ */
 const FRESH_AFTER_WINDOW_SECONDS = 10 * 60;
 const FRESH_AFTER_WINDOW_MS = FRESH_AFTER_WINDOW_SECONDS * 1000;
 const OIDC_REAUTH_COOKIE = '__Host-uts_oidc_reauth';
@@ -201,8 +205,7 @@ function withSetCookie(response: Response, cookie: string): Response {
   });
 }
 
-/** The OIDC `prompt` words UTS honors (OIDC Core 3.1.2.1); `select_account` is not offered. */
-const OIDC_PROMPTS: ReadonlySet<string> = new Set(['none', 'login', 'consent']);
+const OIDC_PROMPTS: ReadonlySet<string> = new Set(OIDC_PROMPT_VALUES);
 
 /** The OIDC Core 3.1.2.6 errors a `prompt=none` request answers instead of showing a page. */
 type PromptNoneError = 'login_required' | 'consent_required' | 'interaction_required';
@@ -280,10 +283,12 @@ export type PendingAuthorization = {
   ssoConnectionId?: string;
   /**
    * An OpenID Connect request (an OIDC scope): `promptNone` answers with an error instead of any
-   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login` or `max_age`) needs a
-   * sign-in after that Unix millisecond. `nonce` goes into the ID Token unchanged.
+   * page (OIDC Core 3.1.2.6), and `freshAfterMs` (from `prompt=login`, `prompt=create` or
+   * `max_age`) needs a sign-in after that Unix millisecond. `promptCreate` (Initiating User
+   * Registration via OpenID Connect 1.0) shows the account-creation page instead of the sign-in
+   * page, even over a live session. `nonce` goes into the ID Token unchanged.
    */
-  oidc?: { promptNone: boolean; freshAfterMs?: number; nonce: string | null };
+  oidc?: { promptNone: boolean; promptCreate?: true; freshAfterMs?: number; nonce: string | null };
   /**
    * The RFC 9396 `authorization_details` of a third-party request: the consent page shows them and
    * never approves them from an earlier consent, and the code carries them to the grant.
@@ -337,7 +342,7 @@ export type AuthorizeDeps = {
   web: Pick<WebClientDeps, 'keys'>;
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
-  /** Server-side key used to AES-GCM seal the `prompt=login`/`max_age=0` re-auth cookie. */
+  /** Server-side key that AES-GCM seals the `prompt=login`/`create`/`max_age=0` re-auth cookie. */
   oidcReauthKey?: Uint8Array;
 };
 
@@ -948,13 +953,18 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     const promptParam = params.one('prompt');
     const prompts = promptParam.status === 'present' ? promptParam.value.split(' ') : [];
+    // Initiating User Registration via OpenID Connect 1.0 section 4: `create` beside another value
+    // can ask for mutually exclusive things, so like `none` it stands alone.
     if (
       promptParam.status === 'repeated' ||
       new Set(prompts).size !== prompts.length ||
       prompts.some(prompt => !OIDC_PROMPTS.has(prompt)) ||
-      (prompts.includes('none') && prompts.length > 1)
+      (prompts.length > 1 && (prompts.includes('none') || prompts.includes('create')))
     ) {
-      return refuse('invalid_request', 'prompt must be none, or any of login and consent once');
+      return refuse(
+        'invalid_request',
+        'prompt must be none or create alone, or any of login and consent once'
+      );
     }
     const maxAgeParam = params.one('max_age');
     const maxAge = maxAgeParam.status === 'present' ? decimalOf(maxAgeParam.value) : null;
@@ -966,7 +976,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     const nowMs = Date.now();
     const promptNone = prompts.includes('none');
-    const wantsLogin = prompts.includes('login') || maxAge === 0;
+    const promptCreate = prompts.includes('create');
+    const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
     let oidcFreshAfterMs: number | undefined;
     if (wantsLogin) {
       if (promptNone) {
@@ -974,7 +985,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         // interaction, and any re-auth cookie is ignored.
         oidcFreshAfterMs = nowMs;
       } else {
-        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`: stamp an AES-GCM sealed HttpOnly cookie
+        // OIDC Core 3.1.2.1 `prompt=login` / `max_age=0`, and `prompt=create`, whose account
+        // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
         if (deps.oidcReauthKey === undefined) {
@@ -1010,6 +1022,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
     oidc = {
       promptNone,
+      ...(promptCreate ? { promptCreate: true as const } : {}),
       nonce: nonceParam.status === 'present' ? nonceParam.value : null,
       ...(oidcFreshAfterMs === undefined ? {} : { freshAfterMs: oidcFreshAfterMs }),
     };

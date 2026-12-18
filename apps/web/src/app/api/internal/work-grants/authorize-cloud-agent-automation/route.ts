@@ -1,18 +1,25 @@
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
 import { verifyServiceToken, webStsDeployment } from '@/lib/internal-api-auth';
-import { cloud_agent_webhook_triggers as triggers } from '@kilocode/db/schema';
+import { getWorkerTrigger } from '@/lib/webhook-agent/webhook-agent-client';
+import {
+  cloud_agent_webhook_triggers as triggers,
+  organization_memberships,
+  organizations,
+} from '@kilocode/db/schema';
 import {
   AutomationRuntimeAdmissionSchema,
   automationWorkspaceId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   UTS_AUTOMATION_RUNTIME_ADMISSION_SCOPE,
   UTS_WORK_GRANT_LINK_SCOPE,
+  type AutomationRuntimeSource,
 } from '@kilocode/uts-contracts';
 import { isGatewayModelAvailable } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { activeFinding, activeReview } from '../job-link';
 
 const grants = [
@@ -24,8 +31,42 @@ const grants = [
   { scope: UTS_WORK_GRANT_LINK_SCOPE, workload: 'uts', caller: 'uts' },
 ] as const;
 
+const CREATOR_ORGANIZATION_ROLES = ['owner', 'admin', 'member'] as const;
+
 function outcome(status: 204 | 402 | 403 | 503) {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
+}
+
+async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) {
+  const organizationId = source.organizationId;
+  if (organizationId === null) return true;
+  const roles =
+    source.scope === 'cloud-agent-next:security-analysis.control' ||
+    source.scope === 'cloud-agent-next:webhook.org-bot.execute'
+      ? INTERNAL_BOT_ORGANIZATION_ROLES
+      : source.scope === 'cloud-agent-next:webhook.creator.execute'
+        ? CREATOR_ORGANIZATION_ROLES
+        : undefined;
+  const [membership] = await db
+    .select({ id: organization_memberships.id })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      and(
+        eq(organization_memberships.organization_id, organizations.id),
+        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.kilo_user_id, source.subject)
+      )
+    )
+    .where(
+      and(
+        eq(organizations.id, organizationId),
+        isNull(organizations.deleted_at),
+        roles === undefined ? undefined : inArray(organization_memberships.role, roles)
+      )
+    )
+    .limit(1);
+  return membership !== undefined;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -58,6 +99,16 @@ export async function POST(request: Request): Promise<Response> {
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
     if (unbound && cloudAgentSessionId !== (await automationWorkspaceId(source)))
       return outcome(403);
+
+    const payer = await findUserById(source.subject);
+    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
+    if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
+      if (payer.is_bot !== true) return outcome(403);
+    } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
+      if (payer.is_bot !== false) return outcome(403);
+    }
+    if (!(await hasActiveOrganizationMembership(source))) return outcome(403);
+
     if ('rootGrantId' in source) {
       if (
         (phase === 'credit' && !security) ||
@@ -87,6 +138,10 @@ export async function POST(request: Request): Promise<Response> {
       if (!source.target.startsWith(prefix)) return outcome(403);
       const triggerId = source.target.slice(prefix.length);
       if (triggerId.length === 0) return outcome(403);
+      const workspace = await automationWorkspaceId(source);
+      const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
+      if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
+        return outcome(403);
       const [trigger] = await db
         .select({ id: triggers.id })
         .from(triggers)
@@ -97,7 +152,7 @@ export async function POST(request: Request): Promise<Response> {
               ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
               : eq(triggers.organization_id, source.organizationId),
             eq(triggers.is_active, true),
-            phase === 'continue' && cloudAgentSessionId !== (await automationWorkspaceId(source))
+            phase === 'continue' && cloudAgentSessionId !== workspace
               ? and(
                   eq(triggers.target_type, 'cloud_agent_chat'),
                   eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
@@ -113,12 +168,23 @@ export async function POST(request: Request): Promise<Response> {
         )
         .limit(1);
       if (!trigger) return outcome(403);
+      if (
+        source.organizationId !== null &&
+        (source.scope === 'cloud-agent-next:webhook.creator.execute' ||
+          source.scope === 'cloud-agent-next:webhook.org-bot.execute')
+      ) {
+        const workerTrigger = await getWorkerTrigger(undefined, source.organizationId, triggerId);
+        if (workerTrigger.found === 'error') return outcome(503);
+        if (!workerTrigger.found || !workerTrigger.config.isActive) return outcome(403);
+        const expectedExecutionUserId =
+          source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null;
+        if ((workerTrigger.config.executionUserId ?? null) !== expectedExecutionUserId)
+          return outcome(403);
+      }
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
       return outcome(204);
-    const payer = await findUserById(source.subject);
-    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
       if (

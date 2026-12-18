@@ -245,6 +245,9 @@ const normalizeParsedConversationEvents = (
 };
 
 const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
   const parsed = conversationEventsSchema.safeParse(value);
   if (!parsed.success) {
     return undefined;
@@ -313,12 +316,15 @@ const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
 ): Promise<LoadedConversationStore> => {
   const storeKey = conversationStoreKey();
-  const legacyKey = legacyConversationStoreKey();
   const generation = accountScopeGeneration();
   const storedConversations = normalizeStoredConversationStore(await storage.getItem(storeKey));
   if (accountScopeGeneration() !== generation) {
     return emptyLoadedConversationStore(createDefaultEvents);
   }
+  if (storedConversations !== undefined) {
+    return { hasLegacyStore: false, store: storedConversations };
+  }
+  const legacyKey = legacyConversationStoreKey();
   const legacyValue = await storage.getItem(legacyKey);
   if (accountScopeGeneration() !== generation) {
     return emptyLoadedConversationStore(createDefaultEvents);

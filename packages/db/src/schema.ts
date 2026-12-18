@@ -4192,6 +4192,9 @@ export const kilo_pass_org_agreements = pgTable(
       .on(table.activation_provider_event_id)
       .where(sql`${table.activation_provider_event_id} IS NOT NULL`),
     index('IDX_kilo_pass_org_agreements_processing').on(table.processing_condition),
+    index('IDX_kilo_pass_org_agreements_parent_created')
+      .on(table.parent_organization_id, table.created_at.desc().nullsFirst())
+      .concurrently(),
     check(
       'kilo_pass_org_agreements_purchased_capacity_non_negative_check',
       sql`${table.purchased_pass_capacity} >= 0`
@@ -4441,6 +4444,19 @@ export const kilo_pass_org_issuance_snapshots = pgTable(
       .on(table.bonus_credit_transaction_id)
       .where(sql`${table.bonus_credit_transaction_id} IS NOT NULL`),
     index('IDX_kilo_pass_org_issuance_snapshots_window').on(table.agreement_id, table.window_start),
+    index('IDX_kilo_pass_org_issuance_snapshots_container_window')
+      .on(
+        table.allocation_container_organization_id,
+        table.window_end,
+        table.qualifying_spend_starts_at
+      )
+      .concurrently(),
+    index('IDX_kilo_pass_org_issuance_snapshots_pending_repair')
+      .on(table.window_end)
+      .concurrently()
+      .where(
+        sql`${table.bonus_mode} = 'after_base' AND ${table.bonus_unlocked_at} IS NULL AND ${table.repair_completed_at} IS NULL`
+      ),
     check(
       'kilo_pass_org_issuance_snapshots_window_check',
       sql`${table.window_start} < ${table.window_end}`

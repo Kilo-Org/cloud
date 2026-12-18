@@ -86,6 +86,14 @@ describe('extension manifest', () => {
     }
   });
 
+  it('keeps object and embed loads on the extension origin in every browser', () => {
+    for (const browser of ['chrome', 'firefox'] as const) {
+      const policy = readManifest(browser).content_security_policy?.extension_pages;
+
+      expect(policy).toContain("object-src 'self'");
+    }
+  });
+
   it('keeps the loopback socket on ws:// in Firefox extension pages', () => {
     const policy = readManifest('firefox').content_security_policy?.extension_pages;
 

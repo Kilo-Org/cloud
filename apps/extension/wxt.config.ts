@@ -45,7 +45,7 @@ export default defineConfig({
     // Firefox's MV3 default also carries `upgrade-insecure-requests`, which turns the local agent hub's
     // ws://127.0.0.1 socket into wss:// and the handshake never starts; Chrome's default has no such directive.
     content_security_policy: {
-      extension_pages: "script-src 'self'; img-src 'self' data:;",
+      extension_pages: "script-src 'self'; object-src 'self'; img-src 'self' data:;",
     },
     description: 'Side-panel AI chat agent. Use open-weight or frontier models.',
     host_permissions: [

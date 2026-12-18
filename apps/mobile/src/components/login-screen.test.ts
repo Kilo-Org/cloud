@@ -641,7 +641,7 @@ describe('login-screen sign-in layout hierarchy', () => {
     const idle = findByType(renderer.root, 'IdleAuth');
     expect(idle).toHaveLength(1);
     const formWrapper = idle[0]?.parent;
-    expect(formWrapper?.props.className).toBe('w-full max-w-sm flex-1 gap-3');
+    expect(formWrapper?.props.className).toBe('w-full max-w-sm grow gap-3');
     expect(formWrapper?.parent?.type).toBe('KeyboardAwareScrollView');
 
     const scroller = findByType(renderer.root, 'KeyboardAwareScrollView')[0];

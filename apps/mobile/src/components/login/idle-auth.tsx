@@ -425,7 +425,7 @@ export function IdleAuth({
   }
 
   return (
-    <View className="flex-1 justify-between gap-6">
+    <View className="grow justify-between gap-6">
       <View className="gap-3">
         {ssoBlock}
 

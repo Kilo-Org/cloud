@@ -201,14 +201,14 @@ export function LoginScreen() {
         bottomOffset={fieldActionReserve}
         mode="layout"
       >
-        <View className="w-full max-w-sm items-center gap-2">
-          <Image source={logo} className="mb-1 h-16 w-16" accessibilityLabel={t('login.logo')} />
-          <Text variant="h3" className="text-center">
+        <View className="w-full max-w-sm flex-row items-center justify-center gap-2">
+          <Image source={logo} className="size-12 shrink-0" accessibilityLabel={t('login.logo')} />
+          <Text variant="h3" className="shrink text-center">
             {t('login.welcome')}
           </Text>
         </View>
 
-        <View className="w-full max-w-sm flex-1 gap-3">
+        <View className="w-full max-w-sm grow gap-3">
           {phase === 'failed' && (
             <Text className="text-center text-sm text-destructive" accessibilityLiveRegion="polite">
               {t('login.couldNotCompleteSignIn')}

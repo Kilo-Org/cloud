@@ -239,7 +239,7 @@ function mainColumn(root: I): I {
     n =>
       typeof n.type === 'string' &&
       (n.type as string) === 'View' &&
-      n.props.className === 'flex-1 justify-between gap-6'
+      n.props.className === 'grow justify-between gap-6'
   );
   expect(columns).toHaveLength(1);
   return columns[0] as I;
@@ -1278,7 +1278,7 @@ describe('IdleAuth sign-in hierarchy', () => {
       throw new Error('expected sign-in controls and legal footer groups');
     }
 
-    expect(column.props.className).toBe('flex-1 justify-between gap-6');
+    expect(column.props.className).toBe('grow justify-between gap-6');
     expect(controls.props.className).toBe('gap-3');
     expect(footer.props.className).toBe('gap-1');
 

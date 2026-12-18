@@ -32,6 +32,9 @@ type OrganizationGitHubInstallationsProps = {
   organizationId: string;
 };
 
+// Keep these in sync with the github-egress stack outputs EgressAddressA and EgressAddressB.
+const githubEgressIps = ['32.201.125.230', '52.203.95.95'];
+
 const statusLabel = {
   connected: 'Connected',
   disconnected: 'Disconnected',
@@ -247,6 +250,22 @@ export function OrganizationGitHubInstallations({
             </div>
           )}
         </div>
+        {organization?.settings?.github_egress_enabled && (
+          <div className="border-border space-y-2 border-t px-5 py-4 text-sm sm:px-6">
+            <h3 className="font-medium">GitHub egress IP addresses</h3>
+            <p className="text-muted-foreground">
+              Kilo uses both addresses for GitHub App requests. If you use a GitHub IP allow list,
+              check that it includes both. Cloud Agent sandboxes use separate addresses.
+            </p>
+            <ul className="flex flex-wrap gap-x-6 gap-y-1 font-mono">
+              {githubEgressIps.map(ip => (
+                <li key={ip} className="select-all">
+                  {ip}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {connectionError && (
           <p className="border-border border-t px-5 py-4 text-sm text-destructive sm:px-6">
             {connectionError === 'shared_installation_disabled'

@@ -24,6 +24,7 @@ import type { Env } from '../../src/types.js';
 
 const mocks = vi.hoisted(() => ({
   access: vi.fn(),
+  organizationMembership: vi.fn(),
   pepper: vi.fn(),
   serviceToken: vi.fn(),
   billing: vi.fn(),
@@ -54,6 +55,10 @@ vi.mock('@kilocode/db/client', async importOriginal => ({
 }));
 vi.mock('@kilocode/worker-utils/organization-sso', () => ({
   readOrganizationCredentialAccess: mocks.access,
+}));
+vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  hasEffectiveOrganizationAccess: mocks.organizationMembership,
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<object>()),
@@ -193,6 +198,7 @@ beforeEach(async () => {
   for (const mock of Object.values(mocks)) mock.mockReset();
   mocks.billing.mockResolvedValue('paid');
   mocks.balance.mockResolvedValue({ success: true });
+  mocks.organizationMembership.mockResolvedValue(true);
   fixture = await createUtsFixture();
   env.UTS_FEED = fixture.feed;
   mocks.access.mockReset().mockResolvedValue('admitted');

@@ -6,6 +6,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
@@ -125,6 +126,39 @@ export async function assertAccountHealthy(env: Env, userId: string): Promise<vo
   if (!account || account.blocked) {
     logRefusal('cloud_agent_sandbox_v1_admission_refused', { reason: 'account_blocked' });
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
+}
+
+/**
+ * The live organization gate. A removed member or a soft-deleted organization must stop
+ * running org-billed compute inside the Sandbox DO, which has no HTTP auth middleware.
+ * A transient lookup failure is retryable so healthy sandboxes retry within the lease window.
+ */
+async function assertActiveOrganizationMembership(env: Env, principal: V1Principal): Promise<void> {
+  if (principal.orgId === null) return;
+  let admitted: boolean;
+  try {
+    admitted = await hasEffectiveOrganizationAccess(getPgDb(env), {
+      kiloUserId: principal.userId,
+      organizationId: principal.orgId,
+    });
+  } catch {
+    throw new V1Failure(
+      503,
+      'organization_membership_unavailable',
+      'Organization membership is unavailable',
+      { retryable: true, retryAfterSeconds: 2 }
+    );
+  }
+  if (!admitted) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'organization_not_admitted',
+      hasOrganization: true,
+    });
+    throw forbidden(
+      'organization_not_admitted',
+      'The account is not an active member of the organization'
+    );
   }
 }
 
@@ -595,6 +629,7 @@ export async function admitWorkspaceCompute(input: {
       }
     }
     await assertAccountHealthy(input.env, input.owner.userId);
+    await assertActiveOrganizationMembership(input.env, principal);
     const recordedAdmission = input.loadRecordedAdmission
       ? await input.loadRecordedAdmission()
       : input.recordedAdmission;

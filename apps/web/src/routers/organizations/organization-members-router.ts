@@ -83,6 +83,7 @@ import {
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
 import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -132,6 +133,7 @@ const OWNER_AUTHORITY_MESSAGE = 'Only an organization owner can manage owners';
 type OwnerAuthority = { elevated: boolean; staffAdmitted: boolean };
 
 const OWNER_AUTHORITY_AUDIT_ACTION = 'organization.owner_authority.elevate' as const;
+const POST_COMMIT_INVALIDATION_CONCURRENCY = 10;
 
 /**
  * Records one resolver-level staff admission observed after the middleware
@@ -760,17 +762,22 @@ export const organizationsMembersRouter = createTRPCRouter({
           const { added, removed, removedInstances } =
             heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
 
-          for (const removal of removedInstances) {
-            const childOrganizationId = removal.organizationId;
-            await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
-              () => undefined
-            );
-            await cleanupRemovedMemberInstances(
-              memberId,
-              childOrganizationId,
-              removal.destroyedInstances
-            );
-          }
+          const limitPostCommitInvalidation = pLimit(POST_COMMIT_INVALIDATION_CONCURRENCY);
+          await Promise.all(
+            removedInstances.map(removal =>
+              limitPostCommitInvalidation(async () => {
+                const childOrganizationId = removal.organizationId;
+                await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
+                  () => undefined
+                );
+                await cleanupRemovedMemberInstances(
+                  memberId,
+                  childOrganizationId,
+                  removal.destroyedInstances
+                );
+              })
+            )
+          );
           if (removed.length > 0) {
             await runAfterResponse(async () => {
               await cleanupRemovedClaudeProfilesForUser(memberId).catch(() => undefined);

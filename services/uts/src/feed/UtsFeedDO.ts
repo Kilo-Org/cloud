@@ -70,6 +70,14 @@ export function feedAlarmIntervalMs(binding: IdentityStoreBinding): number {
 export const FEED_BACKFILL_DEADLINE_MS = 10 * 1000;
 const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
+/**
+ * How long a head RPC may wait for the backfill started on object load. FeedReads gives a head
+ * at most `FEED_HEAD_OBJECT_CALL_DEADLINE_MS` (1.1 s) after a bundle mint that can take 500 ms,
+ * while the whole head call has 1.35 s, so 800 ms fits both remaining budgets and leaves room
+ * for the RPC. A slower backfill leaves the head fail-closed as `unavailable`.
+ */
+export const HEAD_BACKFILL_WAIT_MS = 800;
+
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
   | { status: 'refused'; reason: 'unauthorized' }
@@ -133,6 +141,8 @@ export class UtsFeedDO extends DurableObject<Env> {
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();
   #unboundLogged = false;
+  /** The first backfill started on load; a cold head may wait for it within its RPC budget. */
+  #initialBackfill: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -197,6 +207,15 @@ export class UtsFeedDO extends DurableObject<Env> {
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
+    if (!this.#ledger.vouches(Date.now()) && this.#initialBackfill !== null) {
+      const waited = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => waited.resolve('timeout'), HEAD_BACKFILL_WAIT_MS);
+      try {
+        await Promise.race([this.#initialBackfill, waited.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     const answer = await this.#ledger.head(
       { kid: phase.state.current.kid, signingKey: phase.signingKey },
       Date.now()
@@ -397,17 +416,22 @@ export class UtsFeedDO extends DurableObject<Env> {
       await this.#commit(id.index, state);
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
-    // The first backfill runs during load, before any RPC is served: a restarted object holds
-    // no ledger, and relying on a due alarm to backfill first lets an incoming head answer
-    // `unavailable` while both feed objects restart together on a deploy. An alarm set an hour
-    // out while the store was unbound also moves into the regular interval, so the deploy that
-    // binds the store does not wait for it.
+    // Start the first backfill outside the load gate: a restarted object holds no ledger, and
+    // relying on a due alarm to backfill first lets an incoming head answer unavailable while
+    // both feed objects restart together on a deploy. The backfill runs in the background so
+    // publicKeys, list reads and publication stay available; head waits for it only within
+    // HEAD_BACKFILL_WAIT_MS. An alarm set an hour out while the store was unbound also moves
+    // into the regular interval, so the deploy that binds the store does not wait for it.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > now + interval) {
       await this.ctx.storage.setAlarm(now + interval);
     }
-    await this.#backfill(Date.now());
+    this.#initialBackfill = this.#backfill(Date.now()).catch(error => {
+      console.error(
+        JSON.stringify({ event: 'uts.feed.backfill_failed', read: 'all', error: String(error) })
+      );
+    });
   }
 
   async #logBootstrap(feed: number, state: SignerState): Promise<void> {

@@ -18,16 +18,19 @@ import type * as dbClient from '../../src/db/client';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import type * as revocationStore from '../../src/revocation/store';
 
-const feedBackfill = vi.hoisted(() => ({ succeed: false }));
+const feedBackfill = vi.hoisted(() => ({
+  mode: 'real' as 'real' | 'succeed' | 'slow',
+  delayMs: 0,
+}));
 
 vi.mock('../../src/db/client', async importOriginal => {
   const actual = await importOriginal<typeof dbClient>();
   return {
     ...actual,
     withIdentityStore: (async (...args: Parameters<typeof actual.withIdentityStore>) =>
-      feedBackfill.succeed
-        ? await args[2]({} as never)
-        : await actual.withIdentityStore(...args)) as typeof actual.withIdentityStore,
+      feedBackfill.mode === 'real'
+        ? await actual.withIdentityStore(...args)
+        : await args[2]({} as never)) as typeof actual.withIdentityStore,
   };
 });
 
@@ -35,10 +38,16 @@ vi.mock('../../src/revocation/store', async importOriginal => {
   const actual = await importOriginal<typeof revocationStore>();
   return {
     ...actual,
-    readFeedEntries: (async (...args: Parameters<typeof actual.readFeedEntries>) =>
-      feedBackfill.succeed
-        ? { status: 'read' as const, entries: [], rev: 0 }
-        : await actual.readFeedEntries(...args)) as typeof actual.readFeedEntries,
+    readFeedEntries: (async (...args: Parameters<typeof actual.readFeedEntries>) => {
+      if (feedBackfill.mode === 'succeed') {
+        return { status: 'read' as const, entries: [], rev: 0 };
+      }
+      if (feedBackfill.mode === 'slow') {
+        await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs));
+        return { status: 'read' as const, entries: [], rev: 0 };
+      }
+      return await actual.readFeedEntries(...args);
+    }) as typeof actual.readFeedEntries,
   };
 });
 import { FeedLedger } from '../../src/feed/ledger';
@@ -51,6 +60,7 @@ import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
+  HEAD_BACKFILL_WAIT_MS,
   feedAlarmIntervalMs,
   type UtsFeedDO,
 } from '../../src/feed/UtsFeedDO';
@@ -70,6 +80,8 @@ import { config, env } from './test-env';
 const feedStub = (feed: number) => getFeedStub(env, config, feed);
 
 afterEach(() => {
+  feedBackfill.mode = 'real';
+  feedBackfill.delayMs = 0;
   vi.restoreAllMocks();
 });
 
@@ -573,19 +585,49 @@ describe('FeedReads call budget', () => {
 });
 
 describe('feed object startup', () => {
-  it('completes the first backfill during load so a restarted object answers a head without an alarm', async () => {
+  async function restartFeed(): Promise<void> {
     const stub = feedStub(0);
     expect((await stub.publicKeys(fixtureRpcAuth('feed', 'publicKeys'))).status).toBe('ok');
     await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
       () => undefined
     );
-    feedBackfill.succeed = true;
-    try {
-      expect(await feedStub(0).head(undefined, fixtureRpcAuth('feed', 'head'))).toMatchObject({
-        status: 'ok',
-      });
-    } finally {
-      feedBackfill.succeed = false;
-    }
+  }
+
+  it('completes the first backfill during load so a restarted object answers a head without an alarm', async () => {
+    await restartFeed();
+    feedBackfill.mode = 'succeed';
+    expect(await feedStub(0).head(undefined, fixtureRpcAuth('feed', 'head'))).toMatchObject({
+      status: 'ok',
+    });
+  });
+
+  it('serves a cold head through FeedReads when the first backfill is fast', async () => {
+    await restartFeed();
+    feedBackfill.mode = 'succeed';
+    const startedAt = Date.now();
+    expect(await env.FEED_READS.head(0)).toMatchObject({ status: 'ok' });
+    expect(Date.now() - startedAt).toBeLessThan(HEAD_BACKFILL_WAIT_MS + 150);
+  });
+
+  it('answers publicKeys while the first backfill is still pending', async () => {
+    await restartFeed();
+    feedBackfill.mode = 'slow';
+    feedBackfill.delayMs = 700;
+    const startedAt = Date.now();
+    expect((await feedStub(0).publicKeys(fixtureRpcAuth('feed', 'publicKeys'))).status).toBe('ok');
+    expect(Date.now() - startedAt).toBeLessThan(400);
+    await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs + 50));
+  });
+
+  it('returns unavailable through FeedReads when the first backfill exceeds the head budget', async () => {
+    await restartFeed();
+    feedBackfill.mode = 'slow';
+    feedBackfill.delayMs = HEAD_BACKFILL_WAIT_MS + 400;
+    const startedAt = Date.now();
+    expect(await env.FEED_READS.head(0)).toEqual({ status: 'unavailable' });
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(HEAD_BACKFILL_WAIT_MS - 100);
+    expect(elapsed).toBeLessThan(HEAD_BACKFILL_WAIT_MS + 250);
+    await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs - elapsed + 100));
   });
 });

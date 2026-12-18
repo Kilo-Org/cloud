@@ -23,8 +23,16 @@ import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-a
 import { handleDiscordOAuthCallback } from '@/lib/integrations/oauth/platforms/discord-callback';
 import { createSignedToken } from '@/lib/signed-token';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
 }));
 jest.mock('@/lib/integrations/discord-service', () => {
   class DiscordGuildAlreadyConnectedError extends Error {}
@@ -248,6 +256,36 @@ describe('handleDiscordOAuthCallback', () => {
       `/organizations/${ORGANIZATION_ID}/integrations/discord?error=organization_access_required`
     );
     expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization install when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+    const state = await createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+      provider: 'discord',
+      purpose: 'provider_install',
+    });
+
+    const response = await callDiscordCallback(makeRequest(state));
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
+    );
+    expect(mockedConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeDiscordCode).not.toHaveBeenCalled();
+    expect(mockedUpsertDiscordInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
   });
 
   test('updates an organization installation with the authority that permits a server change', async () => {

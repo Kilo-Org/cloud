@@ -16,12 +16,15 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthConnectErrorPath,
+  buildInteractiveOrganizationSsoContext,
   organizationAccessDenialErrorCode,
   redirectToSignInForOAuthConnect,
   signedOrganizationScopeMismatchResponse,
   type SignedOrganizationScopeCredential,
 } from '@/lib/integrations/oauth/common';
+import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   APP_SHELL_FLOW_COOKIE,
   appShellFlowCookieOptions,
@@ -51,6 +54,8 @@ type GitLabOAuthConnectOptions = {
   returnTo?: string | null;
   /** Set when the app shell started the flow; see `VerifiedOAuthState.appShell`. */
   appShell?: boolean;
+  /** Verified interactive SSO context of the caller. */
+  ssoContext?: InteractiveOrganizationSsoContext;
 };
 
 type GitLabConnectCaller = {
@@ -59,6 +64,8 @@ type GitLabConnectCaller = {
   credential?: SignedOrganizationScopeCredential;
   /** The app shell supplies its own session, and every redirect stays on its page. */
   shellSession?: AppShellSession;
+  /** Verified interactive SSO context; legacy app-shell sessions omit browserSso. */
+  ssoContext?: InteractiveOrganizationSsoContext;
 };
 
 /**
@@ -94,7 +101,10 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
     );
     if (scopeMismatch) return scopeMismatch;
 
-    return await startGitLabOAuthConnect(request, { user: auth.user });
+    return await startGitLabOAuthConnect(request, {
+      user: auth.user,
+      ssoContext: buildInteractiveOrganizationSsoContext(auth),
+    });
   } catch (error) {
     return gitLabConnectFailure(request, error);
   }
@@ -107,7 +117,7 @@ export async function handleGitLabOAuthConnect(request: NextRequest) {
  */
 export async function startGitLabOAuthConnect(
   request: NextRequest,
-  { user, shellSession }: GitLabConnectCaller
+  { user, shellSession, ssoContext }: GitLabConnectCaller
 ): Promise<Response> {
   const searchParams = request.nextUrl.searchParams;
   const organizationId = searchParams.get('organizationId');
@@ -124,6 +134,7 @@ export async function startGitLabOAuthConnect(
     instanceUrl,
     returnTo,
     appShell: shellSession !== undefined,
+    ssoContext,
   });
 
   const response = NextResponse.redirect(url);
@@ -180,7 +191,11 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    return await startGitLabOAuthConnectPost(request, { user: auth.user, credential: auth });
+    return await startGitLabOAuthConnectPost(request, {
+      user: auth.user,
+      credential: auth,
+      ssoContext: buildInteractiveOrganizationSsoContext(auth),
+    });
   } catch (error) {
     return gitLabConnectPostFailure(request, error);
   }
@@ -192,7 +207,7 @@ export async function handleGitLabOAuthConnectPost(request: NextRequest): Promis
  */
 export async function startGitLabOAuthConnectPost(
   request: NextRequest,
-  { user, credential, shellSession }: GitLabConnectCaller
+  { user, credential, shellSession, ssoContext }: GitLabConnectCaller
 ): Promise<Response> {
   let organizationId: string | null = null;
   let hasCustomCredentials = false;
@@ -225,6 +240,7 @@ export async function startGitLabOAuthConnectPost(
       clientSecret,
       returnTo,
       appShell: shellSession !== undefined,
+      ssoContext,
     });
 
     const response = NextResponse.json({ url });
@@ -292,9 +308,10 @@ async function buildGitLabConnectOAuthUrl(
     clientSecret,
     returnTo,
     appShell,
+    ssoContext,
   }: GitLabOAuthConnectOptions
 ): Promise<{ url: string; state: string }> {
-  const owner = await resolveGitLabOAuthOwner(user, organizationId);
+  const owner = await resolveGitLabOAuthOwner(user, organizationId, ssoContext);
   const customCredentials = clientId && clientSecret ? { clientId, clientSecret } : undefined;
   const normalizedInstanceUrl = instanceUrl ? normalizeGitLabInstanceUrl(instanceUrl) : undefined;
   const usesCustomInstance =
@@ -332,7 +349,8 @@ async function buildGitLabConnectOAuthUrl(
 
 async function resolveGitLabOAuthOwner(
   user: AuthenticatedOAuthUser,
-  organizationId: string | null
+  organizationId: string | null,
+  ssoContext: InteractiveOrganizationSsoContext | undefined
 ): Promise<Owner> {
   if (!organizationId) {
     return { type: 'user', id: user.id };
@@ -344,5 +362,6 @@ async function resolveGitLabOAuthOwner(
   // independent of the current row state. Binding a credential is
   // membership-only: a staff or support grant never stands in.
   await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
+  await assertOAuthOrganizationSso(ssoContext ?? {}, organizationId);
   return { type: 'org', id: organizationId };
 }

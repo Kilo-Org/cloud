@@ -7,7 +7,10 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { buildBitbucketOAuthUrl } from '@/lib/integrations/platforms/bitbucket/adapter';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import {
+  OrganizationSsoRequiredError,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthConnectErrorPath,
+  buildInteractiveOrganizationSsoContext,
   redirectToSignInForOAuthConnect,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
@@ -39,6 +42,7 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
       : { type: 'user', id: user.id };
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), owner.id);
     }
 
     const returnToParam = request.nextUrl.searchParams.get('returnTo');
@@ -53,6 +57,14 @@ export async function handleBitbucketOAuthConnect(request: NextRequest): Promise
     );
     return NextResponse.redirect(buildBitbucketOAuthUrl(state));
   } catch (error) {
+    if (error instanceof OrganizationSsoRequiredError) {
+      return NextResponse.redirect(
+        new URL(
+          buildIntegrationOAuthConnectErrorPath(PLATFORM.BITBUCKET, organizationId, 'sso_required'),
+          APP_URL
+        )
+      );
+    }
     captureException(error, {
       tags: { endpoint: 'bitbucket/connect', source: 'bitbucket_oauth' },
       extra: { hasOrganizationId: Boolean(organizationId) },

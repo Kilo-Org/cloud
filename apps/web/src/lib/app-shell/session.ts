@@ -10,6 +10,7 @@ import {
   readScopedUtsBrowserSession,
   type ScopedUtsBrowserSession,
 } from '@kilocode/web-shared/lib/user/server';
+import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { APP_SHELL_PREFIX } from './shell-paths';
 
@@ -129,7 +130,16 @@ async function isAppShellAccountRestricted(user: User): Promise<boolean> {
 }
 
 export type AppShellUserLookup =
-  | { status: 'active'; user: User }
+  | {
+      status: 'active';
+      user: User;
+      /**
+       * Verified browser SSO provenance from a UTS-backed shell session.
+       * Undefined for legacy pepper-only sessions; present (possibly empty) for
+       * UTS-backed sessions so organization SSO policy is enforced.
+       */
+      browserSso?: InteractiveOrganizationSsoContext['browserSso'];
+    }
   | { status: 'gone' }
   | { status: 'restricted' }
   | { status: 'revoked' };
@@ -147,6 +157,7 @@ export async function loadAppShellUser(
   source?: { browser: ScopedUtsBrowserSession | null } | { cookieHeader: string | null }
 ): Promise<AppShellUserLookup> {
   let user: User | undefined;
+  let browserSso: InteractiveOrganizationSsoContext['browserSso'];
   if (session.utsSessionId === null) {
     user = await findUserById(session.userId);
     if (!user) return { status: 'gone' };
@@ -167,11 +178,23 @@ export async function loadAppShellUser(
         : { status: 'revoked' };
     }
     user = carried.user;
+    browserSso = {
+      ...(carried.ssoSourceOrganizationId === undefined
+        ? {}
+        : { ssoOrganizationId: carried.ssoSourceOrganizationId }),
+      ...(carried.browserSessionSsoOrganization === undefined
+        ? {}
+        : { workosOrganizationId: carried.browserSessionSsoOrganization }),
+    };
   }
   if (session.webSessionBinding !== webSessionBinding(user.web_session_pepper)) {
     return { status: 'revoked' };
   }
-  return { status: 'active', user };
+  return {
+    status: 'active',
+    user,
+    ...(browserSso === undefined ? {} : { browserSso }),
+  };
 }
 
 /** The shell session named by the request's cookies, when it is valid. */
@@ -180,14 +203,25 @@ export async function readAppShellSession(): Promise<AppShellSession | null> {
   return await verifyAppShellSessionToken(store.get(APP_SHELL_SESSION_COOKIE)?.value);
 }
 
-export type ActiveAppShellSession = { session: AppShellSession; user: User };
+export type ActiveAppShellSession = {
+  session: AppShellSession;
+  user: User;
+  /** Verified browser SSO provenance; undefined for legacy pepper-only sessions. */
+  browserSso?: InteractiveOrganizationSsoContext['browserSso'];
+};
 
 /** Resolves a shell actor without replacing the shell cookie's authority with a web login. */
 export async function readActiveAppShellSession(): Promise<ActiveAppShellSession | null> {
   const session = await readAppShellSession();
   if (!session) return null;
   const lookup = await loadAppShellUser(session);
-  return lookup.status === 'active' ? { session, user: lookup.user } : null;
+  return lookup.status === 'active'
+    ? {
+        session,
+        user: lookup.user,
+        ...(lookup.browserSso === undefined ? {} : { browserSso: lookup.browserSso }),
+      }
+    : null;
 }
 
 export async function requireAppShellUser(): Promise<User | null> {

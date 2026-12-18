@@ -14,8 +14,10 @@ import { PLATFORM } from '@/lib/integrations/core/constants';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
+  buildInteractiveOrganizationSsoContext,
   organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
   signedOrganizationScopeMismatchResponse,
@@ -131,6 +133,7 @@ export async function handleDoltHubOAuthCallback(request: NextRequest) {
       // installing or replacing it needs the role that governs integrations,
       // not just membership.
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      await assertOAuthOrganizationSso(buildInteractiveOrganizationSsoContext(auth), owner.id);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
     }

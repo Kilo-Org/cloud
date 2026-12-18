@@ -8,7 +8,15 @@ import { getDiscordOAuthUrl } from '@/lib/integrations/discord-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { beginProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 
+const mockAssertOrganizationSso = jest.fn(
+  async (_context: unknown, _organizationId: unknown) => undefined
+);
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  assertOrganizationSso: (context: unknown, organizationId: unknown) =>
+    mockAssertOrganizationSso(context, organizationId),
+}));
 jest.mock('@/lib/integrations/discord-service', () => ({
   getDiscordOAuthUrl: jest.fn(),
 }));
@@ -102,6 +110,31 @@ describe('GET /api/integrations/discord/connect', () => {
 
     expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
       `/organizations/${ORGANIZATION_ID}/integrations/discord?error=permission_required`
+    );
+    expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
+
+  test('refuses an organization connect when the live SSO policy denies a non-SSO session', async () => {
+    mockAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' })
+    );
+
+    const response = await callDiscordConnect(
+      makeRequest(`/api/integrations/discord/connect?organizationId=${ORGANIZATION_ID}`)
+    );
+
+    expect(`${redirectUrl(response).pathname}${redirectUrl(response).search}`).toBe(
+      `/organizations/${ORGANIZATION_ID}/integrations/discord?error=sso_required`
+    );
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalledWith(
+      expect.objectContaining({ id: USER_ID }),
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+      expect.objectContaining({ browserSso: {} }),
+      ORGANIZATION_ID
     );
     expect(mockedGetDiscordOAuthUrl).not.toHaveBeenCalled();
     expect(mockedBeginProviderOAuthAttempt).not.toHaveBeenCalled();

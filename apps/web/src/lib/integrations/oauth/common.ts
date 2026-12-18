@@ -5,7 +5,10 @@ import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -33,12 +36,48 @@ import type { Owner } from '@/lib/integrations/core/types';
 import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrations/oauth/paths';
 
 /**
+ * A live organization SSO policy refused the caller's verified interactive
+ * credential. Distinct from other TRPCError FORBIDDEN failures (for example an
+ * expired trial from subscription checks) so only SSO refusals map to
+ * `sso_required`.
+ */
+export class OrganizationSsoRequiredError extends Error {
+  constructor(message = 'This organization requires SSO sign-in') {
+    super(message);
+    this.name = 'OrganizationSsoRequiredError';
+  }
+}
+
+/**
+ * Enforces an organization's live SSO policy for an organization-scoped OAuth
+ * flow. `assertOrganizationSso` answers a policy refusal with TRPCError
+ * FORBIDDEN and a policy read failure with SERVICE_UNAVAILABLE; the former
+ * becomes `OrganizationSsoRequiredError` (mapped to `sso_required`) and the
+ * latter propagates so every route fails closed.
+ */
+export async function assertOAuthOrganizationSso(
+  context: InteractiveOrganizationSsoContext,
+  organizationId: string | null | undefined
+): Promise<void> {
+  if (!organizationId) return;
+  try {
+    await assertOrganizationSso(context, organizationId.toLowerCase());
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+      throw new OrganizationSsoRequiredError(error.message);
+    }
+    throw error;
+  }
+}
+
+/**
  * Maps an organization-access denial to a user-facing OAuth error code.
  * `ensureMemberOrganizationAccess` throws the same UNAUTHORIZED code for both
  * "no membership" and "insufficient role", so the message distinguishes them.
  * Returns null when the error is not an expected access denial.
  */
 export function organizationAccessDenialErrorCode(error: unknown): string | null {
+  if (error instanceof OrganizationSsoRequiredError) return 'sso_required';
   if (!(error instanceof TRPCError) || error.code !== 'UNAUTHORIZED') return null;
   if (error.message === 'You do not have access to this organization') {
     return 'organization_access_required';
@@ -56,6 +95,8 @@ type AuthenticatedOAuthUser = User;
 export type ResolveConnectOwnerOptions = {
   organizationRoles?: readonly OrganizationRole[];
   requireActiveOrganizationSubscription?: boolean;
+  /** Verified interactive SSO provenance of the caller; enforces org SSO when present. */
+  ssoContext?: InteractiveOrganizationSsoContext;
 };
 
 export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
@@ -127,14 +168,17 @@ export async function cancelMissingCodeProviderOAuthAttempt(input: {
   state: string | null;
   user: AuthenticatedOAuthUser;
   provider: ReservedOAuthProvider;
+  ssoContext: InteractiveOrganizationSsoContext;
 }): Promise<boolean> {
   const verified = await verifyOAuthState(input.state);
   if (!input.state || !verified || verified.purpose !== 'provider_install') return false;
   if (verified.userId !== input.user.id) return false;
   const owner = parseOAuthStateOwner(verified.owner);
   if (!owner) return false;
-  if (owner.type === 'org') await ensureMemberOrganizationAccess(input.user, owner.id);
-  else if (owner.id !== input.user.id) return false;
+  if (owner.type === 'org') {
+    await ensureMemberOrganizationAccess(input.user, owner.id);
+    await assertOAuthOrganizationSso(input.ssoContext, owner.id);
+  } else if (owner.id !== input.user.id) return false;
   return cancelProviderOAuthAttempt({
     actorUserId: input.user.id,
     owner,
@@ -232,6 +276,9 @@ export async function resolveOAuthConnectOwner(
   }
 
   await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
+  if (options.ssoContext !== undefined) {
+    await assertOAuthOrganizationSso(options.ssoContext, organizationId);
+  }
 
   if (options.requireActiveOrganizationSubscription) {
     await requireActiveSubscriptionOrTrial(organizationId);
@@ -257,7 +304,11 @@ export async function handleStatefulPlatformOAuthConnect(
       request.nextUrl.searchParams.get('organizationId')
     );
     if (scopeMismatch) return scopeMismatch;
-    return await startStatefulOAuthConnect(request, { ...options, user: auth.user });
+    return await startStatefulOAuthConnect(request, {
+      ...options,
+      user: auth.user,
+      ssoContext: buildInteractiveOrganizationSsoContext(auth),
+    });
   } catch (error) {
     return oauthConnectFailure(request, options.platform, error, options.source);
   }
@@ -279,11 +330,13 @@ export async function startStatefulOAuthConnect(
     buildOAuthUrl,
     organizationRoles,
     requireActiveOrganizationSubscription,
+    ssoContext,
   } = options;
   const organizationId = request.nextUrl.searchParams.get('organizationId');
   const { owner } = await resolveOAuthConnectOwner(request, user, {
     organizationRoles,
     requireActiveOrganizationSubscription,
+    ...(ssoContext === undefined ? {} : { ssoContext }),
   });
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
   const returnTo = shellSession
@@ -440,8 +493,34 @@ export function buildInteractiveOrganizationSsoContext(
 
 export type OAuthCallbackActor =
   | { status: 'web_session'; user: AuthenticatedOAuthUser; auth: AuthenticatedOAuthResponse }
-  | { status: 'app_shell'; user: AuthenticatedOAuthUser }
+  | {
+      status: 'app_shell';
+      user: AuthenticatedOAuthUser;
+      /** Undefined for legacy pepper-only shell sessions; an object (possibly empty) for UTS-backed sessions. */
+      browserSso?: InteractiveOrganizationSsoContext['browserSso'];
+    }
   | { status: 'unauthenticated' };
+
+/**
+ * Builds an interactive SSO context from verified browser SSO provenance. An
+ * undefined provenance (legacy app-shell sessions) omits `browserSso`, which
+ * keeps those flows backward-compatible; UTS-backed app-shell sessions pass
+ * an object (possibly empty) so the live organization policy is enforced.
+ */
+export function buildBrowserSsoContext(
+  browserSso: InteractiveOrganizationSsoContext['browserSso']
+): InteractiveOrganizationSsoContext {
+  return browserSso === undefined ? {} : { browserSso };
+}
+
+/** The interactive SSO context for an authenticated OAuth callback actor. */
+export function oauthCallbackActorSsoContext(
+  actor: OAuthCallbackActor
+): InteractiveOrganizationSsoContext {
+  if (actor.status === 'web_session') return buildInteractiveOrganizationSsoContext(actor.auth);
+  if (actor.status === 'app_shell') return buildBrowserSsoContext(actor.browserSso);
+  return {};
+}
 
 /**
  * Who is completing this OAuth callback.
@@ -468,7 +547,11 @@ export async function resolveOAuthCallbackActor(input: {
     cookieHeader: input.request.headers.get('cookie'),
   });
   return lookup.status === 'active'
-    ? { status: 'app_shell', user: lookup.user }
+    ? {
+        status: 'app_shell',
+        user: lookup.user,
+        ...(lookup.browserSso === undefined ? {} : { browserSso: lookup.browserSso }),
+      }
     : { status: 'unauthenticated' };
 }
 

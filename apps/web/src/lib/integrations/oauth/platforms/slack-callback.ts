@@ -22,6 +22,8 @@ import {
   parseOAuthStateOwner,
   resolveOAuthCallbackActor,
   cancelMissingCodeProviderOAuthAttempt,
+  assertOAuthOrganizationSso,
+  oauthCallbackActorSsoContext,
   organizationAccessDenialErrorCode,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
@@ -54,6 +56,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+    const ssoContext = oauthCallbackActorSsoContext(actor);
 
     const verifiedOwner = verified?.owner ? parseOAuthStateOwner(verified.owner) : null;
     if (actor.status === 'web_session') {
@@ -66,7 +69,12 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Handle OAuth errors from Slack
     if (error) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        ssoContext,
+      });
       captureMessage('Slack OAuth error', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -87,7 +95,12 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
 
     // Validate code is present
     if (!code) {
-      await cancelMissingCodeProviderOAuthAttempt({ state, user, provider: 'slack' });
+      await cancelMissingCodeProviderOAuthAttempt({
+        state,
+        user,
+        provider: 'slack',
+        ssoContext,
+      });
       captureMessage('Slack callback missing code', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
@@ -147,6 +160,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
     // organization management authority, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_MANAGE_ROLES);
+      await assertOAuthOrganizationSso(ssoContext, owner.id);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

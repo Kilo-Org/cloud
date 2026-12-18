@@ -23797,6 +23797,61 @@
     ],
     "searchBlob": "maintenance.active List scheduled maintenance windows that are currently announced or in progress for the current user, with title, message, affected services, and start and end times. maintenance active"
   },
+  "marketplace.agents": {
+    "path": "marketplace.agents",
+    "kind": "query",
+    "summary": "List the public Kilo Marketplace agent catalog entries, including each agent's id, name, description, and configuration content. Use it to discover available marketplace agents.",
+    "inputSchema": {},
+    "tags": [
+      "marketplace",
+      "agents"
+    ],
+    "searchBlob": "marketplace.agents List the public Kilo Marketplace agent catalog entries, including each agent's id, name, description, and configuration content. Use it to discover available marketplace agents. marketplace agents"
+  },
+  "marketplace.mcps": {
+    "path": "marketplace.mcps",
+    "kind": "query",
+    "summary": "List the public Kilo Marketplace MCP server catalog entries with their ids, names, descriptions, and connection configurations. Use it to discover available marketplace MCP servers.",
+    "inputSchema": {},
+    "tags": [
+      "marketplace",
+      "mcps"
+    ],
+    "searchBlob": "marketplace.mcps List the public Kilo Marketplace MCP server catalog entries with their ids, names, descriptions, and connection configurations. Use it to discover available marketplace MCP servers. marketplace mcps"
+  },
+  "marketplace.modes": {
+    "path": "marketplace.modes",
+    "kind": "query",
+    "summary": "List the public Kilo Marketplace mode catalog entries, including each mode's id, name, description, and configuration content. Use it to discover available marketplace modes.",
+    "inputSchema": {},
+    "tags": [
+      "marketplace",
+      "modes"
+    ],
+    "searchBlob": "marketplace.modes List the public Kilo Marketplace mode catalog entries, including each mode's id, name, description, and configuration content. Use it to discover available marketplace modes. marketplace modes"
+  },
+  "marketplace.plugins": {
+    "path": "marketplace.plugins",
+    "kind": "query",
+    "summary": "List the public Kilo Marketplace plugin catalog entries with their ids, names, descriptions, and configuration content. Use it to discover available marketplace plugins.",
+    "inputSchema": {},
+    "tags": [
+      "marketplace",
+      "plugins"
+    ],
+    "searchBlob": "marketplace.plugins List the public Kilo Marketplace plugin catalog entries with their ids, names, descriptions, and configuration content. Use it to discover available marketplace plugins. marketplace plugins"
+  },
+  "marketplace.skills": {
+    "path": "marketplace.skills",
+    "kind": "query",
+    "summary": "List the public Kilo Marketplace skill catalog entries, including each skill's id, name, description, and configuration content. Use it to discover available marketplace skills.",
+    "inputSchema": {},
+    "tags": [
+      "marketplace",
+      "skills"
+    ],
+    "searchBlob": "marketplace.skills List the public Kilo Marketplace skill catalog entries, including each skill's id, name, description, and configuration content. Use it to discover available marketplace skills. marketplace skills"
+  },
   "modelPreferences.addFavorite": {
     "path": "modelPreferences.addFavorite",
     "kind": "mutation",

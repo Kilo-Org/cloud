@@ -444,14 +444,6 @@ export interface DownloadHoldNavigation {
   readonly until: number;
 }
 
-const waitFor = (milliseconds: number): Promise<void> => {
-  const { promise, resolve } = Promise.withResolvers<void>();
-
-  setTimeout(resolve, milliseconds);
-
-  return promise;
-};
-
 export const createDownloadHold = ({
   cancel,
   now = Date.now,
@@ -480,6 +472,32 @@ export const createDownloadHold = ({
   const watched = new Set<string>();
   /** The files each tab has already had decided, by the url the browser named: what a late announcement belongs to. */
   const settledFiles = new Map<number, SettledFile[]>();
+  /** Calls waiting for an announcement that may name their item's tab. */
+  const announcementWaiters = new Set<() => void>();
+  /** Calls waiting for a decision or deadline to change what their settle sees. */
+  const settleWaiters = new Set<() => void>();
+
+  /** Wakes every waiter in the set; each waiter removes itself as it wakes. */
+  const wakeWaiters = (waiters: Set<() => void>): void => {
+    for (const wake of waiters) {
+      wake();
+    }
+  };
+
+  /** Waits until either a waiter event wakes this call or the exact deadline arrives. */
+  const waitForWake = (waiters: Set<() => void>, milliseconds: number): Promise<void> => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const finish = (): void => {
+      clearTimeout(timer);
+      waiters.delete(finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, milliseconds));
+
+    waiters.add(finish);
+
+    return promise;
+  };
 
   const announcementKey = (download: DownloadHoldAnnouncement): string =>
     download.guid === undefined || download.guid === ''
@@ -783,6 +801,7 @@ export const createDownloadHold = ({
       tabId: state.tabId,
       url: state.url,
     });
+    wakeWaiters(settleWaiters);
     suggest();
   };
 
@@ -812,6 +831,7 @@ export const createDownloadHold = ({
     suggest();
     report(settled);
     tracked.set(state.itemId, settled);
+    wakeWaiters(settleWaiters);
   };
 
   /** The state a cancelled item settled into: `blocked`, or `escaped` when the browser says otherwise. */
@@ -881,12 +901,14 @@ export const createDownloadHold = ({
         }
       }
 
-      if (now() >= until) {
+      const remaining = until - now();
+
+      if (remaining <= 0) {
         return undefined;
       }
 
-      // eslint-disable-next-line no-await-in-loop -- one bounded poll for the announcement Chrome sends first
-      await waitFor(HOLD_POLL_MS);
+      // eslint-disable-next-line no-await-in-loop -- an announcement wakes this immediately; the timer is the bound
+      await waitForWake(announcementWaiters, remaining);
     }
   };
 
@@ -927,6 +949,7 @@ export const createDownloadHold = ({
     // download while the cancel is still in flight, and that announcement is this item's own event.
     noteSettled(state.tabId, state.url, state.since);
     tracked.set(item.id, state);
+    wakeWaiters(settleWaiters);
 
     if (armed === undefined) {
       void block(state, suggest);
@@ -1059,6 +1082,8 @@ export const createDownloadHold = ({
         list.push(entry);
       }
 
+      wakeWaiters(announcementWaiters);
+      wakeWaiters(settleWaiters);
       watch(entry);
     },
     arm: need => {
@@ -1077,10 +1102,17 @@ export const createDownloadHold = ({
         }
       }
 
+      let changed = false;
+
       for (const [itemId, state] of tracked) {
         if (state.need.session === session) {
           tracked.delete(itemId);
+          changed = true;
         }
+      }
+
+      if (changed) {
+        wakeWaiters(settleWaiters);
       }
     },
     drain: session => {
@@ -1090,10 +1122,17 @@ export const createDownloadHold = ({
 
       // A decided item is remembered until its report is read: a diagnostic reads
       // the states, and a session that has read its reports needs nothing more.
+      let changed = false;
+
       for (const [itemId, state] of tracked) {
         if (state.need.session === session && state.kind !== 'held') {
           tracked.delete(itemId);
+          changed = true;
         }
+      }
+
+      if (changed) {
+        wakeWaiters(settleWaiters);
       }
 
       return reports;
@@ -1117,52 +1156,80 @@ export const createDownloadHold = ({
       let decidedSeen = '';
 
       for (;;) {
-        const states = [...tracked.values()].filter(
-          one => one.need.session === session && one.since >= window.since
-        );
-        const decided = states.filter(one => one.kind !== 'held');
-        const signature = decided.map(one => `${String(one.itemId)}:${one.kind}`).join(',');
+        let stateCount = 0;
+        let decidedCount = 0;
+        let signature = '';
+
+        for (const one of tracked.values()) {
+          if (one.need.session === session && one.since >= window.since) {
+            stateCount += 1;
+
+            if (one.kind !== 'held') {
+              decidedCount += 1;
+              const entry = `${String(one.itemId)}:${one.kind}`;
+              signature = signature === '' ? entry : `${signature},${entry}`;
+            }
+          }
+        }
 
         if (signature !== decidedSeen) {
           decidedSeen = signature;
-          decidedAt = decided.length === 0 ? undefined : now();
+          decidedAt = decidedCount === 0 ? undefined : now();
         }
 
+        const at = now();
         // One gesture can hand the browser several files: a decision that stopped the first is not the whole answer
         // While the click's other item is still on its way, so the call keeps listening until the gesture has been
         // Quiet for the window, or the call's own bound is spent.
-        const quiet = decidedAt !== undefined && now() - decidedAt >= SETTLE_QUIET_MS;
+        const quiet = decidedAt !== undefined && at - decidedAt >= SETTLE_QUIET_MS;
 
-        if (decided.length > 0 && decided.length === states.length && (now() >= until || quiet)) {
+        if (decidedCount > 0 && decidedCount === stateCount && (at >= until || quiet)) {
           return 'decided';
         }
 
-        const sign = window.sign();
+        let sign: DownloadSign = 'none';
 
-        // A download started: the browser creates the item a moment after it announces the file, so the call
-        // Waits for that item instead of answering before it exists.
-        if (sign === 'download') {
-          signed = true;
+        if (stateCount === 0 && !signed) {
+          sign = window.sign();
+
+          // A download started: the browser creates the item a moment after it announces the file, so the call
+          // Waits for that item instead of answering before it exists.
+          if (sign === 'download') {
+            signed = true;
+          }
         }
 
-        if (now() >= until) {
+        if (at >= until) {
           // A decision this call owns is its answer; an item of its own it could not decide, or a file the browser
           // Announced and never created, may exist; nothing at all is a call that started no download.
-          if (decided.length > 0) {
+          if (decidedCount > 0) {
             return 'decided';
           }
 
-          return states.length > 0 || signed ? 'waiting_for_item' : 'no_sign';
+          return stateCount > 0 || signed ? 'waiting_for_item' : 'no_sign';
         }
 
         // An item of this call exists and its decision is not written yet: the call may not answer over it, however
         // The announcement fared — the item itself is proof the browser started the file.
-        if (states.length === 0 && !signed && sign !== 'pending' && now() >= graceUntil) {
+        if (stateCount === 0 && !signed && sign !== 'pending' && at >= graceUntil) {
           return 'no_sign';
         }
 
-        // eslint-disable-next-line no-await-in-loop -- one bounded poll for this call's own decision
-        await waitFor(HOLD_POLL_MS);
+        let delay = until - at;
+
+        if (decidedCount > 0 && decidedCount === stateCount && decidedAt !== undefined) {
+          delay = Math.min(delay, decidedAt + SETTLE_QUIET_MS - at);
+        } else if (stateCount === 0 && !signed) {
+          if (graceUntil > at) {
+            delay = Math.min(delay, graceUntil - at);
+          } else if (sign === 'pending') {
+            // An external Document is still answering: re-check its sign on a bounded cadence until the deadline.
+            delay = Math.min(delay, HOLD_POLL_MS);
+          }
+        }
+
+        // eslint-disable-next-line no-await-in-loop -- decisions and announcements wake this; the timer is the next deadline
+        await waitForWake(settleWaiters, delay);
       }
     },
     tab: input => {

@@ -569,8 +569,8 @@ export class WorkspaceProcesses {
   }
 
   nextWorkspaceProcessSignalAt(): number | null {
-    const pending = liveSandboxProcesses(this.db).filter(
-      record => record.pendingSignal !== null && record.status === 'running'
+    const pending = pendingSandboxProcessSignals(this.db).filter(
+      record => record.status === 'running'
     );
     if (pending.length === 0) return null;
     const expiries = pending

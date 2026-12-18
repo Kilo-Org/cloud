@@ -42,6 +42,7 @@ interface RemoteMcpRequest {
   readonly headers?: unknown;
   readonly body?: unknown;
   readonly signal?: RemoteMcpAbort | null;
+  readonly redirect?: string;
 }
 
 declare const AbortController: new () => RemoteMcpAbortController;
@@ -123,6 +124,11 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
   };
 };
 
+/** Whether a reply is a redirect a custom `fetch` failed to follow as an error. */
+const redirected = (response: Response): boolean =>
+  response.type === 'opaqueredirect' ||
+  (response.status >= 300 && response.status < 400 && response.status !== 304);
+
 /**
  * The `fetch` the transport is given: the caller's, under the deadline.
  *
@@ -131,6 +137,7 @@ const makeDeadline = (timeoutMs: number, caller: RemoteMcpAbort | undefined): De
  * open, and `fetch` resolves when the headers arrive, before the body is read.
  * So the link stays until the operation ends (`stop`), not until the request
  * resolves: removing it earlier would leave the server sending into nothing.
+ * Redirects always fail closed, so credentials never reach a redirect target.
  */
 const bounded =
   (host: RemoteMcpFetchHost, deadline: Deadline): RemoteMcpFetch =>
@@ -139,7 +146,15 @@ const bounded =
     if (upstream !== undefined && upstream !== null) {
       deadline.link(upstream);
     }
-    return host.fetch(url, { ...init, signal: deadline.signal });
+    const response = await host.fetch(url, {
+      ...init,
+      signal: deadline.signal,
+      redirect: 'error',
+    });
+    if (redirected(response)) {
+      throw new Error(`remote MCP request was redirected (${String(response.status)})`);
+    }
+    return response;
   };
 
 /**

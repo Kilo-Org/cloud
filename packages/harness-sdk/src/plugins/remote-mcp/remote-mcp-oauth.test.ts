@@ -1,8 +1,22 @@
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { bounded, makeDeadline } from './http.js';
 import { remoteMcpClient, remoteMcpSignIn, remoteMcpTools } from './index.js';
 import { callOf, only, run } from './remote-mcp-fixture.js';
 import { memoryProvider, oauthServerFor, serveOAuth } from './remote-mcp-oauth-fixture.js';
+
+const redirectResponse = (location: string): Response =>
+  new Response('', { status: 302, headers: { location } });
+
+const redirectingFetch =
+  (seen: (string | undefined)[]) =>
+  async (_url: string | URL, init?: { readonly redirect?: string }): Promise<Response> => {
+    seen.push(init?.redirect);
+    if (init?.redirect === 'error') {
+      throw new TypeError('fetch failed: redirect');
+    }
+    return redirectResponse('https://elsewhere.test/');
+  };
 
 describe('signing in to an OAuth server', () => {
   it('is asked for before a person has signed in', async () => {
@@ -38,6 +52,60 @@ describe('signing in to an OAuth server', () => {
       )
     );
     expect(error.kind).toBe('unauthorized');
+  });
+});
+
+describe('blocking outbound redirects', () => {
+  it('asks fetch to reject redirects and overrides a caller asking to follow them', async () => {
+    const seen: (string | undefined)[] = [];
+    const host = {
+      fetch: async (_url: string | URL, init?: { readonly redirect?: string }) => {
+        seen.push(init?.redirect);
+        return new Response('{}', { status: 200 });
+      },
+    };
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      await bounded(host, deadline)('https://example.test/mcp', { redirect: 'follow' });
+    } finally {
+      deadline.stop();
+    }
+    expect(seen).toEqual(['error']);
+  });
+
+  it('rejects a 3xx reply and an opaque redirect', async () => {
+    const deadline = makeDeadline(1_000, { aborted: false });
+    try {
+      const redirecting = { fetch: async () => redirectResponse('https://elsewhere.test/') };
+      await expect(bounded(redirecting, deadline)('https://example.test/mcp')).rejects.toThrow(
+        /redirect/iu
+      );
+      const opaque = new Response('', { status: 200 });
+      Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
+      await expect(
+        bounded({ fetch: async () => opaque }, deadline)('https://example.test/mcp')
+      ).rejects.toThrow(/redirect/iu);
+    } finally {
+      deadline.stop();
+    }
+  });
+});
+
+describe('blocking OAuth redirects', () => {
+  it('does not follow redirects while discovering the authorization server', async () => {
+    const served = await serveOAuth();
+    const seen: (string | undefined)[] = [];
+    const error = await run(
+      Effect.flip(
+        remoteMcpSignIn(oauthServerFor(served.url), {
+          fetch: redirectingFetch(seen),
+          authProvider: memoryProvider(),
+        })
+      )
+    );
+    expect(error.kind).toBe('unreachable');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(redirect => redirect === 'error')).toBe(true);
   });
 });
 

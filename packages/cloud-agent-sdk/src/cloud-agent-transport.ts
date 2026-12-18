@@ -968,6 +968,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
           config.api.respondToPermission({ sessionId: config.sessionId, ...payload })
         ),
       observeProjected: messages => sources.observeProjected(messages),
+      invalidateConversationSource: () => sources.invalidate(),
       retryBackgroundActivity: () => background?.retry(),
       refreshBackgroundActivity: () => background?.invalidate(),
     };

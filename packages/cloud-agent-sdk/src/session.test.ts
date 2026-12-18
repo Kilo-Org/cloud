@@ -4,7 +4,8 @@
  * Instead of testing through createCloudAgentSession (which requires a WebSocket),
  * we wire the same components directly — mirroring session.ts's event routing logic.
  */
-import { createTestSession, kiloId } from './test-helpers';
+import { createTestSession, kiloId, cloudAgentId } from './test-helpers';
+import { createMemoryStorage } from './storage/memory';
 import { createCloudAgentSession, REMOTE_SESSION_EXIT_NOT_SUPPORTED } from './session';
 import type { RemoteModelState } from './remote-model-catalog';
 import type { KiloSessionId } from './types';
@@ -811,4 +812,154 @@ describe('remote session create and retry commands', () => {
       session.destroy();
     }
   );
+});
+
+describe('conversation source invalidation wiring', () => {
+  const nativeId = `ses_${'w'.repeat(26)}`;
+  const source = {
+    version: 'v2' as const,
+    session: {
+      id: nativeId,
+      location: { directory: '/workspace/app' },
+      time: { created: 1, updated: 2 },
+    },
+  };
+
+  let mockWs: {
+    onopen: ((ev: Event) => void) | null;
+    onmessage: ((ev: MessageEvent) => void) | null;
+    onclose: ((ev: CloseEvent) => void) | null;
+    onerror: ((ev: Event) => void) | null;
+    close: jest.Mock;
+    readyState: number;
+  };
+  let webSocketConstructor: jest.Mock;
+
+  beforeEach(() => {
+    mockWs = {
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      close: jest.fn(),
+      readyState: 1,
+    };
+    webSocketConstructor = jest.fn(() => mockWs);
+    // @ts-expect-error -- minimal WebSocket mock for testing
+    global.WebSocket = webSocketConstructor;
+  });
+
+  afterEach(() => {
+    // @ts-expect-error -- cleanup global mock
+    delete global.WebSocket;
+  });
+
+  async function flushPromises(): Promise<void> {
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+
+  function sendRaw(event: unknown): void {
+    mockWs.onmessage?.({ data: JSON.stringify(event) } as MessageEvent);
+  }
+
+  it('re-materializes rows after storage deletions through the session subscription', async () => {
+    const storage = createMemoryStorage();
+    const subscribeInvalidation = storage.subscribeInvalidation!.bind(storage);
+    let unsubscribeInvalidation: jest.Mock | undefined;
+    storage.subscribeInvalidation = callback => {
+      const wrapped = jest.fn(subscribeInvalidation(callback));
+      unsubscribeInvalidation = wrapped;
+      return wrapped;
+    };
+    const session = createCloudAgentSession({
+      kiloSessionId: kiloId('ses-wiring'),
+      storage,
+      resolveSession: () =>
+        Promise.resolve({
+          type: 'cloud-agent',
+          kiloSessionId: kiloId('ses-wiring'),
+          cloudAgentSessionId: cloudAgentId('workspace_wiring'),
+        }),
+      transport: {
+        getTicket: () => 'local-ticket',
+        api: {
+          send: jest.fn(),
+          interrupt: jest.fn(),
+          cancelQueuedMessage: jest.fn(),
+          answer: jest.fn(),
+          reject: jest.fn(),
+          respondToPermission: jest.fn(),
+        },
+        fetchCloudSnapshotPage: async () => ({
+          kind: 'success',
+          source,
+          info: { id: nativeId },
+          messages: [],
+          nextCursor: null,
+          omittedItemCount: 0,
+          updateCursor: 0,
+          totalCostMicrodollars: 0,
+        }),
+      },
+      websocketBaseUrl: 'ws://example.test',
+    });
+    const messageId = 'msg_wiring';
+    const frame = (eventId: number) => ({
+      eventId,
+      cursor: eventId,
+      sessionId: 'workspace_wiring',
+      streamEventType: 'kilocode',
+      timestamp: '2026-10-23T09:00:00Z',
+      data: {
+        type: 'conversation.message.updated',
+        properties: {
+          sessionID: nativeId,
+          source,
+          message: {
+            id: messageId,
+            type: 'assistant',
+            time: { created: 2, completed: 3 },
+            content: [{ type: 'text', text: 'visible' }],
+          },
+        },
+      },
+    });
+
+    let destroyed = false;
+    try {
+      session.connect();
+      await flushPromises();
+      sendRaw(frame(1));
+      expect(storage.getParts(messageId)).toHaveLength(1);
+
+      storage.clear();
+      expect(storage.getMessageIds()).toEqual([]);
+      sendRaw(frame(2));
+      expect(storage.getMessageIds()).toContain(messageId);
+      expect(storage.getParts(messageId)).toHaveLength(1);
+
+      storage.deleteMessage(messageId);
+      expect(storage.getMessageIds()).toEqual([]);
+      sendRaw(frame(3));
+      expect(storage.getMessageIds()).toContain(messageId);
+      expect(storage.getParts(messageId)).toHaveLength(1);
+
+      // The constructor-scoped subscription survives disconnect/reconnect and
+      // invalidates the replacement transport.
+      session.disconnect();
+      session.connect();
+      await flushPromises();
+      sendRaw(frame(4));
+      storage.clear();
+      sendRaw(frame(5));
+      expect(storage.getMessageIds()).toContain(messageId);
+      expect(storage.getParts(messageId)).toHaveLength(1);
+
+      session.destroy();
+      destroyed = true;
+      expect(unsubscribeInvalidation).toHaveBeenCalledTimes(1);
+    } finally {
+      if (!destroyed) session.destroy();
+    }
+  });
 });

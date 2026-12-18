@@ -43,6 +43,7 @@ function createMemoryStorage(): SessionStorage {
 
   let batchDepth = 0;
   let pendingMessageIdsNotification = false;
+  let pendingInvalidationNotification = false;
   const pendingMessageNotifications = new Set<string>();
   const pendingPartsNotifications = new Set<string>();
 
@@ -62,9 +63,14 @@ function createMemoryStorage(): SessionStorage {
     pendingPartsNotifications.add(messageId);
   }
 
+  function notifyInvalidated(): void {
+    pendingInvalidationNotification = true;
+  }
+
   const subscribers = {
     subscribe: (key: SessionSubscriptionKey, callback: () => void) =>
       rawSubscribers.subscribe(key, callback),
+    subscribeInvalidated: (callback: () => void) => rawSubscribers.subscribeInvalidated(callback),
     notify(key: SessionSubscriptionKey): void {
       if (key === messageIdsKey) {
         notifyMessageIds();
@@ -79,6 +85,7 @@ function createMemoryStorage(): SessionStorage {
     notifyMessageIds,
     notifyMessage,
     notifyParts,
+    notifyInvalidated,
   };
 
   function recordMessageId(id: string, inserted: boolean): void {
@@ -99,14 +106,17 @@ function createMemoryStorage(): SessionStorage {
       pendingMessageIdOps = null;
     }
     const notifyIds = pendingMessageIdsNotification;
+    const notifyInvalidation = pendingInvalidationNotification;
     const messageNotifications = [...pendingMessageNotifications];
     const partsNotifications = [...pendingPartsNotifications];
     pendingMessageIdsNotification = false;
+    pendingInvalidationNotification = false;
     pendingMessageNotifications.clear();
     pendingPartsNotifications.clear();
     for (const messageId of messageNotifications) rawSubscribers.notifyMessage(messageId);
     for (const messageId of partsNotifications) rawSubscribers.notifyParts(messageId);
     if (notifyIds) rawSubscribers.notifyMessageIds();
+    if (notifyInvalidation) rawSubscribers.notifyInvalidated();
   }
 
   const containers: StorageContainers = {
@@ -221,6 +231,7 @@ function createMemoryStorage(): SessionStorage {
     },
 
     subscribe: subscribers.subscribe,
+    subscribeInvalidation: subscribers.subscribeInvalidated,
 
     clear() {
       clearStorage(storage, containers);

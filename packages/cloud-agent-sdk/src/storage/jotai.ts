@@ -103,6 +103,7 @@ function createJotaiStorage(
   let pendingMessagesRevision = false;
   let pendingPartsRevision = false;
   let pendingMessageIdsNotification = false;
+  let pendingInvalidationNotification = false;
   const pendingMessageNotifications = new Set<string>();
   const pendingPartsNotifications = new Set<string>();
 
@@ -123,11 +124,16 @@ function createJotaiStorage(
     pendingPartsNotifications.add(messageId);
   }
 
+  function notifyInvalidated(): void {
+    pendingInvalidationNotification = true;
+  }
+
   // Lifecycle steps and helpers call through this registry. Inside a batch it
   // queues deduplicated notifications; flushPending drains them on exit.
   const subscribers = {
     subscribe: (key: SessionSubscriptionKey, callback: () => void) =>
       rawSubscribers.subscribe(key, callback),
+    subscribeInvalidated: (callback: () => void) => rawSubscribers.subscribeInvalidated(callback),
     notify(key: SessionSubscriptionKey): void {
       if (key === messageIdsKey) {
         notifyMessageIds();
@@ -142,6 +148,7 @@ function createJotaiStorage(
     notifyMessageIds,
     notifyMessage,
     notifyParts,
+    notifyInvalidated,
   };
 
   function markMessagesRevision(): void {
@@ -181,12 +188,14 @@ function createJotaiStorage(
     const commitMessagesRevision = pendingMessagesRevision;
     const commitPartsRevision = pendingPartsRevision;
     const notifyIds = pendingMessageIdsNotification;
+    const notifyInvalidation = pendingInvalidationNotification;
     const messageNotifications = [...pendingMessageNotifications];
     const partsNotifications = [...pendingPartsNotifications];
     pendingMessageIdsChanged = false;
     pendingMessagesRevision = false;
     pendingPartsRevision = false;
     pendingMessageIdsNotification = false;
+    pendingInvalidationNotification = false;
     pendingMessageNotifications.clear();
     pendingPartsNotifications.clear();
 
@@ -200,6 +209,7 @@ function createJotaiStorage(
     for (const messageId of messageNotifications) rawSubscribers.notifyMessage(messageId);
     for (const messageId of partsNotifications) rawSubscribers.notifyParts(messageId);
     if (notifyIds) rawSubscribers.notifyMessageIds();
+    if (notifyInvalidation) rawSubscribers.notifyInvalidated();
   }
 
   // Coalesced delta publication. `applyPartDelta` buffers the incoming chunk
@@ -407,6 +417,7 @@ function createJotaiStorage(
     },
 
     subscribe: subscribers.subscribe,
+    subscribeInvalidation: subscribers.subscribeInvalidated,
 
     clear() {
       clearStorage(storage, containers);

@@ -281,6 +281,13 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
 
   let transport: Transport | null = null;
   let replaying = false;
+  // A structural deletion in storage (clear, message/part removal) can land
+  // outside the transport's read path — a transcript clear, rewind, or live
+  // removal. Drop the source's dedup cache so the next unchanged snapshot
+  // re-materializes the removed rows instead of being suppressed.
+  const unsubscribeStorageInvalidation = storage.subscribeInvalidation?.(() => {
+    transport?.invalidateConversationSource?.();
+  });
   const replayedQueuedMessages = new Map<
     string,
     Extract<ServiceEvent, { type: 'cloud.message.queued' }>
@@ -813,6 +820,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
       disarmUpgradeWatcher?.();
       disarmUpgradeWatcher = null;
       connectGeneration += 1;
+      unsubscribeStorageInvalidation?.();
       if (transport) {
         transport.destroy();
         transport = null;

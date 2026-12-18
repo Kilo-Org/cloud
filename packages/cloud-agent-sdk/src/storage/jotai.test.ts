@@ -879,6 +879,22 @@ describe('createJotaiStorage', () => {
       expect(s.getMessageIds()).toEqual(['keep']);
     });
 
+    test('notifies invalidation subscribers on clear, deleteMessage and deletePart', () => {
+      const cb = jest.fn();
+      const unsub = s.subscribeInvalidation!(cb);
+      s.upsertMessage(makeMsg('msg-1'));
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+      s.deletePart('msg-1', 'p-1');
+      expect(cb).toHaveBeenCalledTimes(1);
+      s.deleteMessage('msg-1');
+      expect(cb).toHaveBeenCalledTimes(2);
+      s.clear();
+      expect(cb).toHaveBeenCalledTimes(3);
+      unsub();
+      s.clear();
+      expect(cb).toHaveBeenCalledTimes(3);
+    });
+
     test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
       const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
       try {

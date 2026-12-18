@@ -43,6 +43,12 @@ type SessionStorage = {
   // Granular subscriptions. Channels: "messageIds", "message:{id}",
   // "parts:{messageId}" (`SessionSubscriptionKey`).
   subscribe(key: SessionSubscriptionKey, callback: () => void): () => void;
+  /**
+   * Register a listener for structural deletions (`clear`, `deleteMessage`,
+   * `deletePart`). Used by readers whose cached projections must not suppress
+   * replaying rows that storage no longer holds.
+   */
+  subscribeInvalidation?(callback: () => void): () => void;
 
   // Bulk operations
   clear(): void;

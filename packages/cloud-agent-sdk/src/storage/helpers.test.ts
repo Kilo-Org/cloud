@@ -553,6 +553,64 @@ describe('upsertPartDroppingStaleSyntheticParts', () => {
     }
   });
 
+  test('keeps the newer ordering evidence when an authoritative replay is older', () => {
+    const completed = makeToolPart('p-1', 'completed', { start: 1, end: 2 });
+    const arr = upsertPartDroppingStaleSyntheticParts('m', [], completed, 200, orderingEvidence);
+    const replay = upsertPartDroppingStaleSyntheticParts(
+      'm',
+      arr,
+      makeToolPart('p-1', 'completed', { start: 1, end: 2 }),
+      100,
+      orderingEvidence,
+      true
+    );
+    expect(replay).toBe(arr);
+    expect(orderingEvidence.get('m\u0000p-1')).toBe(200);
+
+    // A different out-of-order terminal update falling between the replayed
+    // and stored evidence must still lose against the newer stored evidence.
+    const outOfOrder = upsertPartDroppingStaleSyntheticParts(
+      'm',
+      replay,
+      makeToolPart('p-1', 'error', { start: 1, end: 2 }),
+      150,
+      orderingEvidence
+    );
+    expect(outOfOrder).toBe(replay);
+    expect(toolStatus(outOfOrder, 'p-1')).toBe('completed');
+  });
+
+  test('keeps the newer ordering evidence when an older authoritative replay changes the part', () => {
+    const arr = upsertPartDroppingStaleSyntheticParts(
+      'm',
+      [],
+      makeToolPart('p-1', 'completed', { start: 1, end: 2 }),
+      200,
+      orderingEvidence
+    );
+    const replay = upsertPartDroppingStaleSyntheticParts(
+      'm',
+      arr,
+      makeToolPart('p-1', 'completed', { start: 1, end: 3 }),
+      100,
+      orderingEvidence,
+      true
+    );
+    expect(replay).not.toBe(arr);
+    expect(replay[0]).toMatchObject({ state: { status: 'completed', time: { end: 3 } } });
+    expect(orderingEvidence.get('m\u0000p-1')).toBe(200);
+
+    const outOfOrder = upsertPartDroppingStaleSyntheticParts(
+      'm',
+      replay,
+      makeToolPart('p-1', 'error', { start: 1, end: 2 }),
+      150,
+      orderingEvidence
+    );
+    expect(outOfOrder).toBe(replay);
+    expect(toolStatus(outOfOrder, 'p-1')).toBe('completed');
+  });
+
   test('still drops synthetic placeholders when the incoming part is unchanged', () => {
     const realPart = makePart('p-1', 'same');
     const syntheticPart = { ...makePart('optimistic', 'same'), synthetic: true };

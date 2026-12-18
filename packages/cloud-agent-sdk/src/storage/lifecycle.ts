@@ -68,6 +68,7 @@ function deletePartFromStorage(
   forgetPartUpdateTime(containers.evidence, messageId, partId);
   containers.publishPartsRevision();
   publishPartsChanged(containers.snapshot, containers.subscribers, messageId);
+  containers.subscribers.notifyInvalidated();
 }
 
 /** Remove one message row, its parts, and notify every affected channel. */
@@ -98,6 +99,7 @@ function deleteMessageFromStorage(
     containers.publishPartsRevision();
     containers.subscribers.notifyParts(messageId);
   }
+  if (hadMessage || hadParts) containers.subscribers.notifyInvalidated();
 
   if (!hadMessage) return;
   containers.subscribers.notifyMessage(messageId);
@@ -127,6 +129,7 @@ function clearStorage(sessionStorage: SessionStorage, containers: StorageContain
     containers.subscribers.notifyParts(messageId);
   }
   containers.subscribers.notifyMessageIds();
+  containers.subscribers.notifyInvalidated();
 }
 
 export type { StorageContainers };

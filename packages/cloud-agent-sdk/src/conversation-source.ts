@@ -71,13 +71,36 @@ export function createConversationSourceReader(options?: { now?: () => number })
   // Native content order is array position; a text event names its part by ordinal.
   const layouts = new Map<string, Kilo2ContentLayout>();
   const reasoningStarts = new Map<string, Map<string, number>>();
+  // `emittedStates` is kept in recency order: an access re-inserts the entry at
+  // the tail, so expired entries are always at the front and a sweep on write
+  // drops them without scanning live entries.
+  function sweepExpiredEmittedStates(nowMs: number): void {
+    for (const [messageId, state] of emittedStates) {
+      if (nowMs - state.touchedAt < EMITTED_STATE_TTL_MS) break;
+      emittedStates.delete(messageId);
+    }
+  }
+  function storeEmittedState(messageId: string, state: EmittedMessageState): void {
+    sweepExpiredEmittedStates(state.touchedAt);
+    emittedStates.delete(messageId);
+    emittedStates.set(messageId, state);
+    while (emittedStates.size > MAX_TRACKED_MESSAGES) {
+      const oldest = emittedStates.keys().next().value;
+      if (oldest === undefined) break;
+      emittedStates.delete(oldest);
+    }
+  }
   function getEmittedState(messageId: string): EmittedMessageState | undefined {
     const state = emittedStates.get(messageId);
     if (!state) return undefined;
-    if (now() - state.touchedAt >= EMITTED_STATE_TTL_MS) {
+    const nowMs = now();
+    if (nowMs - state.touchedAt >= EMITTED_STATE_TTL_MS) {
       emittedStates.delete(messageId);
       return undefined;
     }
+    state.touchedAt = nowMs;
+    emittedStates.delete(messageId);
+    emittedStates.set(messageId, state);
     return state;
   }
   function invalidateEmittedPart(messageId: string, partId: string): void {
@@ -137,12 +160,11 @@ export function createConversationSourceReader(options?: { now?: () => number })
           events.push({ type: 'message.part.updated', part } satisfies ChatEvent);
         }
       }
-      setBounded(
-        emittedStates,
-        message.id,
-        { info: display.info, parts: nextParts, touchedAt: now() },
-        MAX_TRACKED_MESSAGES
-      );
+      storeEmittedState(message.id, {
+        info: display.info,
+        parts: nextParts,
+        touchedAt: now(),
+      });
       return events;
     }
     if (type !== 'conversation.event') return [];

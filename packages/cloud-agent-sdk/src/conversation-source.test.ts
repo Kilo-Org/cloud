@@ -1311,6 +1311,64 @@ describe('live v2 update diffing', () => {
     expect(snapshot()).toEqual([]);
   });
 
+  it('refreshes emitted state recency when a live event invalidates a part', () => {
+    let clock = 0;
+    const reader = createConversationSourceReader({ now: () => clock });
+    const message = liveMessage('msg_live_refresh', [{ type: 'text', text: 'hello' }]);
+    const snapshot = () =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+
+    expect(snapshot()).toHaveLength(2);
+    clock += 4 * 60 * 1000;
+    reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_text_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: session.id,
+            assistantMessageID: 'msg_live_refresh',
+            ordinal: 0,
+            delta: '!',
+          },
+        },
+      })
+    );
+    // The live event refreshed the entry's recency, so the snapshot is still
+    // within its TTL and re-emits only the invalidated part, not the info row.
+    clock += 2 * 60 * 1000;
+    expect(snapshot()).toEqual([
+      expect.objectContaining({
+        type: 'message.part.updated',
+        part: expect.objectContaining({ id: kilo2PartId('msg_live_refresh', 0) }),
+      }),
+    ]);
+  });
+
+  it('sweeps expired emitted state entries when another message updates', () => {
+    let clock = 0;
+    const reader = createConversationSourceReader({ now: () => clock });
+    const messageA = liveMessage('msg_sweep_a', [{ type: 'text', text: 'a' }]);
+    const messageB = liveMessage('msg_sweep_b', [{ type: 'text', text: 'b' }]);
+    const snapshot = (message: ReturnType<typeof liveMessage>) =>
+      reader.read(wire('conversation.message.updated', { sessionID: session.id, source, message }))
+        .events;
+
+    expect(snapshot(messageA)).toHaveLength(2);
+    clock = 4 * 60 * 1000;
+    expect(snapshot(messageB)).toHaveLength(2);
+    clock = 5 * 60 * 1000;
+    // Writing B sweeps A, whose entry expired while it was untouched.
+    expect(snapshot(messageB)).toEqual([]);
+    // Rewind the fake clock so a lazy TTL check on A would consider its old
+    // entry live; only the eager sweep can make A re-emit.
+    clock = 60 * 1000;
+    expect(snapshot(messageA)).toHaveLength(2);
+  });
+
   it('expires emitted state after the TTL and on explicit invalidation', () => {
     let clock = 0;
     const reader = createConversationSourceReader({ now: () => clock });

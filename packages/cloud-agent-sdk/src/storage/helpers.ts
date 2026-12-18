@@ -240,6 +240,16 @@ function terminalOrder(part: Part, eventTime: number | undefined): number | unde
   return eventTime ?? partSettledAt(part);
 }
 
+/** Keep the newer of the incoming and stored ordering evidence. */
+function newestOrderingEvidence(
+  incoming: number | undefined,
+  stored: number | undefined
+): number | undefined {
+  if (incoming === undefined) return stored;
+  if (stored === undefined) return incoming;
+  return Math.max(incoming, stored);
+}
+
 /**
  * Ordering evidence of a stored running part: the later of the event time the
  * update that applied it carried and the run's `time.start`.
@@ -401,7 +411,7 @@ function upsertPartDroppingStaleSyntheticParts(
         evidence,
         messageId,
         existing.id,
-        eventTime ?? partSettledAt(existing) ?? storedEventTime
+        newestOrderingEvidence(eventTime ?? partSettledAt(existing), storedEventTime)
       );
       if (filtered === arr) return arr;
       return filtered;
@@ -419,7 +429,7 @@ function upsertPartDroppingStaleSyntheticParts(
       evidence,
       messageId,
       nextPart.id,
-      eventTime ?? partSettledAt(nextPart) ?? storedEventTime
+      newestOrderingEvidence(eventTime ?? partSettledAt(nextPart), storedEventTime)
     );
     return nextArr;
   }
@@ -595,14 +605,17 @@ function partsKey(messageId: string): SessionSubscriptionKey {
 
 type SubscriberRegistry = {
   subscribe(key: SessionSubscriptionKey, callback: () => void): () => void;
+  subscribeInvalidated(callback: () => void): () => void;
   notify(key: SessionSubscriptionKey): void;
   notifyMessageIds(): void;
   notifyMessage(messageId: string): void;
   notifyParts(messageId: string): void;
+  notifyInvalidated(): void;
 };
 
 function createSubscriberRegistry(): SubscriberRegistry {
   const subscribers = new Map<string, Set<() => void>>();
+  const invalidated = new Set<() => void>();
   const notify = (key: SessionSubscriptionKey): void => {
     const subs = subscribers.get(key);
     if (!subs) return;
@@ -627,6 +640,12 @@ function createSubscriberRegistry(): SubscriberRegistry {
         if (set.size === 0) subscribers.delete(key);
       };
     },
+    subscribeInvalidated(callback) {
+      invalidated.add(callback);
+      return () => {
+        invalidated.delete(callback);
+      };
+    },
     notify,
     notifyMessageIds() {
       notify(messageIdsKey);
@@ -636,6 +655,15 @@ function createSubscriberRegistry(): SubscriberRegistry {
     },
     notifyParts(messageId) {
       notify(partsKey(messageId));
+    },
+    notifyInvalidated() {
+      for (const callback of invalidated) {
+        try {
+          callback();
+        } catch (error) {
+          console.error('[Storage] Invalidation subscriber threw:', error);
+        }
+      }
     },
   };
 }

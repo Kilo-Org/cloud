@@ -199,6 +199,11 @@ type Transport = {
    * message that is still streaming continue after its stored parts.
    */
   observeProjected?: (messages: SessionSnapshot['messages']) => void;
+  /**
+   * Drop conversation source deduplication state after storage loses rows or
+   * parts outside the live read path.
+   */
+  invalidateConversationSource?: () => void;
 };
 
 /** Factory signature — creates a transport wired to the given sink. */

@@ -283,13 +283,19 @@ export const normalizeStoredConversationStore = (
 
 export const toPersistedConversationStore = (
   store: StoredAgentConversationStore
-): StoredAgentConversationStore => ({
-  ...store,
-  conversations: store.conversations.map(conversation => ({
-    ...conversation,
-    events: toPersistedConversationEvents(conversation.events),
-  })),
-});
+): StoredAgentConversationStore => {
+  let conversations: StoredAgentConversationStore['conversations'] | undefined = undefined;
+
+  for (const [index, conversation] of store.conversations.entries()) {
+    const events = toPersistedConversationEvents(conversation.events);
+    if (events !== conversation.events) {
+      conversations ??= [...store.conversations];
+      conversations[index] = { ...conversation, events };
+    }
+  }
+
+  return conversations === undefined ? store : { ...store, conversations };
+};
 
 interface LoadedConversationStore {
   readonly store: StoredAgentConversationStore;
@@ -332,7 +338,7 @@ const loadStoredConversationStore = async (
 interface PendingConversationWrite {
   readonly generation: number;
   readonly legacyKey: `local:${string}`;
-  readonly snapshot: StoredAgentConversationStore;
+  readonly store: StoredAgentConversationStore;
   readonly storeKey: `local:${string}`;
 }
 
@@ -349,7 +355,7 @@ const persistConversationWrite = async (
     return;
   }
   try {
-    await storage.setItem(write.storeKey, write.snapshot);
+    await storage.setItem(write.storeKey, toPersistedConversationStore(write.store));
   } catch {
     // A rejected write must not escape; the next store update retries the latest snapshot.
     return;
@@ -422,7 +428,7 @@ export const useStoredAgentConversations = (
     const request: PendingConversationWrite = {
       generation: accountScopeGeneration(),
       legacyKey: legacyConversationStoreKey(),
-      snapshot: toPersistedConversationStore(store),
+      store,
       storeKey: conversationStoreKey(),
     };
     const state = writeStateRef.current;

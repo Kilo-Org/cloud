@@ -1,66 +1,74 @@
-import { z } from 'zod';
 import type { AgentConversationEvent } from './agent-conversation';
 
-type ToolCallEvent = Extract<AgentConversationEvent, { readonly type: 'tool-call' }>;
-type ToolResultEvent = Extract<AgentConversationEvent, { readonly type: 'tool-result' }>;
-
-const viewportScreenshotValueSchema = z.looseObject({
-  dataUrl: z.string().startsWith('data:image/'),
-  mediaType: z.string(),
-});
-
-// The persisted counterpart of a screenshot result: dataUrl stripped, mediaType + note kept.
-const persistedScreenshotStubSchema = z
-  .looseObject({
-    mediaType: z.string(),
-    note: z.string(),
-  })
-  .refine(value => !('dataUrl' in value));
+const isLooseObject = (value: unknown): value is Record<string, unknown> =>
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- guards arbitrary tool-result values at the persistence boundary without allocating a schema parse per streaming update.
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 export const isViewportScreenshotValue = (
   value: unknown
-): value is { readonly mediaType: string; readonly dataUrl: string } =>
-  viewportScreenshotValueSchema.safeParse(value).success;
+): value is { readonly mediaType: string; readonly dataUrl: string } => {
+  if (!isLooseObject(value)) {
+    return false;
+  }
+  const { dataUrl, mediaType } = value;
+  return (
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
+    typeof mediaType === 'string' &&
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
+    typeof dataUrl === 'string' &&
+    dataUrl.startsWith('data:image/')
+  );
+};
 
+// The persisted counterpart of a screenshot result: dataUrl stripped, mediaType + note kept.
 export const isPersistedScreenshotStub = (
   value: unknown
-): value is { readonly mediaType: string; readonly note: string } =>
-  persistedScreenshotStubSchema.safeParse(value).success;
-
-const toPersistedToolResult = (
-  event: ToolResultEvent,
-  toolCall: ToolCallEvent | undefined
-): ToolResultEvent => {
-  if (
-    event.ok &&
-    toolCall?.name === 'kilo_browser_take_screenshot' &&
-    isViewportScreenshotValue(event.value)
-  ) {
-    return {
-      ...event,
-      value: {
-        mediaType: event.value.mediaType,
-        note: 'Viewport screenshot omitted from persisted history.',
-      },
-    };
+): value is { readonly mediaType: string; readonly note: string } => {
+  if (!isLooseObject(value)) {
+    return false;
   }
-
-  return event;
+  const { mediaType, note } = value;
+  return (
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
+    typeof mediaType === 'string' &&
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- structural check at the persistence boundary avoids per-update schema parsing allocations.
+    typeof note === 'string' &&
+    !('dataUrl' in value)
+  );
 };
 
 export const toPersistedConversationEvents = (
   events: AgentConversationEvent[]
 ): AgentConversationEvent[] => {
-  const toolCallsById = new Map<string, ToolCallEvent>();
+  let result: AgentConversationEvent[] | undefined = undefined;
+  let screenshotCallIds: Set<string> | undefined = undefined;
 
-  return events.map(event => {
+  for (const [index, event] of events.entries()) {
     if (event.type === 'tool-call') {
-      toolCallsById.set(event.id, event);
-      return event;
+      if (event.name === 'kilo_browser_take_screenshot') {
+        screenshotCallIds ??= new Set();
+        screenshotCallIds.add(event.id);
+      } else {
+        screenshotCallIds?.delete(event.id);
+      }
+    } else if (
+      event.type === 'tool-result' &&
+      event.ok &&
+      screenshotCallIds?.has(event.toolCallId) === true
+    ) {
+      const { value } = event;
+      if (isViewportScreenshotValue(value)) {
+        result ??= [...events];
+        result[index] = {
+          ...event,
+          value: {
+            mediaType: value.mediaType,
+            note: 'Viewport screenshot omitted from persisted history.',
+          },
+        };
+      }
     }
+  }
 
-    return event.type === 'tool-result'
-      ? toPersistedToolResult(event, toolCallsById.get(event.toolCallId))
-      : event;
-  });
+  return result ?? events;
 };

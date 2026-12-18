@@ -857,4 +857,67 @@ describe('single-pass store hydration parse', () => {
       safeParse.mockRestore();
     }
   });
+
+  it('preserves store and conversation references when nothing needs stripping', () => {
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [
+        {
+          events: [createUserMessage('hello')],
+          id: 'conversation-1',
+          title: 'Unchanged chat',
+          updatedAt: '2026-06-30T00:00:00.000Z',
+        },
+      ],
+      openConversationIds: ['conversation-1'],
+    };
+
+    expect(toPersistedConversationStore(store)).toBe(store);
+  });
+
+  it('keeps untouched conversation references when a screenshot is stripped elsewhere', () => {
+    const call = createToolCall({
+      arguments: { scale: 'css' },
+      name: 'kilo_browser_take_screenshot',
+      tabId: 1,
+    });
+    const result = createToolResult({
+      ok: true,
+      toolCallId: call.id,
+      value: { dataUrl: 'data:image/png;base64,c2VjcmV0', mediaType: 'image/png' },
+    });
+    const untouched: StoredAgentConversationStore['conversations'][number] = {
+      events: [createUserMessage('hello')],
+      id: 'conversation-1',
+      title: 'Unchanged chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const changed: StoredAgentConversationStore['conversations'][number] = {
+      events: [call, result],
+      id: 'conversation-2',
+      title: 'Screenshot chat',
+      updatedAt: '2026-06-30T00:00:00.000Z',
+    };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: [untouched, changed],
+      openConversationIds: ['conversation-1'],
+    };
+
+    const persisted = toPersistedConversationStore(store);
+
+    expect(persisted).not.toBe(store);
+    expect(persisted.conversations[0]).toBe(untouched);
+    expect(persisted.conversations[1]).not.toBe(changed);
+    expect(persisted.conversations[1]?.events).toStrictEqual([
+      call,
+      {
+        ...result,
+        value: {
+          mediaType: 'image/png',
+          note: 'Viewport screenshot omitted from persisted history.',
+        },
+      },
+    ]);
+  });
 });

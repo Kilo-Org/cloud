@@ -168,28 +168,91 @@ it('rechecks authorization after a capacity wait before sending retained output'
   vi.useFakeTimers();
   try {
     const control = {
-      readWorkspaceProcessOutput: vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+      readWorkspaceProcessOutput: vi.fn(async () => ({
         ok: true as const,
-        chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('retained') }],
+        chunks: [
+          { seq: 0, stream: 'stdout' as const, data: btoa('first') },
+          { seq: 1, stream: 'stdout' as const, data: btoa('retained') },
+        ],
         process: process('running'),
       })),
     };
     const revalidate = vi.fn(async () => false);
-    // The page is read while the credential is valid; the client takes it only after expiry.
+    // The page is read while the credential is valid; the client takes the first chunk and
+    // resumes reading only after the credential has expired while the second is retained.
     const response = streamExec(control, credentials(Date.now() / 1000 + 5, revalidate), pid);
     const reader = response.body?.getReader();
     if (reader === undefined) throw new Error('expected a stream body');
-    await vi.advanceTimersByTimeAsync(6_000);
+    await vi.advanceTimersByTimeAsync(0);
     const first = await reader.read();
-    expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
-    await vi.advanceTimersByTimeAsync(100);
+    expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual({ type: 'start', pid });
+    await vi.advanceTimersByTimeAsync(4_960);
     const second = await reader.read();
     expect(JSON.parse(new TextDecoder().decode(second.value))).toEqual({
+      type: 'output',
+      seq: 0,
+      stream: 'stdout',
+      data: btoa('first'),
+      encoding: 'base64',
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    const third = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(third.value))).toEqual({
       type: 'exit',
       exitCode: null,
       error: 'unauthorized',
     });
+    expect(control.readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    expect(revalidate).toHaveBeenCalledTimes(1);
     await reader.cancel();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps streaming when the client resumes reading during a credential check', async () => {
+  vi.useFakeTimers();
+  try {
+    const readWorkspaceProcessOutput = vi.fn(async () => ({
+      ok: true as const,
+      chunks: [{ seq: 0, stream: 'stdout' as const, data: btoa('page') }],
+      process: process('running'),
+    }));
+    const startedAt = Date.now();
+    let resolveRevalidate: ((value: boolean) => void) | undefined;
+    const revalidate = vi.fn(() => {
+      if (Date.now() - startedAt >= 30_000 && resolveRevalidate === undefined) {
+        return new Promise<boolean>(resolve => {
+          resolveRevalidate = resolve;
+        });
+      }
+      return Promise.resolve(true);
+    });
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120, revalidate),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const first = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(first.value))).toEqual({ type: 'start', pid });
+      expect(resolveRevalidate).toBeDefined();
+      resolveRevalidate?.(true);
+      await vi.advanceTimersByTimeAsync(0);
+      const second = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(second.value))).toEqual({
+        type: 'output',
+        seq: 0,
+        stream: 'stdout',
+        data: btoa('page'),
+        encoding: 'base64',
+      });
+    } finally {
+      await reader.cancel();
+    }
   } finally {
     vi.useRealTimers();
   }

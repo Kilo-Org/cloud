@@ -49,6 +49,9 @@ export function streamExec(
         while (!cancelled) {
           if (hasCapacity()) return true;
           if (!(await authorized())) return false;
+          // The client can resume reading while revalidation is in flight, so check again
+          // before treating the stream as stalled.
+          if (hasCapacity()) return true;
           if (Date.now() - startedAt >= CAPACITY_WAIT_TIMEOUT_MS) {
             logControlDiagnostic(
               'cloud_agent_sandbox_v1_stream_terminated',

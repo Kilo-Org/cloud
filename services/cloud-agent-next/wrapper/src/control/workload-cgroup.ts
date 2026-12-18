@@ -17,7 +17,11 @@ import type {
   ControlDiagnosticFields,
   ControlDiagnosticReporter,
 } from '../../../src/shared/control-diagnostics.js';
-import { isKiloServerProcess, readMemTotalBytes } from '../tool-cgroup.js';
+import {
+  isKiloServerProcess,
+  isNativeKiloServerBinary,
+  readMemTotalBytes,
+} from '../tool-cgroup.js';
 
 export const CONTROL_WORKLOAD_CGROUP_ENV = 'CONTROL_WORKLOAD_CGROUP';
 export const CONTROL_WORKLOAD_RESERVE_MB_ENV = 'CONTROL_WORKLOAD_RESERVE_MB';
@@ -114,7 +118,13 @@ export type ControlWorkload = {
   failure?: WorkloadFailure;
 };
 
-export type WorkloadProcessEntry = { pid: number; ppid: number; argv: string[] };
+export type WorkloadProcessEntry = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  startedAt?: string;
+  exe?: string;
+};
 
 export type WorkloadStats = {
   currentBytes?: number;
@@ -360,7 +370,8 @@ export function computeWorkloadBudget(input: {
 export function classifyWorkloadMembers(
   members: Iterable<number>,
   table: Map<number, WorkloadProcessEntry>,
-  rootPid: number
+  rootPid: number,
+  baselineIdentities?: ReadonlySet<string>
 ): { serverPids: number[]; toolPids: number[] } {
   const memberSet = new Set(members);
   const childrenByPpid = new Map<number, WorkloadProcessEntry[]>();
@@ -372,13 +383,29 @@ export function classifyWorkloadMembers(
   const serverPids: number[] = [];
   const toolPids: number[] = [];
   const reached = new Set<number>();
-  const queue = [rootPid];
+  const baselineServer = (entry: WorkloadProcessEntry): boolean => {
+    if (baselineIdentities === undefined) return true;
+    return (
+      entry.startedAt !== undefined && baselineIdentities.has(`${entry.pid}:${entry.startedAt}`)
+    );
+  };
+  const queue: { pid: number; serverChain: boolean }[] = [{ pid: rootPid, serverChain: true }];
   for (let index = 0; index < queue.length; index += 1) {
-    for (const child of childrenByPpid.get(queue[index]) ?? []) {
+    const parent = queue[index];
+    for (const child of childrenByPpid.get(parent.pid) ?? []) {
       if (!memberSet.has(child.pid) || reached.has(child.pid)) continue;
       reached.add(child.pid);
-      (isKiloServerProcess(child.argv) ? serverPids : toolPids).push(child.pid);
-      queue.push(child.pid);
+      const server = parent.serverChain && baselineServer(child) && isKiloServerProcess(child);
+      if (server) {
+        serverPids.push(child.pid);
+        queue.push({
+          pid: child.pid,
+          serverChain: !isNativeKiloServerBinary(child),
+        });
+      } else {
+        toolPids.push(child.pid);
+        queue.push({ pid: child.pid, serverChain: false });
+      }
     }
   }
   for (const pid of memberSet) {

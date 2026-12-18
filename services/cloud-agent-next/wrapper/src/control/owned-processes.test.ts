@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { classifyWorkloadMembers } from './workload-cgroup.js';
 import {
   confirmedWorkloadMembers,
   isKernelThread,
@@ -247,5 +248,34 @@ describe('setup descendants', () => {
     expect(setupDescendants(entries, baseline, self).map(entry => entry.pid)).toEqual([
       201, 202, 203, 204,
     ]);
+  });
+});
+
+describe('workload member classification', () => {
+  const entry = (
+    pid: number,
+    ppid: number,
+    argv: string[],
+    exe: string,
+    startedAt = '1'
+  ) => ({ pid, ppid, argv, exe, startedAt });
+
+  it('only allows baseline server identities along a contiguous server chain', () => {
+    const table = new Map([
+      [100, entry(100, 1, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node')],
+      [101, entry(101, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node', '2')],
+      [102, entry(102, 100, ['bash', '-c', 'tool'], '/usr/bin/bash')],
+      [103, entry(103, 102, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo')],
+      [104, entry(104, 100, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '9')],
+    ]);
+    const result = classifyWorkloadMembers(
+      [100, 101, 102, 103, 104],
+      table,
+      100,
+      new Set(['100:1', '101:2'])
+    );
+
+    expect(result.serverPids).toEqual([101]);
+    expect(result.toolPids.sort((a, b) => a - b)).toEqual([102, 103, 104]);
   });
 });

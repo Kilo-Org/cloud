@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -38,7 +38,42 @@ function makeCgroupRoot(): string {
   return root;
 }
 
-type FakeProcess = { pid: number; ppid: number; argv: string[]; cgroup?: string };
+type FakeProcess = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  cgroup?: string;
+  exe?: string;
+  startedAt?: number;
+};
+
+function statLine(pid: number, ppid: number, comm: string, startedAt: number): string {
+  const fields = [
+    'S',
+    String(ppid),
+    '1',
+    '1',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    '0',
+    String(startedAt),
+    '0',
+    '0',
+  ];
+  return `${pid} (${comm}) ${fields.join(' ')}`;
+}
 
 function makeProcRoot(processes: FakeProcess[], memTotalKb = MEM_TOTAL_KB): string {
   const root = makeTempDir();
@@ -46,9 +81,13 @@ function makeProcRoot(processes: FakeProcess[], memTotalKb = MEM_TOTAL_KB): stri
   for (const proc of processes) {
     const dir = join(root, String(proc.pid));
     mkdirSync(dir);
-    writeFileSync(join(dir, 'stat'), `${proc.pid} (${proc.argv[0] ?? 'x'}) S ${proc.ppid} 1 1 0`);
+    writeFileSync(
+      join(dir, 'stat'),
+      statLine(proc.pid, proc.ppid, proc.argv[0] ?? 'x', proc.startedAt ?? 1000 + proc.pid)
+    );
     writeFileSync(join(dir, 'cmdline'), proc.argv.join('\0') + '\0');
     writeFileSync(join(dir, 'cgroup'), proc.cgroup ?? '0::/cloudchamber_v2/abc_oci');
+    if (proc.exe !== undefined) symlinkSync(proc.exe, join(dir, 'exe'));
   }
   return root;
 }
@@ -57,8 +96,18 @@ function makeProcRoot(processes: FakeProcess[], memTotalKb = MEM_TOTAL_KB): stri
 const PROCESS_TREE: FakeProcess[] = [
   { pid: 1, ppid: 0, argv: ['sandbox'] },
   { pid: 100, ppid: 1, argv: ['bun', '/usr/local/bin/kilocode-wrapper.js'] },
-  { pid: 101, ppid: 100, argv: ['node', '/usr/local/bin/kilo', 'serve', '--hostname=127.0.0.1'] },
-  { pid: 102, ppid: 101, argv: ['/usr/local/lib/kilo/.kilo', 'serve', '--hostname=127.0.0.1'] },
+  {
+    pid: 101,
+    ppid: 100,
+    argv: ['node', '/usr/local/bin/kilo', 'serve', '--hostname=127.0.0.1'],
+    exe: '/usr/local/bin/node',
+  },
+  {
+    pid: 102,
+    ppid: 101,
+    argv: ['/usr/local/lib/kilo/.kilo', 'serve', '--hostname=127.0.0.1'],
+    exe: '/usr/local/lib/kilo/.kilo',
+  },
   { pid: 103, ppid: 102, argv: ['bash', '-c', 'pnpm --filter web typecheck'] },
   { pid: 104, ppid: 103, argv: ['node', '/repo/node_modules/.bin/tsc', '--noEmit'] },
   { pid: 105, ppid: 100, argv: ['git', 'commit', '-m', 'x'] },
@@ -181,26 +230,104 @@ describe('readMemTotalBytes', () => {
 
 describe('isKiloServerProcess', () => {
   it('matches the kilo serve chain through shims and re-execs', () => {
-    expect(isKiloServerProcess(['node', '/usr/local/bin/kilo', 'serve', '--port=0'])).toBe(true);
-    expect(isKiloServerProcess(['/usr/local/lib/kilo/.kilo', 'serve'])).toBe(true);
-    expect(isKiloServerProcess(['kilo', 'serve'])).toBe(true);
-    expect(isKiloServerProcess(['/usr/local/bin/kilo2', 'serve', '--port=0'])).toBe(true);
-    expect(isKiloServerProcess(['node', '/usr/local/bin/.kilo2', 'serve'])).toBe(true);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '/usr/local/bin/kilo', 'serve', '--port=0'],
+      })
+    ).toBe(true);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/lib/kilo/.kilo',
+        argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
+      })
+    ).toBe(true);
+    expect(isKiloServerProcess({ exe: '/usr/local/bin/kilo', argv: ['kilo', 'serve'] })).toBe(true);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/kilo2',
+        argv: ['/usr/local/bin/kilo2', 'serve', '--port=0'],
+      })
+    ).toBe(true);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '/usr/local/bin/.kilo2', 'serve'],
+      })
+    ).toBe(true);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '/usr/local/bin/../bin/kilo', 'serve'],
+      })
+    ).toBe(true);
   });
 
   it('does not match tool commands', () => {
-    expect(isKiloServerProcess(['bash', '-c', 'pnpm typecheck'])).toBe(false);
-    expect(isKiloServerProcess(['npx', 'serve'])).toBe(false);
+    expect(
+      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'pnpm typecheck'] })
+    ).toBe(false);
+    expect(isKiloServerProcess({ exe: '/usr/bin/npx', argv: ['npx', 'serve'] })).toBe(false);
     // 'serve' inside a shell string is not a standalone argv token
-    expect(isKiloServerProcess(['bash', '-c', 'echo kilo serve'])).toBe(false);
-    expect(isKiloServerProcess(['bash', '-c', 'echo kilo2 serve'])).toBe(false);
+    expect(
+      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo serve'] })
+    ).toBe(false);
+    expect(
+      isKiloServerProcess({ exe: '/usr/bin/bash', argv: ['bash', '-c', 'echo kilo2 serve'] })
+    ).toBe(false);
     // 'kilo' beyond the executable/script positions does not qualify
-    expect(isKiloServerProcess(['node', 'tool.js', 'build', 'serve', '--dir=/kilo'])).toBe(false);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', 'tool.js', 'build', 'serve', '--dir=/kilo'],
+      })
+    ).toBe(false);
     // a script merely named after kilo is not the real binary basename
-    expect(isKiloServerProcess(['node', '/tmp/my-kilo-tool.js', 'serve'])).toBe(false);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '/tmp/my-kilo-tool.js', 'serve'],
+      })
+    ).toBe(false);
     // 'serve' must immediately follow the binary, not just appear somewhere in argv
-    expect(isKiloServerProcess(['/usr/local/bin/kilo', '--flag', 'serve'])).toBe(false);
-    expect(isKiloServerProcess([])).toBe(false);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/kilo',
+        argv: ['/usr/local/bin/kilo', '--flag', 'serve'],
+      })
+    ).toBe(false);
+    expect(isKiloServerProcess({ exe: '/usr/local/bin/kilo', argv: [] })).toBe(false);
+  });
+
+  it('rejects argv spoofing and missing or untrusted kernel exe targets', () => {
+    // exec -a /usr/local/bin/kilo python3 serve
+    expect(
+      isKiloServerProcess({ exe: '/usr/bin/python3', argv: ['/usr/local/bin/kilo', 'serve'] })
+    ).toBe(false);
+    // Missing /proc/<pid>/exe fails closed.
+    expect(isKiloServerProcess({ argv: ['/usr/local/bin/kilo', 'serve'] })).toBe(false);
+    // User-writable copies and traversals outside trusted install prefixes.
+    expect(isKiloServerProcess({ exe: '/tmp/kilo', argv: ['/tmp/kilo', 'serve'] })).toBe(false);
+    expect(
+      isKiloServerProcess({ exe: '/usr/local/bin/node', argv: ['node', '/tmp/kilo', 'serve'] })
+    ).toBe(false);
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '/usr/local/bin/../../tmp/kilo', 'serve'],
+      })
+    ).toBe(false);
+    // node -e ... /usr/local/bin/kilo serve does not execute the script.
+    expect(
+      isKiloServerProcess({
+        exe: '/usr/local/bin/node',
+        argv: ['node', '-e', 'console.log(1)', '/usr/local/bin/kilo', 'serve'],
+      })
+    ).toBe(false);
+    // An arbitrary interpreter under a trusted prefix is not node/bun.
+    expect(
+      isKiloServerProcess({ exe: '/usr/bin/perl', argv: ['perl', '/usr/local/bin/kilo', 'serve'] })
+    ).toBe(false);
   });
 });
 
@@ -208,7 +335,12 @@ describe('readProcessEntries', () => {
   it('reads only the requested pids', async () => {
     const table = await readProcessEntries(makeProcRoot(PROCESS_TREE), [103, 105]);
     expect([...table.keys()].sort((a, b) => a - b)).toEqual([103, 105]);
-    expect(table.get(105)).toEqual({ pid: 105, ppid: 100, argv: ['git', 'commit', '-m', 'x'] });
+    expect(table.get(105)).toEqual({
+      pid: 105,
+      ppid: 100,
+      argv: ['git', 'commit', '-m', 'x'],
+      startedAt: '1105',
+    });
   });
 
   it('does no filesystem work for an empty pid list', async () => {
@@ -275,6 +407,7 @@ describe('readProcessTable / classifyProcesses', () => {
       pid: 103,
       ppid: 102,
       argv: ['bash', '-c', 'pnpm --filter web typecheck'],
+      startedAt: '1103',
     });
   });
 
@@ -285,15 +418,49 @@ describe('readProcessTable / classifyProcesses', () => {
     expect(serverPids.sort((a, b) => a - b)).toEqual([101, 102]);
   });
 
+  it('never promotes tool or post-native descendants into the server chain', async () => {
+    const table = await readProcessTable(
+      makeProcRoot([
+        { pid: 100, ppid: 1, argv: ['bun', '/usr/local/bin/kilocode-wrapper.js'] },
+        { pid: 101, ppid: 100, argv: ['bash', '-c', 'run-tool'], exe: '/usr/bin/bash' },
+        { pid: 102, ppid: 101, argv: ['/usr/local/bin/kilo', 'serve'], exe: '/usr/local/bin/kilo' },
+        {
+          pid: 103,
+          ppid: 100,
+          argv: ['node', '/usr/local/bin/kilo', 'serve'],
+          exe: '/usr/local/bin/node',
+        },
+        { pid: 104, ppid: 103, argv: ['/usr/local/bin/kilo', 'serve'], exe: '/usr/local/bin/kilo' },
+        { pid: 105, ppid: 104, argv: ['/usr/local/bin/kilo', 'serve'], exe: '/usr/local/bin/kilo' },
+      ])
+    );
+    const { toolPids, serverPids } = classifyProcesses(table, 100);
+    expect(serverPids.sort((a, b) => a - b)).toEqual([103, 104]);
+    expect(toolPids.sort((a, b) => a - b)).toEqual([101, 102, 105]);
+  });
+
   it('pidStillMatches accepts an unchanged process and rejects reuse, exec and exit', async () => {
-    const procRoot = makeProcRoot([{ pid: 42, ppid: 7, argv: ['git', 'status'] }]);
-    const snapshot = { pid: 42, ppid: 7, argv: ['git', 'status'] };
+    const procRoot = makeProcRoot([
+      { pid: 42, ppid: 7, argv: ['git', 'status'], exe: '/usr/bin/git', startedAt: 1042 },
+    ]);
+    const snapshot = {
+      pid: 42,
+      ppid: 7,
+      argv: ['git', 'status'],
+      exe: '/usr/bin/git',
+      startedAt: '1042',
+    };
     expect(await pidStillMatches(procRoot, snapshot)).toBe(true);
     // pid reused by a child of a different parent
-    writeFileSync(join(procRoot, '42', 'stat'), '42 (git) S 9 1 1 0');
+    writeFileSync(join(procRoot, '42', 'stat'), statLine(42, 9, 'git', 1042));
     expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
-    // exec()ed into a different command since the snapshot
-    writeFileSync(join(procRoot, '42', 'stat'), '42 (git) S 7 1 1 0');
+    // pid reused by the same parent with a new start time
+    writeFileSync(join(procRoot, '42', 'stat'), statLine(42, 7, 'git', 9999));
+    expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
+    // exec()ed into a different binary/command since the snapshot
+    writeFileSync(join(procRoot, '42', 'stat'), statLine(42, 7, 'git', 1042));
+    rmSync(join(procRoot, '42', 'exe'));
+    symlinkSync('/usr/local/bin/node', join(procRoot, '42', 'exe'));
     writeFileSync(join(procRoot, '42', 'cmdline'), 'node\0tsc\0');
     expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
     // exited

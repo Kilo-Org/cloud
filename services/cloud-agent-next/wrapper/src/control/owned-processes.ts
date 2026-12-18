@@ -18,7 +18,7 @@ import {
   statfsSync,
   writeSync,
 } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, readFile, readdir, readlink } from 'node:fs/promises';
 import path from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -78,7 +78,10 @@ export type OwnedProcessScope = {
   seal(): void;
   dispose(): boolean;
   observesOccupancy(): boolean;
-  captureBaseline(allowed: (argv: string[]) => boolean, deadlineAt?: number): Promise<void>;
+  captureBaseline(
+    allowed: (entry: WorkloadProcessEntry) => boolean,
+    deadlineAt?: number
+  ): Promise<void>;
   /**
    * Record the processes already running before this scope spawned anything, so
    * `stopSpawned` can tell provider-managed processes from setup descendants
@@ -930,7 +933,8 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       const { serverPids, toolPids } = classifyWorkloadMembers(
         reconciled.pids,
         reconciled.table,
-        root
+        root,
+        baseline
       );
       const membersFor = (name: string): Set<number> =>
         confirmed.membership.get(path.normalize(path.join(groupReference, name))) ??
@@ -1421,11 +1425,27 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
           const argv = (await readText(`/proc/${pid}/cmdline`, deadline))
             .split('\0')
             .filter(Boolean);
+          let exe: string | undefined;
+          try {
+            exe = await deadline.wait(() => readlink(`/proc/${pid}/exe`));
+          } catch {
+            exe = undefined;
+          }
           const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
           if (before.identity !== after.identity || before.parent !== after.parent) {
             throw new Error('Native process identity changed');
           }
-          entries.push({ ...after, allowed: allowed(argv) });
+          const startedAt = after.identity.slice(after.identity.indexOf(':') + 1);
+          entries.push({
+            ...after,
+            allowed: allowed({
+              pid,
+              ppid: after.parent,
+              argv,
+              startedAt,
+              ...(exe !== undefined ? { exe } : {}),
+            }),
+          });
         }
         const roots = [...children].filter(live);
         const root = roots[0];

@@ -44,8 +44,8 @@
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
-import { appendFile, readFile, readdir } from 'fs/promises';
-import { join } from 'path';
+import { appendFile, readFile, readdir, readlink } from 'fs/promises';
+import { join, posix } from 'path';
 import {
   TOOL_CGROUP_CPU_WEIGHT_ENV,
   TOOL_CGROUP_OOM_GROUP_ENV,
@@ -188,17 +188,41 @@ export function readMemTotalBytes(procRoot: string): number | undefined {
   }
 }
 
-export type ProcessEntry = { pid: number; ppid: number; argv: string[] };
+export type ProcessEntry = {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  /** Field 22 of /proc/<pid>/stat: immutable process start time (clock ticks). */
+  startedAt?: string;
+  /** Kernel-resolved /proc/<pid>/exe target, or absent when unreadable. */
+  exe?: string;
+};
 
 async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessEntry | undefined> {
   try {
     const stat = await readFile(join(procRoot, String(pid), 'stat'), 'utf8');
     // Format: `pid (comm) state ppid ...` — comm may contain spaces/parens.
     const afterComm = stat.slice(stat.lastIndexOf(')') + 2);
-    const ppid = parseInt(afterComm.split(' ')[1], 10);
+    const fields = afterComm.split(' ');
+    const ppid = parseInt(fields[1], 10);
     if (isNaN(ppid)) return undefined;
+    const startedAtField = fields[19];
+    const startedAt =
+      startedAtField !== undefined && /^\d+$/.test(startedAtField) ? startedAtField : undefined;
     const cmdline = await readFile(join(procRoot, String(pid), 'cmdline'), 'utf8');
-    return { pid, ppid, argv: cmdline.split('\0').filter(Boolean) };
+    let exe: string | undefined;
+    try {
+      exe = await readlink(join(procRoot, String(pid), 'exe'));
+    } catch {
+      exe = undefined;
+    }
+    return {
+      pid,
+      ppid,
+      argv: cmdline.split('\0').filter(Boolean),
+      ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(exe !== undefined ? { exe } : {}),
+    };
   } catch {
     return undefined; // process exited mid-read
   }
@@ -232,41 +256,97 @@ export async function readProcessTable(procRoot: string): Promise<Map<number, Pr
 
 /** Basenames of the real kilo server entrypoint (script or re-exec shim). */
 const KILO_SERVER_BASENAMES = new Set(['kilo', '.kilo', 'kilo2', '.kilo2']);
+const TRUSTED_INTERPRETER_BASENAMES = new Set(['node', 'bun']);
+/** Root-owned install prefixes that may ship the real Kilo binaries and scripts. */
+const TRUSTED_KILO_DIRECTORIES = [
+  '/opt/kilo-cloud/cli/',
+  '/usr/local/bin/',
+  '/usr/local/lib/',
+  '/usr/bin/',
+  '/usr/lib/',
+];
+
+function normalizedTrustedPath(value: string | undefined): string | undefined {
+  if (value === undefined || !value.startsWith('/')) return undefined;
+  const normalized = posix.normalize(value);
+  return TRUSTED_KILO_DIRECTORIES.some(
+    directory => normalized.startsWith(directory) && normalized.length > directory.length
+  )
+    ? normalized
+    : undefined;
+}
+
+function trustedBinaryBasename(value: string | undefined): string | undefined {
+  const normalized = normalizedTrustedPath(value);
+  return normalized === undefined ? undefined : posix.basename(normalized);
+}
+
+function isTrustedKiloBinaryPath(value: string | undefined): boolean {
+  const basename = trustedBinaryBasename(value);
+  return basename !== undefined && KILO_SERVER_BASENAMES.has(basename);
+}
+
+function isTrustedInterpreterPath(value: string | undefined): boolean {
+  const basename = trustedBinaryBasename(value);
+  return basename !== undefined && TRUSTED_INTERPRETER_BASENAMES.has(basename);
+}
+
+/** True when the kernel /proc/<pid>/exe itself is a trusted native Kilo binary. */
+export function isNativeKiloServerBinary(entry: Pick<ProcessEntry, 'exe'>): boolean {
+  return isTrustedKiloBinaryPath(entry.exe);
+}
 
 /**
  * The kilo-server chain must never be group-killed under the tool cap: an OOM
  * group kill there would take the session runtime down with the tool. Matches
  * `kilo serve` invocations through interpreter shims and re-execs (`node
- * /usr/local/bin/kilo serve …`, `.kilo serve …`). Requires an exact basename
- * match on the executable/script argv positions with `serve` as the
- * immediately following token — a substring or "serve anywhere in argv" check
- * would let a tool command merely named/mentioning kilo escape the tool
- * cgroup.
+ * /usr/local/bin/kilo serve …`, `.kilo serve …`). Classification fails closed
+ * unless the kernel-resolved /proc/<pid>/exe points at a trusted root-owned
+ * install prefix: either the real Kilo binary itself or a trusted node/bun
+ * interpreter running a normalized absolute trusted Kilo script with `serve`
+ * immediately after the script. argv alone is user-controlled and never
+ * sufficient.
  */
-export function isKiloServerProcess(argv: string[]): boolean {
-  const candidateIndex = argv
-    .slice(0, 3)
-    .findIndex(arg => KILO_SERVER_BASENAMES.has(arg.slice(arg.lastIndexOf('/') + 1)));
-  return candidateIndex !== -1 && argv[candidateIndex + 1] === 'serve';
+export function isKiloServerProcess(entry: Pick<ProcessEntry, 'argv' | 'exe'>): boolean {
+  const { argv, exe } = entry;
+  if (isTrustedKiloBinaryPath(exe)) {
+    const program = argv[0];
+    if (program === undefined) return false;
+    return (
+      KILO_SERVER_BASENAMES.has(program.slice(program.lastIndexOf('/') + 1)) &&
+      argv[1] === 'serve'
+    );
+  }
+  if (!isTrustedInterpreterPath(exe)) return false;
+  const interpreter = argv[0];
+  if (
+    interpreter === undefined ||
+    !TRUSTED_INTERPRETER_BASENAMES.has(interpreter.slice(interpreter.lastIndexOf('/') + 1))
+  ) {
+    return false;
+  }
+  return isTrustedKiloBinaryPath(argv[1]) && argv[2] === 'serve';
 }
 
 /**
- * True when /proc still shows the same (ppid, argv) for `snapshot.pid`.
- * Checked immediately before migrating a pid: it may have exited after the
- * sweep's /proc snapshot and been reused by an unrelated process, which the
- * cgroup.procs write would then silently capture into the wrong slice. An
- * identical (ppid, argv) replacement would classify identically, so equality
- * suffices; a process that exec()ed since the snapshot is skipped and picked
- * up on the next sweep under its new argv. The residual read→write race is
- * accepted — reuse that fast would mean cycling the whole pid space in
- * microseconds, and a wrongly captured wrapper descendant is re-migrated to
- * its correct slice by the next sweep anyway.
+ * True when /proc still shows the same identity (ppid, start time, exe, argv)
+ * for `snapshot.pid`. Checked immediately before migrating a pid: it may have
+ * exited after the sweep's /proc snapshot and been reused by an unrelated
+ * process, which the cgroup.procs write would then silently capture into the
+ * wrong slice. Start time and exe catch PID reuse and exec races even when
+ * argv is unchanged; a process that exec()ed since the snapshot is skipped and
+ * picked up on the next sweep. The residual read→write race is accepted —
+ * reuse that fast would mean cycling the whole pid space in microseconds, and
+ * a wrongly captured wrapper descendant is re-migrated to its correct slice by
+ * the next sweep anyway.
  */
 export async function pidStillMatches(procRoot: string, snapshot: ProcessEntry): Promise<boolean> {
   const fresh = await readProcessEntry(procRoot, snapshot.pid);
   return (
     fresh !== undefined &&
     fresh.ppid === snapshot.ppid &&
+    (snapshot.startedAt === undefined || fresh.startedAt === snapshot.startedAt) &&
+    (snapshot.exe === undefined || fresh.exe === snapshot.exe) &&
     fresh.argv.length === snapshot.argv.length &&
     fresh.argv.every((arg, index) => arg === snapshot.argv[index])
   );
@@ -293,11 +373,22 @@ export function classifyProcesses(
 
   const toolPids: number[] = [];
   const serverPids: number[] = [];
-  const queue = [rootPid];
+  const queue: { pid: number; serverChain: boolean }[] = [{ pid: rootPid, serverChain: true }];
   for (let i = 0; i < queue.length; i++) {
-    for (const child of childrenByPpid.get(queue[i]) ?? []) {
-      (isKiloServerProcess(child.argv) ? serverPids : toolPids).push(child.pid);
-      queue.push(child.pid);
+    const parent = queue[i];
+    for (const child of childrenByPpid.get(parent.pid) ?? []) {
+      const server = parent.serverChain && isKiloServerProcess(child);
+      if (server) {
+        serverPids.push(child.pid);
+        // A native Kilo binary ends the server chain: its descendants are tools.
+        queue.push({
+          pid: child.pid,
+          serverChain: !isNativeKiloServerBinary(child),
+        });
+      } else {
+        toolPids.push(child.pid);
+        queue.push({ pid: child.pid, serverChain: false });
+      }
     }
   }
   return { toolPids, serverPids };

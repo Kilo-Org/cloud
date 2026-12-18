@@ -3557,6 +3557,13 @@
       "when": 1797580000000,
       "tag": "0507_container_usage_interval_instance_started_index",
       "breakpoints": true
+    },
+    {
+      "idx": 508,
+      "version": "7",
+      "when": 1797586737955,
+      "tag": "0508_usage_hourly_repairs",
+      "breakpoints": true
     }
   ]
 }

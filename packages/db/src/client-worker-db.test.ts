@@ -126,6 +126,38 @@ describe('getWorkerDb transaction bounds', () => {
   });
 });
 
+describe('getWorkerDb relational queries', () => {
+  it('runs relational queries on the transaction connection', async () => {
+    const db = recordingWorkerDb();
+
+    const rows = await db.transaction(tx => tx.query.credit_transactions.findMany());
+
+    expect(rows).toEqual([]);
+    expect(RecordingClient.created).toHaveLength(1);
+    expect(RecordingClient.created[0]?.queries[0]).toBe(`begin; ${workerTransactionBoundsSql}`);
+    expect(RecordingClient.created[0]?.queries[1]).toContain('from "credit_transactions"');
+    expect(RecordingClient.created[0]?.queries.at(-1)).toBe('commit');
+  });
+
+  it('runs relational queries inside nested transactions', async () => {
+    const db = recordingWorkerDb();
+
+    const rows = await db.transaction(tx =>
+      tx.transaction(nested => nested.query.credit_transactions.findMany())
+    );
+
+    expect(rows).toEqual([]);
+    expect(RecordingClient.created).toHaveLength(1);
+    expect(RecordingClient.created[0]?.queries).toEqual([
+      `begin; ${workerTransactionBoundsSql}`,
+      'savepoint sp1',
+      expect.stringContaining('from "credit_transactions"'),
+      'release savepoint sp1',
+      'commit',
+    ]);
+  });
+});
+
 describe('getWorkerDb connection lifetime', () => {
   it('closes the connection when a query releases it', async () => {
     const db = recordingWorkerDb();

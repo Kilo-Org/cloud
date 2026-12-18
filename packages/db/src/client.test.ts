@@ -27,7 +27,11 @@ jest.mock('pg', () => {
 });
 
 jest.mock('drizzle-orm/node-postgres', () => ({
-  drizzle: jest.fn((pool: object) => ({ pool })),
+  drizzle: jest.fn((pool: object, config?: { schema?: unknown }) => ({
+    pool,
+    query: config?.schema ? { findMany: jest.fn() } : undefined,
+    transaction: jest.fn(),
+  })),
 }));
 
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -68,6 +72,24 @@ describe('getWorkerDb', () => {
     });
     expect(drizzleMock.mock.calls[0]?.[0]).not.toBe(drizzleMock.mock.calls[1]?.[0]);
     expect(firstDb).not.toBe(secondDb);
+  });
+
+  it('defers relational query builder initialization until query is accessed', () => {
+    const drizzleMock = jest.mocked(drizzle);
+    drizzleMock.mockClear();
+
+    const db = getWorkerDb(workerConnectionString);
+
+    expect(drizzleMock).toHaveBeenCalledTimes(1);
+    expect(drizzleMock.mock.calls[0]).toHaveLength(1);
+
+    const firstQuery = db.query;
+    const secondQuery = db.query;
+
+    expect(firstQuery).toBeDefined();
+    expect(secondQuery).toBe(firstQuery);
+    expect(drizzleMock).toHaveBeenCalledTimes(2);
+    expect(drizzleMock.mock.calls[1]?.[1]).toMatchObject({ schema: expect.any(Object) });
   });
 });
 

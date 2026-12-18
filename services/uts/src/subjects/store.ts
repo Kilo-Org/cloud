@@ -29,6 +29,7 @@ import {
   workosAnswerOf,
   type RequiredSso,
   type SsoRequirement,
+  type WorkosAnswer,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { syncCredentialReset } from './credential-reset';
@@ -436,12 +437,16 @@ export function identityStoreSubjects(
 
     syncWorkosRelink: async input => {
       const connectionId = input.request.workos_connection_id;
-      const connection = workosAnswerOf(
-        ports.sso
-          ? await ssoAuthorityForConnection(ports.sso, connectionId)
-          : { kind: 'unavailable' },
-        connectionId
-      );
+      // A relink that names no proven connection can never keep its method: nothing to ask.
+      const connection: WorkosAnswer =
+        connectionId === null
+          ? { kind: 'unusable' }
+          : workosAnswerOf(
+              ports.sso
+                ? await ssoAuthorityForConnection(ports.sso, connectionId)
+                : { kind: 'unavailable' },
+              connectionId
+            );
       return await store.transaction(async tx => {
         const result = await syncWorkosRelink(tx, input, connection);
         if ('feedEntries' in result)

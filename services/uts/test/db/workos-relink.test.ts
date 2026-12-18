@@ -3,6 +3,7 @@ import type { WebMirrorImportRequest, WorkosRelinkRequest } from '@kilocode/uts-
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertBrowserSession, TestDatabase } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -25,6 +26,8 @@ let owner: pg.Client;
 let copier: SubjectStore;
 let app: SubjectStore;
 let appWithoutSso: SubjectStore;
+let appCountingSso: SubjectStore;
+let ssoReads = 0;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -45,6 +48,17 @@ beforeAll(async () => {
     ports
   );
   appWithoutSso = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const countingSso: SsoAuthority = async input => {
+    ssoReads++;
+    return await authorityFixture.sso(input);
+  };
+  appCountingSso = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    { sso: countingSso }
+  );
 });
 afterAll(() => db?.drop());
 
@@ -262,6 +276,7 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
       { provider_subject: `other-${body.provider_subject}` },
       { verified_email: `other-${email}` },
       { workos_connection_id: `other-${connection}` },
+      { workos_connection_id: null },
       { delete_passkeys: false },
     ]) {
       await expect(relink({ ...body, ...changed })).rejects.toMatchObject({ sqlState: '22023' });
@@ -507,6 +522,45 @@ describe('a WorkOS relink that cannot keep its method', () => {
       sessions: 0,
       account: quarantined,
     });
+  });
+
+  it('quarantines an account relinked with no proven connection, without asking the authority', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    const body = { ...relinkBody(subject, email, connection, 101), workos_connection_id: null };
+    const reads = ssoReads;
+
+    expect(await relink(body, appCountingSso)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(ssoReads).toBe(reads);
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        removedMethods: 2,
+        removedPasskeys: 1,
+        workosKept: false,
+        workosAdded: false,
+        workosConnectionId: null,
+        recoveryRequired: true,
+      }),
+    ]);
+    expect(await relink(body, appCountingSso)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    await expect(
+      relink({ ...body, workos_connection_id: connection }, appCountingSso)
+    ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('quarantines an account whose WorkOS identity another account holds', async () => {

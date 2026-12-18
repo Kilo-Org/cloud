@@ -2118,6 +2118,9 @@ describe('the workos-relink authority sync', () => {
   it('is an authority kind whose body names the one WorkOS identity the relink keeps', () => {
     expect(AuthorityKindSchema.safeParse('workos-relink').success).toBe(true);
     expect(WorkosRelinkRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      WorkosRelinkRequestSchema.safeParse({ ...request, workos_connection_id: null }).success
+    ).toBe(true);
   });
 
   it('refuses an extra key, a missing field, a UTS-native subject and an address that is not lower-case', () => {

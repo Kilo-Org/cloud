@@ -44,7 +44,7 @@ type RelinkAttributes = {
   deletePasskeys: boolean;
   workosKept: boolean;
   workosAdded: boolean;
-  workosConnectionId: string;
+  workosConnectionId: string | null;
   recoveryRequired: boolean;
 };
 

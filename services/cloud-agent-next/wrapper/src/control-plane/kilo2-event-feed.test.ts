@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { createKilo2EventFeed, nativeTurnError } from './kilo2-event-feed.js';
+import { createKilo2EventFeed, nativeTurnError, readKilo2Sse } from './kilo2-event-feed.js';
 import { classifyAssistantFailure } from '../../../src/shared/assistant-failure.js';
 import { kilo2ConversationMessageSchema } from '../../../src/shared/kilo2-conversation.js';
 import { classifyCloudAgentFailure } from '@kilocode/worker-utils/cloud-agent-failure';
@@ -1202,4 +1202,184 @@ it('restricts step starts to their message and emits each pending permission onc
     feed.close();
     await native.stop(true);
   }
+});
+
+function sseStream(chunks: (string | Uint8Array)[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(typeof chunk === 'string' ? encoder.encode(chunk) : chunk);
+      }
+      controller.close();
+    },
+  });
+}
+
+it('parses SSE frames across split CRLF, LF, lone CR, empty frames, and UTF-8 chunks', async () => {
+  const encoder = new TextEncoder();
+  const emoji = encoder.encode('data: é😀\n\n');
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(
+    sseStream([
+      'a:1\r',
+      '\ndata: emoji 😀\n\ndata: next\r\n\r\ndata: mixed\n\r',
+      '\n\n: heartbeat\n\n\n\n',
+      ...Array.from(emoji, byte => Uint8Array.of(byte)),
+      'lone\r',
+      'cr\n\n',
+    ]),
+    new AbortController().signal
+  )) {
+    frames.push(frame);
+  }
+  expect(frames).toEqual([
+    'a:1\ndata: emoji 😀',
+    'data: next',
+    'data: mixed',
+    '\n: heartbeat',
+    '',
+    'data: é😀',
+    'lone\rcr',
+  ]);
+});
+
+it('enforces the maximum frame size for completed and unterminated frames', async () => {
+  const frameLimit = 4 * 1024 * 1024;
+  const exact = 'x'.repeat(frameLimit);
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(
+    sseStream([exact.slice(0, -1024), exact.slice(-1024), '\n\n']),
+    new AbortController().signal
+  )) {
+    frames.push(frame);
+  }
+  expect(frames).toEqual([exact]);
+
+  const oversized: string[] = [];
+  await expect(async () => {
+    for await (const frame of readKilo2Sse(
+      sseStream([exact, 'x']),
+      new AbortController().signal
+    )) {
+      oversized.push(frame);
+    }
+  }).toThrow('Kilo v2 event exceeded its bounded window');
+  expect(oversized).toEqual([]);
+
+  await expect(async () => {
+    for await (const frame of readKilo2Sse(
+      sseStream([`${exact}x\n\n`]),
+      new AbortController().signal
+    )) {
+      oversized.push(frame);
+    }
+  }).toThrow('Kilo v2 event exceeded its bounded window');
+});
+
+it('stops reading when aborted and cancels the reader', async () => {
+  let reads = 0;
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      reads += 1;
+      if (reads > 20) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(encoder.encode(reads === 1 ? 'one\n\n' : `data: ${reads}\n\n`));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const abort = new AbortController();
+  const frames: string[] = [];
+  for await (const frame of readKilo2Sse(body, abort.signal)) {
+    frames.push(frame);
+    abort.abort();
+  }
+  expect(frames).toEqual(['one']);
+  expect(reads).toBeLessThan(20);
+  expect(cancelled).toBe(true);
+
+  let preAbortedReads = 0;
+  let preAbortedCancelled = false;
+  const preAbortedBody = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      preAbortedReads += 1;
+      controller.enqueue(encoder.encode('never\n\n'));
+    },
+    cancel() {
+      preAbortedCancelled = true;
+    },
+  });
+  const preAbortedFrames: string[] = [];
+  for await (const frame of readKilo2Sse(preAbortedBody, abort.signal)) {
+    preAbortedFrames.push(frame);
+  }
+  expect(preAbortedFrames).toEqual([]);
+  expect(preAbortedReads).toBe(0);
+  expect(preAbortedCancelled).toBe(true);
+});
+
+it('performs linear string work when parsing many frames', async () => {
+  const chunks = [
+    ...Array.from({ length: 160 }, () => 'x'.repeat(400)),
+    Array.from(
+      { length: 160 },
+      (_, index) => `data: ${String(index).padStart(4, '0')}${'x'.repeat(400)}\n\n`
+    ).join(''),
+  ];
+  const inputLength = chunks.reduce((total, chunk) => total + chunk.length, 0);
+  const body = sseStream(chunks);
+  const frames: string[] = [];
+
+  const original = {
+    replaceAll: String.prototype.replaceAll as unknown as (
+      this: string,
+      ...args: unknown[]
+    ) => unknown,
+    indexOf: String.prototype.indexOf as unknown as (
+      this: string,
+      ...args: unknown[]
+    ) => unknown,
+    slice: String.prototype.slice as unknown as (this: string, ...args: unknown[]) => unknown,
+  };
+  let measuring = false;
+  let work = 0;
+  String.prototype.replaceAll = function (this: string, ...args: unknown[]) {
+    if (measuring) work += this.length;
+    return original.replaceAll.apply(this, args) as string;
+  } as unknown as typeof String.prototype.replaceAll;
+  String.prototype.indexOf = function (this: string, ...args: unknown[]) {
+    const result = original.indexOf.apply(this, args) as number;
+    if (measuring) {
+      const from = typeof args[1] === 'number' ? Math.max(0, args[1]) : 0;
+      work += result === -1 ? this.length - from : result - from + String(args[0]).length;
+    }
+    return result;
+  } as unknown as typeof String.prototype.indexOf;
+  String.prototype.slice = function (this: string, ...args: unknown[]) {
+    const result = original.slice.apply(this, args) as string;
+    if (measuring) work += result.length;
+    return result;
+  } as unknown as typeof String.prototype.slice;
+
+  try {
+    measuring = true;
+    for await (const frame of readKilo2Sse(body, new AbortController().signal)) {
+      frames.push(frame);
+    }
+  } finally {
+    measuring = false;
+    String.prototype.replaceAll =
+      original.replaceAll as unknown as typeof String.prototype.replaceAll;
+    String.prototype.indexOf = original.indexOf as unknown as typeof String.prototype.indexOf;
+    String.prototype.slice = original.slice as unknown as typeof String.prototype.slice;
+  }
+
+  expect(frames).toHaveLength(160);
+  expect(work).toBeLessThanOrEqual(inputLength * 12);
 });

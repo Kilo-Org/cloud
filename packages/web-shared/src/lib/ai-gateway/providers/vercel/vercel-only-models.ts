@@ -6,6 +6,7 @@ import {
   type VercelOnlyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { vercelCatalogPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 
 function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogModel {
   const { id, name, storedModel, contextWindow, modalities, pricing } = model;
@@ -26,12 +27,7 @@ function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogMode
       context_length: contextWindow,
       max_completion_tokens: storedModel.max_tokens,
     },
-    pricing: {
-      prompt: pricing.input,
-      completion: pricing.output,
-      ...(pricing.input_cache_read && { input_cache_read: pricing.input_cache_read }),
-      ...(pricing.input_cache_write && { input_cache_write: pricing.input_cache_write }),
-    },
+    pricing: vercelCatalogPricing(pricing),
     context_length: contextWindow,
     supported_parameters: storedModel.supported_parameters,
     expiration_date: storedModel.deprecated_at

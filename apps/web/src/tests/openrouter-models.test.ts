@@ -1,6 +1,7 @@
 import { test, expect, describe, afterEach, beforeEach } from '@jest/globals';
 import { inspect } from 'node:util';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ByokOnlyProviders from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import {
   cataloguePayload,
   mockOpenRouterModels,
@@ -237,11 +238,22 @@ jest.mock(
   }
 );
 
-jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
-  getByokOnlyProvidersConfig: async () =>
-    jest.requireActual<typeof ByokOnlyProvidersHelper>(
-      '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
-    ).TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => {
+  const { TEST_BYOK_ONLY_PROVIDERS_CONFIG } = jest.requireActual<typeof ByokOnlyProvidersHelper>(
+    '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+  );
+  const { resolveByokOnlyProviders } = jest.requireActual<typeof ByokOnlyProviders>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers'
+  );
+  return {
+    getByokOnlyProvidersConfig: async () => TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+    getByokOnlyProviders: async (modelId: string, isNonTrialEnterprise: boolean) =>
+      resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, modelId, isNonTrialEnterprise),
+  };
+});
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
+  getRuntimeGatewayRoutingConfig: async () => ({ vercelOptOutModels: new Set<string>() }),
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => {

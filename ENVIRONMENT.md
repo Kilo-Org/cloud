@@ -148,7 +148,6 @@ accepts the token, `sts` accepts only the token).
 - `JEST_SILENT` - When `false`, shows verbose Jest output; read in `apps/web/jest.config.ts` and `apps/web/.env.test`. [SERVER]
 - `JEST_WORKER_ID` - Set by Jest to identify the current worker thread; used by db connection pooling and libraries to handle worker-specific state. [SERVER]
 - `IS_SCRIPT` - Set to `'true'` by `apps/web/src/scripts/index.ts` to indicate a script-mode run (bypasses web server logic). Used by Drizzle in `packages/db/src/database-url.ts`. [SERVER]
-- `SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START` - Earliest ISO timestamp from which Security Agent Audit Report event coverage is reliable. [SERVER]
 
 ### Analytics & Monitoring
 
@@ -189,7 +188,6 @@ accepts the token, `sts` accepts only the token).
 
 ### Security & Auth
 
-- `KILO_ORG_LOCK_ENABLED` - Default-off, server-side rollout switch for exclusive organization locks in Client Configuration. Set to exact `true` on the `kilocode-app` Vercel project only after Kilo CLI versions that enforce the lock are ready. Applies only to Enterprise organizations on the `org_permission_policy` allowlist. Turning it off hides the setting and stops returning active locks without deleting them. The v1 permission endpoint, plain `/api/profile`, and AI Gateway behavior are unchanged. [SERVER]
 - `LEGACY_GATEWAY_ORG_HEADER_POLICY` - `kilocode-ai-gateway` only. Unset, `allow`, or an unrecognized value preserves access and logs `legacy_gateway_org_header` without credential or organization identifiers. `reject_sso_orgs` refuses legacy bearers naming an organization that requires SSO or has a misconfigured SSO policy; an unavailable policy returns a retryable 503. `reject_all` refuses legacy bearers that name any organization in the request header. Legacy bearers without an organization header are unchanged. [SERVER]
 
 Operator note: Web rollbacks must target a build with hash-only device-auth readers.
@@ -509,7 +507,6 @@ admission responses within the same slot and deadline.
 - `dispatch-bouncer-usage-event-outbox` - Vercel cron path (`/api/cron/dispatch-bouncer-usage-event-outbox`) that retries the Bouncer usage-event outbox every minute; reuses `CRON_SECRET` for auth. [SERVER]
 - `expire-credits` - Vercel cron path (`/api/cron/expire-credits`) that expires due personal and organization credit grants every 5 minutes; reuses `CRON_SECRET` for auth. It never triggers auto-top-up. [SERVER]
 - `AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED` - Turns on the scheduled Auto routing hourly builds of the `auto-routing-usage-rollup` cron (`/api/cron/auto-routing-usage-rollup`, at minutes 12, 27, 42 and 57 UTC, five minutes after `usage-hourly-rollup`) only when exactly `true`. Unset, empty or any other value keeps it off: each invocation answers `{"skipped":"disabled"}` and builds no hours. To disable scheduled processing, unset it (or set it to anything but `true`) on the `kilocode-app` project and redeploy; the explicit backfill script is unaffected. When on, each run builds at most four missing or stale settled UTC hours, newest first, from the last 90 days but never before December 3, 2026, and stops early at its time budget. A failed or timed-out hour, including one cut short by the run's time budget, is not retried until 30 minutes after it failed; the wait doubles per repeated failure up to 24 hours and lives in an expiring Redis key, and other hours keep progressing meanwhile. If Redis cannot be read or written, the run logs `routing_usage_rollup_retry_unavailable` and continues without retry state, still capped at four hours. Each run logs a `routing_usage_rollup_run` line with progress, up to 20 coverage gap ranges and up to 20 deferred hours, each with its total count, runtime, failures and the request count and billed spend differences against general Usage for each mismatched hour; a difference is `null` when its read fails, and the explicit backfill reads and logs no differences. Enable it only with separate approval and production database load monitoring in place. [SERVER]
-- `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` - ISO-8601 instant when new paid credits start receiving a one-calendar-year expiry. Unset or invalid keeps every new purchase non-expiring. Terms are captured at checkout or term start, so pending purchases and annual terms paid earlier keep legacy terms. Apple in-app purchases never expire. Create the `_1year_v2` Google Play credit products before setting it. [SERVER]
 - `WORKOS_API_KEY` - WorkOS API key for enterprise SSO and for the `scim-sync` Worker’s Events API polling. The production Worker reads it from its STS bundle and pins `WORKOS_CLIENT_ID`. Local development uses a sandbox WorkOS key and client ID. The key, not the Worker’s `ENVIRONMENT` variable, selects the directory event stream. `[SECRET]`
 - `WORKOS_CLIENT_ID` - WorkOS client ID for enterprise SSO. [PUBLIC]
 
@@ -561,8 +558,6 @@ When `VERCEL_TARGET_ENV` is absent in local development or a script process, tra
 
 ### Feature Flags
 
-- `ENKRYPT_SYNC_ENABLED` - Enables daily Enkrypt ingestion and mapped-model catalog enrollment only when exactly `true`; defaults to disabled. Does not enable publication. Configure the API key and an external monitor for the read-only health endpoint before enabling. [SERVER]
-- `ENKRYPT_PUBLICATION_ENABLED` - Exposes stored Enkrypt scores through public model catalogs and model-statistics endpoints only when exactly `true`; defaults to disabled. Does not enable ingestion. Keep disabled until redistribution approval and the release gates in [Enkrypt operations](docs/enkrypt-sync-operations.md) are satisfied. Disabling suppresses existing and cached scores after the updated deployment is serving traffic; previously delivered client responses cannot be recalled. [SERVER]
 - `KILOCLAW_BILLING_ENFORCEMENT` - Feature flag controlling KiloClaw billing enforcement. [SERVER]
 - `BRIEFING_DEBUG` - Enables verbose debug logging for the KiloClaw morning briefing plugin; checked in `services/kiloclaw/plugins/kiloclaw-morning-briefing/src/index.ts`. [SERVER]
 - `KILOCLAW_GOOGLE_LEGACY_MIGRATION_FAILED` - Set when the legacy Google migration flow fails in the KiloClaw controller. [SERVER]
@@ -866,7 +861,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CLOUD_AGENT_WS_URL` | `eas:shared` | — | `wss://cloud-agent-next.kilosessions.ai` | Cloud Agent WebSocket URL for the mobile app. |
 | `CLOUD_WAKEUP_ORG_IDS` | `worker:cloud-agent-next-dev` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CLOUD_WAKEUP_ORG_IDS`. |
 | `CODE_REVIEW_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://kilo-code-review-worker.engineering-e11.workers.dev` | Production non-secret Vercel config for CODE_REVIEW_WORKER_URL. |
-| `CODING_PLANS_PURCHASE_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for CODING_PLANS_PURCHASE_ENABLED. |
 | `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` | `worker:container-usage-meter` | — | `9d278969-5453-4ae3-a51f-a8d2274a7b56` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`. |
 | `CONTAINER_BILLING_HEARTBEAT_SECONDS` | `worker:cloud-agent-next` | — | `300` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`. |
 | `CONTAINER_BILLING_HEARTBEAT_SECONDS_CLOUD_AGENT_NEXT_DEV` | `worker:cloud-agent-next-dev` (`CONTAINER_BILLING_HEARTBEAT_SECONDS`) | — | `60` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`. |
@@ -892,8 +886,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `DO_JURISDICTION` | `worker:internal-read-proxy`, `worker:sts`, `worker:uts` | — | `eu` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `DO_JURISDICTION_STS_LOCAL` | `worker:sts-local` (`DO_JURISDICTION`) | — | `none` | Cloudflare Worker Wrangler non-secret variable `DO_JURISDICTION`. |
 | `EMAIL_SIGNUPS_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED. |
-| `ENKRYPT_PUBLICATION_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for ENKRYPT_PUBLICATION_ENABLED. |
-| `ENKRYPT_SYNC_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for ENKRYPT_SYNC_ENABLED. |
 | `ENVIRONMENT` | `worker:ai-attribution`, `worker:cloud-agent-next`, `worker:code-review-infra`, `worker:internal-read-proxy`, `worker:kilo-ops`, `worker:model-eval-ingest`, `worker:scim-sync`, `worker:security-auto-analysis`, `worker:security-sync`, `worker:session-sync`, `worker:webhook-agent-ingest` | — | `production` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
 | `ENVIRONMENT_GROUP_2` | `worker:ai-attribution-dev` (`ENVIRONMENT`), `worker:cloud-agent-next-dev` (`ENVIRONMENT`), `worker:kilo-ops-dev` (`ENVIRONMENT`), `worker:model-eval-ingest-dev` (`ENVIRONMENT`), `worker:security-auto-analysis-dev` (`ENVIRONMENT`), `worker:security-sync-dev` (`ENVIRONMENT`), `worker:session-sync-local` (`ENVIRONMENT`), `worker:webhook-agent-ingest-dev` (`ENVIRONMENT`) | — | `development` | Cloudflare Worker Wrangler non-secret variable `ENVIRONMENT`. |
 | `ENV_SYNC_VERCEL_DRIFT_OIDC_POLICY_ID` | `github:repo` | — | `pol_8db3828e-3bb6-4da5-915d-6bd47d5c7af9` | Read-only Vercel OIDC policy ID used by sync-env-vars.yml drift-vercel job. |
@@ -985,7 +977,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `KILO_CLI_API_URL` | `worker:auto-routing-benchmark` | — | `https://api.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_CLI_API_URL`. |
 | `KILO_GATEWAY_BEARER_ACCEPT` | `vercel:kilocode-ai-gateway` | — | `legacy-and-uts-additive` | Production non-secret Vercel config for KILO_GATEWAY_BEARER_ACCEPT. |
 | `KILO_OPENROUTER_BASE` | `worker:cloud-agent-next-dev` | — | `http://localhost:3000/api` | Cloudflare Worker Wrangler non-secret variable `KILO_OPENROUTER_BASE`. |
-| `KILO_ORG_LOCK_ENABLED` | `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for KILO_ORG_LOCK_ENABLED. |
 | `KILO_SESSION_INGEST_URL` | `worker:cloud-agent-next-dev` | — | `http://localhost:8821` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_SESSION_INGEST_URL_CLOUD_AGENT_NEXT` | `worker:cloud-agent-next` (`KILO_SESSION_INGEST_URL`) | — | `https://ingest.kilosessions.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_SESSION_INGEST_URL`. |
 | `KILO_WEB_API_BASE_URL` | `worker:auto-routing`, `worker:auto-routing-benchmark`, `worker:notifications` | — | `https://app.kilo.ai` | Cloudflare Worker Wrangler non-secret variable `KILO_WEB_API_BASE_URL`. |
@@ -1028,7 +1019,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `LOCAL_WEB_NOTIFICATIONS_WORKER_URL` | `local:web` (`NOTIFICATIONS_WORKER_URL`) | `http://localhost:8804` | — | Local Notifications Worker URL for Next.js dev server. |
 | `LOCAL_WEB_O11Y_SERVICE_URL` | `local:web` (`O11Y_SERVICE_URL`) | `http://localhost:8829` | — | Local Observability Worker URL for Next.js dev server. |
 | `LOCAL_WEB_SANDBOX_V1_ENABLED_IDS` | `local:web` (`SANDBOX_V1_ENABLED_IDS`) | `*` | — | Local wildcard override enabling /v1 Sandbox API PAT minting for QA. |
-| `LOCAL_WEB_SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START` | `local:web` (`SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START`) | `2026-06-17T00:00:00.000Z` | — | Earliest timestamp from which Security Agent Audit Report activity coverage is reliable. |
 | `LOCAL_WEB_SECURITY_AUTO_ANALYSIS_WORKER_URL` | `local:web` (`SECURITY_AUTO_ANALYSIS_WORKER_URL`) | `http://localhost:8797` | — | Local Security Auto-Analysis Worker URL for Next.js dev server. |
 | `LOCAL_WEB_SECURITY_SYNC_WORKER_URL` | `local:web` (`SECURITY_SYNC_WORKER_URL`) | `http://localhost:8812` | — | Local Security Sync Worker URL for Next.js dev server. |
 | `LOCAL_WEB_SESSION_INGEST_WORKER_URL` | `local:web` (`SESSION_INGEST_WORKER_URL`) | `http://localhost:8821` | — | Local Session Ingest Worker URL for Next.js dev server. |
@@ -1114,7 +1104,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `PAGES_SEARCH_INDEX` | `worker:pages` | — | `1` | Cloudflare Worker Wrangler non-secret variable `PAGES_SEARCH_INDEX`. |
 | `PAGES_SLACK_TEAM_ID` | `worker:pages` | — | `TB84ZLMDM` | Cloudflare Worker Wrangler non-secret variable `PAGES_SLACK_TEAM_ID`. |
 | `PAGES_SOCIAL_CARD` | `worker:pages` | — | `brand/social-card-bd333d89160d.png` | Cloudflare Worker Wrangler non-secret variable `PAGES_SOCIAL_CARD`. |
-| `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `2026-10-27T12:00:00Z` | Production non-secret Vercel config for PAID_CREDIT_EXPIRATION_EFFECTIVE_AT. |
 | `PAT_LOOKUP_CONNECTIONS` | `worker:uts` | — | `32` | Cloudflare Worker Wrangler non-secret variable `PAT_LOOKUP_CONNECTIONS`. |
 | `POSTGRES_CONNECT_TIMEOUT` | `vercel:kilocode-ai-gateway` | — | `10000` | Production non-secret Vercel config for POSTGRES_CONNECT_TIMEOUT. |
 | `POSTHOG_API_KEY` | `eas:shared` | — | `phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z` | Public PostHog project key for mobile analytics ingestion. |
@@ -1153,7 +1142,6 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `SECRET_CRUD_SUPER_ADMINS` | `worker:sts-local` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_SUPER_ADMINS`. |
 | `SECRET_CRUD_SUPER_ADMINS_STS` | `worker:sts` (`SECRET_CRUD_SUPER_ADMINS`) | — | `bdec2a94-2beb-4486-906e-cae1e1c15bec,ce12ef3d-ae95-4d77-b4f0-…` | Cloudflare Worker Wrangler non-secret variable `SECRET_CRUD_SUPER_ADMINS`. |
 | `SECURE_PROXY_EXPECTED_ORIGIN` | `vercel:kilocode-ai-gateway` | — | `https://kilocode-ai-gateway-secure-proxy.vercel.app` | Production non-secret Vercel config for SECURE_PROXY_EXPECTED_ORIGIN. |
-| `SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START` | `vercel:kilocode-app` | — | `2026-06-22T00:00:00.000Z` | Production non-secret Vercel config for SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START. |
 | `SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS` | `worker:security-auto-analysis`, `worker:security-auto-analysis-dev` | — | `300000` | Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_ACCEPTED_TIMEOUT_MS`. |
 | `SECURITY_AGENT_COMMAND_RETENTION_DAYS` | `worker:security-auto-analysis`, `worker:security-auto-analysis-dev` | — | `30` | Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_RETENTION_DAYS`. |
 | `SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS` | `worker:security-auto-analysis`, `worker:security-auto-analysis-dev` | — | `1800000` | Cloudflare Worker Wrangler non-secret variable `SECURITY_AGENT_COMMAND_RUNNING_TIMEOUT_MS`. |

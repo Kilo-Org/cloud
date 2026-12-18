@@ -20,14 +20,6 @@ import type * as EnkryptIdentity from './enkrypt-identity';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 import { syncEnkryptBenchmarks } from './sync-enkrypt';
 
-let mockEnabled = true;
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockEnabled;
-  },
-}));
-
 jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({
   invalidateModelStatsCache: jest.fn(),
@@ -183,7 +175,6 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   }
 
   beforeEach(async () => {
-    mockEnabled = true;
     jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.mocked(invalidateModelStatsCache).mockReset();
     mockDelay.mockReset().mockResolvedValue(undefined);
@@ -803,20 +794,6 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
       }
     }
   );
-
-  it('is disabled without fetch, database access, or configuration validation', async () => {
-    mockEnabled = false;
-    delete process.env.ENKRYPT_API_KEY;
-    const calls = [
-      jest.spyOn(db, 'insert'),
-      jest.spyOn(db, 'select'),
-      jest.spyOn(db, 'update'),
-      jest.spyOn(db, 'transaction'),
-    ];
-    expect(await syncEnkryptBenchmarks()).toEqual({ status: 'disabled' });
-    expect(mockFetch).not.toHaveBeenCalled();
-    for (const call of calls) expect(call).not.toHaveBeenCalled();
-  });
 
   it.each([
     { status: 301, category: 'upstream', attempts: 1 },

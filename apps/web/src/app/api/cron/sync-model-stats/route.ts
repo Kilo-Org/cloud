@@ -16,7 +16,6 @@ import { syncArtificialAnalysisBenchmarks } from '@/lib/model-stats/sync-artific
 import { syncOpenRouterModels } from '@/lib/model-stats/sync-openrouter';
 import { syncInternalUsageStats } from '@/lib/model-stats/sync-internal-data';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
-import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import { ENKRYPT_MODEL_MAPPINGS } from '@/lib/model-stats/enkrypt-identity';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { getMonitoredModels } from '@kilocode/web-shared/lib/ai-gateway/preferred-models';
@@ -77,11 +76,9 @@ export async function GET(request: NextRequest) {
       `[sync-model-stats] Found ${preferredModelData.length} preferred models out of ${allModels.length} total`
     );
 
-    const additionalModelIds = ENKRYPT_SYNC_ENABLED
-      ? [...new Set(ENKRYPT_MODEL_MAPPINGS.map(({ modelId }) => modelId))].filter(modelId =>
-          enhancedModelsMap.has(modelId)
-        )
-      : [];
+    const additionalModelIds = [
+      ...new Set(ENKRYPT_MODEL_MAPPINGS.map(({ modelId }) => modelId)),
+    ].filter(modelId => enhancedModelsMap.has(modelId));
     if (additionalModelIds.length > 0) {
       const rawModelIds = new Set(allModels.map(model => model.id));
       for (const modelId of additionalModelIds) {
@@ -92,9 +89,7 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const catalogSync = ENKRYPT_SYNC_ENABLED
-      ? syncOpenRouterModels(allModels, monitoredModels, additionalModelIds)
-      : syncOpenRouterModels(allModels, monitoredModels);
+    const catalogSync = syncOpenRouterModels(allModels, monitoredModels, additionalModelIds);
     const [catalogResult, ...otherResults] = await Promise.allSettled([
       catalogSync,
       catalogSync.then(() => syncArtificialAnalysisBenchmarks()),

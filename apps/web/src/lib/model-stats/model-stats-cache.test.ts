@@ -10,7 +10,6 @@ import type * as ListRoute from '@/app/api/models/stats/route';
 import type * as DetailRoute from '@/app/api/models/stats/[slug]/route';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
 const mockOrderBy = jest.fn<Promise<Cache.ModelStatsCacheEntry[]>, [unknown]>();
 const mockLeftJoin = jest.fn((_table: unknown, _condition: SQL) => ({ orderBy: mockOrderBy }));
 const mockFrom = jest.fn((_table: unknown) => ({ leftJoin: mockLeftJoin, orderBy: mockOrderBy }));
@@ -28,11 +27,6 @@ const mockReplicaSelect = jest.fn((_selection: unknown) => ({
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: mockSelect },
   readDb: { select: mockReplicaSelect },
-}));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ warnExceptInTest: jest.fn() }));
@@ -86,7 +80,6 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockOrderBy.mockReset().mockResolvedValue([entry()]);
   mockReplicaOrderBy.mockReset().mockResolvedValue([entry()]);
-  mockPublicationEnabled = true;
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(checkedAt));
   jest.spyOn(console, 'error').mockImplementation(() => {});
@@ -271,29 +264,6 @@ describe('model stats snapshot cache', () => {
     expect(await cache.getModelStatsSnapshot()).toBe(snapshot);
     expect(snapshot.entries).toHaveLength(1);
     expect(mockSelect).toHaveBeenCalledTimes(1);
-  });
-
-  it('caches base rows without any status join while disabled and suppresses warm raw scores immediately', async () => {
-    mockPublicationEnabled = false;
-    for (let i = 0; i < 10; i++) {
-      const [all, one, benchmark] = await Promise.all([list(), detail(), catalog()]);
-      expect((await all.json())[0].benchmarks).toEqual(siblings);
-      expect((await one.json()).openrouterData).not.toHaveProperty('enkrypt');
-      expect(benchmark).toBeUndefined();
-    }
-    const { modelStats } = await import('@kilocode/db/schema');
-    expect(mockSelect).toHaveBeenCalledWith({ stat: modelStats });
-    expect(mockSelect).toHaveBeenCalledTimes(1);
-    expect(mockLeftJoin).not.toHaveBeenCalled();
-    expect(mockReplicaSelect).not.toHaveBeenCalled();
-    mockPublicationEnabled = true;
-    cache.invalidateModelStatsCache();
-    expect(await catalog()).toBeDefined();
-    const snapshot = await enkrypt.getEnkryptBenchmarks();
-    mockPublicationEnabled = false;
-    expect(enkrypt.enkryptFor(snapshot, 'provider/model')).toBeUndefined();
-    expect((await (await list()).json())[0].benchmarks).toEqual(siblings);
-    expect(mockSelect).toHaveBeenCalledTimes(2);
   });
 
   it.each([{ isStealth: true }, { isActive: false }])(

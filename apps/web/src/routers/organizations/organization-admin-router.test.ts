@@ -718,9 +718,9 @@ describe('organization admin router', () => {
       expect(credit).toMatchObject({
         is_free: false,
         credit_source: 'admin',
-        paid_credit_policy: 'legacy',
-        expiry_date: null,
+        paid_credit_policy: 'one_year',
       });
+      expect(credit?.expiry_date).toEqual(expect.any(String));
     });
 
     it('should successfully grant positive credits', async () => {

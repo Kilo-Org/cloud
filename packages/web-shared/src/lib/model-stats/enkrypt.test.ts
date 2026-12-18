@@ -11,8 +11,6 @@ import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import type { ModelStatsCacheEntry } from './model-stats-cache';
 import { fingerprintEnkryptScore } from './enkrypt-fingerprint';
 
-let mockPublicationEnabled = true;
-let mockSyncEnabled = false;
 const mockOrderBy = jest.fn<Promise<ModelStatsCacheEntry[]>, []>();
 const mockSelect = jest.fn(() => ({
   from: () => ({ leftJoin: () => ({ orderBy: mockOrderBy }), orderBy: mockOrderBy }),
@@ -25,14 +23,6 @@ const mockReplicaSelect = jest.fn(() => ({
   }),
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-  get ENKRYPT_SYNC_ENABLED() {
-    return mockSyncEnabled;
-  },
-}));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: { select: mockSelect },
   readDb: { select: mockReplicaSelect },
@@ -103,8 +93,6 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockOrderBy.mockReset().mockResolvedValue([row()]);
   mockReplicaOrderBy.mockReset().mockResolvedValue([row()]);
-  mockPublicationEnabled = true;
-  mockSyncEnabled = false;
   jest.useFakeTimers();
   jest.setSystemTime(Date.parse(benchmark.ingestedAt));
   ({ enkryptFor, getEnkryptBenchmarks, publishEnkryptModels } = await import('./enkrypt'));
@@ -251,14 +239,6 @@ describe('enkryptFor', () => {
     expect(enkryptFor(await getEnkryptBenchmarks(), 'kilo/openai/model')).toBeUndefined();
   });
 
-  it('withholds warm scores immediately when publication is disabled', async () => {
-    const snapshot = await getEnkryptBenchmarks();
-    mockPublicationEnabled = false;
-    expect(enkryptFor(snapshot, 'openai/model')).toBeUndefined();
-    expect(enkryptFor(snapshot, 'kilo/openai/model')).toBeUndefined();
-    expect(snapshot?.entries[0].stat.benchmarks?.enkrypt).toEqual(benchmark);
-  });
-
   it('omits a future ingestion timestamp', async () => {
     jest.setSystemTime(Date.parse(benchmark.ingestedAt) - 1);
     expect(enkryptFor(await getEnkryptBenchmarks(), 'openai/model')).toBeUndefined();
@@ -304,13 +284,12 @@ describe('publishEnkryptModels', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['disabled', 'expired', 'invalidated'] as const)(
+  it.each(['expired', 'invalidated'] as const)(
     'strips old annotations when %s',
     async boundary => {
       const snapshot = await getEnkryptBenchmarks();
       const models = publishEnkryptModels([{ id: 'openai/model' }], snapshot);
-      if (boundary === 'disabled') mockPublicationEnabled = false;
-      else if (boundary === 'expired') jest.advanceTimersByTime(300_000);
+      if (boundary === 'expired') jest.advanceTimersByTime(300_000);
       else (await import('./model-stats-cache')).invalidateModelStatsCache();
       expect(publishEnkryptModels(models, snapshot)).toEqual([{ id: 'openai/model' }]);
       expect(models[0].enkrypt).toEqual(published);
@@ -344,17 +323,6 @@ describe('getEnkryptBenchmarks', () => {
     expect(await getEnkryptBenchmarks({ fromDb: readDb })).toBe(replica);
     expect(mockReplicaSelect).toHaveBeenCalledTimes(1);
   });
-
-  it.each([true, false])(
-    'does not query when publication is disabled and sync is %s',
-    async enabled => {
-      mockPublicationEnabled = false;
-      mockSyncEnabled = enabled;
-      expect(await getEnkryptBenchmarks()).toBeNull();
-      expect(mockSelect).not.toHaveBeenCalled();
-      expect(mockReplicaSelect).not.toHaveBeenCalled();
-    }
-  );
 
   it('recomputes check freshness without changing or exposing the shared snapshot', async () => {
     const checkedAt = '2026-08-30T00:00:00.000Z';

@@ -80,10 +80,6 @@ const editSchema = z.strictObject({
 });
 const clientConfigurationKeys = EffectiveNamedClientConfigurationSchema.keyof().options;
 
-function organizationLocksEnabled(): boolean {
-  return process.env.KILO_ORG_LOCK_ENABLED === 'true';
-}
-
 function assertOrganizationLockSettingAllowed(kind: PolicyKind, setting: boolean | undefined) {
   if (setting === undefined) return;
   if (kind !== 'client_configuration') {
@@ -91,9 +87,6 @@ function assertOrganizationLockSettingAllowed(kind: PolicyKind, setting: boolean
       code: 'BAD_REQUEST',
       message: 'Only client configuration can lock an organization.',
     });
-  }
-  if (!organizationLocksEnabled()) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Organization locks are not enabled.' });
   }
 }
 
@@ -576,7 +569,7 @@ export async function getNamedPolicyClientContext(
   }));
   const managedIds = enrollment.filter(({ managed }) => managed).map(({ id }) => id);
   const lockedOrganizationIds = new Set<string>();
-  if (!organizationLocksEnabled() || managedIds.length === 0) {
+  if (managedIds.length === 0) {
     return { enrollment, lockedOrganizationIds };
   }
 
@@ -666,7 +659,7 @@ export async function listNamedOrganizationPolicies(access: AdminAccess) {
     return {
       managed,
       writesEnabled: canManageOrganization(role),
-      organizationLocksEnabled: organizationLocksEnabled(),
+      organizationLocksEnabled: true,
       activeSchemaVersion: 2 as const,
       policyRevision,
       policies: rows.map(row => {
@@ -1155,7 +1148,7 @@ export async function getNamedPolicyDiagnostics(
           groups.map(group => group.id)
         )
       : [];
-    const locksEnabled = managed && organizationLocksEnabled();
+    const locksEnabled = managed;
     const policies = managed
       ? await readAttachedPolicies(tx, organizationId, attachments, locksEnabled)
       : [];

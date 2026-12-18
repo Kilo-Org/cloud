@@ -63,7 +63,6 @@ import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/ut
 import type * as ServerUtils from '@kilocode/web-shared/lib/utils.server';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-let mockPublicationEnabled = true;
 let mockAuth: { user: { id: string } | null; organizationId: string | null };
 const mockRows = jest.fn<
   Promise<ReadonlyMap<string, EnkryptBenchmark & { verification?: unknown; isStealth?: boolean }>>,
@@ -130,13 +129,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/unavailable-models', () => ({
         'acme/unavailable-model',
       ])
   ),
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_PUBLICATION_ENABLED() {
-    return mockPublicationEnabled;
-  },
-  ENKRYPT_SYNC_ENABLED: false,
 }));
 
 jest.mock('@sentry/nextjs', () => ({
@@ -315,7 +307,6 @@ const realDirectByok = jest.requireActual<typeof DirectByok>(
 );
 
 beforeEach(() => {
-  mockPublicationEnabled = true;
   mockAuth = { user: { id: 'test-user-id' }, organizationId: null };
   jest.clearAllMocks();
   jest.mocked(isFreeModel).mockReset().mockImplementation(realFreeModel.isFreeModel);
@@ -814,62 +805,31 @@ describe('gateway catalog response', () => {
 });
 
 describe('Enkrypt catalog publication boundaries', () => {
-  test.each([['/api/v1/models', GET]])(
-    'withholds cached and raw upstream scores at %s when publication is disabled',
-    async (path, handler) => {
-      mockPublicationEnabled = false;
-      jest.mocked(mockRows).mockResolvedValue(new Map([['some-other-model', enkryptBenchmark]]));
-      const upstreamModels = mockOpenRouterModels.data.map(model => ({
-        ...model,
-        enkrypt: publishedEnkryptBenchmark,
-      }));
-      const upstream = cataloguePayload(upstreamModels);
-      global.fetch = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: upstream }));
+  test('never trusts raw upstream scores', async () => {
+    const upstreamModels = mockOpenRouterModels.data.map(model => ({
+      ...model,
+      enkrypt: { untrusted: true },
+    }));
+    const upstream = cataloguePayload(upstreamModels);
+    global.fetch = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValue(createMockResponse({ jsonData: upstream }));
 
-      const response = await handler(createTestRequest(path));
-      const data = OpenRouterModelsResponseSchema.parse(await response.json());
-      expect(response.status).toBe(200);
-      expect(data.data.length).toBeGreaterThan(0);
+    const raw = await getRawOpenRouterModels();
+    const catalog = await GET(createTestRequest('/api/v1/models'));
+    const transcription = await transcriptionModelsGET(
+      createTestRequest('/api/v1/transcription-models')
+    );
+    expect(catalog.status).toBe(200);
+    expect(transcription.status).toBe(200);
+    for (const response of [raw, await catalog.json(), await transcription.json()]) {
+      const data = OpenRouterModelsResponseSchema.parse(response);
       for (const model of data.data) expect(model).not.toHaveProperty('enkrypt');
-      expect(data.data.find(model => model.id === 'some-other-model')?.terminalBench).toEqual({
-        overallScore: 0.551,
-        avgAttemptCostUsd: 53.37,
-      });
-      expect(upstreamModels[0]?.enkrypt).toEqual(publishedEnkryptBenchmark);
     }
-  );
+    expect(upstreamModels[0]?.enkrypt).toEqual({ untrusted: true });
+  });
 
-  test.each([true, false])(
-    'never trusts raw upstream scores with publication %s',
-    async enabled => {
-      mockPublicationEnabled = enabled;
-      const upstreamModels = mockOpenRouterModels.data.map(model => ({
-        ...model,
-        enkrypt: { untrusted: true },
-      }));
-      const upstream = cataloguePayload(upstreamModels);
-      global.fetch = jest
-        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
-        .mockResolvedValue(createMockResponse({ jsonData: upstream }));
-
-      const raw = await getRawOpenRouterModels();
-      const catalog = await GET(createTestRequest('/api/v1/models'));
-      const transcription = await transcriptionModelsGET(
-        createTestRequest('/api/v1/transcription-models')
-      );
-      expect(catalog.status).toBe(200);
-      expect(transcription.status).toBe(200);
-      for (const response of [raw, await catalog.json(), await transcription.json()]) {
-        const data = OpenRouterModelsResponseSchema.parse(response);
-        for (const model of data.data) expect(model).not.toHaveProperty('enkrypt');
-      }
-      expect(upstreamModels[0]?.enkrypt).toEqual({ untrusted: true });
-    }
-  );
-
-  test('recomputes freshness and the kill switch on each response from the same cached snapshot', async () => {
+  test('recomputes freshness on each response from the same cached snapshot', async () => {
     const cached = new Map([['some-other-model', enkryptBenchmark]]);
     jest.mocked(mockRows).mockResolvedValue(cached);
     global.fetch = jest
@@ -890,11 +850,6 @@ describe('Enkrypt catalog publication boundaries', () => {
       ...publishedEnkryptBenchmark,
       freshness: 'stale',
     });
-
-    mockPublicationEnabled = false;
-    const disabledResponse = await GET(createTestRequest('/api/v1/models'));
-    const disabled = OpenRouterModelsResponseSchema.parse(await disabledResponse.json());
-    for (const model of disabled.data) expect(model).not.toHaveProperty('enkrypt');
     expect(cached.get('some-other-model')).toEqual(enkryptBenchmark);
   });
 
@@ -936,13 +891,6 @@ describe('Enkrypt catalog publication boundaries', () => {
         ...checked,
         freshness: 'stale',
       });
-      mockPublicationEnabled = false;
-      const disabled = OpenRouterModelsResponseSchema.parse(
-        await (await handler(createTestRequest(path))).json()
-      );
-      expect(disabled.data.find(item => item.id === 'some-other-model')).not.toHaveProperty(
-        'enkrypt'
-      );
       expect(snapshot).toEqual({ ...enkryptBenchmark, verification });
     }
   );
@@ -1034,7 +982,7 @@ describe('shared stats and catalog snapshot', () => {
     expect(mockRows).toHaveBeenCalledTimes(4);
   });
 
-  test.each(['deadline', 'invalidation', 'disabled'] as const)(
+  test.each(['deadline', 'invalidation'] as const)(
     'rechecks %s after an asynchronous sibling benchmark load',
     async boundary => {
       await listStats();
@@ -1049,10 +997,8 @@ describe('shared stats and catalog snapshot', () => {
       await entered.promise;
       if (boundary === 'deadline') {
         jest.mocked(Date.now).mockReturnValue(Date.now() + 300_000);
-      } else if (boundary === 'invalidation') {
-        invalidateModelStatsCache();
       } else {
-        mockPublicationEnabled = false;
+        invalidateModelStatsCache();
       }
       mockRows.mockRejectedValue(new Error('unavailable'));
       pending.resolve(new Map());
@@ -1060,7 +1006,7 @@ describe('shared stats and catalog snapshot', () => {
       expect(data.data.find(model => model.id === 'some-other-model')).not.toHaveProperty(
         'enkrypt'
       );
-      expect(mockRows).toHaveBeenCalledTimes(boundary === 'disabled' ? 1 : 2);
+      expect(mockRows).toHaveBeenCalledTimes(2);
     }
   );
 });
@@ -1217,22 +1163,6 @@ describe('final Enkrypt serialization boundaries', () => {
       });
     });
   });
-
-  test.each(stages)(
-    '%s response applies a kill switch during %s without another query',
-    async (branch, stage) => {
-      configureBranch(branch);
-      await primeSnapshot(branch);
-      const pending = pauseAt(stage);
-      const response = responseFor(branch);
-      await pending.entered;
-      mockPublicationEnabled = false;
-      pending.release();
-      const result = await response;
-      for (const model of result.data) expect(model).not.toHaveProperty('enkrypt');
-      expect(mockRows).toHaveBeenCalledTimes(branch === 'organization' ? 2 : 1);
-    }
-  );
 
   test.each(['authenticated', 'organization'] as const)(
     'sanitizes appended %s models without changing availability',

@@ -50,13 +50,6 @@ export async function GET(request: NextRequest) {
 
   try {
     const result = await syncEnkryptBenchmarks();
-    if (result.status === 'disabled') {
-      emitScheduledJobEvent(
-        buildScheduledJobSuccessEvent(run, { status: 'disabled', skipped: true })
-      );
-      return NextResponse.json({ status: 'disabled' });
-    }
-
     const parsed = SuccessSchema.safeParse(result);
     if (!parsed.success) throw new EnkryptSyncError('unexpected');
     const summary = parsed.data;

@@ -5571,7 +5571,7 @@ describe('kiloPassRouter', () => {
           kiloUserId: user.id,
           tier: KiloPassTier.Tier19,
           cadence: KiloPassCadence.Monthly,
-          paid_credit_policy: 'legacy',
+          paid_credit_policy: 'one_year',
         },
       };
       stripeMock.checkout.sessions.create.mockResolvedValue(session);
@@ -5650,7 +5650,7 @@ describe('kiloPassRouter', () => {
               kiloUserId: user.id,
               tier: KiloPassTier.Tier19,
               cadence: KiloPassCadence.Monthly,
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
         ],
@@ -5691,7 +5691,7 @@ describe('kiloPassRouter', () => {
                 kiloUserId: user.id,
                 tier: KiloPassTier.Tier19,
                 cadence: KiloPassCadence.Monthly,
-                paid_credit_policy: 'legacy',
+                paid_credit_policy: 'one_year',
               },
               status: 'open',
               url: 'https://stripe.example.test/checkout/existing',
@@ -5862,7 +5862,7 @@ describe('kiloPassRouter', () => {
               tier: 'tier_49',
               cadence: 'yearly',
               affiliateTrackingId: '',
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
           metadata: expect.objectContaining({
@@ -5913,7 +5913,7 @@ describe('kiloPassRouter', () => {
               tier: 'tier_49',
               cadence: 'yearly',
               affiliateTrackingId: 'impact-click-123',
-              paid_credit_policy: 'legacy',
+              paid_credit_policy: 'one_year',
             },
           },
           metadata: expect.objectContaining({
@@ -5959,8 +5959,8 @@ describe('kiloPassRouter', () => {
         cadence: KiloPassCadence.Yearly,
       });
 
-      expect(result).toEqual({ url: 'https://stripe.example.test/cs_legacy_terms' });
-      expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith('cs_one_year_terms', {
+      expect(result).toEqual({ url: 'https://stripe.example.test/cs_one_year_terms' });
+      expect(stripeMock.checkout.sessions.expire).toHaveBeenCalledWith('cs_legacy_terms', {
         timeout: 10_000,
       });
       expect(stripeMock.checkout.sessions.create).not.toHaveBeenCalled();
@@ -6125,7 +6125,7 @@ describe('kiloPassRouter', () => {
         tier: KiloPassTier.Tier49,
         cadence: KiloPassCadence.Monthly,
         affiliateTrackingId: 'impact-click-123',
-        paid_credit_policy: 'legacy',
+        paid_credit_policy: 'one_year',
       });
 
       const record = await store.findByAssessmentKey(assessmentKey);

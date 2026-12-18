@@ -2,6 +2,7 @@ const MAX_IMAGE_URL_LENGTH = 2048;
 const MAX_SEARCHABLE_DISPLAY_NAME_LENGTH = 200;
 export const MAX_SELF_SERVE_DISPLAY_NAME_LENGTH = 100;
 const CONTROL_OR_FORMAT_RE = /[\p{Cc}\p{Cf}]/u;
+const INVISIBLE_FILLER_RE = /[\u115f\u1160\u2800\u3164\uffa0]/;
 const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
 const IPV4_LITERAL_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -76,7 +77,7 @@ export function validHttpsImageUrl(raw: unknown): string | null {
 
 /**
  * A trimmed 1..200 character display name without email markers (`@`/`＠`),
- * control/format characters, or OAuth placeholder strings.
+ * control/format characters, invisible blank fillers, or OAuth placeholder strings.
  */
 export function isSearchableDisplayName(name: unknown): boolean {
   if (typeof name !== 'string') return false;
@@ -84,6 +85,7 @@ export function isSearchableDisplayName(name: unknown): boolean {
   if (trimmed.length === 0 || trimmed.length > MAX_SEARCHABLE_DISPLAY_NAME_LENGTH) return false;
   if (trimmed.includes('@') || trimmed.includes('＠')) return false;
   if (CONTROL_OR_FORMAT_RE.test(trimmed)) return false;
+  if (INVISIBLE_FILLER_RE.test(trimmed)) return false;
   if (PLACEHOLDER_DISPLAY_NAME_RE.test(trimmed)) return false;
   return true;
 }
@@ -186,10 +188,7 @@ export function validateEditableDisplayName(
   if (/[@＠]/u.test(trimmed)) {
     return { ok: false, error: 'Display name cannot contain @' };
   }
-  if (
-    !isSearchableDisplayName(trimmed) ||
-    !/[\p{L}\p{N}]/u.test(trimmed.replace(/[\u115f\u1160\u2800\u3164\uffa0]/g, ''))
-  ) {
+  if (!isSearchableDisplayName(trimmed) || !/[\p{L}\p{N}]/u.test(trimmed)) {
     return { ok: false, error: 'Enter a valid display name' };
   }
   return { ok: true, value: trimmed };

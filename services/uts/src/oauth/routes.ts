@@ -24,6 +24,7 @@ import type { AccessTokenKeys } from '../account/bearer';
 import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
+import { type ClientAttesters, clientAttesters } from '../attest/client-attestation';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
@@ -183,6 +184,8 @@ export type OAuthDeps = {
   tickets: TicketDeps;
   /** The web BFF `kilo-web`: its token grants and the browser-session API (src/bff/). */
   web: WebClientDeps;
+  /** The trusted attesters of `UTS_CLIENT_ATTESTERS` (src/attest/client-attestation.ts). */
+  clientAttesters?: () => ClientAttesters;
   /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
   clients: ThirdPartyClients;
   /** The consents of the apps page (src/third-party/consent.ts). */
@@ -424,6 +427,7 @@ export function oauthService(
         tickets: ticketAccess(binding.connectionString, ctx, ports, config.personalDomainSsoMode),
         dpopNonce,
       },
+      clientAttesters: () => clientAttesters(env),
       web: {
         config,
         keys: () => webClientKeys(env),

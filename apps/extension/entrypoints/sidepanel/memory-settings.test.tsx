@@ -3,18 +3,43 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, waitFor } from '@testing-library/react';
+import type { AgentMemory } from '@/src/shared/agent-memories';
+import type { PreparedMemorySettingsEntry } from './memory-settings-state';
 
 vi.mock('#imports', () => ({ storage: {} }));
+
+const memoryState = vi.hoisted(() => ({
+  memories: [] as AgentMemory[],
+  prepare: undefined as
+    | ((memories: readonly AgentMemory[]) => readonly PreparedMemorySettingsEntry[])
+    | undefined,
+}));
 
 vi.mock('./use-agent-memories', () => ({
   useAgentMemories: () => ({
     isLoaded: true,
     loadError: false,
-    memories: [],
+    memories: memoryState.memories,
     pendingDraft: undefined,
     reload: vi.fn(),
   }),
 }));
+
+vi.mock('./memory-settings-state', async importOriginal => {
+  const actual = (await importOriginal()) as {
+    prepareMemorySettingsEntries: (
+      memories: readonly AgentMemory[]
+    ) => readonly PreparedMemorySettingsEntry[];
+  };
+  memoryState.prepare = actual.prepareMemorySettingsEntries;
+  return {
+    ...actual,
+    prepareMemorySettingsEntries: vi.fn(
+      (memories: Parameters<typeof actual.prepareMemorySettingsEntries>[0]) =>
+        actual.prepareMemorySettingsEntries(memories)
+    ),
+  };
+});
 
 vi.mock('@/src/shared/agent-memory-settings', () => ({
   loadMemorySettings: vi.fn(),
@@ -23,15 +48,29 @@ vi.mock('@/src/shared/agent-memory-settings', () => ({
 
 import { loadMemorySettings, saveMemorySettings } from '@/src/shared/agent-memory-settings';
 import { MemorySettings } from './memory-settings';
+import { prepareMemorySettingsEntries } from './memory-settings-state';
 
 const mockLoad = vi.mocked(loadMemorySettings);
 const mockSave = vi.mocked(saveMemorySettings);
+const mockPrepare = vi.mocked(prepareMemorySettingsEntries);
+
+const memory = (index: number): AgentMemory => ({
+  createdAt: index,
+  id: `mem-${index}`,
+  pageTitle: `Page ${index}`,
+  pageUrl: `https://example.com/${index}`,
+  text: `Stored text ${index}`,
+});
 
 const TOGGLE_LABEL = 'Auto-approve memory saves';
 
 describe('memory settings auto-approve toggle', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    memoryState.memories = [];
+    if (memoryState.prepare !== undefined) {
+      mockPrepare.mockImplementation(memoryState.prepare as typeof prepareMemorySettingsEntries);
+    }
   });
 
   afterEach(() => {
@@ -128,5 +167,37 @@ describe('memory settings auto-approve toggle', () => {
 
     await findByText("Couldn't save the setting. Try again.");
     expect(toggle.getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('reuses prepared entries across filter keystrokes and unrelated state updates', async () => {
+    memoryState.memories = [memory(1), memory(2), memory(3)];
+    mockLoad.mockResolvedValue({ autoApproveMemorySaves: false });
+    mockSave.mockResolvedValue();
+
+    const { getByLabelText, rerender } = render(<MemorySettings />);
+    const toggle = getByLabelText(TOGGLE_LABEL) as HTMLButtonElement;
+    const filter = getByLabelText('Filter memories') as HTMLInputElement;
+
+    await waitFor(() => {
+      expect(toggle.disabled).toBe(false);
+    });
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+    expect(mockPrepare).toHaveBeenCalledOnce();
+
+    fireEvent.change(filter, { target: { value: 's' } });
+    fireEvent.change(filter, { target: { value: 'st' } });
+    fireEvent.change(filter, { target: { value: 'zzzz' } });
+    fireEvent.click(toggle);
+
+    await waitFor(() => {
+      // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+      expect(mockSave).toHaveBeenCalledOnce();
+    });
+    // eslint-disable-next-line vitest/prefer-called-times -- current linter requires CalledOnce; avoiding contradiction
+    expect(mockPrepare).toHaveBeenCalledOnce();
+
+    memoryState.memories = [...memoryState.memories, memory(4)];
+    rerender(<MemorySettings />);
+    expect(mockPrepare).toHaveBeenCalledTimes(2);
   });
 });

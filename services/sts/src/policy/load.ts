@@ -238,6 +238,8 @@ function canonicalIdentity(policy: Policy): string {
         identity.callerWorkflowRefs === undefined
           ? ''
           : `|caller-workflows:${sortedList(identity.callerWorkflowRefs)}`;
+      // `requireRefProtected` is left out: it only narrows new attestations, and a digest change
+      // would revoke every live deploy token minted under the policy (DeployTokenDO's sweep).
       return `github-oidc|${identity.repository}|${identity.repositoryId}|${identity.repositoryOwnerId}|${identity.environment ?? ''}|${sortedList(identity.refs)}|${sortedList(identity.jobWorkflowRefs)}|${sortedList(identity.events)}${identity.legacySubject === true ? '|legacy-subject' : ''}${identity.directWorkflow === true ? '|direct-workflow' : ''}${repoContextRef}${callerWorkflowRefs}${overrides}`;
     }
     case 'vercel-oidc':

@@ -1,5 +1,5 @@
 import { createStore, Provider as JotaiProvider } from 'jotai';
-import { createContext, useContext, useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
@@ -17,7 +17,10 @@ export interface ExtensionAgentsContextValue {
   readonly trpcClient: ExtensionTrpcClient;
   readonly organizationId: string | null;
   readonly token: string;
+  readonly isActive: boolean;
 }
+
+type ExtensionAgentsBaseContextValue = Omit<ExtensionAgentsContextValue, 'isActive'>;
 
 const ExtensionAgentsContext = createContext<ExtensionAgentsContextValue | null>(null);
 
@@ -45,7 +48,7 @@ export const ExtensionAgentsProvider = ({
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
-  const ref = useRef<ExtensionAgentsContextValue | null>(null);
+  const ref = useRef<ExtensionAgentsBaseContextValue | null>(null);
   if (ref.current === null) {
     const store = createStore();
     const getToken = (scope: ExtensionUtsScope): Promise<string> => credential.tokenFor(scope);
@@ -112,9 +115,20 @@ export const ExtensionAgentsProvider = ({
     };
   }, []);
 
+  const base = ref.current;
+  const contextValue = useMemo<ExtensionAgentsContextValue>(() => {
+    if (base === null) {
+      throw new Error('ExtensionAgentsProvider failed to initialise its context');
+    }
+    return { ...base, isActive };
+  }, [base, isActive]);
+  if (base === null) {
+    throw new Error('ExtensionAgentsProvider failed to initialise its context');
+  }
+
   return (
-    <JotaiProvider store={ref.current.store}>
-      <ExtensionAgentsContext.Provider value={ref.current}>
+    <JotaiProvider store={base.store}>
+      <ExtensionAgentsContext.Provider value={contextValue}>
         {children}
       </ExtensionAgentsContext.Provider>
     </JotaiProvider>

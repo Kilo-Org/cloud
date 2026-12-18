@@ -44,6 +44,13 @@ type BrowserContext = Pick<
   | 'deviceSessionId'
 >;
 
+export function usesLegacyPersonalRuntimeControl(
+  ctx: Pick<BrowserContext, 'credential' | 'deviceSessionId' | 'scopedUtsBrowserSession'>
+): boolean {
+  if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return true;
+  return ctx.scopedUtsBrowserSession !== true;
+}
+
 export async function controlPersonalRuntime<T>(
   ctx: BrowserContext,
   operation: PersonalRuntimeControl,
@@ -51,10 +58,9 @@ export async function controlPersonalRuntime<T>(
   output: ZodType<T>,
   legacy: () => Promise<T>
 ): Promise<T> {
-  if (ctx.credential === 'human_bearer' && ctx.deviceSessionId) return legacy();
+  if (usesLegacyPersonalRuntimeControl(ctx)) return legacy();
   // Only a request the auth layer already verified as a current UTS browser session takes the
   // UTS path; every other caller keeps the previous issuer. A selected request never falls back.
-  if (ctx.scopedUtsBrowserSession !== true) return legacy();
   const { webSessionId, utsBrowserSession } = ctx;
   if (!webSessionId || !utsBrowserSession || ctx.headersList?.has('authorization')) {
     throw new TRPCError(stale);

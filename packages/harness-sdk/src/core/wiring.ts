@@ -86,12 +86,6 @@ interface Wiring extends Omit<SessionOptions, 'tools'> {
   readonly modelTotals: Ref.Ref<ReadonlyMap<string, ModelUsage>>;
   /** What the last request put in front of the model. Drives compaction. */
   readonly prompted: Ref.Ref<number>;
-  /**
-   * How many times the model has been asked in the current caller-initiated
-   * turn. A backgrounded tool's result continues the same turn, so this is not
-   * reset between exchanges; a new question starts it again. See `maxRounds`.
-   */
-  readonly rounds: Ref.Ref<number>;
   /** True while a question is streaming. See `SessionBusyError`. */
   readonly busy: Ref.Ref<boolean>;
   /**
@@ -195,7 +189,6 @@ const wiringFor = (
       totals: yield* Ref.make(zeroUsage),
       modelTotals: yield* Ref.make<ReadonlyMap<string, ModelUsage>>(new Map()),
       prompted: yield* Ref.make(prompted),
-      rounds: yield* Ref.make(0),
       busy: yield* Ref.make(false),
       tools,
       running: yield* Ref.make<ReadonlyMap<string, Running>>(new Map()),

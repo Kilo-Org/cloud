@@ -71,6 +71,12 @@ interface Exchange {
   readonly written: Ref.Ref<readonly Turn[]>;
   /** Why the model stopped the round that just ended. `tools` means ask again. */
   readonly stop: Ref.Ref<StopReason>;
+  /**
+   * How many times the model has been asked in the caller turn this exchange
+   * belongs to. A background tool result continues that turn, so it shares the
+   * counter rather than starting again. See `maxRounds`.
+   */
+  readonly rounds: Ref.Ref<number>;
   /** True once the store has it. See `rollback`. */
   readonly answered: Ref.Ref<boolean>;
   /** The session as it stood before the question, to go back to. */
@@ -127,7 +133,7 @@ const endRound = (
     ),
     Effect.tap(answer => collect(wiring, exchange, answer)),
     Effect.tap(() => Ref.set(exchange.stop, ended.stop)),
-    Effect.tap(() => Ref.update(wiring.rounds, held => held + 1)),
+    Effect.tap(() => Ref.update(exchange.rounds, held => held + 1)),
     Effect.tap(() => Ref.set(wiring.prompted, promptedOf(ended.usage))),
     Effect.tap(() => countUsage(wiring, ended))
   );
@@ -198,20 +204,24 @@ const rollback = (wiring: Wiring, exchange: Exchange): Effect.Effect<void> =>
 /** Everything one question needs before it goes out, made in one place. */
 const exchangeFor = (
   wiring: Wiring,
-  input: string | readonly PartDraft[]
+  input: string | readonly PartDraft[],
+  rounds: Ref.Ref<number>
 ): Effect.Effect<Exchange> =>
-  Effect.all({
-    before: Ref.get(wiring.state),
-    question: makeTurn(wiring.entropy, {
-      sessionId: wiring.id,
-      role: 'user',
-      parts: partsOf(input),
+  Effect.map(
+    Effect.all({
+      before: Ref.get(wiring.state),
+      question: makeTurn(wiring.entropy, {
+        sessionId: wiring.id,
+        role: 'user',
+        parts: partsOf(input),
+      }),
+      spoken: Ref.make(nothingSaid),
+      written: Ref.make<readonly Turn[]>([]),
+      stop: Ref.make<StopReason>('unknown'),
+      answered: Ref.make(false),
     }),
-    spoken: Ref.make(nothingSaid),
-    written: Ref.make<readonly Turn[]>([]),
-    stop: Ref.make<StopReason>('unknown'),
-    answered: Ref.make(false),
-  });
+    held => ({ ...held, rounds })
+  );
 
 /** Empties what the last round said, so the next one starts its own turn. */
 const nextRound = (exchange: Exchange): Effect.Effect<void> =>

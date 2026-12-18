@@ -178,9 +178,9 @@ const roundsFrom = (round: Round, offer: boolean): Answer =>
  */
 const answering = (round: Round, calls: ReturnType<typeof callsIn>): Effect.Effect<Answer> =>
   Effect.gen(function* () {
-    const results = yield* runCalls(round.wiring, calls);
+    const results = yield* runCalls(round.wiring, calls, round.exchange.rounds);
     yield* collect(round.wiring, round.exchange, yield* resultsTurn(round.wiring, results));
-    const rounds = yield* Ref.get(round.wiring.rounds);
+    const rounds = yield* Ref.get(round.exchange.rounds);
     const again = yield* mayContinue(round.wiring, rounds);
     const events = results.map((result): ModelEvent => ({ kind: 'toolResult', result }));
     return Stream.concat(Stream.fromIterable(events), roundsFrom(round, again));

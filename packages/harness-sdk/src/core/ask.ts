@@ -37,17 +37,18 @@ interface AskOptions {
 const answerOf = (
   wiring: Wiring,
   input: string | readonly PartDraft[],
-  options: AskOptions | undefined
+  options: AskOptions | undefined,
+  rounds: Ref.Ref<number>
 ): Effect.Effect<Answer, ModelError | StoreError> =>
   Effect.gen(function* () {
     /* Before anything else. A session that has filled the window would be
        refused, and compacting after the question was added would summarise the
        question along with the answers it has not had yet. */
     yield* compactIfFull(wiring);
-    const exchange = yield* exchangeFor(wiring, input);
+    const exchange = yield* exchangeFor(wiring, input, rounds);
     yield* remember(wiring, exchange.question);
-    const rounds = yield* Ref.get(wiring.rounds);
-    const offered = wiring.tools.length > 0 && rounds < (wiring.maxRounds ?? defaultMaxRounds);
+    const spent = yield* Ref.get(exchange.rounds);
+    const offered = wiring.tools.length > 0 && spent < (wiring.maxRounds ?? defaultMaxRounds);
     const answer = roundsFrom({ wiring, exchange, options }, offered);
     return Stream.ensuring(answer, rollback(wiring, exchange));
   });
@@ -62,12 +63,12 @@ const answerOf = (
  * looking at it.
  */
 const askHeld =
-  (wiring: Wiring) =>
+  (wiring: Wiring, rounds: Ref.Ref<number>) =>
   (
     input: string | readonly PartDraft[],
     options?: AskOptions
   ): Stream.Stream<ModelEvent, ModelError | StoreError> =>
-    Stream.unwrap(answerOf(wiring, input, options));
+    Stream.unwrap(answerOf(wiring, input, options, rounds));
 
 /**
  * Asks the model and streams the reply.
@@ -91,9 +92,11 @@ const askWith =
         (held): Effect.Effect<Answer, ModelError | StoreError | SessionBusyError> =>
           held
             ? Effect.fail(new SessionBusyError({ sessionId: wiring.id }))
-            : Effect.andThen(Ref.set(wiring.rounds, 0), answerOf(wiring, input, options)).pipe(
-                Effect.map(answer => Stream.ensuring(answer, Ref.set(wiring.busy, false))),
-                Effect.onError(() => Ref.set(wiring.busy, false))
+            : Effect.flatMap(Ref.make(0), rounds =>
+                answerOf(wiring, input, options, rounds).pipe(
+                  Effect.map(answer => Stream.ensuring(answer, Ref.set(wiring.busy, false))),
+                  Effect.onError(() => Ref.set(wiring.busy, false))
+                )
               )
       )
     );

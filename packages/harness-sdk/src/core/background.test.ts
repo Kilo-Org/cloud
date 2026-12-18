@@ -48,7 +48,9 @@ const watchingDone = (session: SessionHandle, count: number) => {
   return Effect.forkChild(
     Stream.runDrain(
       Stream.takeUntil(session.continued, one => {
-        if (!('failed' in one) && one.event.kind === 'done') {
+        /* A round that calls a tool ends one model call per tool step; only a
+           `done` that stops on something other than `tools` ends the round. */
+        if (!('failed' in one) && one.event.kind === 'done' && one.event.stop !== 'tools') {
           ended += 1;
         }
         return ended === count;
@@ -262,7 +264,7 @@ it('gives a queued message a fresh round budget', async () => {
     tools: registry(tool('slow', () => Effect.succeed('exit 0'))),
     use: session =>
       Effect.gen(function* () {
-        const watching = yield* watchingDone(session, 2);
+        const watching = yield* watchingDone(session, 1);
         yield* Stream.runDrain(session.ask('one'));
         yield* session.queue('two');
         yield* Fiber.join(watching);

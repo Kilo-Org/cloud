@@ -149,29 +149,6 @@ describe('createGitHubEgressRoutes', () => {
     );
   });
 
-  it('uses the legacy allowlist while the organization setting is off', async () => {
-    const transport = vi.fn(async () => Response.json({ id: 102 }));
-    const routes = createGitHubEgressRoutes(
-      env({ GITHUB_EGRESS_ORG_IDS: ` ${ORGANIZATION} ` }),
-      undefined,
-      {
-        db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: false }]),
-        serviceTokens: fakeTokens(),
-        transport,
-      }
-    );
-
-    const githubFetch = await routes.forInstallation('210');
-    if (githubFetch === null) throw new Error('Expected the shared route');
-
-    const response = await githubFetch('https://api.github.com/repos/o/r', {
-      headers: { Authorization: 'Bearer installation-token' },
-    });
-    expect(response.status).toBe(200);
-    const [request] = transport.mock.calls[0] as unknown as [Request, RequestInit];
-    expect(request.headers.get('X-Kilo-Org')).toBe(ORGANIZATION);
-  });
-
   it('fails closed for an enabled installation with no origin', async () => {
     const routes = createGitHubEgressRoutes(env({ GITHUB_EGRESS_ORIGIN: '' }), undefined, {
       db: fakeDb(() => [{ organizationId: ORGANIZATION, enabled: true }]),

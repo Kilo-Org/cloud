@@ -167,21 +167,36 @@ const credentialDeleteOwner = {
     const rawStatements = [];
     const effectFreeCalls = [];
 
+    // Bindings are file-wide and scope-blind, so a name keeps every value any declaration gave it,
+    // and it resolves to a credential table when any of them does: shadowing fails closed.
+    function bind(name, value) {
+      const values = bindings.get(name);
+      if (values) values.push(value);
+      else bindings.set(name, [value]);
+    }
+
     function calleeName(callee) {
       if (callee.type !== 'Identifier') return propertyName(callee);
-      const bound = bindings.get(callee.name);
-      return typeof bound === 'string' ? bound : callee.name;
+      const names = [callee.name, ...(bindings.get(callee.name) ?? [])];
+      return names.find(name => EFFECT_FREE_HELPERS.has(name)) ?? callee.name;
     }
 
     function resolve(node, seen = new Set()) {
       if (!node) return null;
       if (node.type === 'Identifier') {
+        if (CREDENTIAL_TABLES.has(node.name)) return node.name;
         if (seen.has(node.name)) return null;
-        const bound = bindings.get(node.name);
-        if (bound === undefined) return CREDENTIAL_TABLES.has(node.name) ? node.name : null;
-        if (typeof bound === 'string') return CREDENTIAL_TABLES.has(bound) ? bound : null;
         seen.add(node.name);
-        return resolve(bound, seen);
+        for (const bound of bindings.get(node.name) ?? []) {
+          const table =
+            typeof bound === 'string'
+              ? CREDENTIAL_TABLES.has(bound)
+                ? bound
+                : null
+              : resolve(bound, new Set(seen));
+          if (table) return table;
+        }
+        return null;
       }
       const name = propertyName(node);
       return name && CREDENTIAL_TABLES.has(name) ? name : null;
@@ -208,11 +223,11 @@ const credentialDeleteOwner = {
       ImportSpecifier(node) {
         const imported =
           node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
-        bindings.set(node.local.name, imported);
+        bind(node.local.name, imported);
       },
       VariableDeclarator(node) {
         if (node.parent.kind === 'const' && node.id.type === 'Identifier' && node.init) {
-          bindings.set(node.id.name, node.init);
+          bind(node.id.name, node.init);
         }
       },
       CallExpression(node) {

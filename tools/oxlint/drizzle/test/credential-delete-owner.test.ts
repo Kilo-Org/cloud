@@ -61,6 +61,6 @@ test('reports exactly the credential deletes the fixture marks, and honors a wai
       .sort((left, right) => left - right),
     expected
   );
-  assert.equal(expected.length, 15);
+  assert.equal(expected.length, 16);
   assert.equal(exitCode, 1);
 });

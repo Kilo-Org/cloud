@@ -8,6 +8,7 @@ import * as schema from '@kilocode/db/schema';
 declare const tx: { delete(table: unknown): { where(condition: unknown): Promise<void> } };
 declare const cache: Map<string, number>;
 declare const capture: boolean;
+declare function load(): unknown;
 declare const helpers: { deleteUserPasskeys(tx: unknown, id: string): Promise<number> };
 declare function deleteUserPasskeys(tx: unknown, id: string): Promise<number>;
 declare function anonymizeCloudUserData(tx: unknown, id: string, capture?: boolean): Promise<void>;
@@ -26,6 +27,10 @@ export async function credentialDeletes(userId: string) {
   await tx.delete(passkeyTable).where(true); // reported
   await tx.delete(methodTable).where(true); // reported
   await tx.delete(lateAlias).where(true); // reported
+  {
+    const methods = load();
+    await tx.delete(methods).where(true); // reported
+  }
   await tx.delete(schema.kilocode_users).where(true);
   await tx.delete(users).where(true);
   cache.delete('user_auth_provider');

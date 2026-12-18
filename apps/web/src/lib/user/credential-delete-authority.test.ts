@@ -38,11 +38,11 @@ import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import type jwt from 'jsonwebtoken';
 import { and, eq, inArray } from 'drizzle-orm';
+import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { z } from 'zod';
 import {
   passkey_credentials,
   user_auth_provider,
-  uts_account_import_outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -69,15 +69,10 @@ afterEach(async () => {
   const done = subjects.splice(0);
   if (done.length === 0) return;
   await db
-    .delete(uts_account_import_outbox)
-    .where(inArray(uts_account_import_outbox.user_id, done));
-  await db.delete(uts_web_authority_outbox).where(inArray(uts_web_authority_outbox.subject, done));
-  await db
     .delete(uts_web_authority_intents)
     .where(inArray(uts_web_authority_intents.subject, done));
-  await db
-    .delete(uts_web_authority_versions)
-    .where(inArray(uts_web_authority_versions.subject, done));
+  // Keyed by subject: a deleted account's import row no longer carries its user id.
+  await clearUtsCopyFixtures(done);
 });
 
 type Mode = 'unheld' | 'held';

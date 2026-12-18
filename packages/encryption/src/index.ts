@@ -4,7 +4,12 @@ export {
   EncryptionFormatError,
 
   // RSA envelope encryption
+  ENCRYPTED_ENVELOPE_ALGORITHM,
+  ENCRYPTED_ENVELOPE_VERSION,
+  assertEncryptedEnvelope,
   encryptWithPublicKey,
+  decryptEnvelopeDek,
+  decryptEnvelopeWithDek,
   decryptWithPrivateKey,
 
   // Symmetric encryption
@@ -16,7 +21,7 @@ export {
   mergeEnvVarsWithSecrets,
 } from './encryption';
 
-export type { EncryptedEnvelope } from './encryption';
+export type { EncryptedEnvelope, EnvelopePrivateKey } from './encryption';
 
 export { timingSafeEqual } from './timing-safe-equal';
 

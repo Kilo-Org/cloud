@@ -1,4 +1,13 @@
-import { decryptWithPrivateKey, timingSafeEqual } from '@kilocode/encryption';
+import { createHash, createPrivateKey, type KeyObject } from 'node:crypto';
+import {
+  assertEncryptedEnvelope,
+  decryptEnvelopeDek,
+  decryptEnvelopeWithDek,
+  EncryptionConfigurationError,
+  EncryptionFormatError,
+  timingSafeEqual,
+  type EncryptedEnvelope,
+} from '@kilocode/encryption';
 import {
   assertNetworkSecretDestinations,
   NetworkSecretDestinationError,
@@ -23,6 +32,134 @@ export type NetworkSecretAuthority = CredentialAuthority & {
 };
 
 type NetworkSecretDenial = Extract<NetworkSecretResolution, { type: 'network-denied' }>;
+
+export const NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX = 8;
+export const NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX = 64;
+export const NETWORK_SECRET_DECRYPT_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type CacheEntry<T> = { value: T; expiresAt: number };
+type CachedKey = CacheEntry<KeyObject>;
+type CachedDek = CacheEntry<Buffer>;
+
+const privateKeyCache = new Map<string, CachedKey>();
+const dekCache = new Map<string, CachedDek>();
+
+function sweepExpired<T>(
+  cache: Map<string, CacheEntry<T>>,
+  now: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): void {
+  for (const [id, entry] of cache) {
+    if (entry.expiresAt > now) continue;
+    cache.delete(id);
+    onEvict?.(entry);
+  }
+}
+
+function takeCacheEntry<T>(
+  cache: Map<string, CacheEntry<T>>,
+  id: string,
+  now: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): CacheEntry<T> | undefined {
+  sweepExpired(cache, now, onEvict);
+  const entry = cache.get(id);
+  if (!entry) return undefined;
+  cache.delete(id);
+  cache.set(id, entry);
+  return entry;
+}
+
+function storeCacheEntry<T>(
+  cache: Map<string, CacheEntry<T>>,
+  id: string,
+  value: T,
+  now: number,
+  expiresAt: number,
+  maxEntries: number,
+  onEvict?: (entry: CacheEntry<T>) => void
+): void {
+  sweepExpired(cache, now, onEvict);
+  const existing = cache.get(id);
+  if (existing) {
+    cache.delete(id);
+    onEvict?.(existing);
+  }
+  cache.set(id, { value, expiresAt });
+  while (cache.size > maxEntries) {
+    const oldestId = cache.keys().next().value;
+    if (oldestId === undefined) break;
+    const oldest = cache.get(oldestId);
+    cache.delete(oldestId);
+    if (oldest) onEvict?.(oldest);
+  }
+}
+
+function zeroDek(entry: CachedDek): void {
+  entry.value.fill(0);
+}
+
+/** Clears the bounded decryption caches and zeroes any cached DEK buffers. */
+export function clearNetworkSecretDecryptCache(): void {
+  for (const entry of dekCache.values()) zeroDek(entry);
+  dekCache.clear();
+  privateKeyCache.clear();
+}
+
+function decryptEnvelopeWithCache(
+  envelope: EncryptedEnvelope,
+  privateKeyPem: string,
+  now: number
+): string {
+  if (!privateKeyPem) {
+    throw new EncryptionConfigurationError('Private key parameter is required');
+  }
+  assertEncryptedEnvelope(envelope);
+  try {
+    const fingerprint = createHash('sha256').update(privateKeyPem).digest('hex');
+    let keyEntry = takeCacheEntry(privateKeyCache, fingerprint, now);
+    if (!keyEntry) {
+      const key = createPrivateKey(privateKeyPem);
+      storeCacheEntry(
+        privateKeyCache,
+        fingerprint,
+        key,
+        now,
+        now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+        NETWORK_SECRET_DECRYPT_KEY_CACHE_MAX
+      );
+      keyEntry = privateKeyCache.get(fingerprint);
+      if (!keyEntry) throw new Error('Private key cache unavailable');
+    }
+
+    const dekId = `${fingerprint}:${envelope.encryptedDEK}`;
+    let dekEntry = takeCacheEntry(dekCache, dekId, now, zeroDek);
+    if (!dekEntry) {
+      const dek = decryptEnvelopeDek(envelope.encryptedDEK, keyEntry.value);
+      storeCacheEntry(
+        dekCache,
+        dekId,
+        dek,
+        now,
+        now + NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+        NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
+        zeroDek
+      );
+      dekEntry = dekCache.get(dekId);
+      if (!dekEntry) throw new Error('DEK cache unavailable');
+    }
+
+    return decryptEnvelopeWithDek(envelope, dekEntry.value);
+  } catch (error) {
+    if (error instanceof EncryptionFormatError) throw error;
+    if (error instanceof Error) {
+      throw new EncryptionConfigurationError(`Decryption failed: ${error.message}`, {
+        cause: error,
+      });
+    }
+    throw new EncryptionConfigurationError('Decryption failed with unknown error');
+  }
+}
 
 /**
  * Finds the secret an alias names in the live grants and checks it for one target. Every provider
@@ -93,13 +230,10 @@ export async function admitNetworkSecretCredential<
         targetUrl
       );
       if (match === null || 'type' in match) return match;
-      const { grant, secret } = match;
+      const { secret } = match;
       if (!('envelope' in secret)) return null;
       if (!privateKey) throw new Error('Network secret encryption key unavailable');
-      const value = decryptWithPrivateKey(secret.envelope, privateKey);
-      const latest = await currentGrants();
-      if (!latest?.some(candidate => JSON.stringify(candidate) === JSON.stringify(grant)))
-        return null;
+      const value = decryptEnvelopeWithCache(secret.envelope, privateKey, (deps.now ?? Date.now)());
       return resolvedNetworkSecretSchema.parse({
         type: 'network',
         key: secret.key,

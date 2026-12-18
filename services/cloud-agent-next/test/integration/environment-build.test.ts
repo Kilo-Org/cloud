@@ -86,6 +86,10 @@ type Harness = {
   unsupportedReason: string | null;
   /** The repository credential broker the builder DO issues aliases from. */
   broker: FakeCredentialBroker;
+  /** The store of the hosted coordinator, for tests that interleave a state change. */
+  store: BuildStore;
+  /** Runs when the coordinator reads the environment input. */
+  onBuildInput?: () => void | Promise<void>;
 };
 
 /** The profile package's reference, the shape `readEnvironmentReference` returns. */
@@ -140,6 +144,7 @@ async function setup(): Promise<Harness> {
     logs: [],
     unsupportedReason: null,
     broker: createFakeCredentialBroker(),
+    store: undefined as unknown as BuildStore,
   };
   const provider: BuilderProvider = {
     bind: allocation => ({
@@ -200,31 +205,32 @@ async function setup(): Promise<Harness> {
       },
       environment: {
         reference: async () => (harness.environment.deleted ? null : reference(harness)),
-        buildInput: async () =>
-          harness.environment.deleted
-            ? null
-            : {
-                reference: reference(harness),
-                ...(harness.repositories === null
-                  ? { repoFullName: 'acme/widgets' }
-                  : { repositories: harness.repositories }),
-                commands: ['pnpm install'],
-                plainVars: { PLAIN: 'value' },
-                networkSecrets: harness.networkSecrets,
-                sandboxAllocation: null,
-                egressMode: harness.egressMode ?? null,
-                ...(harness.egressAllowlist === undefined
-                  ? {}
-                  : { egressAllowlist: harness.egressAllowlist }),
-                encryptedSecrets: {
-                  TOKEN: {
-                    encryptedData: 'x',
-                    encryptedDEK: 'y',
-                    algorithm: 'rsa-aes-256-gcm',
-                    version: 1,
-                  },
-                },
+        buildInput: async () => {
+          await harness.onBuildInput?.();
+          if (harness.environment.deleted) return null;
+          return {
+            reference: reference(harness),
+            ...(harness.repositories === null
+              ? { repoFullName: 'acme/widgets' }
+              : { repositories: harness.repositories }),
+            commands: ['pnpm install'],
+            plainVars: { PLAIN: 'value' },
+            networkSecrets: harness.networkSecrets,
+            sandboxAllocation: null,
+            egressMode: harness.egressMode ?? null,
+            ...(harness.egressAllowlist === undefined
+              ? {}
+              : { egressAllowlist: harness.egressAllowlist }),
+            encryptedSecrets: {
+              TOKEN: {
+                encryptedData: 'x',
+                encryptedDEK: 'y',
+                algorithm: 'rsa-aes-256-gcm',
+                version: 1,
               },
+            },
+          };
+        },
         buildTarget: async () => {
           if (harness.targetError) throw harness.targetError;
           return harness.target;
@@ -268,6 +274,7 @@ async function setup(): Promise<Harness> {
       unsupportedReason: () => harness.unsupportedReason,
       log: (message, fields) => harness.logs.push({ message, fields }),
     };
+    harness.store = host.store;
     host.coordinator = new EnvironmentBuildCoordinator(environmentId, deps);
     await state.storage.deleteAlarm();
   });
@@ -342,6 +349,28 @@ afterEach(async () => {
   await reset();
 });
 
+async function forcePreparing(harness: Harness, buildId: string): Promise<void> {
+  await runInDurableObject(harness.stub, async instance => {
+    const store = (instance as unknown as { store: BuildStore }).store;
+    store.update(buildId, {
+      state: 'preparing',
+      allocation_id: crypto.randomUUID(),
+      stage_times: JSON.stringify({ preparing: Date.now() }),
+    });
+  });
+}
+
+async function stripPinnedEgressPolicy(harness: Harness, buildId: string): Promise<void> {
+  await runInDurableObject(harness.stub, async instance => {
+    const store = (instance as unknown as { store: BuildStore }).store;
+    const build = store.build(buildId);
+    if (build === null) throw new Error('Build not found');
+    const input = JSON.parse(build.input) as Record<string, unknown>;
+    delete input.egressPolicy;
+    store.update(buildId, { input: JSON.stringify(input) });
+  });
+}
+
 describe('environment build egress policy', () => {
   it('forwards the pinned allowlist and GitLab clone URLs to the builder launch', async () => {
     const h = await setup();
@@ -362,6 +391,109 @@ describe('environment build egress policy', () => {
     expect(h.launches[0]?.repositoryUrls).toEqual([
       'https://gitlab.example.com/team/repository.git',
     ]);
+  });
+
+  it('applies the current allowlist to a legacy build record without a pinned policy', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    h.repositories = [
+      {
+        identity: {
+          platform: 'gitlab',
+          cloneUrl: 'https://gitlab.example.com/team/repository.git',
+        },
+        repoFullName: 'team/repository',
+        leaf: 'repository',
+      },
+    ];
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    await tick(h);
+    expect(h.launches[0]?.egressAllowlist).toEqual(['registry.npmjs.org']);
+    expect(h.launches[0]?.repositoryUrls).toEqual([
+      'https://gitlab.example.com/team/repository.git',
+    ]);
+  });
+
+  it('keeps a legacy build record without a pinned policy unrestricted for an unrestricted environment', async () => {
+    const h = await setup();
+    h.egressMode = 'unrestricted';
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    await tick(h);
+    expect(h.launches).toHaveLength(1);
+    expect(h.launches[0]?.egressAllowlist).toBeUndefined();
+  });
+
+  it('refuses to launch a legacy build record when its environment changed revision', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    await forcePreparing(h, accepted.buildId);
+    h.environment.revision = 2;
+    await tick(h);
+    expect(h.launches).toHaveLength(0);
+    expect((await status(h)).activeBuild).toMatchObject({
+      state: 'stopping',
+      outcome: 'obsolete',
+      failureReason: 'configuration_changed',
+    });
+  });
+
+  it('refuses to launch a legacy build record when its environment scope changed', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    await forcePreparing(h, accepted.buildId);
+    h.repositories = [referenceRepository('acme/other')];
+    await tick(h);
+    expect(h.launches).toHaveLength(0);
+    expect((await status(h)).activeBuild).toMatchObject({
+      state: 'stopping',
+      outcome: 'obsolete',
+      failureReason: 'configuration_changed',
+    });
+  });
+
+  it('refuses to launch a legacy build record when its environment was deleted', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    await forcePreparing(h, accepted.buildId);
+    h.environment.deleted = true;
+    await tick(h);
+    expect(h.launches).toHaveLength(0);
+    expect((await status(h)).activeBuild).toMatchObject({
+      state: 'stopping',
+      outcome: 'obsolete',
+      failureReason: 'environment_deleted',
+    });
+  });
+
+  it('does not launch when the build stops while a legacy policy is resolved', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    const accepted = await manualBuild(h);
+    if (accepted.status !== 'accepted') throw new Error('Build was not accepted');
+    await stripPinnedEgressPolicy(h, accepted.buildId);
+    h.onBuildInput = () => {
+      h.store.update(accepted.buildId, { state: 'stopping', outcome: 'canceled' });
+    };
+    await tick(h);
+    expect(h.launches).toHaveLength(0);
   });
 });
 

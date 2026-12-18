@@ -375,6 +375,44 @@ export class SandboxContainers extends DurableObject<Env> {
     }
   }
 
+  private validateEgressAllowlist(input: ContainersLaunchInput): ContainersLaunchInput;
+  private validateEgressAllowlist(
+    input: ContainersBuilderLaunchInput
+  ): ContainersBuilderLaunchInput;
+  private validateEgressAllowlist(
+    input: ContainersLaunchInput | ContainersBuilderLaunchInput
+  ): ContainersLaunchInput | ContainersBuilderLaunchInput {
+    return {
+      ...input,
+      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
+    };
+  }
+
+  private async prepareLaunch(
+    input: ContainersLaunchInput | ContainersBuilderLaunchInput,
+    egressAudit: boolean
+  ): Promise<{ stored: ContainersRecord; ref: string }> {
+    const ref = input.allocationRef;
+    let stored = await this.readRecord();
+    if (stored.allocationRef === ref && stored.state === 'stopping') {
+      throw new ContainersAllocationConflictError(ref);
+    }
+    if (stored.allocationRef !== null && stored.allocationRef !== ref) {
+      stored = await this.releaseSupersededAllocation(stored);
+    }
+    const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
+    if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
+      if (
+        (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
+        JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
+        (persistedPolicy?.egressAudit === true) !== egressAudit
+      ) {
+        throw new Error('Container egress policy cannot change within an allocation');
+      }
+    }
+    return { stored, ref };
+  }
+
   async launchWrapper(input: ContainersLaunchInput): Promise<ContainersLaunchResult> {
     if (input.egressAudit !== undefined && typeof input.egressAudit !== 'boolean') {
       throw new Error('Invalid egress audit policy');
@@ -382,29 +420,9 @@ export class SandboxContainers extends DurableObject<Env> {
     if (input.egressAudit === true) {
       EgressAuditRequestSchema.shape.allocationRef.parse(input.allocationRef);
     }
-    input = {
-      ...input,
-      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
-    };
+    input = this.validateEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
-      const ref = input.allocationRef;
-      let stored = await this.readRecord();
-      if (stored.allocationRef === ref && stored.state === 'stopping') {
-        throw new ContainersAllocationConflictError(ref);
-      }
-      if (stored.allocationRef !== null && stored.allocationRef !== ref) {
-        stored = await this.releaseSupersededAllocation(stored);
-      }
-      const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
-      if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
-        if (
-          (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
-          JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
-          (persistedPolicy?.egressAudit === true) !== (input.egressAudit === true)
-        ) {
-          throw new Error('Container egress policy cannot change within an allocation');
-        }
-      }
+      const { stored, ref } = await this.prepareLaunch(input, input.egressAudit === true);
       signal.throwIfAborted();
       try {
         return await this.launchEntry(stored, ref, input, signal);
@@ -525,29 +543,9 @@ export class SandboxContainers extends DurableObject<Env> {
    * start may still be in flight is confirmed by its main-process identity.
    */
   async launchBuilder(input: ContainersBuilderLaunchInput): Promise<ContainersLaunchResult> {
-    input = {
-      ...input,
-      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
-    };
+    input = this.validateEgressAllowlist(input);
     return this.runLaunch(input.allocationRef, async signal => {
-      const ref = input.allocationRef;
-      let stored = await this.readRecord();
-      if (stored.allocationRef === ref && stored.state === 'stopping') {
-        throw new ContainersAllocationConflictError(ref);
-      }
-      if (stored.allocationRef !== null && stored.allocationRef !== ref) {
-        stored = await this.releaseSupersededAllocation(stored);
-      }
-      const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
-      if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
-        if (
-          (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
-          JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
-          persistedPolicy?.egressAudit === true
-        ) {
-          throw new Error('Container egress policy cannot change within an allocation');
-        }
-      }
+      const { stored, ref } = await this.prepareLaunch(input, false);
       const container = this.requiredContainer();
       if (stored.allocationRef === ref && stored.state === 'running') {
         await this.installOutboundProxy(container, input);

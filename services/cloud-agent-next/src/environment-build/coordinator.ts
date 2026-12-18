@@ -1211,10 +1211,14 @@ export class EnvironmentBuildCoordinator {
     }
     const input = parseBuildInput(build);
     const target = this.targetOf(build, input);
+    const policy = await this.effectiveEgressPolicy(build, input, target);
+    if (policy.status === 'obsolete') {
+      this.beginStopping(build.id, ['preparing'], 'obsolete', { reason: policy.reason });
+      return;
+    }
+    if (this.deps.store.build(build.id)?.state !== 'preparing') return;
     const egressAllowlist =
-      input.egressPolicy?.egressMode === 'allowlist'
-        ? (input.egressPolicy.egressAllowlist ?? [])
-        : undefined;
+      policy.policy?.egressMode === 'allowlist' ? (policy.policy.egressAllowlist ?? []) : undefined;
     const repositoryUrls =
       egressAllowlist === undefined ? [] : gitlabRepositoryUrls(input.reference);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
@@ -1247,6 +1251,8 @@ export class EnvironmentBuildCoordinator {
       buildId: build.id,
       allocationId: allocation.allocationId,
     });
+    const currentBuild = this.deps.store.build(build.id);
+    if (currentBuild?.state !== 'preparing' || currentBuild.launched_at !== null) return;
     try {
       await provider.launch(
         {
@@ -1300,6 +1306,33 @@ export class EnvironmentBuildCoordinator {
       billing_admission: recordedAdmission === null ? null : JSON.stringify(recordedAdmission),
       stage_times: withStage(build, 'launched', now),
     });
+  }
+
+  /**
+   * The pinned policy, or for a legacy active build without one the environment's
+   * current effective policy at the build's revision. A changed or deleted
+   * environment refuses the launch instead of falling back to unrestricted egress.
+   */
+  private async effectiveEgressPolicy(
+    build: BuildRow,
+    input: BuildInputRecord,
+    target: EnvironmentBuildTarget
+  ): Promise<
+    | { status: 'ok'; policy?: BuildInputRecord['egressPolicy'] }
+    | { status: 'obsolete'; reason: 'environment_deleted' | 'configuration_changed' }
+  > {
+    if (input.egressPolicy !== undefined) return { status: 'ok', policy: input.egressPolicy };
+    if (target.provider !== 'cloudflare-containers') return { status: 'ok' };
+    const current = await this.deps.environment.buildInput(this.environmentId);
+    if (current === null) return { status: 'obsolete', reason: 'environment_deleted' };
+    if (
+      current.reference.configurationRevision !== build.revision ||
+      !sameEnvironmentScope(current.reference, input.reference)
+    ) {
+      return { status: 'obsolete', reason: 'configuration_changed' };
+    }
+    const { egressPolicy } = buildInputRecordOf(current, target);
+    return { status: 'ok', ...(egressPolicy === undefined ? {} : { policy: egressPolicy }) };
   }
 
   private async advancePreparing(build: BuildRow): Promise<void> {

@@ -3558,6 +3558,51 @@ describe('SandboxContainers environment builder', () => {
     expect(container.calls).toEqual([]);
   });
 
+  it('rejects adding an egress allowlist to a builder allocation that has none persisted', async () => {
+    const { instance, container } = setup({
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: REF_A,
+        instance: 'standard-4',
+      },
+      running: true,
+    });
+    attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['example.com'] })
+    ).rejects.toThrow('egress policy cannot change');
+    expect(container.calls).toEqual([]);
+  });
+
+  it('rejects a builder launch when the allocation persisted an egress audit policy', async () => {
+    const { instance, container } = setup({
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: REF_A,
+        instance: 'standard-4',
+        egressPolicy: { allocationRef: REF_A, egressAudit: true },
+      },
+      running: true,
+    });
+    attachOutbound(instance);
+
+    await expect(launchBuilder(instance, REF_A)).rejects.toThrow('egress policy cannot change');
+    expect(container.calls).toEqual([]);
+  });
+
+  it('rejects a builder launch on a stopping allocation before any physical call', async () => {
+    const { instance, container } = setup({
+      record: { ...idleRecord, state: 'stopping', allocationRef: REF_A, stopOpId: null },
+    });
+    attachOutbound(instance);
+
+    await expect(launchBuilder(instance, REF_A)).rejects.toThrow('allocation conflict');
+    expect(container.calls).toEqual([]);
+  });
+
   it('fails closed before any physical call for an invalid builder egress allowlist', async () => {
     const { instance, container } = setup();
     attachOutbound(instance);

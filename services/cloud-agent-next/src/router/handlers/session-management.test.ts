@@ -9,19 +9,27 @@ import type { PreparationAttempt } from '../../shared/protocol.js';
 import type * as SelectionModule from '../../sandbox-selection.js';
 import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
 
-const { access, getPgDb, getSandboxSelectionCapabilities } = vi.hoisted(() => ({
-  access: vi.fn(),
-  getPgDb: vi.fn(),
-  getSandboxSelectionCapabilities: vi.fn(),
-}));
+const { access, getPgDb, getSandboxSelectionCapabilities, authorizeBotSession } = vi.hoisted(
+  () => ({
+    access: vi.fn(),
+    getPgDb: vi.fn(),
+    getSandboxSelectionCapabilities: vi.fn(),
+    authorizeBotSession: vi.fn(),
+  })
+);
 vi.mock('@cloudflare/sandbox', () => ({ getSandbox: vi.fn() }));
 vi.mock('../../session-access.js', () => ({ requireCurrentSessionAccess: access }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
+vi.mock('../../bot-work-grant.js', async importOriginal => ({
+  ...(await importOriginal<typeof BotWorkGrantModule>()),
+  authorizeBotSession,
+}));
 vi.mock('../../sandbox-selection.js', async importOriginal => ({
   ...(await importOriginal<typeof SelectionModule>()),
   getSandboxSelectionCapabilities,
 }));
 
+import type * as BotWorkGrantModule from '../../bot-work-grant.js';
 import { router } from '../auth.js';
 import { createSessionManagementHandlers } from './session-management.js';
 import { parseSessionMetadata } from '../../persistence/session-metadata.js';
@@ -81,6 +89,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
     stop: vi.fn(),
     deleteSession: vi.fn(),
     hasBotReservation: vi.fn().mockResolvedValue(false),
+    checkBotRuntime: vi.fn(),
     kiloRequest: vi.fn().mockResolvedValue({
       ok: true,
       result: {
@@ -145,6 +154,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   access.mockResolvedValue({ kiloSessionId, organizationId: null });
   getPgDb.mockReturnValue(database().db);
+  authorizeBotSession.mockResolvedValue(undefined);
 });
 
 it('returns a retryable deletion error while bot runtime revocation is pending', async () => {
@@ -1114,6 +1124,36 @@ function reviewMetadata(
     lifecycle: { timestamp: 1, version: 1 },
   });
 }
+
+describe('getSessionHealth bot metadata reuse', () => {
+  it('reuses bot runtime metadata without a getMetadata RPC', async () => {
+    const harness = setup();
+    const metadata = await harness.stub.getMetadata();
+    harness.stub.getMetadata.mockClear();
+    const binding = {
+      grantId: 'e5a9ee5b-d850-44de-98a7-7ce3d320a989',
+      subject: userId,
+      target: 'installation:3ea229bc-d450-4a9b-972e-1616200747f0',
+      organizationId: null,
+      purpose: 'slack-bot',
+    } as const;
+    harness.stub.checkBotRuntime.mockResolvedValueOnce({ live: true, metadata });
+    const caller = router(createSessionManagementHandlers()).createCaller({
+      ...harness.context,
+      botWorkGrant: { binding, platform: 'slack', token: 'grant-token' },
+    });
+
+    await expect(
+      caller.getSessionHealth({ cloudAgentSessionId: sessionId })
+    ).resolves.toMatchObject({ cloudAgentSessionId: sessionId });
+
+    expect(harness.stub.checkBotRuntime).toHaveBeenCalledExactlyOnceWith(binding);
+    expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+    expect(authorizeBotSession).toHaveBeenCalledWith(
+      expect.objectContaining({ binding, sessionId, phase: 'health' })
+    );
+  });
+});
 
 describe('getSessionHealth code-review allocation authorization', () => {
   beforeEach(() => {

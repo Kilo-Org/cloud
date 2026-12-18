@@ -18,6 +18,21 @@ export class InvalidSessionMetadataError extends Error {
   }
 }
 
+export function parseFetchedSessionMetadata(
+  userId: string,
+  sessionId: string,
+  metadata: CloudAgentSessionState | null
+): CloudAgentSessionState | null {
+  if (!metadata) return null;
+  try {
+    return parseSessionMetadata(metadata);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    logger.withFields({ userId, sessionId, reason }).error('Invalid session metadata shape');
+    throw new InvalidSessionMetadataError(userId, sessionId, reason);
+  }
+}
+
 export async function fetchSessionMetadata(
   env: Pick<Env, 'SANDBOX_SESSION'>,
   userId: string,
@@ -40,12 +55,5 @@ export async function fetchSessionMetadata(
           sessionId,
           options === undefined ? undefined : { retry: stubRetryForDeadline(options.deadlineAt) }
         ).getMetadata();
-  if (!metadata) return null;
-  try {
-    return parseSessionMetadata(metadata);
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    logger.withFields({ userId, sessionId, reason }).error('Invalid session metadata shape');
-    throw new InvalidSessionMetadataError(userId, sessionId, reason);
-  }
+  return parseFetchedSessionMetadata(userId, sessionId, metadata);
 }

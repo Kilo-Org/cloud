@@ -5,6 +5,10 @@ import { z } from 'zod';
 import { createUtsFixture, FIXTURE_REVOKED_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { UTS_ACCESS_TOKEN_TYPE_URN } from '@kilocode/uts-contracts';
 import { TRPCError } from '@trpc/server';
+import {
+  RuntimeAuthorizationExpiredError,
+  RuntimeAuthorizationRevokedError,
+} from '@kilocode/worker-utils/runtime-authorization';
 import type { Env } from '../types.js';
 import type { HonoContext } from '../hono-context.js';
 import { authMiddleware } from '../middleware/auth.js';
@@ -28,6 +32,7 @@ const session = vi.hoisted(() => ({
   reserve: vi.fn(),
   register: vi.fn(),
   live: vi.fn(),
+  getMetadata: vi.fn(),
   send: vi.fn(),
   getMessageResult: vi.fn(),
   admitDiscordRunStream: vi.fn(),
@@ -79,8 +84,8 @@ vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: () => ({
     reserveBotRuntime: session.reserve,
     registerSessionFromMetadata: session.register,
-    hasLiveBotRuntime: session.live,
-    getMetadata: async () => session.metadata,
+    checkBotRuntime: session.live,
+    getMetadata: session.getMetadata,
     getMessageResult: session.getMessageResult,
     admitDiscordRunStream: session.admitDiscordRunStream,
     send: session.send,
@@ -224,6 +229,7 @@ const doCtx = {
 
 function resetRuntime() {
   session.reserve.mockReset();
+  session.live.mockReset();
   session.register
     .mockReset()
     .mockImplementation(async ({ metadata }: { metadata: SessionMetadata }) => {
@@ -232,6 +238,7 @@ function resetRuntime() {
     });
   stored.clear();
   session.metadata = null;
+  session.getMetadata.mockReset().mockImplementation(async () => session.metadata);
   session.send.mockReset().mockResolvedValue({ type: 'queued' });
   session.getMessageResult.mockReset().mockResolvedValue({ type: 'message-not-found' });
   session.admitDiscordRunStream.mockReset();
@@ -248,10 +255,26 @@ function resetRuntime() {
   session.reserve.mockImplementation((reservation, token: string) =>
     runtime.reserve(reservation, token, session.metadata !== null)
   );
-  session.live.mockImplementation(
-    async (binding: BotGrantBinding) =>
-      (await runtime.matches(binding)) && typeof (await runtime.getToken()) === 'string'
-  );
+  session.live.mockImplementation(async (binding: BotGrantBinding) => {
+    const metadata = session.metadata;
+    if (!metadata || !metadata.auth.botRuntime || !(await runtime.matches(binding))) {
+      return { live: false, metadata };
+    }
+    try {
+      return {
+        live: typeof (await runtime.getToken()) === 'string',
+        metadata,
+      };
+    } catch (error) {
+      if (
+        error instanceof RuntimeAuthorizationExpiredError ||
+        error instanceof RuntimeAuthorizationRevokedError
+      ) {
+        return { live: false, metadata };
+      }
+      throw error;
+    }
+  });
   return runtime;
 }
 
@@ -570,8 +593,11 @@ describe('installation grants at the Cloud Agent Worker boundary', () => {
     const reenrolled = await launchToken({ scope, sid: 'b017737e-487c-4ea7-87dc-740fc87cd982' });
     expect((await request('sendMessageV2', reenrolled, input)).status).toBe(403);
     const sameGrant = await launchToken({ scope });
+    session.getMetadata.mockClear();
     expect((await request('sendMessageV2', sameGrant, input)).status).toBe(200);
     expect(session.reserve).toHaveBeenCalledTimes(1);
+    expect(session.live).toHaveBeenCalled();
+    expect(session.getMetadata).not.toHaveBeenCalled();
   });
 
   it('refuses renewal for another session without replacing its backing lease', async () => {

@@ -3,6 +3,7 @@
 import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { Button } from '@/components/ui/button';
+import { formatUtcDateTime } from '@/components/usage-analytics/format';
 import { useQuery } from '@tanstack/react-query';
 import type { UserDetailProps } from '@/types/admin';
 import { useState, useMemo } from 'react';
@@ -36,11 +37,26 @@ type TableColumn<T> = {
   visible: boolean;
 };
 
+const bucketLabels = { day: 'Day', week: 'Week starting', month: 'Month' };
+const utcDay = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', dateStyle: 'medium' });
+const utcMonth = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  year: 'numeric',
+});
+
+function formatBucket(value: string | null | undefined, grouping: Exclude<TimeDimension, 'total'>) {
+  if (!value) return 'N/A';
+  // Week and month keys include a PostgreSQL midnight suffix. All keys start with the UTC date.
+  const date = new Date(value.slice(0, 10));
+  return (grouping === 'month' ? utcMonth : utcDay).format(date);
+}
+
 const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] => [
   {
     key: 'created_at',
-    title: 'Created At',
-    render: row => (row.created_at ? new Date(row.created_at).toISOString() : 'N/A'),
+    title: 'Created at (UTC)',
+    render: row => (row.created_at ? formatUtcDateTime(row.created_at, 'millisecond') : 'N/A'),
     visible: true,
   },
   {
@@ -271,7 +287,6 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const fmt = {
     currency: (d: number | null) => (d ? `$${d.toFixed(4)}` : '$0.0000'),
     number: (n: number | null) => (n ? n.toLocaleString() : '0'),
-    date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
   };
 
   const setColumnVisibility = (columnKey: keyof UsageForTableDisplay, visible: boolean) => {
@@ -395,9 +410,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       {!showRawData && data && 'coverage' in data && (
         <p className="text-muted-foreground text-sm">
           {data.coverage
-            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the raw data.`
-            : 'Grouped usage has not been built yet; usage appears only in the raw data.'}{' '}
-          Usage in sales demo organizations is not included.
+            ? `Grouped usage covers ${formatUtcDateTime(data.coverage.startDate)} to ${formatUtcDateTime(data.coverage.endDate)} UTC. Switch to raw data for requests outside this range.`
+            : 'Grouped usage isn’t available yet. Switch to raw data to see individual requests.'}{' '}
+          Grouped totals exclude sales demo organizations.
         </p>
       )}
 
@@ -492,7 +507,7 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
               <thead>
                 <tr className="border-b">
                   {timeGrouping !== 'total' && (
-                    <th className="px-1 text-left capitalize">{timeGrouping}</th>
+                    <th className="px-1 text-left">{bucketLabels[timeGrouping]} (UTC)</th>
                   )}
                   {dimensions.map(key => (
                     <th key={key} className="px-1 text-left">
@@ -510,7 +525,9 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   const { groups } = item;
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
-                      {timeGrouping !== 'total' && <td className="px-1">{groups[timeGrouping]}</td>}
+                      {timeGrouping !== 'total' && (
+                        <td className="px-1">{formatBucket(groups[timeGrouping], timeGrouping)}</td>
+                      )}
                       {dimensions.map(key => (
                         <td key={key} className="max-w-sm px-1 wrap-anywhere">
                           {groups[key] ?? (key === 'organization' ? 'Personal' : 'N/A')}

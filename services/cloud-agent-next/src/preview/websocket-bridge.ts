@@ -2,6 +2,7 @@ import { closeWebSocketQuietly as closeQuietly } from '../shared/websocket-close
 import {
   gateUtsSocketFrame,
   utsSocketLiveness,
+  UTS_SOCKET_MAX_UNCHECKED_MS,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
   type UtsSocketRecord,
   type UtsSocketRevocationChecker,
@@ -202,6 +203,80 @@ export function relaySockets(
     if (upstreamEnded) return;
     closeBoth(1011, 'Container WebSocket error');
   });
+}
+
+export type PreviewSocketGateOptions = {
+  check: () => Promise<UtsSocketRevocationOutcome>;
+  expiresAtMs?: number;
+  intervalMs?: number;
+};
+
+type PreviewSocketCheck =
+  | { kind: 'live' }
+  | { kind: 'revoked' }
+  | { kind: 'unavailable' }
+  | { kind: 'expired' }
+  | { kind: 'unchecked' };
+
+/**
+ * Gate for an upgraded preview WebSocket whose credential is revalidated live.
+ * Concurrent in-flight checks are coalesced, and the socket is closed before
+ * relaying any frame once its credential expires or its recheck window lapses.
+ */
+export function previewSocketGate(options: PreviewSocketGateOptions): SocketRelayGate {
+  const intervalMs = options.intervalMs ?? UTS_SOCKET_RECHECK_INTERVAL_MS;
+  const { expiresAtMs } = options;
+  let lastCheckedAt = Date.now();
+  let pending: Promise<PreviewSocketCheck> | undefined;
+  const close = (closeCode: number, reason: string) => ({
+    action: 'close' as const,
+    closeCode,
+    reason,
+  });
+  return {
+    intervalMs,
+    async check() {
+      const now = Date.now();
+      if (expiresAtMs !== undefined && now >= expiresAtMs) {
+        return close(1008, 'Preview session expired');
+      }
+      if (now - lastCheckedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
+        return close(1013, 'Session revalidation required');
+      }
+      if (now - lastCheckedAt < intervalMs) return { action: 'allow' };
+      if (pending === undefined) {
+        const created = Promise.resolve()
+          .then(options.check)
+          .catch((): UtsSocketRevocationOutcome => 'unavailable')
+          .then((outcome): PreviewSocketCheck => {
+            const confirmedAt = Date.now();
+            if (expiresAtMs !== undefined && confirmedAt >= expiresAtMs) {
+              return { kind: 'expired' };
+            }
+            if (confirmedAt - lastCheckedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
+              return { kind: 'unchecked' };
+            }
+            if (outcome === 'live') {
+              lastCheckedAt = confirmedAt;
+              return { kind: 'live' };
+            }
+            return { kind: outcome === 'revoked' ? 'revoked' : 'unavailable' };
+          });
+        pending = created;
+        created
+          .finally(() => {
+            if (pending === created) pending = undefined;
+          })
+          .catch(() => {});
+      }
+      const result = await pending;
+      if (result.kind === 'live') return { action: 'allow' };
+      if (result.kind === 'expired') return close(1008, 'Preview session expired');
+      if (result.kind === 'unchecked') return close(1013, 'Session revalidation required');
+      if (result.kind === 'revoked') return close(1008, 'Preview session revoked');
+      return close(1013, 'Session check unavailable');
+    },
+  };
 }
 
 /** The preview's UTS parent-authorization gate. */

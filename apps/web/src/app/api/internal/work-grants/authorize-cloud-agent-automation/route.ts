@@ -37,6 +37,11 @@ function outcome(status: 204 | 402 | 403 | 503) {
   return new Response(null, { status, headers: { 'cache-control': 'no-store' } });
 }
 
+function unwrapSettled<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
+}
+
 async function hasActiveOrganizationMembership(source: AutomationRuntimeSource) {
   const organizationId = source.organizationId;
   if (organizationId === null) return true;
@@ -97,18 +102,15 @@ export async function POST(request: Request): Promise<Response> {
 
     const security = source.scope === 'cloud-agent-next:security-analysis.control';
     const unbound = phase === 'credit' || phase === 'prepare' || phase === 'lease';
-    if (unbound && cloudAgentSessionId !== (await automationWorkspaceId(source)))
-      return outcome(403);
+    const workspace = await automationWorkspaceId(source);
+    if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
 
-    const payer = await findUserById(source.subject);
-    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
-    if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
-      if (payer.is_bot !== true) return outcome(403);
-    } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
-      if (payer.is_bot !== false) return outcome(403);
-    }
-    if (!(await hasActiveOrganizationMembership(source))) return outcome(403);
-
+    let linkOrTrigger: Promise<boolean>;
+    let workerTrigger: {
+      organizationId: string;
+      triggerId: string;
+      expectedExecutionUserId: string | null;
+    } | null = null;
     if ('rootGrantId' in source) {
       if (
         (phase === 'credit' && !security) ||
@@ -125,8 +127,7 @@ export async function POST(request: Request): Promise<Response> {
         scope: source.scope,
         target: source.target,
       };
-      if (!(await (security ? activeFinding(link, input) : activeReview(link, input))))
-        return outcome(403);
+      linkOrTrigger = security ? activeFinding(link, input) : activeReview(link, input);
     } else {
       // The Worker checks the exact captured request and active grant on the Trigger DO. Web
       // independently verifies the configured payer's namespace and its declared target.
@@ -138,49 +139,75 @@ export async function POST(request: Request): Promise<Response> {
       if (!source.target.startsWith(prefix)) return outcome(403);
       const triggerId = source.target.slice(prefix.length);
       if (triggerId.length === 0) return outcome(403);
-      const workspace = await automationWorkspaceId(source);
       const continuesAnotherWorkspace = phase === 'continue' && cloudAgentSessionId !== workspace;
       if (continuesAnotherWorkspace && source.scope === 'cloud-agent-next:webhook.org-bot.execute')
         return outcome(403);
-      const [trigger] = await db
-        .select({ id: triggers.id })
-        .from(triggers)
-        .where(
-          and(
-            eq(triggers.trigger_id, triggerId),
-            source.organizationId === null
-              ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
-              : eq(triggers.organization_id, source.organizationId),
-            eq(triggers.is_active, true),
-            phase === 'continue' && cloudAgentSessionId !== workspace
-              ? and(
-                  eq(triggers.target_type, 'cloud_agent_chat'),
-                  eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
-                )
-              : eq(triggers.target_type, 'cloud_agent'),
-            repository === undefined
-              ? undefined
-              : and(
-                  sql`${repository.platform} = 'github'`,
-                  eq(triggers.github_repo, repository.identity)
-                )
+      linkOrTrigger = (async () => {
+        const [trigger] = await db
+          .select({ id: triggers.id })
+          .from(triggers)
+          .where(
+            and(
+              eq(triggers.trigger_id, triggerId),
+              source.organizationId === null
+                ? and(isNull(triggers.organization_id), eq(triggers.user_id, source.subject))
+                : eq(triggers.organization_id, source.organizationId),
+              eq(triggers.is_active, true),
+              phase === 'continue' && cloudAgentSessionId !== workspace
+                ? and(
+                    eq(triggers.target_type, 'cloud_agent_chat'),
+                    eq(triggers.cloud_agent_session_id, cloudAgentSessionId)
+                  )
+                : eq(triggers.target_type, 'cloud_agent'),
+              repository === undefined
+                ? undefined
+                : and(
+                    sql`${repository.platform} = 'github'`,
+                    eq(triggers.github_repo, repository.identity)
+                  )
+            )
           )
-        )
-        .limit(1);
-      if (!trigger) return outcome(403);
+          .limit(1);
+        return trigger !== undefined;
+      })();
       if (
         source.organizationId !== null &&
         (source.scope === 'cloud-agent-next:webhook.creator.execute' ||
           source.scope === 'cloud-agent-next:webhook.org-bot.execute')
       ) {
-        const workerTrigger = await getWorkerTrigger(undefined, source.organizationId, triggerId);
-        if (workerTrigger.found === 'error') return outcome(503);
-        if (!workerTrigger.found || !workerTrigger.config.isActive) return outcome(403);
-        const expectedExecutionUserId =
-          source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null;
-        if ((workerTrigger.config.executionUserId ?? null) !== expectedExecutionUserId)
-          return outcome(403);
+        workerTrigger = {
+          organizationId: source.organizationId,
+          triggerId,
+          expectedExecutionUserId:
+            source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
+        };
       }
+    }
+
+    const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
+      findUserById(source.subject),
+      hasActiveOrganizationMembership(source),
+      linkOrTrigger,
+    ] as const);
+    const payer = unwrapSettled(payerResult);
+    if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
+    if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
+      if (payer.is_bot !== true) return outcome(403);
+    } else if (source.scope === 'cloud-agent-next:webhook.creator.execute') {
+      if (payer.is_bot !== false) return outcome(403);
+    }
+    if (!unwrapSettled(membershipResult)) return outcome(403);
+    if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
+    if (workerTrigger !== null) {
+      const worker = await getWorkerTrigger(
+        undefined,
+        workerTrigger.organizationId,
+        workerTrigger.triggerId
+      );
+      if (worker.found === 'error') return outcome(503);
+      if (!worker.found || !worker.config.isActive) return outcome(403);
+      if ((worker.config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
+        return outcome(403);
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))

@@ -482,19 +482,13 @@ describe('workspace lease stops', () => {
       waitUntil: vi.fn(),
       reschedule: vi.fn(async () => {}),
     };
-    await applyAllocationEvent(
-      platform as never,
-      {} as never,
-      db,
-      owners as never,
-      {
-        type: 'stop-result',
-        at: AT,
-        allocationId: 'alloc-1',
-        stopAttempt,
-        confirmed: false,
-      }
-    );
+    await applyAllocationEvent(platform as never, {} as never, db, owners as never, {
+      type: 'stop-result',
+      at: AT,
+      allocationId: 'alloc-1',
+      stopAttempt,
+      confirmed: false,
+    });
     expect(owners.allocation.commit).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'stopped',

@@ -5947,8 +5947,8 @@ describe('kiloPassRouter', () => {
       });
       stripeMock.checkout.sessions.list.mockResolvedValue({
         data: [
-          openSession('cs_one_year_terms', 'one_year'),
           openSession('cs_legacy_terms', 'legacy'),
+          openSession('cs_one_year_terms', 'one_year'),
         ],
         has_more: false,
       });

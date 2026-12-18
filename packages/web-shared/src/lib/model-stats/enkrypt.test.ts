@@ -284,18 +284,15 @@ describe('publishEnkryptModels', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['expired', 'invalidated'] as const)(
-    'strips old annotations when %s',
-    async boundary => {
-      const snapshot = await getEnkryptBenchmarks();
-      const models = publishEnkryptModels([{ id: 'openai/model' }], snapshot);
-      if (boundary === 'expired') jest.advanceTimersByTime(300_000);
-      else (await import('./model-stats-cache')).invalidateModelStatsCache();
-      expect(publishEnkryptModels(models, snapshot)).toEqual([{ id: 'openai/model' }]);
-      expect(models[0].enkrypt).toEqual(published);
-      expect(mockSelect).toHaveBeenCalledTimes(1);
-    }
-  );
+  it.each(['expired', 'invalidated'] as const)('strips old annotations when %s', async boundary => {
+    const snapshot = await getEnkryptBenchmarks();
+    const models = publishEnkryptModels([{ id: 'openai/model' }], snapshot);
+    if (boundary === 'expired') jest.advanceTimersByTime(300_000);
+    else (await import('./model-stats-cache')).invalidateModelStatsCache();
+    expect(publishEnkryptModels(models, snapshot)).toEqual([{ id: 'openai/model' }]);
+    expect(models[0].enkrypt).toEqual(published);
+    expect(mockSelect).toHaveBeenCalledTimes(1);
+  });
 
   it('never annotates virtual auto models even if a matching stats row exists', async () => {
     mockOrderBy.mockResolvedValue([row({ openrouterId: 'kilo-auto/org' })]);

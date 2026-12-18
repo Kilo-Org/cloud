@@ -129,7 +129,7 @@ describe('GET /api/cron/sync-model-stats', () => {
       newModelIds: [monitoredModel.id],
       timestamp: expect.any(String),
     });
-    expect(syncOpenRouterModels).toHaveBeenCalledWith([monitoredModel], [monitoredModel.id]);
+    expect(syncOpenRouterModels).toHaveBeenCalledWith([monitoredModel], [monitoredModel.id], []);
     expect(mockEmitScheduledJobEvent).toHaveBeenCalledWith({
       outcome: 'succeeded',
       preferred_model_count: 1,

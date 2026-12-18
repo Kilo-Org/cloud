@@ -1,9 +1,7 @@
 import type { PaidCreditSource, PaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy';
 
 export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT = '2026-10-27T12:00:00Z';
-const PAID_CREDIT_EXPIRATION_EFFECTIVE_TIME = new Date(
-  PAID_CREDIT_EXPIRATION_EFFECTIVE_AT
-).getTime();
+const PAID_CREDIT_EXPIRATION_EFFECTIVE_TIME = Date.parse(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT);
 
 export function getPaidCreditTerms(
   source: PaidCreditSource,

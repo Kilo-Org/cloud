@@ -70,15 +70,12 @@ describe('publishEnkryptBenchmark', () => {
     [ENKRYPT_STALE_AFTER_MS - 1, 'fresh'],
     [ENKRYPT_STALE_AFTER_MS, 'stale'],
     [ENKRYPT_STALE_AFTER_MS + 1, 'stale'],
-  ])(
-    'computes freshness at ingestion age %s milliseconds',
-    (age, freshness) => {
-      expect(publishEnkryptBenchmark(benchmark, ingestedAt + age)).toEqual({
-        ...published,
-        freshness,
-      });
-    }
-  );
+  ])('computes freshness at ingestion age %s milliseconds', (age, freshness) => {
+    expect(publishEnkryptBenchmark(benchmark, ingestedAt + age)).toEqual({
+      ...published,
+      freshness,
+    });
+  });
 
   it.each([1, 2, 30])(
     'refreshes unchanged content after %s daily checks without implying evaluation',

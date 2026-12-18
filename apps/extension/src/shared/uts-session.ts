@@ -54,6 +54,7 @@ interface CachedToken extends AccessToken {
 const accessTokens = new Map<string, CachedToken>();
 const cacheEpochs = new Map<string, number>();
 const grantCacheEpochs = new Map<string, number>();
+const activeGrantChecks = new Map<string, number>();
 const cacheKey = (target: UtsTarget, scope: ExtensionUtsScope): string =>
   `${target.environment}\n${scope}`;
 const grantCacheEpochKey = (environment: UtsTarget['environment'], expected: UtsAccount): string =>
@@ -80,6 +81,45 @@ function clearAccessTokens(environment: UtsTarget['environment']): void {
   }
 }
 
+function pruneGrantCacheEpoch(epochKey: string): void {
+  if (!grantCacheEpochs.has(epochKey)) {
+    return;
+  }
+  if (activeGrantChecks.has(epochKey)) {
+    return;
+  }
+  for (const entry of activeScopeMints) {
+    if (entry.epochKey === epochKey) {
+      return;
+    }
+  }
+  for (const [tokenKey, cached] of accessTokens) {
+    const environment = tokenKey.slice(0, tokenKey.indexOf('\n'));
+    if (`${environment}\n${cached.grantId}\n${cached.subject}` === epochKey) {
+      return;
+    }
+  }
+  grantCacheEpochs.delete(epochKey);
+}
+
+function holdGrantEpoch(epochKey: string): () => void {
+  activeGrantChecks.set(epochKey, (activeGrantChecks.get(epochKey) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (activeGrantChecks.get(epochKey) ?? 0) - 1;
+    if (remaining > 0) {
+      activeGrantChecks.set(epochKey, remaining);
+    } else {
+      activeGrantChecks.delete(epochKey);
+    }
+    pruneGrantCacheEpoch(epochKey);
+  };
+}
+
 function clearGrantAccessTokens(environment: UtsTarget['environment'], expected: UtsAccount): void {
   const key = grantCacheEpochKey(environment, expected);
   grantCacheEpochs.set(key, (grantCacheEpochs.get(key) ?? 0) + 1);
@@ -92,6 +132,7 @@ function clearGrantAccessTokens(environment: UtsTarget['environment'], expected:
       accessTokens.delete(tokenKey);
     }
   }
+  pruneGrantCacheEpoch(key);
 }
 
 async function expireStoredGrant(target: UtsTarget, expected: UtsAccount): Promise<void> {
@@ -120,7 +161,12 @@ async function expireStoredGrant(target: UtsTarget, expected: UtsAccount): Promi
 
 /** The stored session, or the credential store's own refusal. */
 type StoredSessionRead =
-  | { ok: true; record: StoredUtsSession | undefined; epoch: string }
+  | {
+      ok: true;
+      record: StoredUtsSession | undefined;
+      epoch: string;
+      release?: () => void;
+    }
   | { ok: false };
 
 /**
@@ -131,14 +177,14 @@ type StoredSessionRead =
 async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
   try {
     const record = await readSession(target.environment);
-    return {
-      epoch:
-        record !== undefined && record.kind === 'active'
-          ? cacheEpoch(target.environment, record.account)
-          : '',
-      ok: true,
-      record,
-    };
+    if (record !== undefined && record.kind === 'active') {
+      const epoch = cacheEpoch(target.environment, record.account);
+      // Register the epoch holder before the locked read returns so a clear cannot prune the
+      // Incremented epoch before this snapshot is compared or committed.
+      const release = holdGrantEpoch(grantCacheEpochKey(target.environment, record.account));
+      return { epoch, ok: true, record, release };
+    }
+    return { epoch: '', ok: true, record };
   } catch {
     return { ok: false };
   }
@@ -147,6 +193,15 @@ async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> 
 function readCurrentStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
   return navigator.locks.request(utsSessionStore(target.environment), () =>
     readStoredSession(target)
+  );
+}
+
+function isActiveAccount(record: StoredUtsSession | undefined, expected: UtsAccount): boolean {
+  return (
+    record !== undefined &&
+    record.kind === 'active' &&
+    record.account.grantId === expected.grantId &&
+    record.account.subject === expected.subject
   );
 }
 
@@ -171,6 +226,7 @@ async function checkStoredSession(
   }
   const { keys } = current;
   if (keys === undefined) {
+    read.release?.();
     return { canSignOut: true, kind: 'unavailable' };
   }
   const expected = { grantId: current.account.grantId, subject: current.account.subject };
@@ -186,15 +242,6 @@ async function checkStoredSession(
     ) {
       throw new UtsAuthError('issuer');
     }
-    if (cacheEpoch(target.environment, expected) === epoch) {
-      for (const [scope, token] of minted.tokens) {
-        accessTokens.set(cacheKey(target, scope), {
-          ...token,
-          grantId: expected.grantId,
-          subject: expected.subject,
-        });
-      }
-    }
     const profile = minted.tokens.get('kilo-api:profile.read');
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
@@ -205,28 +252,44 @@ async function checkStoredSession(
     if (!latest.ok) {
       return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
     }
-    const latestRecord = latest.record;
-    if (
-      latestRecord !== undefined &&
-      latestRecord.kind === 'active' &&
-      latestRecord.account.grantId === expected.grantId &&
-      latestRecord.account.subject === expected.subject
-    ) {
-      return {
-        email,
-        grantId: expected.grantId,
-        kind: 'signedIn',
-        recheckAt,
-        subject: expected.subject,
-      };
+    if (!isActiveAccount(latest.record, expected)) {
+      return await checkStoredSession(target, latest);
     }
-    return await checkStoredSession(target, latest);
+    latest.release?.();
+    if (cacheEpoch(target.environment, expected) === epoch) {
+      for (const [scope, token] of minted.tokens) {
+        accessTokens.set(cacheKey(target, scope), {
+          ...token,
+          grantId: expected.grantId,
+          subject: expected.subject,
+        });
+      }
+    }
+    return {
+      email,
+      grantId: expected.grantId,
+      kind: 'signedIn',
+      recheckAt,
+      subject: expected.subject,
+    };
   } catch (error) {
+    const latest = await readCurrentStoredSession(target);
+    if (!latest.ok) {
+      return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+    }
+    if (!isActiveAccount(latest.record, expected)) {
+      return await checkStoredSession(target, latest);
+    }
+    latest.release?.();
     if (error instanceof UtsAuthError && error.reason === 'expired') {
       await expireStoredGrant(target, expected);
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { canSignOut: true, kind: 'unavailable' };
+  } finally {
+    if (read.ok) {
+      read.release?.();
+    }
   }
 }
 
@@ -287,7 +350,8 @@ export async function signInUts(
         return { kind: 'unreadable' as const };
       }
       if (read.record !== undefined) {
-        return { kind: 'existing' as const, read };
+        read.release?.();
+        return { kind: 'existing' as const };
       }
       if (signal.aborted) {
         return { kind: 'aborted' as const };
@@ -336,6 +400,9 @@ export async function signInUts(
         const persisted = await navigator.locks.request(store, async () => {
           const read = await readStoredSession(target);
           if (!read.ok || read.record !== undefined) {
+            if (read.ok) {
+              read.release?.();
+            }
             return false;
           }
           try {
@@ -372,23 +439,28 @@ export async function signInUts(
       if (!latest.ok) {
         return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
       }
-      const latestRecord = latest.record;
-      if (
-        latestRecord !== undefined &&
-        latestRecord.kind === 'active' &&
-        latestRecord.account.grantId === account.grantId &&
-        latestRecord.account.subject === account.subject
-      ) {
-        return {
-          email,
-          grantId: account.grantId,
-          kind: 'signedIn',
-          recheckAt: profile.expiresAt,
-          subject: account.subject,
-        };
+      const expected = { grantId: account.grantId, subject: account.subject };
+      if (!isActiveAccount(latest.record, expected)) {
+        return await checkStoredSession(target, latest);
       }
-      return await checkStoredSession(target, latest);
+      latest.release?.();
+      return {
+        email,
+        grantId: account.grantId,
+        kind: 'signedIn',
+        recheckAt: profile.expiresAt,
+        subject: account.subject,
+      };
     } catch {
+      const latest = await readCurrentStoredSession(target);
+      if (!latest.ok) {
+        return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
+      }
+      const expected = { grantId: account.grantId, subject: account.subject };
+      if (!isActiveAccount(latest.record, expected)) {
+        return await checkStoredSession(target, latest);
+      }
+      latest.release?.();
       return { canSignOut: true, kind: 'unavailable' };
     }
   } catch (error) {
@@ -413,6 +485,8 @@ interface PendingBatch {
 }
 
 interface ScopeMint {
+  readonly epoch: string;
+  readonly epochKey: string;
   readonly key: string;
   readonly scope: ExtensionUtsScope;
   readonly waiters: Set<BatchWaiter>;
@@ -420,6 +494,7 @@ interface ScopeMint {
 
 const pendingBatches = new Map<string, PendingBatch>();
 const inFlightScopeMints = new Map<string, ScopeMint>();
+const activeScopeMints = new Set<ScopeMint>();
 const batchKey = (target: UtsTarget, account: UtsAccount): string =>
   `${target.environment}\n${target.issuer}\n${account.grantId}\n${account.subject}`;
 const scopeMintKey = (target: UtsTarget, account: UtsAccount, scope: ExtensionUtsScope): string =>
@@ -474,14 +549,23 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
    * The stored record is read before the cache answers: another document can end the grant, so
    * a cached bearer is only returned while the grant it belongs to is still the active one.
    */
+  const epoch = cacheEpoch(target.environment, expected);
+  const epochKey = grantCacheEpochKey(target.environment, expected);
   const missing: ScopeMint[] = [];
   for (const waiter of batch.waiters) {
     const cached = liveAccessToken(target, expected, waiter.scope);
     if (cached === undefined) {
       const key = scopeMintKey(target, expected, waiter.scope);
       const inFlight = inFlightScopeMints.get(key);
-      if (inFlight === undefined) {
-        const entry: ScopeMint = { key, scope: waiter.scope, waiters: new Set([waiter]) };
+      if (inFlight === undefined || inFlight.epoch !== epoch) {
+        const entry: ScopeMint = {
+          epoch,
+          epochKey,
+          key,
+          scope: waiter.scope,
+          waiters: new Set([waiter]),
+        };
+        activeScopeMints.add(entry);
         inFlightScopeMints.set(key, entry);
         missing.push(entry);
       } else {
@@ -492,7 +576,7 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
     }
   }
   return {
-    epoch: cacheEpoch(target.environment, expected),
+    epoch,
     expected,
     keys,
     missing,
@@ -501,11 +585,19 @@ async function claimBatch(batch: PendingBatch): Promise<BatchPlan | undefined> {
   };
 }
 
+function releaseScopeMint(entry: ScopeMint): void {
+  if (!activeScopeMints.delete(entry)) {
+    return;
+  }
+  if (inFlightScopeMints.get(entry.key) === entry) {
+    inFlightScopeMints.delete(entry.key);
+  }
+  pruneGrantCacheEpoch(entry.epochKey);
+}
+
 function releaseScopeMints(entries: readonly ScopeMint[]): void {
   for (const entry of entries) {
-    if (inFlightScopeMints.get(entry.key) === entry) {
-      inFlightScopeMints.delete(entry.key);
-    }
+    releaseScopeMint(entry);
   }
 }
 
@@ -546,26 +638,46 @@ async function mintBatch(plan: BatchPlan): Promise<void> {
     ) {
       throw new UtsAuthError('issuer');
     }
-    if (cacheEpoch(target.environment, expected) !== epoch) {
+    // eslint-disable-next-line no-await-in-loop -- each chunk commits before the next mint request.
+    const issued = await navigator.locks.request(utsSessionStore(target.environment), async () => {
+      const latest = await readStoredSession(target);
+      try {
+        if (
+          !latest.ok ||
+          !isActiveAccount(latest.record, expected) ||
+          cacheEpoch(target.environment, expected) !== epoch
+        ) {
+          return;
+        }
+        const tokens: { entry: ScopeMint; token: AccessToken }[] = [];
+        for (const entry of chunk) {
+          const token = minted.tokens.get(entry.scope);
+          if (token === undefined) {
+            throw new UtsAuthError('issuer');
+          }
+          accessTokens.set(cacheKey(target, entry.scope), {
+            ...token,
+            grantId: expected.grantId,
+            subject: expected.subject,
+          });
+          tokens.push({ entry, token });
+        }
+        return tokens;
+      } finally {
+        if (latest.ok) {
+          latest.release?.();
+        }
+      }
+    });
+    if (issued === undefined) {
       failScopeMints(remaining, new UtsAuthError('expired'));
       return;
     }
-    for (const entry of chunk) {
-      const token = minted.tokens.get(entry.scope);
-      if (token === undefined) {
-        throw new UtsAuthError('issuer');
-      }
-      accessTokens.set(cacheKey(target, entry.scope), {
-        ...token,
-        grantId: expected.grantId,
-        subject: expected.subject,
-      });
+    for (const { entry, token } of issued) {
       for (const waiter of entry.waiters) {
         waiter.resolve(token.token);
       }
-      if (inFlightScopeMints.get(entry.key) === entry) {
-        inFlightScopeMints.delete(entry.key);
-      }
+      releaseScopeMint(entry);
     }
   }
 }

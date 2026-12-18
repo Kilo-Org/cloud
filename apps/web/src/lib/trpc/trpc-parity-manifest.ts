@@ -441,8 +441,9 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     note: 'Expose effective organization default model resolution via organizations tRPC router.',
   },
   '/api/organizations/[id]/guardrails': {
-    status: 'covered',
-    procedures: ['organizations.guardrails.get', 'organizations.mcpGuardrails.list'],
+    status: 'pending',
+    resourceGroup: 'organization-effective-policies',
+    note: 'Expose member-readable effective organization guardrails policy via organizations tRPC router.',
   },
   '/api/organizations/[id]/guardrails/mcp-connections': {
     status: 'excluded',
@@ -601,13 +602,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     resourceGroup: 'ai-attribution-tracking',
     bridgeStrategy: 'thin_trpc_proxy',
     note: 'Expose user/org AI attribution identity and tracking via thin apps/web tRPC proxy.',
-  },
-  'auto-routing/preview': {
-    service: 'auto-routing',
-    routes: ['POST /preview'],
-    status: 'covered',
-    procedures: ['byok.previewRouting'],
-    note: 'Routing preview is exposed via byok.previewRouting; /decide and /classify are gateway runtime hot paths.',
   },
   'cloud-agent-next/hosted-workspaces': {
     service: 'cloud-agent-next',
@@ -774,7 +768,7 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   },
   'user-data-export/exports': {
     service: 'user-data-export',
-    routes: ['POST /internal/exports/dispatch', 'GET /internal/exports/download'],
+    routes: ['POST /internal/exports/dispatch', 'POST /internal/exports/download'],
     status: 'covered',
     procedures: ['userExports.list', 'userExports.request', 'userExports.createDownload'],
   },
@@ -807,6 +801,7 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
  */
 export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'audit-relay': 'Internal audit log ingestion relay.',
+  'auto-routing': 'Internal STS-authenticated routing decision, preview, classify, and admin worker.',
   'auto-routing-benchmark': 'Internal offline benchmark worker for auto-routing evaluation.',
   'code-review-infra': 'Internal code review infrastructure runner.',
   'gmail-push': 'Inbound Google Pub/Sub Gmail push webhook receiver.',

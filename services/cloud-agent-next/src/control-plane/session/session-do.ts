@@ -5260,6 +5260,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               .nonnegative()
               .parse(this.ctx.storage.kv.get(receiptKey) ?? 0);
       let recordedActivityChange = false;
+      let questionCallbackQueued = false;
       for (const [index, event] of parsed.events.entries()) {
         if (index < nextEvent) continue;
         if (event.type === 'commands.available') {
@@ -5291,7 +5292,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             this.messageCallbacks.persistQuestionCallback(event.properties);
           this.pendingInteractions = next;
           this.ctx.storage.kv.put(PENDING_INTERACTIONS_KEY, next);
-          if (notify) await this.armAlarm();
+          if (notify) questionCallbackQueued = true;
         }
         if (isBackgroundActivityEvent(event)) {
           this.liveState.recordActivityChange();
@@ -5344,7 +5345,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       // A coalesced activity change is delivered by the alarm at the window
       // deadline; arm it here as well so the trailing edge cannot depend on the
       // caller's finalization path.
-      if (recordedActivityChange) await this.armAlarm();
+      if (recordedActivityChange || questionCallbackQueued) await this.armAlarm();
     });
   }
 

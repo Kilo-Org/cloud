@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   CLOUD_AGENT_FAILURE_CODES,
@@ -10,6 +10,9 @@ import type { SessionMessage } from './messages.js';
 import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-payload.js';
 import {
   CALLBACK_OUTBOX_PREFIX,
+  QUESTION_CALLBACK_MAX_ID_LENGTH,
+  QUESTION_CALLBACK_STATE_KEY,
+  QUESTION_CALLBACK_WINDOW_MS,
   createMessageCallbacks,
   lastSeenBranch,
   parseCallbackOutboxValue,
@@ -216,6 +219,169 @@ describe('control-plane callback recent activity', () => {
       }
     }
   );
+});
+
+describe('control-plane child question callback bounds', () => {
+  afterEach(() => vi.useRealTimers());
+
+  function question(id: string, text = 'Continue?') {
+    return {
+      id,
+      questions: [
+        {
+          question: text,
+          header: 'Continue',
+          options: [{ label: 'Yes', description: 'Go' }],
+        },
+      ],
+    };
+  }
+
+  function createHarness() {
+    const stored = new Map<string, unknown>();
+    const sent: PendingCallbackJob['job'][] = [];
+    const callbacks = createMessageCallbacks({
+      storage: {
+        kv: {
+          get: <T>(key: string) => stored.get(key) as T | undefined,
+          put: (key: string, value: unknown) => {
+            stored.set(key, value);
+          },
+          delete: (key: string) => stored.delete(key),
+          list: () => stored,
+        } as DurableObjectStorage['kv'],
+      },
+      getMetadata: () => ({
+        ...metadata,
+        parentCloudAgentSessionId: 'workspace_parent',
+        callback: { target: { url: 'workspace:new-chat', launchingSessionId: 'workspace_parent' } },
+      }),
+      getCallbackQueue: () => ({
+        send: async (job: PendingCallbackJob['job']) => {
+          sent.push(job);
+          return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
+        },
+      }),
+      getAssistantAnswerForUserMessage: () => null,
+      getRecentAssistantAnswersForUserMessage: () => [],
+    });
+    return { stored, sent, callbacks };
+  }
+
+  function useFakeClock(start = 1_000_000) {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    return start;
+  }
+
+  it('caps pending question callbacks even when the rate window has rolled', () => {
+    const start = useFakeClock();
+    const { callbacks } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      vi.setSystemTime(start + index * (QUESTION_CALLBACK_WINDOW_MS + 1));
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    vi.setSystemTime(start + 5 * (QUESTION_CALLBACK_WINDOW_MS + 1));
+    expect(callbacks.persistQuestionCallback(question('q-overflow'))).toBe(false);
+  });
+
+  it('enforces the sliding window across outbox drains', async () => {
+    const start = useFakeClock();
+    const { callbacks, stored } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    await callbacks.repair();
+    expect(
+      Array.from(stored.keys()).filter(key => key.startsWith(CALLBACK_OUTBOX_PREFIX))
+    ).toHaveLength(0);
+    expect(callbacks.persistQuestionCallback(question('q-after-drain'))).toBe(false);
+    vi.setSystemTime(start + QUESTION_CALLBACK_WINDOW_MS + 1);
+    expect(callbacks.persistQuestionCallback(question('q-after-drain'))).toBe(true);
+  });
+
+  it('caps total question callbacks over the session lifetime', async () => {
+    let now = useFakeClock();
+    const { callbacks } = createHarness();
+    for (let round = 0; round < 5; round++) {
+      vi.setSystemTime(now);
+      for (let index = 0; index < 4; index++) {
+        expect(callbacks.persistQuestionCallback(question(`q-${round}-${index}`))).toBe(true);
+      }
+      await callbacks.repair();
+      now += QUESTION_CALLBACK_WINDOW_MS + 1;
+    }
+    vi.setSystemTime(now);
+    expect(callbacks.persistQuestionCallback(question('q-session-overflow'))).toBe(false);
+  });
+
+  it('deduplicates question IDs across repairs without spending budget', async () => {
+    const start = useFakeClock();
+    const { callbacks } = createHarness();
+    expect(callbacks.persistQuestionCallback(question('q-duplicate'))).toBe(true);
+    await callbacks.repair();
+    vi.setSystemTime(start + QUESTION_CALLBACK_WINDOW_MS + 1);
+    expect(callbacks.persistQuestionCallback(question('q-duplicate'))).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-fresh-${index}`))).toBe(true);
+    }
+  });
+
+  it('rejects oversized question IDs without consuming budget', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    expect(
+      callbacks.persistQuestionCallback(
+        question('x'.repeat(QUESTION_CALLBACK_MAX_ID_LENGTH + 1))
+      )
+    ).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+  });
+
+  it('does not spend budget on invalid or oversized question payloads', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    expect(callbacks.persistQuestionCallback({ id: 'missing-questions' })).toBe(false);
+    expect(
+      callbacks.persistQuestionCallback(
+        question('q-huge', 'x'.repeat(CALLBACK_QUEUE_MAX_SERIALIZED_BYTES))
+      )
+    ).toBe(false);
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+  });
+
+  it('does not block terminal batch callbacks when question limits are exhausted', () => {
+    useFakeClock();
+    const { callbacks } = createHarness();
+    for (let index = 0; index < 4; index++) {
+      expect(callbacks.persistQuestionCallback(question(`q-${index}`))).toBe(true);
+    }
+    const message = {
+      messageId: 'original_user',
+      intent: { agent: {} },
+      state: 'completed',
+      createdAt: 1,
+      acceptedAt: 2,
+      settledAt: 3,
+      reason: null,
+    } as SessionMessage;
+    expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
+      true
+    );
+  });
+
+  it('ignores non-outbox KV keys when enumerating pending callbacks', () => {
+    useFakeClock();
+    const { callbacks, stored } = createHarness();
+    stored.set(QUESTION_CALLBACK_STATE_KEY, { corrupted: true });
+    expect(callbacks.pendingCallbackCount()).toBe(0);
+    expect(callbacks.persistQuestionCallback(question('q-1'))).toBe(true);
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+  });
 });
 
 describe('control-plane callback compute account limit', () => {

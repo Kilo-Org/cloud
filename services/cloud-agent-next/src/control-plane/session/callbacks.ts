@@ -25,6 +25,48 @@ import { selectWebhookCallbackAuth } from '../../callbacks/callback-auth.js';
 export const CALLBACK_OUTBOX_PREFIX = 'callback_outbox:';
 export const CALLBACK_ENQUEUE_MAX_ATTEMPTS = 5;
 export const CALLBACK_ENQUEUE_RETRY_MS = 30_000;
+export const QUESTION_CALLBACK_MAX_PENDING = 4;
+export const QUESTION_CALLBACK_MAX_PER_WINDOW = 4;
+export const QUESTION_CALLBACK_WINDOW_MS = 60_000;
+export const QUESTION_CALLBACK_MAX_PER_SESSION = 20;
+export const QUESTION_CALLBACK_MAX_ID_LENGTH = 128;
+/** Auxiliary state; deliberately outside the outbox prefix so repair never drains it. */
+export const QUESTION_CALLBACK_STATE_KEY = 'callback_question_state';
+
+const QUESTION_CALLBACK_OUTBOX_PREFIX = `${CALLBACK_OUTBOX_PREFIX}question:`;
+
+type QuestionCallbackState = {
+  total: number;
+  timestamps: number[];
+  seenIds: string[];
+};
+
+function parseQuestionCallbackState(value: unknown): QuestionCallbackState {
+  if (!isRecord(value)) return { total: 0, timestamps: [], seenIds: [] };
+  const { total, timestamps: rawTimestamps, seenIds: rawSeenIds } = value;
+  if (
+    typeof total !== 'number' ||
+    !Number.isInteger(total) ||
+    total < 0 ||
+    !Array.isArray(rawTimestamps) ||
+    !Array.isArray(rawSeenIds)
+  ) {
+    return { total: 0, timestamps: [], seenIds: [] };
+  }
+  const timestamps: number[] = [];
+  for (const timestamp of rawTimestamps) {
+    if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)) {
+      return { total: 0, timestamps: [], seenIds: [] };
+    }
+    timestamps.push(timestamp);
+  }
+  const seenIds: string[] = [];
+  for (const id of rawSeenIds) {
+    if (typeof id !== 'string') return { total: 0, timestamps: [], seenIds: [] };
+    seenIds.push(id);
+  }
+  return { total, timestamps, seenIds };
+}
 
 type CallbackQueue = Pick<Queue<CallbackQueueJob>, 'send'>;
 type CallbackStorage = Pick<DurableObjectStorage, 'kv'>;
@@ -193,6 +235,14 @@ export function createMessageCallbacks(
   } = dependencies;
   let repairInFlight: Promise<void> | undefined;
 
+  function pendingQuestionCount(): number {
+    let count = 0;
+    for (const [key] of storage.kv.list({ prefix: QUESTION_CALLBACK_OUTBOX_PREFIX })) {
+      if (key.startsWith(QUESTION_CALLBACK_OUTBOX_PREFIX)) count++;
+    }
+    return count;
+  }
+
   function persistQuestionCallback(raw: unknown): boolean {
     const metadata = getMetadata();
     const target = metadata?.callback?.target;
@@ -202,6 +252,25 @@ export function createMessageCallbacks(
       !isWorkspaceCallbackTargetUrl(target.url)
     )
       return false;
+    const rawId = isRecord(raw) && typeof raw.id === 'string' ? raw.id : undefined;
+    if (rawId !== undefined && rawId.length > QUESTION_CALLBACK_MAX_ID_LENGTH) {
+      logger
+        .withFields({ sessionId: metadata.identity.sessionId, reason: 'invalid_question' })
+        .warn('Child question callback was not queued');
+      return false;
+    }
+    const now = Date.now();
+    const state = parseQuestionCallbackState(storage.kv.get(QUESTION_CALLBACK_STATE_KEY));
+    const activeTimestamps = state.timestamps.filter(
+      timestamp => now - timestamp < QUESTION_CALLBACK_WINDOW_MS
+    );
+    if (
+      state.total >= QUESTION_CALLBACK_MAX_PER_SESSION ||
+      activeTimestamps.length >= QUESTION_CALLBACK_MAX_PER_WINDOW ||
+      pendingQuestionCount() >= QUESTION_CALLBACK_MAX_PENDING
+    ) {
+      return false;
+    }
     const parsed = ChildQuestionSchema.safeParse(raw);
     if (!parsed.success) {
       logger
@@ -210,8 +279,14 @@ export function createMessageCallbacks(
       return false;
     }
     const question = parsed.data;
+    if (question.id.length > QUESTION_CALLBACK_MAX_ID_LENGTH) {
+      logger
+        .withFields({ sessionId: metadata.identity.sessionId, reason: 'invalid_question' })
+        .warn('Child question callback was not queued');
+      return false;
+    }
     const key = callbackKey(`question:${question.id}`);
-    if (storage.kv.get(key) !== undefined) return false;
+    if (state.seenIds.includes(question.id) || storage.kv.get(key) !== undefined) return false;
     const job = {
       type: 'interaction' as const,
       target: {
@@ -232,7 +307,12 @@ export function createMessageCallbacks(
         .warn('Child question callback was not queued');
       return false;
     }
-    storage.kv.put<PendingCallbackJob>(key, { job, attempts: 0, dueAt: Date.now() });
+    storage.kv.put<PendingCallbackJob>(key, { job, attempts: 0, dueAt: now });
+    storage.kv.put<QuestionCallbackState>(QUESTION_CALLBACK_STATE_KEY, {
+      total: state.total + 1,
+      timestamps: [...activeTimestamps, now],
+      seenIds: [...state.seenIds, question.id],
+    });
     return true;
   }
 
@@ -395,9 +475,9 @@ export function createMessageCallbacks(
   }
 
   function pendingEntries(): Array<[string, PendingCallbackJob | undefined]> {
-    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX })).map(
-      ([key, value]) => [key, parsePendingCallbackJob(value)]
-    );
+    return Array.from(storage.kv.list<unknown>({ prefix: CALLBACK_OUTBOX_PREFIX }))
+      .filter(([key]) => key.startsWith(CALLBACK_OUTBOX_PREFIX))
+      .map(([key, value]) => [key, parsePendingCallbackJob(value)]);
   }
 
   function pendingCallbackCount(): number {

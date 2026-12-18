@@ -21,12 +21,17 @@ import type { KiloGatewayToolDefinition } from './kilo-api-client';
  * only the entries the upstream server marks read-only; danger mode exposes
  * every entry. No other browser definition is ever returned.
  *
+ * Emitted descriptions and input schemas pass through
+ * `publishedBrowserToolDescription` and `publishedBrowserToolInputSchema`,
+ * which apply project-level narrowing for entries such as `browser_drop`,
+ * `browser_webmcp_call` and `browser_webmcp_list`. The resulting definitions
+ * then rewrite bare `browser_*` sibling references to `kilo_browser_*` names,
+ * while the vendored contract itself stays verbatim.
+ *
  * Some upstream descriptions name sibling tools by their bare `browser_*`
  * names ("use browser_snapshot for actions"). Those names are never exposed, so
  * a model that follows the description would call a tool the side panel does
- * not route and the call would disappear without a result. Every exposed
- * definition therefore rewrites those references to the exposed
- * `kilo_browser_*` names while the vendored contract itself stays verbatim.
+ * not route and the call would disappear without a result.
  */
 
 export { KILO_BROWSER_TOOL_NAMES } from './browser-tool-contract';
@@ -47,9 +52,9 @@ const prefixToolNameReferences = (text: string): string =>
   text.replace(BROWSER_TOOL_NAME_REFERENCE, match => toKiloBrowserToolName(match));
 
 /*
- * Rewrite every `description` string in the emitted JSON schema — property,
- * nested item and nested property descriptions included — and leave the schema
- * structure, types and constraints exactly as vendored.
+ * Rewrite every `description` string in the published JSON schema — property,
+ * nested item and nested property descriptions included — while leaving the
+ * published schema's structure, types and constraints unchanged.
  */
 // oxlint-disable-next-line anti-slop/no-unknown-returns -- mirrors the untyped JSON-schema value it walks
 const prefixDescriptionReferences = (value: unknown): unknown => {

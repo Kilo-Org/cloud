@@ -1,3 +1,4 @@
+/* eslint-disable vitest/prefer-describe-function-title -- conflicts with jest/valid-title which requires string titles */
 import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -149,13 +150,15 @@ const waitForQuerySettled = async (
 
 const mountObserver = async (
   queryClient: QueryClient,
-  queryKey: readonly unknown[],
-  queryFn: () => Promise<unknown>,
-  overrides: { staleTime?: number } = {}
+  options: {
+    readonly queryFn: () => Promise<unknown>;
+    readonly queryKey: readonly unknown[];
+    readonly staleTime?: number;
+  }
 ): Promise<void> => {
-  const observer = new QueryObserver(queryClient, { queryKey, queryFn, ...overrides });
+  const observer = new QueryObserver(queryClient, options);
   const unsubscribe = observer.subscribe(() => {});
-  await waitForQuerySettled(queryClient, queryKey);
+  await waitForQuerySettled(queryClient, options.queryKey);
   unsubscribe();
 };
 
@@ -177,19 +180,21 @@ describe('createSidePanelQueryClient', () => {
     try {
       const queryClient = createSidePanelQueryClient();
       const queryKey = getOrganizationsQueryKey('token-a');
-      const queryFn = vi.fn(async () => ({ organizations: [{ id: 'org-1' }] }));
+      const queryFn = vi.fn(() => Promise.resolve({ organizations: [{ id: 'org-1' }] }));
 
-      await mountObserver(queryClient, queryKey, queryFn);
-      await mountObserver(queryClient, queryKey, queryFn);
-      await mountObserver(queryClient, queryKey, queryFn);
+      await mountObserver(queryClient, { queryFn, queryKey });
+      await mountObserver(queryClient, { queryFn, queryKey });
+      await mountObserver(queryClient, { queryFn, queryKey });
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call counts document cache hits and refetches.
       expect(queryFn).toHaveBeenCalledTimes(1);
 
       clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS - 1);
-      await mountObserver(queryClient, queryKey, queryFn);
+      await mountObserver(queryClient, { queryFn, queryKey });
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call counts document cache hits and refetches.
       expect(queryFn).toHaveBeenCalledTimes(1);
 
       clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS);
-      await mountObserver(queryClient, queryKey, queryFn);
+      await mountObserver(queryClient, { queryFn, queryKey });
       expect(queryFn).toHaveBeenCalledTimes(2);
     } finally {
       clock.mockRestore();
@@ -201,15 +206,18 @@ describe('createSidePanelQueryClient', () => {
     try {
       const queryClient = createSidePanelQueryClient();
       const queryKey = getGatewayModelsQueryKey({ organizationId: 'org-1', token: 'token-a' });
-      const queryFn = vi.fn(async () => ({ models: ['model-a'] }));
+      const queryFn = vi.fn(() => Promise.resolve({ models: ['model-a'] }));
 
-      const observer = new QueryObserver(queryClient, { queryKey, queryFn });
+      const observer = new QueryObserver(queryClient, { queryFn, queryKey });
       const unsubscribe = observer.subscribe(() => {});
       await waitForQuerySettled(queryClient, queryKey);
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call counts document cache hits and refetches.
       expect(queryFn).toHaveBeenCalledTimes(1);
 
       await queryClient.invalidateQueries({ queryKey });
-      await vi.waitFor(() => expect(queryFn).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => {
+        expect(queryFn).toHaveBeenCalledTimes(2);
+      });
       await waitForQuerySettled(queryClient, queryKey);
 
       await observer.refetch();
@@ -225,16 +233,17 @@ describe('createSidePanelQueryClient', () => {
     try {
       const queryClient = createSidePanelQueryClient();
       const queryKey = getModelPreferencesQueryKey({ organizationId: undefined, token: 'token-a' });
-      const queryFn = vi.fn(async () => ({ preferredModel: 'model-a' }));
+      const queryFn = vi.fn(() => Promise.resolve({ preferredModel: 'model-a' }));
       const override = { staleTime: 5 * 60_000 };
 
-      await mountObserver(queryClient, queryKey, queryFn, override);
+      await mountObserver(queryClient, { queryFn, queryKey, staleTime: override.staleTime });
       clock.mockReturnValue(BASE_TIME_MS + SIDE_PANEL_DEFAULT_STALE_TIME_MS);
-      await mountObserver(queryClient, queryKey, queryFn, override);
+      await mountObserver(queryClient, { queryFn, queryKey, staleTime: override.staleTime });
+      // eslint-disable-next-line vitest/prefer-called-once -- exact call counts document cache hits and refetches.
       expect(queryFn).toHaveBeenCalledTimes(1);
 
       clock.mockReturnValue(BASE_TIME_MS + override.staleTime);
-      await mountObserver(queryClient, queryKey, queryFn, override);
+      await mountObserver(queryClient, { queryFn, queryKey, staleTime: override.staleTime });
       expect(queryFn).toHaveBeenCalledTimes(2);
     } finally {
       clock.mockRestore();
@@ -243,12 +252,12 @@ describe('createSidePanelQueryClient', () => {
 
   it('clears account-scoped agents entries on sign-out and key changes', async () => {
     const queryClient = createSidePanelQueryClient();
-    const queryFn = vi.fn(async () => ({ sessions: [] }));
+    const queryFn = vi.fn(() => Promise.resolve({ sessions: [] }));
     const personalKey = activeSessionsQueryKey({ organizationId: null, token: 'token-a' });
     const orgKey = activeSessionsQueryKey({ organizationId: 'org-1', token: 'token-a' });
 
-    await mountObserver(queryClient, personalKey, queryFn);
-    await mountObserver(queryClient, orgKey, queryFn);
+    await mountObserver(queryClient, { queryFn, queryKey: personalKey });
+    await mountObserver(queryClient, { queryFn, queryKey: orgKey });
     expect(queryFn).toHaveBeenCalledTimes(2);
     expect(queryClient.getQueryData(personalKey)).toStrictEqual({ sessions: [] });
 
@@ -256,7 +265,7 @@ describe('createSidePanelQueryClient', () => {
     expect(queryClient.getQueryData(personalKey)).toBeUndefined();
     expect(queryClient.getQueryData(orgKey)).toBeUndefined();
 
-    await mountObserver(queryClient, personalKey, queryFn);
+    await mountObserver(queryClient, { queryFn, queryKey: personalKey });
     expect(queryFn).toHaveBeenCalledTimes(3);
   });
 });

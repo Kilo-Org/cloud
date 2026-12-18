@@ -867,14 +867,19 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 deferredDeltaCount: 0,
               });
           if (touched) touchedChildren.set(sessionId, touched);
-          const finishRead = () => {
+          const finishRead = (replay?: () => void): void => {
             if (isRoot) {
               drainBufferedCliEvents();
-            } else {
-              touchedChildren.delete(sessionId);
-              if (touched) releaseChildDeltas(touched);
-              schedulePendingRefresh();
+              return;
             }
+            touchedChildren.delete(sessionId);
+            const finishChild = () => {
+              replay?.();
+              if (touched) releaseChildDeltas(touched);
+            };
+            if (sink.batch) sink.batch(finishChild);
+            else finishChild();
+            schedulePendingRefresh();
           };
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
@@ -997,11 +1002,12 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
               }
+              let childReplay: (() => void) | undefined;
               if (isRoot) {
                 bufferedEventsFromSupersededSnapshot = [];
                 replaySnapshotPage(sink, page);
               } else if (page.info.id === sessionId && touched) {
-                const replayChild = () =>
+                childReplay = () =>
                   replayStoredMessages(page.messages, event => {
                     if (event.type === 'message.updated' && touched.messages.has(event.info.id))
                       return;
@@ -1016,10 +1022,8 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
                     }
                     sink.onChatEvent(event);
                   });
-                if (sink.batch) sink.batch(replayChild);
-                else replayChild();
               }
-              finishRead();
+              finishRead(childReplay);
             };
             const onRejection = (error: unknown): void => {
               settleFailure(error, undefined, true);

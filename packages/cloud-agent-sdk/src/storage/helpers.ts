@@ -555,8 +555,13 @@ function createSubscriberRegistry(): SubscriberRegistry {
   const subscribers = new Map<string, Set<() => void>>();
   const notify = (key: SessionSubscriptionKey): void => {
     const subs = subscribers.get(key);
-    if (subs) {
-      for (const cb of subs) cb();
+    if (!subs) return;
+    for (const cb of subs) {
+      try {
+        cb();
+      } catch (error) {
+        console.error(`[Storage] Subscriber threw for ${key}:`, error);
+      }
     }
   };
   return {

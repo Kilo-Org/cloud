@@ -418,12 +418,29 @@ function createJotaiStorage(
 
     batch<T>(fn: () => T): T {
       batchDepth += 1;
+      let result: T | undefined;
+      let failed = false;
+      let failure: unknown;
       try {
-        return fn();
-      } finally {
-        batchDepth -= 1;
-        if (batchDepth === 0) flushPending();
+        result = fn();
+      } catch (error) {
+        failed = true;
+        failure = error;
       }
+      batchDepth -= 1;
+      if (batchDepth === 0) {
+        if (failed) {
+          try {
+            flushPending();
+          } catch (flushError) {
+            console.error('[Storage] Failed to flush batch after error:', flushError);
+          }
+          throw failure;
+        }
+        flushPending();
+      }
+      if (failed) throw failure;
+      return result as T;
     },
   };
   return storage;

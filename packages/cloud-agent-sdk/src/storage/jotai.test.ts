@@ -805,6 +805,12 @@ describe('createJotaiStorage', () => {
       counter.read();
       expect(counter.count()).toBe(1);
 
+      const idsCb = jest.fn();
+      const messageCb = jest.fn();
+      s.subscribe('messageIds', idsCb);
+      s.subscribe('message:msg-b', messageCb);
+      const revisionBefore = store.get(s.atoms.messagesRevision);
+
       expect(() =>
         s.batch(() => {
           s.upsertMessage(makeMsg('msg-b'));
@@ -813,6 +819,10 @@ describe('createJotaiStorage', () => {
       ).toThrow('boom');
 
       expect(s.getMessageIds()).toEqual(['msg-a', 'msg-b']);
+      expect(store.get(s.atoms.messageIds)).toEqual(['msg-a', 'msg-b']);
+      expect(store.get(s.atoms.messagesRevision)).toBe(revisionBefore + 1);
+      expect(idsCb).toHaveBeenCalledTimes(1);
+      expect(messageCb).toHaveBeenCalledTimes(1);
       // The failed batch reset its depth, so the next batch still defers.
       counter.reset();
       s.batch(() => {
@@ -832,6 +842,41 @@ describe('createJotaiStorage', () => {
         s.deleteMessage('tmp');
       });
       expect(s.getMessageIds()).toEqual(['keep']);
+    });
+
+    test('a throwing subscriber does not drop queued notifications or mask the batch error', () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        const calls: string[] = [];
+        const idsCb = jest.fn();
+        const partsCb = jest.fn();
+        s.subscribe('message:msg-1', () => {
+          calls.push('throwing');
+          throw new Error('subscriber failed');
+        });
+        s.subscribe('message:msg-1', () => {
+          calls.push('survivor');
+        });
+        s.subscribe('parts:msg-1', partsCb);
+        s.subscribe('messageIds', idsCb);
+
+        expect(() =>
+          s.batch(() => {
+            s.upsertMessage(makeMsg('msg-1'));
+            s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hi'));
+            throw new Error('batch failed');
+          })
+        ).toThrow('batch failed');
+
+        expect(calls).toEqual(['throwing', 'survivor']);
+        expect(partsCb).toHaveBeenCalledTimes(1);
+        expect(idsCb).toHaveBeenCalledTimes(1);
+        expect(store.get(s.atoms.messageIds)).toEqual(['msg-1']);
+        expect(store.get(s.atoms.messagesRevision)).toBe(1);
+        expect(store.get(s.atoms.partsRevision)).toBe(1);
+      } finally {
+        errorSpy.mockRestore();
+      }
     });
   });
 });

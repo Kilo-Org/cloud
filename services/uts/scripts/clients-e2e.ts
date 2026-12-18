@@ -9,8 +9,9 @@
  * exchange, the broker exchange to `kilo-api:mcp.read` (300 s, `act` kilo-mcp), refusals for an
  * undelegated scope and a subject token with 20 s left, the withdrawal on the apps page (its
  * `third_party_family` entry reaches a vouching feed object), the refusal after it, then both 429
- * limits. For each case it counts the exchange statements and the audit rows the case wrote.
- * Synthetic data only; it prints token ids, never a token.
+ * limits. For each case it logs the audit rows the case wrote; its exchange-statements field reads
+ * zero because the exchange no longer runs as a SQL function. Synthetic data only; it prints token
+ * ids, never a token.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:9120/
  *   UTS_E2E_ADMIN_URL  admin login to the local identity-store database
@@ -133,8 +134,9 @@ async function auditCounts(): Promise<Record<string, number>> {
 }
 
 /**
- * Runs one case and logs what it cost: exchange statements and audit rows by type. A closed
- * connection flushes its statistics, so the count waits a moment after the case.
+ * Runs one case and logs the audit rows it wrote by type. The exchange-statements field is always
+ * zero: `exchange_delegated_token` was dropped, so the function-statistics query matches no rows.
+ * A closed connection flushes its statistics, so the count waits a moment after the case.
  */
 async function measured<Result>(name: string, work: () => Promise<Result>): Promise<Result> {
   const callsBefore = await exchangeCalls();

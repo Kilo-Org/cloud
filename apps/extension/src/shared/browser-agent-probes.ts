@@ -474,6 +474,8 @@ const readProbePayloadInContext = async <Parsed>(
   retryCache?: IsolatedWorldCache,
   retryFrameId?: string
 ): Promise<Parsed | undefined> => {
+  let contextId = executionContextId;
+
   // eslint-disable-next-line no-await-in-loop -- a stale cached context is retried once in a fresh world
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
@@ -482,7 +484,7 @@ const readProbePayloadInContext = async <Parsed>(
         'Runtime.evaluate',
         {
           awaitPromise: false,
-          contextId: executionContextId,
+          contextId,
           expression,
           returnByValue: true,
         },
@@ -504,7 +506,7 @@ const readProbePayloadInContext = async <Parsed>(
         return;
       }
 
-      retryCache.evict(retryFrameId, sessionId, executionContextId);
+      retryCache.evict(retryFrameId, sessionId, contextId);
       const freshContextId =
         retryCache.peek(retryFrameId, sessionId) ??
         // eslint-disable-next-line no-await-in-loop -- see above
@@ -514,7 +516,7 @@ const readProbePayloadInContext = async <Parsed>(
         return;
       }
 
-      executionContextId = freshContextId;
+      contextId = freshContextId;
     }
   }
 

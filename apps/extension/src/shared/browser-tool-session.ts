@@ -2029,7 +2029,7 @@ export const createBrowserToolSession = ({
       return;
     }
 
-    void (async () => {
+    void (async (): Promise<void> => {
       for (const method of CHILD_SESSION_ENABLED_CDP_DOMAINS) {
         if (disposed) {
           return;
@@ -2067,6 +2067,8 @@ export const createBrowserToolSession = ({
     if (!parsed.success) {
       return;
     }
+
+    clearFrameExecutionContexts(parsed.data.sessionId);
 
     if (parsed.data.targetId !== undefined) {
       childFrames.delete(parsed.data.targetId);

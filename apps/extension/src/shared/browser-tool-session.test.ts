@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, max-classes-per-file, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, and one contract is several assertions */
+/* eslint-disable max-lines, max-classes-per-file, max-params, vitest/max-expects -- the page-global fakes below need several instanceof-identity classes in this one test file, the debugger event fake carries an optional source session, and one contract is several assertions */
 import { describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line import/no-nodejs-modules -- the snapshot walker runs against a real DOM
 import { JSDOM } from 'jsdom';
@@ -850,6 +850,39 @@ describe('browser tool session', () => {
         .filter(command => command.sessionId === 'child-session')
         .map(command => command.method)
     ).toStrictEqual(['Runtime.enable', 'Page.enable', 'DOM.enable']);
+  });
+
+  it('drops a detached child session’s execution-context frame ids', async () => {
+    const { debuggerApi, session } = createSession();
+
+    await session.attach();
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.executionContextCreated',
+      { context: { auxData: { frameId: 'oopif' }, id: 77 } },
+      'child-session'
+    );
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'while attached' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+    debuggerApi.emitEvent(7, 'Target.detachedFromTarget', {
+      sessionId: 'child-session',
+      targetId: 'oopif',
+    });
+    debuggerApi.emitEvent(
+      7,
+      'Runtime.consoleAPICalled',
+      { args: [{ type: 'string', value: 'after detach' }], executionContextId: 77, type: 'log' },
+      'child-session'
+    );
+
+    expect(session.consoleMessages()).toStrictEqual([
+      { frameId: 'oopif', level: 'log', text: 'while attached' },
+      { level: 'log', text: 'after detach' },
+    ]);
   });
 
   it('scopes probe-world invalidation to the session that reported the event', async () => {

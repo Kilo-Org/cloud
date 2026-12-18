@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { readIsolatedFrames } from './browser-agent-isolated-probe';
 import type { IsolatedAgentProbe } from './browser-agent-isolated-probe';
 import {
+  MAX_SCRIPTING_FRAME_CONCURRENCY,
   MAX_SCRIPTING_FRAME_READS,
   SCRIPTING_FRAME_READS_DEADLINE_MS,
   spliceScriptingFrames,
@@ -192,12 +193,23 @@ describe('scripting snapshot frame splice', () => {
     const scope = scopeOf(PROBE, readFrame, ['https://pay.example.com']);
 
     await spliceScriptingFrames(MAIN, 3, scope);
-    await spliceScriptingFrames(MAIN, 1, scope);
+    const tooDeep = await spliceScriptingFrames(MAIN, 1, scope);
 
     // The frame's document starts two levels down: depth 3 leaves it one level, depth 1 none.
     expect(readFrame.mock.calls.map(([frameId, maxDepth]) => [frameId, maxDepth])).toStrictEqual([
       [4, 1],
     ]);
+    // A depth-capped readable frame keeps a bare line: its ref belongs to the withheld document, not the owner element.
+    expect(tooDeep).toStrictEqual({
+      lines: [
+        '- heading "Shop"[level=1]',
+        '- main',
+        '  - iframe',
+        '  - iframe [ref=e2] [origin withheld: https://ads.example.com]',
+      ],
+      readableFrameRefs: ['e1'],
+      refs: [],
+    });
   });
 
   it('withholds a granted frame whose read fails, leaking no content', async () => {
@@ -262,7 +274,7 @@ describe('scripting snapshot frame splice', () => {
   });
 
   it('caps the spliced snapshot at the debugger path’s line limit', async () => {
-    const { main, probe } = manyFrames(2);
+    const { main, probe } = manyFrames(MAX_SCRIPTING_FRAME_CONCURRENCY + 1);
     const huge: ScriptingSnapshotPart = {
       frames: [],
       lines: Array.from({ length: MAX_BROWSER_TOOL_SNAPSHOT_LINES + 10 }, () => '- text: x'),
@@ -281,8 +293,89 @@ describe('scripting snapshot frame splice', () => {
     expect(lines.at(-1)).toBe(
       `... (snapshot truncated at ${String(MAX_BROWSER_TOOL_SNAPSHOT_LINES)} lines)`
     );
-    // The line budget is spent by the first frame, so the second is not read.
-    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual([10]);
+    // The first concurrent batch spends the line budget, so the queued frame is not read.
+    expect(readFrame.mock.calls.map(([frameId]) => frameId)).toStrictEqual(
+      Array.from({ length: MAX_SCRIPTING_FRAME_CONCURRENCY }, (_slot, index) => 10 + index)
+    );
+  });
+
+  it('reads sibling frames concurrently and assembles them in document order', async () => {
+    const { main, probe } = manyFrames(MAX_SCRIPTING_FRAME_CONCURRENCY + 2);
+    const releases: (() => void)[] = [];
+    let active = 0;
+    let peak = 0;
+    const readFrame = vi.fn(
+      (frameId: number) =>
+        // eslint-disable-next-line promise/avoid-new -- the test controls each frame read's completion
+        new Promise<ScriptingSnapshotPart>(resolve => {
+          active += 1;
+          peak = Math.max(peak, active);
+          releases.push(() => {
+            active -= 1;
+            resolve({
+              frames: [],
+              lines: [`- button "Frame ${String(frameId)}" [ref=e1]`],
+              origin: 'https://pay.example.com',
+              refs: [{ ref: 'e1', selector: `#frame-${String(frameId)}` }],
+            });
+          });
+        })
+    );
+    let allocated = 100;
+    const splicing = spliceScriptingFrames(main, undefined, {
+      ...scopeOf(probe, readFrame, ['https://pay.example.com']),
+      allocateRef: () => {
+        allocated += 1;
+
+        return `e${String(allocated)}`;
+      },
+    });
+    const flush = (): Promise<void> =>
+      // eslint-disable-next-line promise/avoid-new -- macrotask flush lets every started read settle or open its gate
+      new Promise<void>(resolve => {
+        setTimeout(resolve, 0);
+      });
+
+    const releaseWave = async (): Promise<void> => {
+      const current = releases.splice(0);
+
+      for (const release of current.toReversed()) {
+        release();
+      }
+
+      await flush();
+    };
+
+    await flush();
+    expect(peak).toBe(4);
+    expect(readFrame).toHaveBeenCalledTimes(MAX_SCRIPTING_FRAME_CONCURRENCY);
+
+    for (let wave = 0; wave < 6; wave += 1) {
+      // eslint-disable-next-line no-await-in-loop -- release each concurrent wave out of order and let the next batch start
+      await releaseWave();
+    }
+
+    const result = await splicing;
+    const ids = Array.from({ length: MAX_SCRIPTING_FRAME_CONCURRENCY + 2 }, (_slot, index) =>
+      String(10 + index)
+    );
+
+    expect(result.lines).toStrictEqual(
+      ids.flatMap((id, index) => [
+        '- iframe',
+        `  - button "Frame ${id}" [ref=e${String(101 + index)}]`,
+      ])
+    );
+    expect(result.readableFrameRefs).toStrictEqual(
+      ids.map((_id, index) => `e${String(index + 1)}`)
+    );
+    expect(result.refs).toStrictEqual(
+      ids.map((id, index) => ({
+        frameId: Number(id),
+        ref: `e${String(101 + index)}`,
+        selector: `#frame-${id}`,
+      }))
+    );
   });
 
   it('withholds a child frame whose executed origin differs from the probed one', async () => {

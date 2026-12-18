@@ -175,6 +175,7 @@ function makeUser(overrides: Partial<User> = {}): User {
     google_user_image_url: 'https://example.com/old.png',
     hosted_domain: null,
     display_name_edited_at: null,
+    avatar_edited_at: null,
     ...overrides,
   } as User;
 }
@@ -202,7 +203,8 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     // Locked row inside linkAuthProviderToUser transaction
     txSelectQueue.push([mockExistingUser]);
     // Guarded google_user_name UPDATE returns 0 rows (concurrent user.updateProfile won)
-    returningQueue.push([]);
+    // Guarded google_user_image_url UPDATE succeeds (avatar_edited_at is still null)
+    returningQueue.push([], [{ id: 'user-1' }]);
 
     const result = await linkAccountToExistingUser('user-1', {
       provider: 'google',
@@ -216,15 +218,14 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(result.success).toBe(true);
     if (!result.success) return;
 
-    expect(capturedUpdates).toHaveLength(2);
-    const [profileUpdate, nameUpdate] = capturedUpdates;
+    expect(capturedUpdates).toHaveLength(3);
+    const [domainUpdate, nameUpdate, imageUpdate] = capturedUpdates;
 
-    expect(profileUpdate.table).toBe(kilocode_users);
-    expect(profileUpdate.values).toEqual({
+    expect(domainUpdate.table).toBe(kilocode_users);
+    expect(domainUpdate.values).toEqual({
       hosted_domain: 'acme.test',
-      google_user_image_url: 'https://example.com/new.png',
     });
-    expect(compileSql(profileUpdate.where)).toEqual({
+    expect(compileSql(domainUpdate.where)).toEqual({
       sql: '"kilocode_users"."id" = $1',
       params: ['user-1'],
     });
@@ -233,6 +234,13 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(nameUpdate.values).toEqual({ google_user_name: 'Ada Lovelace' });
     expect(compileSql(nameUpdate.where)).toEqual({
       sql: '("kilocode_users"."id" = $1 and "kilocode_users"."display_name_edited_at" is null)',
+      params: ['user-1'],
+    });
+
+    expect(imageUpdate.table).toBe(kilocode_users);
+    expect(imageUpdate.values).toEqual({ google_user_image_url: 'https://example.com/new.png' });
+    expect(compileSql(imageUpdate.where)).toEqual({
+      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."avatar_edited_at" is null)',
       params: ['user-1'],
     });
 
@@ -278,6 +286,7 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     });
     selectQueue.push([], []);
     txSelectQueue.push([mockExistingUser]);
+    returningQueue.push([{ id: 'user-1' }]);
 
     const result = await linkAccountToExistingUser('user-1', {
       provider: 'google',
@@ -291,10 +300,14 @@ describe('linkAccountToExistingUser display_name_edited_at write-time guard', ()
     expect(result.success).toBe(true);
     if (!result.success) return;
 
-    expect(capturedUpdates).toHaveLength(1);
-    expect(capturedUpdates[0].values).toEqual({
-      hosted_domain: 'acme.test',
+    expect(capturedUpdates).toHaveLength(2);
+    expect(capturedUpdates[0].values).toEqual({ hosted_domain: 'acme.test' });
+    expect(capturedUpdates[1].values).toEqual({
       google_user_image_url: 'https://example.com/new.png',
+    });
+    expect(compileSql(capturedUpdates[1].where)).toEqual({
+      sql: '("kilocode_users"."id" = $1 and "kilocode_users"."avatar_edited_at" is null)',
+      params: ['user-1'],
     });
     expect(result.user.google_user_name).toBe('ada');
   });

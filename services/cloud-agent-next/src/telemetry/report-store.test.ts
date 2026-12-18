@@ -65,6 +65,7 @@ function makeDb(
     table: unknown;
     values?: Record<string, unknown>;
     conflictValues?: Record<string, unknown>;
+    conflictTarget?: unknown;
   }> = [];
   const updates: Array<{ table: unknown; values?: Record<string, unknown>; where?: SQL }> = [];
   const deletes: unknown[] = [];
@@ -89,6 +90,7 @@ function makeDb(
       table: unknown;
       values?: Record<string, unknown>;
       conflictValues?: Record<string, unknown>;
+      conflictTarget?: unknown;
     } = { table };
     let returning = false;
     inserts.push(call);
@@ -97,7 +99,8 @@ function makeDb(
         call.values = values;
         return chain;
       },
-      onConflictDoNothing() {
+      onConflictDoNothing(config?: { target?: unknown }) {
+        call.conflictTarget = config?.target;
         return chain;
       },
       onConflictDoUpdate(config: { set: Record<string, unknown> }) {
@@ -240,6 +243,34 @@ describe('cloud agent reporting store', () => {
       occurredAt
     );
     expect(fake.inserts[0]?.values).toMatchObject(containerColumns);
+    expect(fake.db.transaction).toHaveBeenCalledOnce();
+    expect(fake.execute).toHaveBeenCalledOnce();
+    const [lockQuery] = fake.executedQueries.map(renderQuery);
+    expect(lockQuery?.sql).toMatch(/pg_advisory_xact_lock/);
+    expect(lockQuery?.params).toEqual([cloudAgentSessionId]);
+  });
+
+  it('runs single-statement session telemetry writes without transactions or advisory locks', async () => {
+    const fake = makeDb([], [[{ cloudAgentSessionId }], [{ cloudAgentSessionId }]]);
+    const store = createCloudAgentReportStore(fake.db as never);
+    await store.createSessionReport({
+      cloudAgentSessionId,
+      kiloSessionId: 'ses_12345678901234567890123456',
+      initialMessageId: 'msg_initial',
+      occurredAt,
+    });
+    await expect(
+      store.recordSandboxIdentity({ cloudAgentSessionId, sandboxId: 'ses-abc123' })
+    ).resolves.toEqual({ applied: true });
+    await expect(
+      store.recordSessionFailure({
+        cloudAgentSessionId,
+        occurredAt,
+        failure: { stage: 'transport', code: 'do_rpc_outcome_unknown' },
+      })
+    ).resolves.toEqual({ applied: true });
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -298,13 +329,16 @@ describe('cloud agent reporting store', () => {
       initialMessageId: 'msg_initial',
       occurredAt,
     });
-    expect(fake.execute).toHaveBeenCalledOnce();
-    expect(fake.inserts.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
+    const insert = fake.inserts.find(call => call.table === cloud_agent_sessions);
+    expect(insert?.values).toEqual({
       cloud_agent_session_id: cloudAgentSessionId,
       kilo_session_id: 'ses_12345678901234567890123456',
       initial_message_id: 'msg_initial',
       created_at: occurredAt,
     });
+    expect(insert?.conflictTarget).toBe(cloud_agent_sessions.cloud_agent_session_id);
   });
 
   it('does not update an existing session on a conflicting session insert', async () => {
@@ -348,9 +382,22 @@ describe('cloud agent reporting store', () => {
       sandboxId: 'ses-abc123',
     });
     expect(result).toEqual({ applied: true });
-    expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
+    const update = fake.updates.find(call => call.table === cloud_agent_sessions);
+    expect(update?.values).toEqual({
       sandbox_id: 'ses-abc123',
     });
+    expect(update?.where).toBeDefined();
+    if (!update?.where) {
+      throw new Error('expected sandbox identity update predicate');
+    }
+    const query = getWorkerDb('postgres://unused:unused@localhost:0/unused')
+      .update(cloud_agent_sessions)
+      .set({ sandbox_id: 'ses-abc123' })
+      .where(update.where)
+      .toSQL().sql;
+    expect(query).toMatch(/"cloud_agent_sessions"\."sandbox_id"\s+is null/i);
   });
 
   it('records a typed pre-run failure with temporary sanitized detail', async () => {
@@ -370,6 +417,8 @@ describe('cloud agent reporting store', () => {
       },
     });
     expect(result).toEqual({ applied: true });
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
     expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toMatchObject({
       failure_at: occurredAt,
       failure_stage: 'initial_admission',
@@ -411,6 +460,8 @@ describe('cloud agent reporting store', () => {
     });
     const predicate = fake.updates.find(call => call.table === cloud_agent_sessions)?.where;
     expect(result).toEqual({ applied: false });
+    expect(fake.db.transaction).not.toHaveBeenCalled();
+    expect(fake.execute).not.toHaveBeenCalled();
     expect(predicate).toBeDefined();
     if (!predicate) {
       throw new Error('expected session failure update predicate');

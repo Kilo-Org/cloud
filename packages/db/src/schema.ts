@@ -12913,6 +12913,10 @@ export const spend_alert_settings = pgTable(
   },
   table => [
     uniqueIndex('uq_spend_alert_settings_scope').on(table.scope_key),
+    index('IDX_spend_alert_settings_kilo_user_id')
+      .on(table.kilo_user_id)
+      .where(sql`${table.kilo_user_id} IS NOT NULL`)
+      .concurrently(),
     check(
       'spend_alert_settings_scope_check',
       sql`(${table.kilo_user_id} IS NOT NULL) <> (${table.organization_id} IS NOT NULL)`
@@ -12954,19 +12958,28 @@ export type NewSpendAlertRule = typeof spend_alert_rules.$inferInsert;
 
 // One row per rule. `firing` is the whole one-alert guarantee: a crossing sets
 // it, and no further alert fires until the condition clears and crosses again.
-export const spend_alert_rule_state = pgTable('spend_alert_rule_state', {
-  rule_id: uuid()
-    .notNull()
-    .primaryKey()
-    .references(() => spend_alert_rules.id, { onDelete: 'cascade' }),
-  firing: boolean().default(false).notNull(),
-  condition_started_at: timestamp({ withTimezone: true, mode: 'string' }),
-  last_value_microdollars: bigint({ mode: 'number' }),
-  updated_at: timestamp({ withTimezone: true, mode: 'string' })
-    .defaultNow()
-    .notNull()
-    .$onUpdateFn(() => sql`now()`),
-});
+export const spend_alert_rule_state = pgTable(
+  'spend_alert_rule_state',
+  {
+    rule_id: uuid()
+      .notNull()
+      .primaryKey()
+      .references(() => spend_alert_rules.id, { onDelete: 'cascade' }),
+    firing: boolean().default(false).notNull(),
+    condition_started_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_value_microdollars: bigint({ mode: 'number' }),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+  },
+  table => [
+    index('IDX_spend_alert_rule_state_firing')
+      .on(table.rule_id)
+      .where(sql`${table.firing} = true`)
+      .concurrently(),
+  ]
+);
 
 export type SpendAlertRuleState = typeof spend_alert_rule_state.$inferSelect;
 export type NewSpendAlertRuleState = typeof spend_alert_rule_state.$inferInsert;
@@ -13028,6 +13041,15 @@ export const spend_alert_deliveries = pgTable(
       table.attempt_count,
       table.id
     ),
+    index('IDX_spend_alert_deliveries_pending_due')
+      .on(table.next_attempt_at, table.attempt_count, table.id)
+      .where(sql`${table.status} = 'pending'`)
+      .concurrently(),
+    index('IDX_spend_alert_deliveries_rule_id')
+      .on(table.rule_id)
+      .where(sql`${table.rule_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_spend_alert_deliveries_scope_key').on(table.scope_key).concurrently(),
   ]
 );
 

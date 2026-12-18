@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
-import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect, getTableConfig, type PgTable } from 'drizzle-orm/pg-core';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -11,7 +12,12 @@ import {
   user_notification_preferences,
 } from './schema';
 
-type IndexSnapshot = { name: string | undefined; columns: (string | undefined)[] };
+type IndexSnapshot = {
+  name: string | undefined;
+  columns: (string | undefined)[];
+  where?: string;
+  concurrently?: boolean;
+};
 
 type TableSnapshot = {
   name: string;
@@ -26,16 +32,25 @@ function snapshot(table: PgTable): TableSnapshot {
   const config = getTableConfig(table);
   const indexColumns = (index: { config: { columns: unknown[] } }): (string | undefined)[] =>
     index.config.columns.map(column => (column as { name?: string }).name);
+  const dialect = new PgDialect();
+  const indexWhere = (index: { config: { where?: unknown } }): string | undefined =>
+    index.config.where === undefined
+      ? undefined
+      : dialect.sqlToQuery(index.config.where as SQL).sql;
+  const snapshotIndex = (index: {
+    config: { name?: string; columns: unknown[]; where?: unknown; concurrently?: boolean };
+  }): IndexSnapshot => ({
+    name: index.config.name,
+    columns: indexColumns(index),
+    where: indexWhere(index),
+    concurrently: index.config.concurrently,
+  });
 
   return {
     name: config.name,
     columns: new Map(config.columns.map(column => [column.name, column])),
-    uniqueIndexes: config.indexes
-      .filter(index => index.config.unique)
-      .map(index => ({ name: index.config.name, columns: indexColumns(index) })),
-    indexes: config.indexes
-      .filter(index => !index.config.unique)
-      .map(index => ({ name: index.config.name, columns: indexColumns(index) })),
+    uniqueIndexes: config.indexes.filter(index => index.config.unique).map(snapshotIndex),
+    indexes: config.indexes.filter(index => !index.config.unique).map(snapshotIndex),
     uniqueConstraints: config.uniqueConstraints.map(constraint => ({
       name: constraint.getName(),
       columns: constraint.columns.map(column => column.name),
@@ -61,7 +76,20 @@ describe('spend alert schema', () => {
       ])
     );
     expect(table.uniqueIndexes).toEqual([
-      { name: 'uq_spend_alert_settings_scope', columns: ['scope_key'] },
+      {
+        name: 'uq_spend_alert_settings_scope',
+        columns: ['scope_key'],
+        where: undefined,
+        concurrently: undefined,
+      },
+    ]);
+    expect(table.indexes).toEqual([
+      {
+        name: 'IDX_spend_alert_settings_kilo_user_id',
+        columns: ['kilo_user_id'],
+        where: '"spend_alert_settings"."kilo_user_id" IS NOT NULL',
+        concurrently: true,
+      },
     ]);
     expect(table.checks).toEqual(['spend_alert_settings_scope_check']);
     expect(table.columns.get('scope_key')?.notNull).toBe(true);
@@ -74,7 +102,12 @@ describe('spend alert schema', () => {
 
     expect(table.name).toBe('spend_alert_rules');
     expect(table.uniqueIndexes).toEqual([
-      { name: 'uq_spend_alert_rules_kind', columns: ['settings_id', 'kind'] },
+      {
+        name: 'uq_spend_alert_rules_kind',
+        columns: ['settings_id', 'kind'],
+        where: undefined,
+        concurrently: undefined,
+      },
     ]);
     expect(table.columns.get('settings_id')?.notNull).toBe(true);
     expect([...table.columns.keys()]).toEqual(
@@ -96,6 +129,14 @@ describe('spend alert schema', () => {
     expect(table.columns.get('rule_id')?.notNull).toBe(true);
     expect(table.columns.get('firing')?.default).toBe(false);
     expect(table.columns.get('firing')?.notNull).toBe(true);
+    expect(table.indexes).toEqual([
+      {
+        name: 'IDX_spend_alert_rule_state_firing',
+        columns: ['rule_id'],
+        where: '"spend_alert_rule_state"."firing" = true',
+        concurrently: true,
+      },
+    ]);
   });
 
   it('keys the hourly counter by scope and hour for the sweep upsert', () => {
@@ -103,10 +144,20 @@ describe('spend alert schema', () => {
 
     expect(table.name).toBe('spend_alert_hourly');
     expect(table.uniqueIndexes).toEqual([
-      { name: 'uq_spend_alert_hourly_scope_hour', columns: ['scope_key', 'hour_start'] },
+      {
+        name: 'uq_spend_alert_hourly_scope_hour',
+        columns: ['scope_key', 'hour_start'],
+        where: undefined,
+        concurrently: undefined,
+      },
     ]);
     expect(table.indexes).toEqual([
-      { name: 'IDX_spend_alert_hourly_hour_start', columns: ['hour_start'] },
+      {
+        name: 'IDX_spend_alert_hourly_hour_start',
+        columns: ['hour_start'],
+        where: undefined,
+        concurrently: undefined,
+      },
     ]);
   });
 
@@ -122,6 +173,26 @@ describe('spend alert schema', () => {
       {
         name: 'IDX_spend_alert_deliveries_pending',
         columns: ['status', 'next_attempt_at', 'attempt_count', 'id'],
+        where: undefined,
+        concurrently: undefined,
+      },
+      {
+        name: 'IDX_spend_alert_deliveries_pending_due',
+        columns: ['next_attempt_at', 'attempt_count', 'id'],
+        where: '"spend_alert_deliveries"."status" = \'pending\'',
+        concurrently: true,
+      },
+      {
+        name: 'IDX_spend_alert_deliveries_rule_id',
+        columns: ['rule_id'],
+        where: '"spend_alert_deliveries"."rule_id" IS NOT NULL',
+        concurrently: true,
+      },
+      {
+        name: 'IDX_spend_alert_deliveries_scope_key',
+        columns: ['scope_key'],
+        where: undefined,
+        concurrently: true,
       },
     ]);
     expect([...table.columns.keys()]).toEqual(

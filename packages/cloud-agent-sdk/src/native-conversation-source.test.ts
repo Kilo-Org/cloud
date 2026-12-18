@@ -1,6 +1,8 @@
+import { kilo2FileContentSchema } from '@kilocode/session-ingest-contracts';
 import { kilo2AssetKey, kilo2ToolFileId, readKilo2Messages } from './kilo2-source-messages';
 import { applyNativeEvent, applyNativeSessionEvent } from './native-conversation-reducer';
 import {
+  clearNativeConversationProjectionCache,
   readNativeConversation,
   reduceNativePendingRequests,
   retryableGapCount,
@@ -1229,4 +1231,176 @@ test('malformed native envelopes fail explicitly while unrelated event no-ops re
   expect(applyNativeSessionEvent(session, { ...frame('session.status', {}), body: null })).toBe(
     session
   );
+});
+
+test('unchanged native messages keep projection identity and skip tool file parsing across delta frames', () => {
+  const user: NativeSnapshotMessage = {
+    seq: 1,
+    message: { id: 'msg_cache_user', type: 'user', time: { created: 1 }, text: 'Read this' },
+  };
+  const stableTool: NativeSnapshotMessage['message'] = {
+    id: 'msg_cache_tool',
+    type: 'assistant',
+    time: { created: 2, completed: 3 },
+    content: [
+      { type: 'text', text: 'Read the file' },
+      {
+        type: 'tool',
+        id: 'call_cache',
+        name: 'read',
+        state: {
+          status: 'completed',
+          input: { path: 'image.png' },
+          content: [
+            {
+              type: 'file',
+              uri: 'data:image/png;base64,AQID',
+              mime: 'image/png',
+              name: 'image.png',
+            },
+          ],
+        },
+      },
+    ],
+  };
+  const stable: NativeSnapshotMessage = { seq: 2, message: stableTool };
+  const active = (text: string): NativeSnapshotMessage['message'] => ({
+    id: 'msg_cache_active',
+    type: 'assistant',
+    time: { created: 4 },
+    content: [{ type: 'text', text }],
+  });
+  const parse = jest.spyOn(kilo2FileContentSchema, 'safeParse');
+  clearNativeConversationProjectionCache();
+  try {
+    const cold = readNativeConversation({
+      ...state,
+      messages: [user, stable, { seq: 3, message: active('delta 1') }],
+    });
+    expect(cold.messages.map(item => item.info.id)).toEqual([
+      'msg_cache_user',
+      'msg_cache_tool',
+      'msg_cache_active',
+    ]);
+    expect(parse).toHaveBeenCalledTimes(1);
+    parse.mockClear();
+
+    const warm = readNativeConversation({
+      ...state,
+      messages: [user, stable, { seq: 3, message: active('delta 1') }],
+    });
+    expect(parse).not.toHaveBeenCalled();
+    expect(warm.messages[0]).toBe(cold.messages[0]);
+    expect(warm.messages[1]).toBe(cold.messages[1]);
+
+    const streamed = readNativeConversation({
+      ...state,
+      messages: [user, stable, { seq: 3, message: active('delta 2') }],
+    });
+    expect(parse).not.toHaveBeenCalled();
+    expect(streamed.messages[0]).toBe(cold.messages[0]);
+    expect(streamed.messages[1]).toBe(cold.messages[1]);
+    expect(streamed.messages[2]).not.toBe(cold.messages[2]);
+    expect(streamed.messages[2]?.parts[0]).toMatchObject({ type: 'text', text: 'delta 2' });
+  } finally {
+    parse.mockRestore();
+    clearNativeConversationProjectionCache();
+  }
+});
+
+test('cached message projections validate session, parent, asset, incomplete, clear and TTL inputs', () => {
+  clearNativeConversationProjectionCache();
+  const uri = `media:${'d'.repeat(64)}`;
+  const media: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_cache_media',
+      type: 'user',
+      time: { created: 1 },
+      text: 'Attached',
+      files: [{ uri, mime: 'image/png', source: { type: 'inline' } }],
+    },
+  };
+  const key = kilo2AssetKey('msg_cache_media_000001', uri, 'image/png');
+  const assetURLs = { [key]: 'data:image/png;base64,AQID' };
+  const first = readNativeConversation({ ...state, messages: [media], assetURLs });
+  const repeated = readNativeConversation({ ...state, messages: [media], assetURLs });
+  expect(repeated.messages[0]).toBe(first.messages[0]);
+
+  const changedModel = { ...session, model: { ...session.model, variant: 'high' } };
+  const remodelled = readNativeConversation({
+    ...state,
+    session: changedModel,
+    messages: [media],
+    assetURLs,
+  });
+  expect(remodelled.messages[0]).not.toBe(first.messages[0]);
+  expect(remodelled.messages[0]?.info).toMatchObject({ variant: 'high' });
+
+  const nextURL = 'data:image/png;base64,BAUG';
+  const remapped = readNativeConversation({
+    ...state,
+    messages: [media],
+    assetURLs: { [key]: nextURL },
+  });
+  expect(remapped.messages[0]).not.toBe(remodelled.messages[0]);
+  expect(remapped.messages[0]?.parts[1]).toMatchObject({ type: 'file', url: nextURL });
+
+  const flipped = readNativeConversation({
+    ...state,
+    messages: [{ ...media, incomplete: true }],
+    assetURLs: { [key]: nextURL },
+  });
+  expect(flipped.messages).toEqual([]);
+  expect(flipped.incompleteMessageIDs).toEqual(['msg_cache_media']);
+
+  const assistant: NativeSnapshotMessage['message'] = {
+    id: 'msg_cache_answer',
+    type: 'assistant',
+    time: { created: 2, completed: 3 },
+    content: [{ type: 'text', text: 'Answered' }],
+  };
+  const userA: NativeSnapshotMessage = {
+    seq: 1,
+    message: { id: 'msg_cache_parent_a', type: 'user', time: { created: 1 }, text: 'A' },
+  };
+  const userB: NativeSnapshotMessage = {
+    seq: 2,
+    message: { id: 'msg_cache_parent_b', type: 'user', time: { created: 2 }, text: 'B' },
+  };
+  const underA = readNativeConversation({
+    ...state,
+    messages: [userA, { seq: 3, message: assistant }],
+  });
+  const underB = readNativeConversation({
+    ...state,
+    messages: [userB, { seq: 3, message: assistant }],
+  });
+  expect(underB.messages[1]).not.toBe(underA.messages[1]);
+  expect(underB.messages[1]?.info).toMatchObject({ parentID: 'msg_cache_parent_b' });
+
+  clearNativeConversationProjectionCache(session.id);
+  const afterClear = readNativeConversation({
+    ...state,
+    messages: [userB, { seq: 3, message: assistant }],
+  });
+  expect(afterClear.messages[1]).not.toBe(underB.messages[1]);
+
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  try {
+    clearNativeConversationProjectionCache();
+    const beforeExpiry = readNativeConversation({
+      ...state,
+      messages: [userB, { seq: 3, message: assistant }],
+    });
+    now.mockReturnValue(1_000_000 + 60_000);
+    const afterExpiry = readNativeConversation({
+      ...state,
+      messages: [userB, { seq: 3, message: assistant }],
+    });
+    expect(afterExpiry.messages[1]).not.toBe(beforeExpiry.messages[1]);
+  } finally {
+    now.mockRestore();
+    clearNativeConversationProjectionCache();
+  }
 });

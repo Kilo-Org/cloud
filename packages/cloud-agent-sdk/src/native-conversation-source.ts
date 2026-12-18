@@ -1,8 +1,12 @@
 import { z } from 'zod';
+import type { Kilo2Message, Kilo2Session } from '@kilocode/session-ingest-contracts';
 import {
-  hasUnresolvedKilo2Assets,
-  hasIncompleteKilo2Assets,
-  readKilo2Messages,
+  classifyKilo2FileReferences,
+  parseKilo2FileReferences,
+  projectSingleKilo2Message,
+  type Kilo2AssetDependency,
+  type Kilo2FileReference,
+  type ProjectedKilo2Message,
 } from './kilo2-source-messages';
 import type { NativeEvent, NativeSessionState } from './native-sync';
 import {
@@ -254,56 +258,236 @@ export function retryableGapCount(
   ]).size;
 }
 
+const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES = 1024;
+const NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS = 60_000;
+
+type CachedMessageProjection = {
+  references: Kilo2FileReference[];
+  dependencies: Kilo2AssetDependency[];
+  unresolved: boolean;
+  incomplete: boolean;
+  expiresAt: number;
+  /** Last session that read this message; explicit invalidation keys off it. */
+  sessionID: string | undefined;
+  hasProjection: boolean;
+  projected: ProjectedKilo2Message | undefined;
+  projectedSessionID: string;
+  projectedDirectory: string;
+  projectedAgent: string | undefined;
+  projectedModelProviderID: string | undefined;
+  projectedModelID: string | undefined;
+  projectedModelVariant: string | undefined;
+  projectedParentID: string;
+};
+
+/**
+ * Per-message projections keyed by immutable `Kilo2Message` identity. Bounded by entry
+ * count, expires on a fixed TTL, and can be dropped per session.
+ */
+const messageProjectionCache = new Map<Kilo2Message, CachedMessageProjection>();
+
+/** Drop cached message projections, optionally only those read for one session. */
+export function clearNativeConversationProjectionCache(sessionID?: string): void {
+  if (sessionID === undefined) {
+    messageProjectionCache.clear();
+    return;
+  }
+  for (const [message, entry] of messageProjectionCache)
+    if (entry.sessionID === sessionID) messageProjectionCache.delete(message);
+}
+
+function refreshCachedAssetState(
+  entry: CachedMessageProjection,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined
+): void {
+  const classification = classifyKilo2FileReferences(entry.references, assetURLs, unavailable);
+  entry.dependencies = classification.dependencies;
+  entry.unresolved = classification.unresolved;
+  entry.incomplete = classification.incomplete;
+  // The cached display embeds resolved asset URLs, so any resolution change invalidates it.
+  entry.hasProjection = false;
+  entry.projected = undefined;
+}
+
+function assetDependenciesMatch(
+  entry: CachedMessageProjection,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined
+): boolean {
+  for (const dependency of entry.dependencies) {
+    if (assetURLs?.[dependency.key] !== dependency.resolvedURL) return false;
+    if ((unavailable?.has(dependency.key) === true) !== dependency.unavailable) return false;
+  }
+  return true;
+}
+
+function readCachedMessageProjection(
+  message: Kilo2Message,
+  sessionID: string | undefined,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined,
+  now: number
+): CachedMessageProjection {
+  let entry = messageProjectionCache.get(message);
+  if (entry && now >= entry.expiresAt) {
+    messageProjectionCache.delete(message);
+    entry = undefined;
+  }
+  if (entry) {
+    if (!assetDependenciesMatch(entry, assetURLs, unavailable))
+      refreshCachedAssetState(entry, assetURLs, unavailable);
+  } else {
+    const references = parseKilo2FileReferences(message);
+    const classification = classifyKilo2FileReferences(references, assetURLs, unavailable);
+    entry = {
+      references,
+      dependencies: classification.dependencies,
+      unresolved: classification.unresolved,
+      incomplete: classification.incomplete,
+      expiresAt: now + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
+      sessionID,
+      hasProjection: false,
+      projected: undefined,
+      projectedSessionID: '',
+      projectedDirectory: '',
+      projectedAgent: undefined,
+      projectedModelProviderID: undefined,
+      projectedModelID: undefined,
+      projectedModelVariant: undefined,
+      projectedParentID: '',
+    };
+    messageProjectionCache.set(message, entry);
+    while (messageProjectionCache.size > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES) {
+      const oldest = messageProjectionCache.keys().next().value;
+      if (oldest === undefined) break;
+      messageProjectionCache.delete(oldest);
+    }
+  }
+  if (sessionID !== undefined) entry.sessionID = sessionID;
+  return entry;
+}
+
+function projectCachedMessage(
+  entry: CachedMessageProjection,
+  message: Kilo2Message,
+  session: Kilo2Session,
+  parentID: string,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined
+): ProjectedKilo2Message | undefined {
+  const sessionMatches =
+    entry.hasProjection &&
+    entry.projectedSessionID === session.id &&
+    entry.projectedDirectory === session.location.directory &&
+    entry.projectedAgent === session.agent &&
+    entry.projectedModelProviderID === session.model?.providerID &&
+    entry.projectedModelID === session.model?.id &&
+    entry.projectedModelVariant === session.model?.variant;
+  const parentMatches =
+    entry.projected?.info.role !== 'assistant' || entry.projectedParentID === parentID;
+  if (!sessionMatches || !parentMatches) {
+    const projected = projectSingleKilo2Message(
+      session,
+      message,
+      parentID,
+      { assetURLs, unavailable },
+      entry.references
+    );
+    entry.hasProjection = true;
+    entry.projected = projected;
+    entry.projectedSessionID = session.id;
+    entry.projectedDirectory = session.location.directory;
+    entry.projectedAgent = session.agent;
+    entry.projectedModelProviderID = session.model?.providerID;
+    entry.projectedModelID = session.model?.id;
+    entry.projectedModelVariant = session.model?.variant;
+    entry.projectedParentID = parentID;
+  }
+  return entry.projected;
+}
+
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
-  const complete = state.messages.filter(item => !item.incomplete);
-  const unavailable = new Set(state.unavailableAssetKeys ?? []);
-  // A reference a later snapshot can still authorize withholds the message and is a
-  // recovery gap. A reference content storage was expected to provide only withholds its
-  // own file part: the message displays and its id stays reported, so the omission is
-  // never silent. An absolute `http(s)` reference is never fetched on purpose, so it is
-  // withheld from the display without being reported as missing content, unless the
-  // snapshot declared that key unavailable.
-  const blocked = complete.filter(item =>
-    hasUnresolvedKilo2Assets(item.message, state.assetURLs, unavailable)
-  );
-  const incompleteReferenced = complete.filter(item =>
-    hasIncompleteKilo2Assets(item.message, state.assetURLs, unavailable)
-  );
-  const incompleteMessageIDs = [
-    ...new Set([
-      ...state.messages.filter(item => item.incomplete).map(item => item.message.id),
-      ...(state.pendingSnapshotMessageIDs ?? []),
-      ...blocked.map(item => item.message.id),
-      ...incompleteReferenced.map(item => item.message.id),
-    ]),
-  ];
   const session = state.session && withDisplayLocation(state.session);
-  const last = state.messages.at(-1)?.message;
+  const unavailable = new Set(state.unavailableAssetKeys ?? []);
+  const now = Date.now();
+  const incompleteIDs: string[] = [];
+  const blockedMessageIDs: string[] = [];
+  const blockedIDSet = new Set<string>();
+  const incompleteReferencedIDs: string[] = [];
   let messages: SessionSnapshot['messages'] = [];
   let projectionError: string | undefined;
-  const blockedIDs = new Set(blocked.map(item => item.message.id));
-  if (session) {
+  let parentID = '';
+  for (const item of state.messages) {
+    if (item.incomplete) {
+      incompleteIDs.push(item.message.id);
+      continue;
+    }
+    // A reference a later snapshot can still authorize withholds the message and is a
+    // recovery gap. A reference content storage was expected to provide only withholds its
+    // own file part: the message displays and its id stays reported, so the omission is
+    // never silent. An absolute `http(s)` reference is never fetched on purpose, so it is
+    // withheld from the display without being reported as missing content, unless the
+    // snapshot declared that key unavailable.
+    const entry = readCachedMessageProjection(
+      item.message,
+      session?.id,
+      state.assetURLs,
+      unavailable,
+      now
+    );
+    if (entry.unresolved) {
+      blockedMessageIDs.push(item.message.id);
+      blockedIDSet.add(item.message.id);
+      if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+      continue;
+    }
+    if (entry.incomplete) incompleteReferencedIDs.push(item.message.id);
+    if (!session || projectionError !== undefined) continue;
     try {
-      messages = readKilo2Messages(
+      const projected = projectCachedMessage(
+        entry,
+        item.message,
         session,
-        complete.filter(item => !blockedIDs.has(item.message.id)).map(item => item.message),
-        { assetURLs: state.assetURLs, unavailable }
+        parentID,
+        state.assetURLs,
+        unavailable
       );
+      if (projected === undefined) continue;
+      messages.push(projected);
+      if (projected.info.role === 'user') parentID = projected.info.id;
     } catch (error) {
       projectionError =
         error instanceof Error ? error.message : 'Native transcript projection failed.';
-      for (const item of complete)
-        if (!incompleteMessageIDs.includes(item.message.id))
-          incompleteMessageIDs.push(item.message.id);
+      messages = [];
+    }
+  }
+  const incompleteMessageIDs = [
+    ...new Set([
+      ...incompleteIDs,
+      ...(state.pendingSnapshotMessageIDs ?? []),
+      ...blockedMessageIDs,
+      ...incompleteReferencedIDs,
+    ]),
+  ];
+  if (projectionError !== undefined) {
+    const seen = new Set(incompleteMessageIDs);
+    for (const item of state.messages) {
+      if (item.incomplete) continue;
+      const id = item.message.id;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      incompleteMessageIDs.push(id);
     }
   }
   const recoveryGaps = retryableGapCount(
     state.messages,
     state.pendingSnapshotMessageIDs,
-    blockedIDs,
+    blockedIDSet,
     projectionError !== undefined
   );
+  const last = state.messages.at(-1)?.message;
   return {
     source: { version: 'v2' as const, runtime: 'native' as const },
     // Keep the exact canonical values available to details, usage and export consumers.

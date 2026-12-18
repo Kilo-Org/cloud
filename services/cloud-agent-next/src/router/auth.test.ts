@@ -234,6 +234,10 @@ describe('Cloud Agent management procedures', () => {
     start: protectedProcedure.mutation(() => 'unreachable'),
     updateSession: internalApiProtectedProcedure.mutation(() => 'unreachable'),
     listChildSessions: cloudAgentAuthorityProcedure.input(z.unknown()).query(({ input }) => input),
+    probe: cloudAgentManagedProcedure.query(({ ctx }) => ctx.validatedSessionAccess ?? null),
+    authorityProbe: cloudAgentAuthorityProcedure.query(
+      ({ ctx }) => ctx.validatedSessionAccess ?? null
+    ),
   });
   const context = (withAuthority = true): TRPCContext => ({
     env: {} as TRPCContext['env'],
@@ -307,6 +311,22 @@ describe('Cloud Agent management procedures', () => {
         .getSession({ cloudAgentSessionId: 'workspace_child' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
+
+  it.each(['probe', 'authorityProbe'] as const)(
+    'attaches validated session access to the context for %s',
+    async procedure => {
+      const validatedSessionAccess = {
+        kiloSessionId: 'kilo_child',
+        organizationId: null,
+        kiloUserId: 'owner',
+        cloudAgentSessionId: 'workspace_child',
+      };
+      assertCloudAgentManagementRequestMock.mockResolvedValue(validatedSessionAccess);
+      const caller = managementRouter.createCaller(context());
+      const result = procedure === 'probe' ? await caller.probe() : await caller.authorityProbe();
+      expect(result).toEqual(validatedSessionAccess);
+    }
+  );
 });
 
 describe('scoped customer-procedure admission', () => {

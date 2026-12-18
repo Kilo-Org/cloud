@@ -524,6 +524,7 @@ export function createSessionManagementHandlers() {
               utsUserId === undefined
                 ? expectedSessionOrganizationId(ctx)
                 : (ctx.utsSessionReaderOrganizationId ?? null),
+            validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
           const budget = createDOReplayBudget(signal);
@@ -927,6 +928,7 @@ export function createSessionManagementHandlers() {
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
               expectedOrganizationId: null,
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
           } else if (utsSessionReaderUserId !== undefined) {
             const org = utsSessionReaderOrganizationId;
@@ -977,6 +979,7 @@ export function createSessionManagementHandlers() {
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
               expectedOrganizationId: expectedSessionOrganizationId(ctx),
+              validatedSessionAccess: ctx.validatedSessionAccess,
             });
           }
           const response: MessageResultRPCResponse = await readSessionDO(

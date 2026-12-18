@@ -2500,6 +2500,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.terminals.close(terminalId);
   }
 
+  async getWorkspaceProcess(processId: string): Promise<SandboxProcessRecord | null> {
+    await this.initialized;
+    return this.processes.get(processId);
+  }
+
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {
     await this.initialized;
     return this.processes.list();

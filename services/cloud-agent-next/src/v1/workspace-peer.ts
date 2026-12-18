@@ -26,6 +26,7 @@ export type V1WorkspaceControl = Pick<
   | 'startWorkspaceProcess'
   | 'execWorkspaceCommand'
   | 'signalWorkspaceProcess'
+  | 'getWorkspaceProcess'
   | 'getWorkspaceProcesses'
   | 'readWorkspaceProcessOutput'
   | 'readWorkspaceFile'

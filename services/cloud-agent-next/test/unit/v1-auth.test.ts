@@ -463,6 +463,7 @@ function installWorkspace() {
       processId,
     })),
     readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
+    getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
       preparing: false,
@@ -725,6 +726,11 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
   const processId = crypto.randomUUID();
   const signal = `${SANDBOX}/processes/${processId}/signal`;
   control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
+  control.getWorkspaceProcess.mockResolvedValue({
+    pid: processId,
+    status: 'exited',
+    exitCode: 0,
+  });
   control.getWorkspaceProcesses.mockResolvedValue([
     { pid: processId, status: 'exited', exitCode: 0 },
   ]);
@@ -991,12 +997,10 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
     const pat = await personalAccessToken();
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
     const token = authority === 'revoked PAT' ? pat.token : await interactive(undefined, expiresAt);
-    control.getWorkspaceProcesses.mockImplementation(async () => [
-      {
-        pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
-        status: 'running',
-      },
-    ]);
+    control.getWorkspaceProcess.mockImplementation(async () => ({
+      pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
+      status: 'running',
+    }));
     const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
       accept: 'application/x-ndjson',
     });

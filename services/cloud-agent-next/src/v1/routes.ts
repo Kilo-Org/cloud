@@ -410,9 +410,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const auth = requireAuth(c);
       const handle = await requireSandbox(c.env, auth, id);
       await assertWorkspaceEntitled(c.env, auth.principal, handle.runtime?.workspace ?? null);
-      const processes = await handle.control.getWorkspaceProcesses();
-      const process = processes.find(item => item.pid === pid);
-      if (process === undefined) throw notFound('No such process');
+      const process = await handle.control.getWorkspaceProcess(pid);
+      if (process === null) throw notFound('No such process');
       return json(processInfo(process));
     },
 

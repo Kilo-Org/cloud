@@ -40,7 +40,7 @@ it('decodes each output chunk once and emits the exit tail before the exit frame
     .mockResolvedValueOnce({ ok: true, chunks: [] });
   const control = {
     readWorkspaceProcessOutput,
-    getWorkspaceProcesses: vi.fn(async () => [process('exited')]),
+    getWorkspaceProcess: vi.fn(async () => process('exited')),
   };
   await expect(
     frames(streamExec(control, credentials(Date.now() / 1000 + 30), pid))
@@ -66,7 +66,7 @@ it('reports an incomplete stream if a terminal output page fails', async () => {
     .mockResolvedValueOnce({ ok: false, error: { code: 'not_ready', retryable: true } });
   const control = {
     readWorkspaceProcessOutput,
-    getWorkspaceProcesses: vi.fn(async () => [process('exited')]),
+    getWorkspaceProcess: vi.fn(async () => process('exited')),
   };
   await expect(
     frames(streamExec(control, credentials(Date.now() / 1000 + 30), pid))
@@ -84,7 +84,7 @@ it.each(['access-token revocation', 'access-token expiry', 'PAT revocation'])(
     try {
       const control = {
         readWorkspaceProcessOutput: vi.fn(async () => ({ ok: true as const, chunks: [] })),
-        getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+        getWorkspaceProcess: vi.fn(async () => process('running')),
       };
       const revalidate = vi.fn(async () => false);
       const activeFor = reason === 'access-token expiry' ? 1 : 30;
@@ -110,7 +110,7 @@ it('pages more output only after the client takes the previous frame', async () 
   }));
   const control = {
     readWorkspaceProcessOutput,
-    getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+    getWorkspaceProcess: vi.fn(async () => process('running')),
   };
   const response = streamExec(control, credentials(Date.now() / 1000 + 30), pid);
   const reader = response.body?.getReader();
@@ -135,7 +135,7 @@ it('does not queue heartbeats while the client stream is full', async () => {
         ok: true as const,
         chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
       })),
-      getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+      getWorkspaceProcess: vi.fn(async () => process('running')),
     };
     const response = streamExec(control, credentials(Date.now() / 1000 + 60), pid);
     const reader = response.body?.getReader();
@@ -162,7 +162,7 @@ it('rechecks authorization after a capacity wait before sending retained output'
         ok: true as const,
         chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('retained') }],
       })),
-      getWorkspaceProcesses: vi.fn(async () => [process('running')]),
+      getWorkspaceProcess: vi.fn(async () => process('running')),
     };
     const revalidate = vi.fn(async () => false);
     // The page is read while the credential is valid; the client takes it only after expiry.
@@ -183,4 +183,20 @@ it('rechecks authorization after a capacity wait before sending retained output'
   } finally {
     vi.useRealTimers();
   }
+});
+
+it.each([
+  { name: 'missing', result: null as SandboxProcessRecord | null },
+  { name: 'lost', result: { ...process('running'), status: 'lost' as const } },
+])('ends the stream when the process is $name', async ({ result }) => {
+  const control = {
+    readWorkspaceProcessOutput: vi.fn(async () => ({ ok: true as const, chunks: [] })),
+    getWorkspaceProcess: vi.fn(async () => result),
+  };
+  await expect(
+    frames(streamExec(control, credentials(Date.now() / 1000 + 30), pid))
+  ).resolves.toEqual([
+    { type: 'start', pid },
+    { type: 'exit', exitCode: null, error: 'stream_unavailable' },
+  ]);
 });

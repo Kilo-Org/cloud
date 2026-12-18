@@ -709,13 +709,15 @@ const LIVE_LEDGER_ROW = {
 /** One DB double whose `limit()` calls resolve the supplied result rows in order. */
 function sequenceDb(...results: unknown[][]): WorkerDb {
   const limit = vi.fn(async () => results.shift() ?? []);
+  const where = vi.fn(() => ({
+    limit,
+    for: vi.fn(() => ({ limit })),
+  }));
   const db = {
     select: vi.fn(() => ({
       from: vi.fn(() => ({
-        where: vi.fn(() => ({
-          limit,
-          for: vi.fn(() => ({ limit })),
-        })),
+        where,
+        innerJoin: vi.fn(() => ({ where })),
       })),
     })),
     update: vi.fn(() => ({

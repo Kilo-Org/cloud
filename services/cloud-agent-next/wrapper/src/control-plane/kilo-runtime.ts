@@ -25,7 +25,7 @@ import { WORKSPACE_MCP_SERVER_NAME } from '../control/worktree-runtime.js';
 import type { Harness } from './harness.js';
 import type { HarnessActivityEvent } from './harness-activity.js';
 import { createOwnedProcessScope, type OwnedProcessScope } from '../control/owned-processes.js';
-import { isKiloServerProcess } from '../tool-cgroup.js';
+import { isKiloServerProcess, stripProcessEnvironmentOverrides } from '../tool-cgroup.js';
 import {
   admitControlWorkload,
   type ControlWorkload,
@@ -258,10 +258,10 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
   // Own process group via the owned-process scope's detached spawn.
   const proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
     cwd: input.directory,
-    env: {
+    env: stripProcessEnvironmentOverrides({
       ...env,
       ...credential.env,
-    },
+    }),
   });
   proc.stderr.resume();
   const exited = new Promise<void>(resolve => {

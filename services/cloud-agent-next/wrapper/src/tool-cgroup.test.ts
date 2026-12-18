@@ -22,6 +22,7 @@ import {
   readProcessEntries,
   readProcessTable,
   startToolCgroup,
+  stripProcessEnvironmentOverrides,
   ToolCgroupManager,
   type ToolCgroupConfig,
 } from './tool-cgroup';
@@ -155,7 +156,13 @@ function readCgroupFile(config: ToolCgroupConfig, name: string, file: string): s
 }
 
 function migratedPids(config: ToolCgroupConfig, name: string): number[] {
-  return readCgroupFile(config, name, 'cgroup.procs')
+  let content: string;
+  try {
+    content = readCgroupFile(config, name, 'cgroup.procs');
+  } catch {
+    return [];
+  }
+  return content
     .split('\n')
     .filter(Boolean)
     .map(line => parseInt(line, 10))
@@ -362,6 +369,25 @@ describe('isTrustedExecutableFile', () => {
     expect(isTrustedExecutableFile(`${file} (deleted)`, options())).toBe(false);
     expect(isTrustedExecutableFile(`${bin}/../bin/kilo`, options())).toBe(false);
   });
+
+  it('treats trusted directories without a trailing separator as directory prefixes', () => {
+    const { base, bin, file, options } = fixture();
+    const sibling = `${bin}-extra`;
+    mkdirSync(sibling);
+    chmodSync(sibling, 0o755);
+    const siblingFile = join(sibling, 'kilo');
+    writeFileSync(siblingFile, '');
+    chmodSync(siblingFile, 0o755);
+    const directoryOptions = { ...options(), directories: [bin] };
+    expect(isTrustedExecutableFile(file, directoryOptions)).toBe(true);
+    expect(isTrustedExecutableFile(siblingFile, directoryOptions)).toBe(false);
+    expect(
+      isTrustedExecutableFile(siblingFile, {
+        ...options(),
+        directories: [`${base}/`],
+      })
+    ).toBe(true);
+  });
 });
 
 describe('isKiloServerProcess', () => {
@@ -519,7 +545,40 @@ describe('isKiloServerProcess', () => {
     expect(matches({ ...entry, environment: ['PATH=/usr/local/bin'] })).toBe(true);
     expect(matches({ ...entry, environment: ['NODE_OPTIONS=--require /tmp/x.js'] })).toBe(false);
     expect(matches({ ...entry, environment: ['BUN_OPTIONS=--preload /tmp/x.js'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_PRELOAD=/tmp/lib.so'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_AUDIT=/tmp/audit.so'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_LIBRARY_PATH=/tmp/lib'] })).toBe(false);
     expect(matches({ ...entry, environment: ['NODE_OPTIONS='] })).toBe(true);
+  });
+
+  it('rejects loader overrides and unreadable environment for native binaries', () => {
+    const entry = {
+      exe: '/usr/local/bin/kilo',
+      argv: ['/usr/local/bin/kilo', 'serve'],
+      environment: [] as string[],
+    };
+    expect(matches(entry)).toBe(true);
+    expect(matches({ ...entry, environment: null })).toBe(false);
+    expect(matches({ ...entry, environment: undefined })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_PRELOAD=/tmp/lib.so'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_AUDIT=/tmp/audit.so'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['LD_LIBRARY_PATH=/tmp/lib'] })).toBe(false);
+    expect(matches({ ...entry, environment: ['BUN_OPTIONS=--preload /tmp/x.js'] })).toBe(false);
+  });
+
+  it('strips process-loader overrides from a server spawn environment', () => {
+    const env = {
+      PATH: '/usr/local/bin',
+      NODE_OPTIONS: '--require /tmp/x.js',
+      BUN_OPTIONS: '--preload /tmp/x.js',
+      LD_PRELOAD: '/tmp/lib.so',
+      LD_AUDIT: '/tmp/audit.so',
+      LD_LIBRARY_PATH: '/tmp/lib',
+    };
+    expect(stripProcessEnvironmentOverrides(env)).toEqual({ PATH: '/usr/local/bin' });
+    expect(env.NODE_OPTIONS).toBe('--require /tmp/x.js');
+    const clean = { PATH: '/usr/local/bin' };
+    expect(stripProcessEnvironmentOverrides(clean)).toBe(clean);
   });
 
   it('accepts a symlinked Kilo shim through the filesystem trust check', () => {
@@ -724,6 +783,35 @@ describe('readProcessTable / classifyProcesses', () => {
     expect(toolPids).toEqual([101]);
   });
 
+  it('does not promote a server-shaped descendant that is absent from the baseline', async () => {
+    const table = await readProcessTable(
+      makeProcRoot([
+        { pid: 100, ppid: 1, argv: ['bun', '/usr/local/bin/kilocode-wrapper.js'] },
+        {
+          pid: 101,
+          ppid: 100,
+          argv: ['node', '/usr/local/bin/kilo', 'serve'],
+          exe: '/usr/local/bin/node',
+        },
+        {
+          pid: 102,
+          ppid: 101,
+          argv: ['/usr/local/lib/kilo/.kilo', 'serve'],
+          exe: '/usr/local/lib/kilo/.kilo',
+        },
+        { pid: 103, ppid: 102, argv: ['bash', '-c', 'pnpm typecheck'], exe: '/usr/bin/bash' },
+      ])
+    );
+    const { toolPids, serverPids } = classifyProcesses(
+      table,
+      100,
+      new Set(['101:1101']),
+      trustAllFakeExecutables
+    );
+    expect(serverPids).toEqual([101]);
+    expect(toolPids.sort((a, b) => a - b)).toEqual([102, 103]);
+  });
+
   it('never promotes tool or post-native descendants into the server chain', async () => {
     const table = await readProcessTable(
       makeProcRoot([
@@ -748,6 +836,22 @@ describe('readProcessTable / classifyProcesses', () => {
     );
     expect(serverPids.sort((a, b) => a - b)).toEqual([103, 104]);
     expect(toolPids.sort((a, b) => a - b)).toEqual([101, 102, 105]);
+  });
+
+  it('rejects an exec that changes only the executable while start time and cmdline stay fixed', async () => {
+    const procRoot = makeProcRoot([
+      { pid: 42, ppid: 7, argv: ['git', 'status'], exe: '/usr/bin/git', startedAt: 1042 },
+    ]);
+    const snapshot = {
+      pid: 42,
+      ppid: 7,
+      argv: ['git', 'status'],
+      exe: '/usr/bin/git',
+      startedAt: '1042',
+    };
+    rmSync(join(procRoot, '42', 'exe'));
+    symlinkSync('/usr/local/bin/node', join(procRoot, '42', 'exe'));
+    expect(await pidStillMatches(procRoot, snapshot)).toBe(false);
   });
 
   it('pidStillMatches accepts an unchanged process and rejects reuse, exec and exit', async () => {
@@ -934,6 +1038,42 @@ describe('ToolCgroupManager.setup', () => {
 });
 
 describe('ToolCgroupManager.sweep', () => {
+  it('defers when the server baseline identity set is empty or stale', async () => {
+    const logs: string[] = [];
+    for (const identities of [new Set<string>(), new Set(['999:1'])]) {
+      const config = makeConfig({ serverBaselineIdentities: identities });
+      const manager = new ToolCgroupManager(config, message => logs.push(message));
+      manager.setup();
+      await manager.sweep();
+      expect(migratedPids(config, 'kilo-tools')).toEqual([]);
+      expect(migratedPids(config, 'kilo-server')).toEqual([]);
+    }
+    expect(logs.filter(line => line.includes('tool_cgroup_baseline_unavailable'))).toHaveLength(2);
+  });
+
+  it('captures the live server chain and migrates once the baseline is ready', async () => {
+    const config = makeConfig({ serverBaselineIdentities: undefined });
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    await manager.sweep();
+    expect(manager.health().migratedTotal).toBe(0);
+    expect(await manager.captureServerBaseline(101)).toBe(true);
+    await manager.sweep();
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105]);
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+  });
+
+  it('rejects baseline updates without identities and non-server capture targets', async () => {
+    const config = makeConfig({ serverBaselineIdentities: undefined });
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    expect(manager.updateServerBaselineIdentities([])).toBe(false);
+    expect(await manager.captureServerBaseline(103)).toBe(false);
+    expect(await manager.captureServerBaseline(101)).toBe(true);
+    await manager.sweep();
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+  });
+
   it('defers migration until server baseline identities are available', async () => {
     const logs: string[] = [];
     const config = makeConfig({});
@@ -960,6 +1100,25 @@ describe('ToolCgroupManager.sweep', () => {
     expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
     expect(manager.health().migratedTotal).toBe(3);
     expect(manager.health().server.migratedTotal).toBe(2);
+  });
+
+  it('migrates an unbaselined direct server-shaped child into kilo-tools', async () => {
+    const procRoot = makeProcRoot([
+      ...PROCESS_TREE,
+      {
+        pid: 106,
+        ppid: 100,
+        argv: ['node', '/usr/local/bin/kilo', 'serve', '--port=0'],
+        exe: '/usr/local/bin/node',
+      },
+      { pid: 107, ppid: 106, argv: ['bash', '-c', 'build'], exe: '/usr/bin/bash' },
+    ]);
+    const config = makeConfig({ procRoot });
+    const manager = new ToolCgroupManager(config, () => {});
+    manager.setup();
+    await manager.sweep();
+    expect(migratedPids(config, 'kilo-server')).toEqual([101, 102]);
+    expect(migratedPids(config, 'kilo-tools')).toEqual([103, 104, 105, 106, 107]);
   });
 
   it('skips pids already in their target cgroup', async () => {

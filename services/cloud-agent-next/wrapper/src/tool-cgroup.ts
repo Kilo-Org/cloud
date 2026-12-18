@@ -200,7 +200,7 @@ export type ProcessEntry = {
   startedAt?: string;
   /** Kernel-resolved /proc/<pid>/exe target, or absent when unreadable. */
   exe?: string;
-  /** Parsed /proc/<pid>/environ for interpreter executables; null when unreadable. */
+  /** Parsed /proc/<pid>/environ for Kilo server candidates; null when unreadable. */
   environment?: readonly string[] | null;
 };
 
@@ -235,7 +235,12 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
       exe = undefined;
     }
     let environment: readonly string[] | null | undefined;
-    if (exe !== undefined && TRUSTED_INTERPRETER_BASENAMES.has(posix.basename(exe))) {
+    const executableBasename = exe === undefined ? undefined : posix.basename(exe);
+    if (
+      executableBasename !== undefined &&
+      (TRUSTED_INTERPRETER_BASENAMES.has(executableBasename) ||
+        KILO_SERVER_BASENAMES.has(executableBasename))
+    ) {
       try {
         environment = parseProcessEnvironment(
           await readFile(join(procRoot, String(pid), 'environ'), 'utf8')
@@ -312,11 +317,16 @@ export type TrustedExecutableFileOptions = {
 };
 
 function withinTrustedDirectory(normalized: string, directories: readonly string[]): boolean {
-  return directories.some(
-    directory => normalized.startsWith(directory) && normalized.length > directory.length
-  );
+  return directories.some(directory => {
+    const prefix = directory.endsWith('/') ? directory : `${directory}/`;
+    return normalized.startsWith(prefix) && normalized.length > prefix.length;
+  });
 }
 
+/**
+ * Lexical prefix check only. Every production predicate pairs this with
+ * `isTrustedExecutableFile`, which verifies the live filesystem entry.
+ */
 function normalizedTrustedPath(
   value: string | undefined,
   directories: readonly string[] = TRUSTED_KILO_DIRECTORIES
@@ -414,14 +424,35 @@ function argumentBasename(value: string | undefined): string | undefined {
   return basename.length > 0 ? basename : undefined;
 }
 
-function hasInterpreterOptionOverrides(environment: readonly string[]): boolean {
+const LOADER_ENVIRONMENT_OVERRIDES = new Set([
+  'NODE_OPTIONS',
+  'BUN_OPTIONS',
+  'LD_PRELOAD',
+  'LD_AUDIT',
+  'LD_LIBRARY_PATH',
+]);
+
+function hasProcessEnvironmentOverrides(environment: readonly string[]): boolean {
   return environment.some(entry => {
     const separator = entry.indexOf('=');
     const name = separator === -1 ? entry : entry.slice(0, separator);
-    if (name !== 'NODE_OPTIONS' && name !== 'BUN_OPTIONS') return false;
+    if (!LOADER_ENVIRONMENT_OVERRIDES.has(name)) return false;
     const value = separator === -1 ? '' : entry.slice(separator + 1);
     return value.trim().length > 0;
   });
+}
+
+/** Removes process-loader overrides before a platform-spawned server environment is used. */
+export function stripProcessEnvironmentOverrides(
+  env: Record<string, string>
+): Record<string, string> {
+  let stripped: Record<string, string> | undefined;
+  for (const name of LOADER_ENVIRONMENT_OVERRIDES) {
+    if (!Object.hasOwn(env, name)) continue;
+    stripped ??= { ...env };
+    delete stripped[name];
+  }
+  return stripped ?? env;
 }
 
 /** True when the kernel /proc/<pid>/exe itself is a trusted native Kilo binary. */
@@ -449,23 +480,26 @@ export function isKiloServerProcess(
   trustedExecutable: TrustedExecutableCheck = isTrustedExecutableFile
 ): boolean {
   const { argv, exe } = entry;
-  if (isTrustedKiloBinaryPath(exe, trustedExecutable)) {
+  const trustedNative = isTrustedKiloBinaryPath(exe, trustedExecutable);
+  const interpreter = trustedNative
+    ? undefined
+    : interpreterBasename(exe, trustedExecutable);
+  if (!trustedNative && interpreter === undefined) return false;
+  if (
+    entry.environment === undefined ||
+    entry.environment === null ||
+    hasProcessEnvironmentOverrides(entry.environment)
+  ) {
+    return false;
+  }
+  if (trustedNative) {
     const program = argv[0];
     if (program === undefined) return false;
     return KILO_SERVER_BASENAMES.has(argumentBasename(program) ?? '') && argv[1] === 'serve';
   }
-  const interpreter = interpreterBasename(exe, trustedExecutable);
-  if (interpreter === undefined) return false;
   if (argumentBasename(argv[0]) !== interpreter) return false;
   const script = argv[1];
   if (script === undefined || argv[2] !== 'serve') return false;
-  if (
-    entry.environment === undefined ||
-    entry.environment === null ||
-    hasInterpreterOptionOverrides(entry.environment)
-  ) {
-    return false;
-  }
   return isTrustedKiloBinaryPath(script, trustedExecutable);
 }
 
@@ -750,6 +784,8 @@ function resetStaleControl(
   }
 }
 
+type ToolBaselineState = 'pending' | 'ready' | 'failed';
+
 export class ToolCgroupManager {
   private readonly config: ToolCgroupConfig;
   private readonly log: Logger;
@@ -758,11 +794,17 @@ export class ToolCgroupManager {
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private statsTimer: ReturnType<typeof setInterval> | undefined;
   private toolMemoryMaxBytes: number | null = null;
+  private serverBaselineIdentities: ReadonlySet<string> | undefined;
+  private baselineState: ToolBaselineState;
   private baselineUnavailableLogged = false;
 
   constructor(config: ToolCgroupConfig, log: Logger = logToFile) {
     this.config = config;
     this.log = log;
+    const configured = config.serverBaselineIdentities;
+    this.serverBaselineIdentities =
+      configured !== undefined && configured.size > 0 ? new Set(configured) : undefined;
+    this.baselineState = this.serverBaselineIdentities === undefined ? 'pending' : 'ready';
     this.toolSlice = new CgroupSlice(
       config.cgroupRoot,
       config.toolCgroupName,
@@ -816,23 +858,102 @@ export class ToolCgroupManager {
     this.statsTimer = undefined;
   }
 
+  /** Captures the live server chain rooted at `expectedServerPid` as immutable identities. */
+  async captureServerBaseline(expectedServerPid: number): Promise<boolean> {
+    try {
+      const table = await readProcessTable(this.config.procRoot);
+      const root = table.get(expectedServerPid);
+      if (
+        root === undefined ||
+        root.ppid !== this.config.selfPid ||
+        root.startedAt === undefined ||
+        !isKiloServerProcess(root, this.config.trustedExecutable)
+      ) {
+        this.failServerBaseline();
+        return false;
+      }
+      const identities = new Set<string>();
+      let current: ProcessEntry | undefined = root;
+      while (current !== undefined) {
+        if (current.startedAt === undefined) {
+          this.failServerBaseline();
+          return false;
+        }
+        const currentPid: number = current.pid;
+        identities.add(`${currentPid}:${current.startedAt}`);
+        if (isNativeKiloServerBinary(current, this.config.trustedExecutable)) break;
+        const children: ProcessEntry[] = [...table.values()].filter(
+          entry =>
+            entry.ppid === currentPid &&
+            isKiloServerProcess(entry, this.config.trustedExecutable)
+        );
+        if (children.length > 1) {
+          this.failServerBaseline();
+          return false;
+        }
+        current = children[0];
+      }
+      return this.updateServerBaselineIdentities(identities);
+    } catch {
+      this.failServerBaseline();
+      return false;
+    }
+  }
+
+  /** Replaces the captured server baseline; empty identity sets are rejected. */
+  updateServerBaselineIdentities(identities: Iterable<string>): boolean {
+    const next = new Set(identities);
+    if (next.size === 0) {
+      this.failServerBaseline();
+      return false;
+    }
+    this.serverBaselineIdentities = next;
+    this.baselineState = 'ready';
+    this.baselineUnavailableLogged = false;
+    return true;
+  }
+
+  private failServerBaseline(): void {
+    this.serverBaselineIdentities = undefined;
+    this.baselineState = 'failed';
+  }
+
+  private logBaselineUnavailable(): void {
+    if (this.baselineUnavailableLogged) return;
+    this.baselineUnavailableLogged = true;
+    this.log(
+      'tool_cgroup_baseline_unavailable — deferring migration until identities are captured'
+    );
+  }
+
   /** One sweep tick: classify + migrate pids into their slice, then check OOM events. */
   async sweep(): Promise<void> {
     try {
-      if (this.config.serverBaselineIdentities === undefined) {
-        if (!this.baselineUnavailableLogged) {
-          this.baselineUnavailableLogged = true;
-          this.log(
-            'tool_cgroup_baseline_unavailable — deferring migration until identities are captured'
-          );
-        }
+      const baselineIdentities = this.serverBaselineIdentities;
+      if (
+        this.baselineState !== 'ready' ||
+        baselineIdentities === undefined ||
+        baselineIdentities.size === 0
+      ) {
+        this.logBaselineUnavailable();
         return;
       }
       const table = await readProcessTable(this.config.procRoot);
+      const baselineLive = [...baselineIdentities].some(identity => {
+        const separator = identity.indexOf(':');
+        if (separator <= 0) return false;
+        const pid = Number(identity.slice(0, separator));
+        const startedAt = identity.slice(separator + 1);
+        return Number.isSafeInteger(pid) && table.get(pid)?.startedAt === startedAt;
+      });
+      if (!baselineLive) {
+        this.logBaselineUnavailable();
+        return;
+      }
       const { toolPids, serverPids } = classifyProcesses(
         table,
         this.config.selfPid,
-        this.config.serverBaselineIdentities,
+        baselineIdentities,
         this.config.trustedExecutable
       );
       const [toolMembers, serverMembers] = await Promise.all([

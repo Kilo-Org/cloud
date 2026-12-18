@@ -13,9 +13,11 @@ import {
   scanProcessIdentities,
   selectBaselineIdentities,
   setupDescendants,
+  ensureWorkloadBaselineReady,
   workloadBaselineAllowsMigration,
   workloadBaselineFailure,
   type ProcessIdentity,
+  type WorkloadBaselineState,
   type ProcessScan,
 } from './owned-processes';
 
@@ -280,6 +282,47 @@ describe('baseline capture state', () => {
       report: false,
     });
   });
+
+  it('defers when no capture is available and does not recapture a ready baseline', async () => {
+    let captures = 0;
+    const capture = async () => {
+      captures += 1;
+      return true;
+    };
+    expect(
+      await ensureWorkloadBaselineReady({ state: () => 'pending', capture: undefined })
+    ).toBe(false);
+    expect(await ensureWorkloadBaselineReady({ state: () => 'ready', capture })).toBe(true);
+    expect(captures).toBe(0);
+  });
+
+  it('retries a failed baseline capture on a later sweep', async () => {
+    let state: WorkloadBaselineState = 'failed';
+    let captures = 0;
+    const ready = await ensureWorkloadBaselineReady({
+      state: () => state,
+      capture: async () => {
+        captures += 1;
+        state = 'ready';
+        return true;
+      },
+    });
+    expect(ready).toBe(true);
+    expect(captures).toBe(1);
+  });
+
+  it('keeps deferring when a retry does not reach a ready baseline', async () => {
+    let captures = 0;
+    const ready = await ensureWorkloadBaselineReady({
+      state: () => 'failed',
+      capture: async () => {
+        captures += 1;
+        return false;
+      },
+    });
+    expect(ready).toBe(false);
+    expect(captures).toBe(1);
+  });
 });
 
 describe('baseline capture availability', () => {
@@ -399,6 +442,25 @@ describe('workload member classification', () => {
     // 107 is absent from the baseline identity (PID present, start time differs).
     expect(result.serverPids).toEqual([101, 105]);
     expect(result.toolPids.sort((a, b) => a - b)).toEqual([102, 103, 104, 106, 107]);
+  });
+
+  it('ends the server chain at a native child and requires a matching start time', () => {
+    const table = new Map([
+      [100, entry(100, 1, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node')],
+      [101, entry(101, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node', '2')],
+      [102, entry(102, 101, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '3')],
+      [103, entry(103, 102, ['/usr/local/bin/kilo', 'serve'], '/usr/local/bin/kilo', '4')],
+      [104, entry(104, 100, ['node', '/usr/local/bin/kilo', 'serve'], '/usr/local/bin/node', '5')],
+    ]);
+    const result = classifyWorkloadMembers(
+      [100, 101, 102, 103, 104],
+      table,
+      100,
+      new Set(['100:1', '101:2', '102:3', '103:4', '104:99']),
+      options
+    );
+    expect(result.serverPids).toEqual([101, 102]);
+    expect(result.toolPids.sort((a, b) => a - b)).toEqual([103, 104]);
   });
 
   it('keeps descendants as tool work when no baseline identities are available', () => {

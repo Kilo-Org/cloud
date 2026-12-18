@@ -647,6 +647,20 @@ export function workloadBaselineFailure(state: WorkloadBaselineState): {
   return { state: 'failed', clearIdentities: true, report: state !== 'failed' };
 }
 
+/**
+ * Ensures a baseline is ready before a sweep migrates members. A previously
+ * stored capture is retried on later sweeps until it succeeds or is cleared.
+ */
+export async function ensureWorkloadBaselineReady(input: {
+  state: () => WorkloadBaselineState;
+  capture: (() => Promise<boolean>) | undefined;
+}): Promise<boolean> {
+  if (workloadBaselineAllowsMigration(input.state())) return true;
+  if (input.capture === undefined) return false;
+  const captured = await input.capture();
+  return captured && workloadBaselineAllowsMigration(input.state());
+}
+
 type BaselineChainEntry = ProcessIdentity & { allowed: boolean; exe?: string };
 
 export function selectBaselineIdentities(
@@ -929,6 +943,12 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
   const children = new Set<OwnedChild>();
   const baseline = new Set<string>();
   let baselineState: WorkloadBaselineState = 'pending';
+  let baselineCapture:
+    | {
+        allowed: (entry: WorkloadProcessEntry) => boolean;
+        isNative: (entry: Pick<WorkloadProcessEntry, 'exe'>) => boolean;
+      }
+    | undefined;
   const preSpawnIdentities = new Set<string>();
   let preSpawnCaptured = false;
   const observations = new Set<Deadline>();
@@ -945,6 +965,96 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     }
   };
 
+  const captureNativeBaseline = async (
+    allowed: (entry: WorkloadProcessEntry) => boolean,
+    deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS,
+    isNative: (entry: Pick<WorkloadProcessEntry, 'exe'>) => boolean = isNativeKiloServerBinary
+  ): Promise<boolean> => {
+    baselineCapture = { allowed, isNative };
+    const deadline = createDeadline(Math.min(deadlineAt, stopDeadline?.deadlineAt ?? Infinity));
+    observations.add(deadline);
+    try {
+      const observed = occupancyGroup();
+      if (!observed || sealed) return false;
+      const entries: (ProcessIdentity & { allowed: boolean; exe?: string })[] = [];
+      for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
+        const before = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        const argv = parseProcessCmdline(await readText(`/proc/${pid}/cmdline`, deadline));
+        let exe: string | undefined;
+        try {
+          exe = await deadline.wait(() => readlink(`/proc/${pid}/exe`));
+        } catch {
+          exe = undefined;
+        }
+        let environment: readonly string[] | null = null;
+        try {
+          environment = parseProcessEnvironment(await readText(`/proc/${pid}/environ`, deadline));
+        } catch {
+          environment = null;
+        }
+        const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
+        if (before.identity !== after.identity || before.parent !== after.parent) {
+          throw new Error('Native process identity changed');
+        }
+        const startedAt = after.identity.slice(after.identity.indexOf(':') + 1);
+        const workloadEntry: WorkloadProcessEntry = {
+          pid,
+          ppid: after.parent,
+          argv,
+          startedAt,
+          environment,
+          ...(exe !== undefined ? { exe } : {}),
+        };
+        entries.push({
+          ...after,
+          allowed: allowed(workloadEntry),
+          ...(exe !== undefined ? { exe } : {}),
+        });
+      }
+      const roots = [...children].filter(live);
+      const root = roots[0];
+      if (roots.length !== 1 || !root) {
+        throw new Error('Native process ownership is ambiguous');
+      }
+      const rootPid = root.process.pid;
+      if (
+        rootPid === undefined ||
+        entries.find(entry => entry.pid === rootPid)?.identity !== root.identity
+      ) {
+        contained = false;
+        if (placement) placement.writerContainmentLost = true;
+        throw new Error('Native process containment changed');
+      }
+      const captured = selectBaselineIdentities(rootPid, entries, isNative);
+      deadline.check();
+      if (sealed) return false;
+      baseline.clear();
+      for (const identity of captured) baseline.add(identity);
+      baselineState = 'ready';
+      return true;
+    } catch {
+      if (sealed) return false;
+      const failure = workloadBaselineFailure(baselineState);
+      baselineState = failure.state;
+      if (failure.clearIdentities) baseline.clear();
+      if (failure.report) {
+        warnContainmentUnavailable(
+          'Owned process baseline unavailable',
+          'Process baseline could not be captured'
+        );
+        workloadReporter?.emit(group ? path.basename(group.directory) : undefined, {
+          phase: 'failed',
+          workloadPhase: 'migration',
+          workloadFailure: 'baseline_unavailable',
+        });
+      }
+      return false;
+    } finally {
+      observations.delete(deadline);
+      deadline.close();
+    }
+  };
+
   const sweepManaged = async (): Promise<void> => {
     const managed = group?.managed;
     if (sweeping || !managed || !group || removed || stopped) return;
@@ -955,7 +1065,15 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
       const root = [...children].find(live)?.process.pid;
       if (root === undefined) return;
       const scopeId = path.basename(group.directory);
-      if (!workloadBaselineAllowsMigration(baselineState)) return;
+      const capture = baselineCapture;
+      const baselineReady = await ensureWorkloadBaselineReady({
+        state: () => baselineState,
+        capture:
+          capture === undefined
+            ? undefined
+            : () => captureNativeBaseline(capture.allowed, deadline.deadlineAt, capture.isNative),
+      });
+      if (!baselineReady) return;
       const groupReference = group.reference;
       const snapshot = await snapshotCgroup(group, deadline);
       const table = await readProcessEntries('/proc', snapshot.pids);
@@ -1459,93 +1577,8 @@ export function createOwnedProcessScope(placement?: WorkloadPlacement): OwnedPro
     captureSpawnBaseline() {
       return capturePreSpawnIdentities();
     },
-    async captureBaseline(
-      allowed: (entry: WorkloadProcessEntry) => boolean,
-      deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS,
-      isNative: (entry: Pick<WorkloadProcessEntry, 'exe'>) => boolean = isNativeKiloServerBinary
-    ): Promise<boolean> {
-      const deadline = createDeadline(Math.min(deadlineAt, stopDeadline?.deadlineAt ?? Infinity));
-      observations.add(deadline);
-      try {
-        const observed = occupancyGroup();
-        if (!observed || sealed) return false;
-        const entries: (ProcessIdentity & { allowed: boolean; exe?: string })[] = [];
-        for (const pid of (await snapshotCgroup(observed, deadline)).pids) {
-          const before = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          const argv = parseProcessCmdline(await readText(`/proc/${pid}/cmdline`, deadline));
-          let exe: string | undefined;
-          try {
-            exe = await deadline.wait(() => readlink(`/proc/${pid}/exe`));
-          } catch {
-            exe = undefined;
-          }
-          let environment: readonly string[] | null = null;
-          try {
-            environment = parseProcessEnvironment(await readText(`/proc/${pid}/environ`, deadline));
-          } catch {
-            environment = null;
-          }
-          const after = processIdentity(pid, await readText(`/proc/${pid}/stat`, deadline));
-          if (before.identity !== after.identity || before.parent !== after.parent) {
-            throw new Error('Native process identity changed');
-          }
-          const startedAt = after.identity.slice(after.identity.indexOf(':') + 1);
-          const workloadEntry: WorkloadProcessEntry = {
-            pid,
-            ppid: after.parent,
-            argv,
-            startedAt,
-            environment,
-            ...(exe !== undefined ? { exe } : {}),
-          };
-          entries.push({
-            ...after,
-            allowed: allowed(workloadEntry),
-            ...(exe !== undefined ? { exe } : {}),
-          });
-        }
-        const roots = [...children].filter(live);
-        const root = roots[0];
-        if (roots.length !== 1 || !root) {
-          throw new Error('Native process ownership is ambiguous');
-        }
-        const rootPid = root.process.pid;
-        if (
-          rootPid === undefined ||
-          entries.find(entry => entry.pid === rootPid)?.identity !== root.identity
-        ) {
-          contained = false;
-          if (placement) placement.writerContainmentLost = true;
-          throw new Error('Native process containment changed');
-        }
-        const captured = selectBaselineIdentities(rootPid, entries, isNative);
-        deadline.check();
-        if (sealed) return false;
-        baseline.clear();
-        for (const identity of captured) baseline.add(identity);
-        baselineState = 'ready';
-        return true;
-      } catch {
-        if (sealed) return false;
-        const failure = workloadBaselineFailure(baselineState);
-        baselineState = failure.state;
-        if (failure.clearIdentities) baseline.clear();
-        if (failure.report) {
-          warnContainmentUnavailable(
-            'Owned process baseline unavailable',
-            'Process baseline could not be captured'
-          );
-          workloadReporter?.emit(group ? path.basename(group.directory) : undefined, {
-            phase: 'failed',
-            workloadPhase: 'migration',
-            workloadFailure: 'baseline_unavailable',
-          });
-        }
-        return false;
-      } finally {
-        observations.delete(deadline);
-        deadline.close();
-      }
+    captureBaseline(allowed, deadlineAt, isNative) {
+      return captureNativeBaseline(allowed, deadlineAt, isNative);
     },
     async verify(allowBaseline = false, deadlineAt = Date.now() + OBSERVATION_TIMEOUT_MS) {
       if (stopped || removed || !used) return true;

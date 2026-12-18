@@ -103,6 +103,47 @@ suite('Linux workload memory isolation', () => {
     }
   }, 20_000);
 
+  it('retries a failed baseline capture on a later sweep', async () => {
+    const control = workload();
+    const scope = createOwnedProcessScope(control.placement);
+    const root = mkdtempSync(path.join(tmpdir(), 'workload-retry-'));
+    try {
+      const script = path.join(root, 'tool.js');
+      const pidfile = path.join(root, 'pid');
+      writeFileSync(
+        script,
+        `const fs = require('node:fs'); fs.writeFileSync(${JSON.stringify(pidfile)}, String(process.pid)); setInterval(() => {}, 1000);`
+      );
+      const parent = scope.spawn(
+        'bun',
+        ['-e', `Bun.spawn(['bun', ${JSON.stringify(script)}]); setInterval(() => {}, 1000)`],
+        { env: process.env }
+      );
+      parent.stdout.resume();
+      parent.stderr.resume();
+      const parentPid = parent.pid;
+      expect(parentPid).toBeDefined();
+      let allowParent = false;
+      const allowed = (entry: { pid: number }): boolean =>
+        allowParent && entry.pid === parentPid;
+      expect(await scope.captureBaseline(allowed)).toBe(false);
+      allowParent = true;
+      await until(() => {
+        try {
+          const pid = readFileSync(pidfile, 'utf8');
+          return readFileSync(`/proc/${pid}/cgroup`, 'utf8').includes('/tools');
+        } catch {
+          return false;
+        }
+      });
+      expect(parent.exitCode).toBeNull();
+    } finally {
+      expect(await scope.stop(Date.now() + 5000)).toBe(true);
+      closeControlWorkload(control);
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
+
   for (const migration of ['available', 'failed'] as const) {
     it(`keeps real Kilo usable after concurrent oversized shells with migration ${migration}`, async () => {
       expect(Bun.spawnSync(['kilo', '--version']).stdout.toString().trim()).toBe(KILO_CLI_VERSION);

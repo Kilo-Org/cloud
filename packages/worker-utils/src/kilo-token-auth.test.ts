@@ -36,7 +36,7 @@ describe('findKiloUserPepper', () => {
     const { db } = fakeDb([
       { api_token_pepper: 'pepper-current', blocked_at: null, blocked_reason: null },
     ]);
-    vi.mocked(getWorkerDb).mockReturnValue(db as ReturnType<typeof getWorkerDb>);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
 
     await expect(findKiloUserPepper('fixture-connection', 'fixture-user')).resolves.toEqual({
       pepper: 'pepper-current',

@@ -817,4 +817,99 @@ describe('balanceMiddleware', () => {
       },
     });
   });
+
+  it('overlaps workspace spawn context and parent balance checks with session access', async () => {
+    const order: string[] = [];
+    const getToken = vi.fn(async () => {
+      order.push('token');
+      return 'parent-runtime-token';
+    });
+    vi.mocked(validateBalanceOnly).mockImplementation(async () => {
+      order.push('balance');
+      return { success: true };
+    });
+    requireCurrentSessionAccessMock.mockImplementationOnce(async () => {
+      order.push('access-start');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      order.push('access-end');
+      return {
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId: 'org-current',
+      };
+    });
+    const { app, calls } = createTrpcApp(authority());
+
+    const response = await postTrpcApp(
+      app,
+      '/trpc/sendMessageV2',
+      {
+        cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        payload: { type: 'prompt', prompt: 'follow up', mode: 'code', model: 'test/model' },
+      },
+      { requestEnv: parentTokenEnv(getToken) }
+    );
+
+    expect(response.status).toBe(200);
+    expect(order.indexOf('token')).toBeLessThan(order.indexOf('access-end'));
+    expect(order.indexOf('balance')).toBeLessThan(order.indexOf('access-end'));
+    expect(calls).toEqual(['sendMessageV2']);
+  });
+
+  it('starts sibling session-scoped calls concurrently in a batch', async () => {
+    const started: string[] = [];
+    let secondStartedBeforeFirstResolved = false;
+    requireCurrentSessionAccessMock.mockImplementation(async ({ cloudAgentSessionId }) => {
+      started.push(cloudAgentSessionId);
+      if (cloudAgentSessionId === 'agent-first') {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        secondStartedBeforeFirstResolved = started.includes('agent-second');
+      }
+      return {
+        kiloSessionId: 'ses_12345678901234567890123456',
+        organizationId: cloudAgentSessionId === 'agent-first' ? 'org-first' : 'org-second',
+      };
+    });
+    const { app, calls } = createTrpcApp();
+
+    const response = await postTrpcApp(app, '/trpc/send,send?batch=1', {
+      0: { cloudAgentSessionId: 'agent-first' },
+      1: { cloudAgentSessionId: 'agent-second' },
+    });
+
+    expect(response.status).toBe(200);
+    expect(secondStartedBeforeFirstResolved).toBe(true);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-first', env, undefined);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-second', env, undefined);
+    expect(calls).toEqual(['send', 'send']);
+  });
+
+  it('returns the session access failure over a concurrent parent token failure', async () => {
+    requireCurrentSessionAccessMock.mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+    });
+    const getToken = vi.fn(async () => {
+      throw new Error('Cloud Agent parent authority denied');
+    });
+    const { app, calls } = createTrpcApp(authority());
+
+    const response = await postTrpcApp(
+      app,
+      '/trpc/sendMessageV2',
+      {
+        cloudAgentSessionId: 'workspace_bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        messageId: 'msg_018f1e2d3c4bAbCdEfGhIjKlMn',
+        payload: { type: 'prompt', prompt: 'follow up', mode: 'code', model: 'test/model' },
+      },
+      { requestEnv: parentTokenEnv(getToken) }
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Session access denied' },
+    });
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
 });

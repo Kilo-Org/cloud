@@ -237,10 +237,15 @@ describe('balanceMiddleware bypass under STS', () => {
     expect((await start(headers, 'development', app, INITIATE)).status).toBe(200);
     expect((await start(headers, 'development', unauthenticatedApp, INITIATE)).status).toBe(401);
     expect((await start(headers, 'development')).status).toBe(402);
-    expect((await start(headers, 'development', app, `start,${INITIATE}?batch=1`)).status).toBe(
-      402
-    );
-    expect(validateBalanceOnly).toHaveBeenCalledTimes(2);
+    expect(
+      (
+        await start(headers, 'development', app, `start,${INITIATE}?batch=1`, {
+          0: {},
+          1: { cloudAgentSessionId: CLOUD_AGENT_SESSION_ID },
+        })
+      ).status
+    ).toBe(402);
+    expect(validateBalanceOnly).toHaveBeenCalledTimes(3);
     expect(refusalReasons()).toEqual([
       'missing_user_context',
       'workload_not_allowed',

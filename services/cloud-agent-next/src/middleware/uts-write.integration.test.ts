@@ -282,12 +282,20 @@ describe('UTS writes through auth, billing and tRPC', () => {
   );
 
   it('refuses another organization before billing even when the same subject owns both sessions', async () => {
-    const http = vi.fn(async () => new Response(null, { status: 204 }));
+    const http = vi.fn(
+      async (_url: URL, _init?: RequestInit) => new Response(null, { status: 204 })
+    );
     vi.stubGlobal('fetch', http);
     const bearer = await writeBearer();
     expect(
-      (await post('sendMessageV2', bearer, { cloudAgentSessionId: SESSION_B, prompt: 'hello' }))
-        .status
+      (
+        await post('sendMessageV2', bearer, {
+          cloudAgentSessionId: SESSION_B,
+          prompt: 'hello',
+          mode: 'code',
+          model: 'kilo/vendor/model',
+        })
+      ).status
     ).toBe(403);
     expect(
       (
@@ -298,7 +306,10 @@ describe('UTS writes through auth, billing and tRPC', () => {
         })
       ).status
     ).toBe(403);
-    expect(http).not.toHaveBeenCalled();
+    expect(http).toHaveBeenCalledTimes(2);
+    for (const [url] of http.mock.calls) {
+      expect(String(url)).toContain('/api/cloud-agent-next/write-admission');
+    }
     expect(enqueue).not.toHaveBeenCalled();
     expect(answer).not.toHaveBeenCalled();
   });
@@ -325,5 +336,50 @@ describe('UTS writes through auth, billing and tRPC', () => {
         requiresBalance: false,
       }))
     );
+  });
+
+  it('overlaps session access with org-scoped write admission', async () => {
+    enqueue.mockResolvedValue(ack());
+    const bearer = await writeBearer();
+    let admissionStarted = false;
+    let admissionStartedBeforeAccessResolved = false;
+    vi.mocked(queryAccessibleCloudAgentSession).mockImplementationOnce(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      admissionStartedBeforeAccessResolved = admissionStarted;
+      return { kiloSessionId: ORG_A, organizationId: ORG_A };
+    });
+    const admission = vi.fn(async () => {
+      admissionStarted = true;
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', admission);
+
+    const response = await post('sendMessageV2', bearer, {
+      cloudAgentSessionId: SESSION_A,
+      prompt: 'hello',
+      mode: 'code',
+      model: 'kilo/vendor/model',
+    });
+
+    expect(response.status).toBe(200);
+    expect(admissionStartedBeforeAccessResolved).toBe(true);
+    expect(admission).toHaveBeenCalledOnce();
+    expect(enqueue).toHaveBeenCalledOnce();
+  });
+
+  it('rejects invalid sendMessageV2 input before session access or write admission', async () => {
+    const bearer = await writeBearer();
+    const admission = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', admission);
+
+    const response = await post('sendMessageV2', bearer, {
+      cloudAgentSessionId: SESSION_A,
+      prompt: 42,
+    });
+
+    expect(response.status).toBe(400);
+    expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+    expect(admission).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
   });
 });

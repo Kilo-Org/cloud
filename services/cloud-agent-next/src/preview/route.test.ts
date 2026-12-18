@@ -281,7 +281,7 @@ it('refuses selected preview entry and cookies over non-loopback HTTP', async ()
   expect(resolvePreviewTarget).not.toHaveBeenCalled();
 });
 
-it('forwards only the verified preview parent on WebSocket upgrades', async () => {
+it('forwards only the verified preview parent on HTTP and WebSocket requests', async () => {
   const { deps } = fixture();
   const now = Math.floor(Date.now() / 1000);
   const parentSession = {
@@ -332,7 +332,12 @@ it('forwards only the verified preview parent on WebSocket upgrades', async () =
     expect(
       (await handlePreviewRequest(new Request(origin, { headers }), selected, deps)).status
     ).toBe(200);
-    expect(upstream.mock.calls[1]?.[2].headers.has('x-kilo-preview-parent-sid')).toBe(false);
+    const http = upstream.mock.calls[1]?.[2];
+    expect(http?.headers.get('x-kilo-preview-parent-sid')).toBe(parentSession.sid);
+    expect(http?.headers.get('x-kilo-preview-parent-sub')).toBe(parentSession.sub);
+    expect(http?.headers.get('x-kilo-preview-parent-issued-at')).toBe(
+      String(parentSession.issuedAt)
+    );
   } finally {
     verify.mockRestore();
   }
@@ -2038,6 +2043,136 @@ describe('upgraded preview WebSocket revalidation', () => {
       ...overrides,
     };
   }
+
+  it('propagates verified parent markers and gates HTTP streams with live revalidation', async () => {
+    vi.useFakeTimers();
+    const streamCookie = `${PREVIEW_HOST_COOKIE_NAME}=kilo_pvs_${'b'.repeat(43)}`;
+    const parentSid = '33333333-3333-4333-8333-333333333333';
+    const parentIssuedAt = Math.floor(Date.now() / 1000) - 60;
+    const verify = vi
+      .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
+      .mockResolvedValueOnce({
+        status: 'ok',
+        body: utsBody(),
+        headers: new Headers({
+          'x-kilo-preview-parent-sid': parentSid,
+          'x-kilo-preview-parent-issued-at': String(parentIssuedAt),
+        }),
+      })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    let cancelled = false;
+    const upstreamBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('first'));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { deps, fetchUpstream } = fixture();
+    fetchUpstream.mockResolvedValueOnce(
+      new Response(upstreamBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    );
+    try {
+      const response = await handlePreviewRequest(
+        new Request(`${utsOrigin}/stream`, { headers: { Cookie: streamCookie } }),
+        utsEnv,
+        deps
+      );
+      expect(response.status).toBe(200);
+      const sent = upstreamRequestOf(fetchUpstream);
+      expect(sent.headers.get('x-kilo-preview-parent-sub')).toBe('user-1');
+      expect(sent.headers.get('x-kilo-preview-parent-sid')).toBe(parentSid);
+      expect(sent.headers.get('x-kilo-preview-parent-issued-at')).toBe(String(parentIssuedAt));
+
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toBe('first');
+      const next = reader.read();
+      const rejected = expect(next).rejects.toThrow('Preview session revoked');
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      await rejected;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(cancelled).toBe(true);
+      expect(verify).toHaveBeenCalledTimes(2);
+    } finally {
+      verify.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('propagates the verified access-token parent on HTTP preview requests', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const credential = {
+      kind: 'access_token' as const,
+      sid: '44444444-4444-4444-8444-444444444444',
+      issuedAt: now - 60,
+      kid: 'kid-1',
+      exp: now + 600,
+    };
+    const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+    const { deps, fetchUpstream } = fixture();
+    try {
+      const response = await handlePreviewRequest(
+        workspaceProxyRequest(workspaceToken({ credential })),
+        env,
+        deps
+      );
+      expect(response.status).toBe(200);
+      const sent = upstreamRequestOf(fetchUpstream);
+      expect(sent.headers.get('x-kilo-preview-parent-sub')).toBe('user-1');
+      expect(sent.headers.get('x-kilo-preview-parent-sid')).toBe(credential.sid);
+      expect(sent.headers.get('x-kilo-preview-parent-issued-at')).toBe(String(credential.issuedAt));
+      expect(sent.headers.get('x-kilo-preview-parent-kid')).toBe(credential.kid);
+    } finally {
+      proof.mockRestore();
+    }
+  });
+
+  it('returns 401 and cancels the upstream response when a preview expires during header wait', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(1_800_000_000_000);
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const credential = {
+        kind: 'pat' as const,
+        patId: 'pat-1',
+        exp: nowSeconds + 2,
+      };
+      const token = sessionToken({ credential });
+      const proof = vi.spyOn(sandboxAuth, 'revalidatePreviewCredential').mockResolvedValue(true);
+      const { deps, fetchUpstream } = fixture();
+      let cancelled = false;
+      const lateBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('late'));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      let resolveUpstream!: (response: Response) => void;
+      fetchUpstream.mockReturnValueOnce(
+        new Promise<Response>(resolve => {
+          resolveUpstream = resolve;
+        })
+      );
+      try {
+        const pending = handlePreviewRequest(proxyRequest(token), env, deps);
+        await vi.advanceTimersByTimeAsync(2000);
+        const response = await pending;
+        expect(response.status).toBe(401);
+        await expect(response.text()).resolves.toBe('Preview session expired');
+        resolveUpstream(new Response(lateBody, { status: 200 }));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(cancelled).toBe(true);
+      } finally {
+        proof.mockRestore();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('revalidates an upgraded UTS socket while idle and closes both on org denial', async () => {
     vi.useFakeTimers();

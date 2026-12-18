@@ -34,7 +34,12 @@ import { logger } from '../logger.js';
 import type { Env } from '../types.js';
 import type { UtsSocketRecord, UtsSocketRevocationOutcome } from '../uts-socket-revocation.js';
 import { setPreviewParentMarkers } from './socket-auth.js';
-import { previewSocketGate, relaySockets } from './websocket-bridge.js';
+import {
+  armExpiryTimer,
+  gateResponseStream,
+  previewSocketGate,
+  relaySockets,
+} from './websocket-bridge.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -950,28 +955,26 @@ async function handleProxy(
     const verifiedClaims = result.value;
     claims = verifiedClaims;
     expiresAtMs = verifiedClaims.expiresAt * 1000;
-    if (websocket) {
-      parentSession = verifiedClaims.parentSession;
-      socketCheck = async () => {
-        const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
-          bypassCache: true,
-        });
-        if (verified.status === 'unavailable') return 'unavailable';
-        if (verified.status !== 'ok') return 'revoked';
-        const next = verified.value;
-        if (
-          next.userId !== verifiedClaims.userId ||
-          next.port !== verifiedClaims.port ||
-          (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
-          next.worktreeId !== verifiedClaims.worktreeId ||
-          next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
-          !claimsMatchTarget(verifiedClaims, next)
-        ) {
-          return 'revoked';
-        }
-        return 'live';
-      };
-    }
+    parentSession = verifiedClaims.parentSession;
+    socketCheck = async () => {
+      const verified = await verifyUtsPreviewSession(env, credential, url.host, match, ctx, {
+        bypassCache: true,
+      });
+      if (verified.status === 'unavailable') return 'unavailable';
+      if (verified.status !== 'ok') return 'revoked';
+      const next = verified.value;
+      if (
+        next.userId !== verifiedClaims.userId ||
+        next.port !== verifiedClaims.port ||
+        (next.organizationId ?? null) !== (verifiedClaims.organizationId ?? null) ||
+        next.worktreeId !== verifiedClaims.worktreeId ||
+        next.cloudAgentSessionId !== verifiedClaims.cloudAgentSessionId ||
+        !claimsMatchTarget(verifiedClaims, next)
+      ) {
+        return 'revoked';
+      }
+      return 'live';
+    };
   } else {
     const [secret, previewSessionSecret] = await Promise.all([
       readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
@@ -994,7 +997,7 @@ async function handleProxy(
         return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
       }
       expiresAtMs = boundExpiresAtMs;
-      if (websocket && parentCredential.kind === 'access_token') {
+      if (parentCredential.kind === 'access_token') {
         parentSession = {
           sub: tokenClaims.userId,
           sid: parentCredential.sid,
@@ -1004,15 +1007,13 @@ async function handleProxy(
         };
       }
       credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-      if (websocket) {
-        socketCheck = async () => {
-          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
-          if (outcome.status === 'ok') return 'live';
-          if (outcome.status === 'unavailable') return 'unavailable';
-          return 'revoked';
-        };
-      }
-    } else if (websocket && tokenClaims.organizationId !== undefined) {
+      socketCheck = async () => {
+        const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+        if (outcome.status === 'ok') return 'live';
+        if (outcome.status === 'unavailable') return 'unavailable';
+        return 'revoked';
+      };
+    } else if (tokenClaims.organizationId !== undefined) {
       socketCheck = async () => {
         const outcome = await resolveProxyAccessAndTarget(
           tokenClaims,
@@ -1081,46 +1082,90 @@ async function handleProxy(
   }
   // The upstream refuses reserved ports before a request reaches the sandbox.
   const coordinates = target.coordinates;
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    return fixed(401, 'Preview session expired');
+  }
 
   let response: Response;
+  let cancelExpiry: (() => void) | undefined;
   try {
-    response = await deps.fetchUpstream(
-      env,
-      coordinates,
-      upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
-    );
+    const upstream = () =>
+      deps.fetchUpstream(
+        env,
+        coordinates,
+        upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
+      );
+    if (expiresAtMs === undefined) {
+      response = await upstream();
+    } else {
+      let expire!: () => void;
+      const expired = new Promise<'expired'>(resolve => {
+        expire = () => resolve('expired');
+      });
+      const deadline = expiresAtMs;
+      cancelExpiry = armExpiryTimer(deadline, expire);
+      const pending = upstream();
+      const outcome = await Promise.race([
+        pending.then(value => ({ kind: 'response' as const, value })),
+        expired.then(() => ({ kind: 'expired' as const })),
+      ]);
+      if (outcome.kind === 'expired') {
+        void pending
+          .then(late => late.body?.cancel())
+          .catch(() => {});
+        invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+        return fixed(401, 'Preview session expired');
+      }
+      response = outcome.value;
+    }
   } catch (error) {
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
     logger
       .withFields({ error: errorMessage(error), provider: coordinates.provider })
       .warn('Preview upstream fetch failed');
     return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+  } finally {
+    cancelExpiry?.();
+  }
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    if (response.body !== null) void response.body.cancel().catch(() => {});
+    return fixed(401, 'Preview session expired');
   }
   if (response.status === 502 || response.status === 503) {
     invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   const sanitized = sanitizedResponse(response, claims.port, url.origin, secure);
-  if (socketCheck === undefined || sanitized.status !== 101 || sanitized.webSocket == null) {
-    return sanitized;
+  if (sanitized.status === 101 && sanitized.webSocket != null && socketCheck !== undefined) {
+    const pair = new WebSocketPair();
+    relaySockets(pair[1], sanitized.webSocket, {
+      gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
+      ...(expiresAtMs === undefined
+        ? {}
+        : {
+            deadline: {
+              atMs: expiresAtMs,
+              closeCode: 1008,
+              reason: 'Preview session expired',
+            },
+          }),
+    });
+    return new Response(null, {
+      status: sanitized.status,
+      headers: sanitized.headers,
+      webSocket: pair[0],
+    });
   }
-  const pair = new WebSocketPair();
-  relaySockets(pair[1], sanitized.webSocket, {
-    gate: previewSocketGate({ check: socketCheck, expiresAtMs }),
-    ...(expiresAtMs === undefined
-      ? {}
-      : {
-          deadline: {
-            atMs: expiresAtMs,
-            closeCode: 1008,
-            reason: 'Preview session expired',
-          },
-        }),
-  });
-  return new Response(null, {
-    status: sanitized.status,
-    headers: sanitized.headers,
-    webSocket: pair[0],
-  });
+  if (sanitized.body !== null && (expiresAtMs !== undefined || socketCheck !== undefined)) {
+    const gate =
+      socketCheck === undefined
+        ? undefined
+        : previewSocketGate({ check: socketCheck, expiresAtMs });
+    return new Response(gateResponseStream(sanitized.body, { expiresAtMs, gate }), {
+      status: sanitized.status,
+      headers: sanitized.headers,
+    });
+  }
+  return sanitized;
 }
 
 export async function handlePreviewRequest(

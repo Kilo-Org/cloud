@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { logger } from '../logger.js';
 import { isValidPreviewPort } from '../preview/host.js';
 import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { gateResponseStream, utsSocketGate } from '../preview/websocket-bridge.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
@@ -45,6 +46,7 @@ import {
   utsSocketRecheckDue,
   utsSocketUncheckedGap,
   type UtsSocketLivenessState,
+  type UtsSocketRecord,
 } from '../uts-socket-revocation.js';
 import {
   BROWSER_TAG,
@@ -372,6 +374,15 @@ export class PreviewTunnel extends DurableObject<Env> {
   }
 
   private async proxyHttp(request: Request, target: OpenTarget): Promise<Response> {
+    const expiryHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiresAtMs = expiryHeader === null ? undefined : Number(expiryHeader);
+    const parent = readPreviewParentMarkers(request.headers);
+    if (
+      expiresAtMs !== undefined &&
+      (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now())
+    ) {
+      return new Response('Preview session expired', { status: 401 });
+    }
     const method = request.method;
     const prepared = prepareOpenFrame({ type: 'open', stream: 0, open: { ...target, method } });
     if (!prepared.ok) return previewTunnelFailureResponse(prepared.failure);
@@ -395,10 +406,37 @@ export class PreviewTunnel extends DurableObject<Env> {
       release = null;
       stream.startHeadBackstop(this.limits.headBackstopMs);
       const head = await stream.headResult();
-      return head.ok ? head.response : previewTunnelFailureResponse(head.failure);
+      if (!head.ok) return previewTunnelFailureResponse(head.failure);
+      if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+        if (head.response.body !== null) await head.response.body.cancel().catch(() => {});
+        return new Response('Preview session expired', { status: 401 });
+      }
+      return this.gateHttpResponse(head.response, expiresAtMs, parent);
     } finally {
       release?.();
     }
+  }
+
+  private gateHttpResponse(
+    response: Response,
+    expiresAtMs: number | undefined,
+    parent: UtsSocketRecord | null
+  ): Response {
+    const body = response.body;
+    if (body === null) return response;
+    if (expiresAtMs === undefined && parent === null) return response;
+    const gate =
+      parent === null
+        ? undefined
+        : utsSocketGate({
+            record: parent,
+            check: record =>
+              checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
+          });
+    return new Response(gateResponseStream(body, { expiresAtMs, gate }), {
+      status: response.status,
+      headers: response.headers,
+    });
   }
 
   private async proxyWebSocket(request: Request, target: OpenTarget): Promise<Response> {

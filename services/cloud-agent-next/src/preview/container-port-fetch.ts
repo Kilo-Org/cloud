@@ -1,7 +1,12 @@
 import { stripPreviewMarkerHeaders } from '../shared/preview-headers.js';
 import { isValidPreviewPort } from './host.js';
 import { previewUpstreamHost, previewUpstreamUrl } from './upstream.js';
-import { bridgeSockets, type PreviewSocketAuthorization } from './websocket-bridge.js';
+import {
+  bridgeSockets,
+  gateResponseStream,
+  utsSocketGate,
+  type PreviewSocketAuthorization,
+} from './websocket-bridge.js';
 import { closeWebSocketQuietly } from '../shared/websocket-close.js';
 
 // Time to response headers. A dev server can compile a page on its first request.
@@ -28,6 +33,10 @@ export const PREVIEW_SESSION_MISSING_TEXT =
 
 export function previewNotRunningResponse(): Response {
   return fixedResponse(503, PREVIEW_NOT_RUNNING_TEXT);
+}
+
+function previewExpiredResponse(): Response {
+  return new Response('Preview session expired', { status: 401 });
 }
 
 function fixedResponse(status: number, message: string): Response {
@@ -110,9 +119,16 @@ export async function fetchPreviewPort(
   if (container.running !== true) {
     return previewNotRunningResponse();
   }
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    return previewExpiredResponse();
+  }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PREVIEW_UPSTREAM_TIMEOUT_MS);
+  const timeoutMs =
+    expiresAtMs === undefined
+      ? PREVIEW_UPSTREAM_TIMEOUT_MS
+      : Math.min(PREVIEW_UPSTREAM_TIMEOUT_MS, Math.max(0, expiresAtMs - Date.now()));
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     const incoming = new URL(request.url);
@@ -122,6 +138,9 @@ export async function fetchPreviewPort(
       .fetch(url, buildUpstreamRequest(request, url, port, controller.signal));
   } catch (error) {
     clearTimeout(timer);
+    if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+      return previewExpiredResponse();
+    }
     if (isAbortError(error)) {
       return fixedResponse(504, PREVIEW_UPSTREAM_TIMEOUT_TEXT);
     }
@@ -132,5 +151,19 @@ export async function fetchPreviewPort(
   if (response.webSocket !== null && response.webSocket !== undefined) {
     return bridgeWebSocket(response, expiresAtMs, authorization);
   }
-  return new Response(response.body, { status: response.status, headers: response.headers });
+  if (expiresAtMs !== undefined && expiresAtMs <= Date.now()) {
+    if (response.body !== null) await response.body.cancel().catch(() => {});
+    return previewExpiredResponse();
+  }
+  if (response.body === null) {
+    return new Response(null, { status: response.status, headers: response.headers });
+  }
+  const gate = authorization === undefined ? undefined : utsSocketGate(authorization);
+  if (expiresAtMs === undefined && gate === undefined) {
+    return new Response(response.body, { status: response.status, headers: response.headers });
+  }
+  return new Response(gateResponseStream(response.body, { expiresAtMs, gate }), {
+    status: response.status,
+    headers: response.headers,
+  });
 }

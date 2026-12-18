@@ -47,27 +47,6 @@ function isStreamRateLimit(error: unknown): boolean {
   );
 }
 
-type AutoFreeStreamObserver = StreamObserver & { readonly action: 'refresh' | 'forget' | 'keep' };
-
-export function createAutoFreeStreamObserver(signal: AbortSignal): AutoFreeStreamObserver {
-  // The first failure wins: cancelling a reader after an error frame must not mask that error.
-  let action: 'forget' | 'keep' | undefined;
-  return {
-    get action() {
-      return action ?? 'refresh';
-    },
-    onError(error) {
-      action ??= isStreamRateLimit(error) ? 'keep' : 'forget';
-    },
-    onReadError() {
-      action ??= signal.aborted ? 'keep' : 'forget';
-    },
-    onCancel() {
-      action ??= 'keep';
-    },
-  };
-}
-
 // A concurrent request may already have pinned a different model by the time this failure arrives.
 const FORGET_FAILED_MODEL = `
   if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -76,18 +55,51 @@ const FORGET_FAILED_MODEL = `
   return 0
 `;
 
-export function forgetAutoFreeStickyModel({ key, model }: AutoFreeStickiness): void {
-  writeSessionCacheAfterResponse(CACHE, redis => redis.eval(FORGET_FAILED_MODEL, [key], [model]));
-}
-
-/** Register at 2xx headers, but decide only after the client stream has finished. */
-export function recordAutoFreeAnswer(
+/** One lifecycle per final attempt. The stream may fail before or after onResponse runs. */
+export function createAutoFreePinLifecycle(
   { key, model }: AutoFreeStickiness,
-  observer: AutoFreeStreamObserver
-): void {
-  writeSessionCacheAfterResponse(CACHE, async redis => {
-    if (observer.action === 'keep') return;
-    if (observer.action === 'forget') return redis.eval(FORGET_FAILED_MODEL, [key], [model]);
-    return redis.set(key, model, { ex: AUTO_FREE_STICKY_TTL_SECONDS });
-  });
+  signal: AbortSignal
+) {
+  // Cancelling a reader after an error frame must not mask the original failure.
+  let streamFailure: 'forget' | 'keep' | undefined;
+  const streamObserver: StreamObserver = {
+    onError(error) {
+      streamFailure ??= isStreamRateLimit(error) ? 'keep' : 'forget';
+    },
+    onReadError() {
+      streamFailure ??= signal.aborted ? 'keep' : 'forget';
+    },
+    onCancel() {
+      streamFailure ??= 'keep';
+    },
+  };
+
+  function scheduleWrite(outcome: 'success' | 'failure') {
+    writeSessionCacheAfterResponse(CACHE, async redis => {
+      // Only a successful HTTP response can be superseded by an in-stream error.
+      const action = outcome === 'failure' ? 'forget' : (streamFailure ?? 'refresh');
+      if (action === 'keep') return;
+      if (action === 'forget') return redis.eval(FORGET_FAILED_MODEL, [key], [model]);
+      return redis.set(key, model, { ex: AUTO_FREE_STICKY_TTL_SECONDS });
+    });
+  }
+
+  return {
+    streamObserver,
+    onResponse(response: Response, upstream?: Response) {
+      // A client retry after a 429 should use the same pin without extending its lifetime.
+      if (response.status === 429) return;
+      if (
+        response.status >= 400 ||
+        (upstream && upstream.status >= 400 && upstream.status !== 429)
+      ) {
+        scheduleWrite('failure');
+      } else if (upstream?.ok && response.ok) {
+        scheduleWrite('success');
+      }
+    },
+    onFailure() {
+      scheduleWrite('failure');
+    },
+  };
 }

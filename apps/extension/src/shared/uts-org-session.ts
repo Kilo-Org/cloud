@@ -175,7 +175,7 @@ async function retireMintedGrant(
  * Cloud Agent scopes, so the resulting grant can act only in that organization. A grant that
  * cannot be persisted is compensated with a revoke, or kept for a retry.
  */
-// eslint-disable-next-line max-params -- target, browser identity, account grant, organization and abort signal are boundary inputs
+// eslint-disable-next-line max-params -- target, browser identity, account grant, organization, abort signal and login hint are boundary inputs
 export async function signInUtsOrg(
   target: UtsTarget,
   identity: Parameters<typeof authorize>[1],
@@ -183,7 +183,8 @@ export async function signInUtsOrg(
   personalGrantId: string,
   organizationId: string,
   signal: AbortSignal,
-  isAccountCleanupPending: () => Promise<boolean>
+  isAccountCleanupPending: () => Promise<boolean>,
+  loginHint?: string
 ): Promise<UtsOrgSessionStatus> {
   const live = await readOrgSession(target.environment, accountId, organizationId);
   if (live?.kind === 'active') {
@@ -213,7 +214,7 @@ export async function signInUtsOrg(
   let minted: Awaited<ReturnType<typeof mintTokens>>;
   try {
     keys = await generateDeviceKey();
-    const code = await authorize(target, identity, keys, signal, organizationId);
+    const code = await authorize(target, identity, keys, signal, organizationId, loginHint);
     signal.throwIfAborted();
     minted = await mintTokens(target, keys, {
       fields: { grant_type: 'authorization_code', ...code },

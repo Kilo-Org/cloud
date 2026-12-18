@@ -203,15 +203,24 @@ const resolveTools = (names: readonly string[]): Effect.Effect<readonly Tool[], 
   names.length === 0
     ? Effect.succeed([])
     : Effect.flatMap(Effect.serviceOption(ToolRegistry), registry =>
-        Effect.forEach(names, name =>
-          Option.match(
-            Option.flatMap(registry, held => toolNamed(held.tools, name)),
-            {
-              onNone: () => Effect.fail(new ToolMissingError({ tool: name })),
-              onSome: (tool: Tool) => Effect.succeed(tool),
+        Option.match(registry, {
+          onNone: () => Effect.fail(new ToolMissingError({ tool: names[0] ?? '' })),
+          onSome: held => {
+            const byName = new Map<string, Tool>();
+            for (const tool of held.tools) {
+              const { name } = tool.definition;
+              if (!byName.has(name)) {
+                byName.set(name, tool);
+              }
             }
-          )
-        )
+            return Effect.forEach(names, name => {
+              const tool = byName.get(name);
+              return tool
+                ? Effect.succeed(tool)
+                : Effect.fail(new ToolMissingError({ tool: name }));
+            });
+          },
+        })
       );
 
 export type { JsonSchema, Tool, ToolCall, ToolDefinition, ToolRegistryService, ToolResult };

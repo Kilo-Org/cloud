@@ -39,3 +39,61 @@ it('asks for no registry when the session names no tool', async () => {
 
   expect(resolved).toEqual([]);
 });
+
+it('fails naming the first requested tool when no registry is provided', async () => {
+  const resolved = await Effect.runPromise(Effect.result(resolveTools(['first', 'second'])));
+
+  expect(resolved._tag === 'Failure' && resolved.failure).toBeInstanceOf(ToolMissingError);
+  expect(resolved._tag === 'Failure' && resolved.failure.tool).toBe('first');
+});
+
+it('fails naming the first requested tool nothing holds', async () => {
+  const resolved = await resolve(['b', 'missing', 'also-missing'], named('a'), named('b'));
+
+  expect(resolved._tag === 'Failure' && resolved.failure).toBeInstanceOf(ToolMissingError);
+  expect(resolved._tag === 'Failure' && resolved.failure.tool).toBe('missing');
+});
+
+it('resolves duplicate requested names and preserves registry order for duplicate definitions', async () => {
+  const first = named('a');
+  const second = { ...named('a'), run: () => Effect.succeed('second') };
+  const resolved = await resolve(['a', 'b', 'a'], first, second, named('b'));
+
+  expect(resolved._tag).toBe('Success');
+  if (resolved._tag === 'Success') {
+    expect(resolved.success[0]).toBe(first);
+    expect(resolved.success[2]).toBe(first);
+    expect(resolved.success[1]?.definition.name).toBe('b');
+  }
+});
+
+it('reads the registry once and each tool name once for many requested names', async () => {
+  let registryReads = 0;
+  let definitionNameReads = 0;
+  const counted = (name: string): Tool => ({
+    definition: {
+      get name() {
+        definitionNameReads += 1;
+        return name;
+      },
+      description: name,
+      parameters: { type: 'object', properties: {} },
+    },
+    run: () => Effect.succeed('done'),
+  });
+  const tools = [counted('a'), counted('b'), counted('c'), counted('d')];
+  const layer = Layer.succeed(ToolRegistry, {
+    get tools() {
+      registryReads += 1;
+      return tools;
+    },
+  });
+
+  const resolved = await Effect.runPromise(
+    Effect.result(Effect.provide(resolveTools(['d', 'c', 'b', 'a', 'd']), layer))
+  );
+
+  expect(resolved._tag).toBe('Success');
+  expect(registryReads).toBe(1);
+  expect(definitionNameReads).toBeLessThanOrEqual(tools.length);
+});

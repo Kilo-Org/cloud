@@ -195,15 +195,46 @@ function addReceiverRoute(
 
 /**
  * Return the local router identifier returned at top level of `function <factoryName>(...) { ... }`
- * (depth 1 inside the function body), ignoring `return` statements inside nested closures.
+ * (depth 1 inside the function body), skipping parameter lists, generic return types (such as
+ * `Hono<{ Bindings: Env }>`), string literals, and `return` statements inside nested closures.
  */
 function findFactoryReturnedIdent(code: string, factoryName: string): string | undefined {
-  const header = new RegExp(`function\\s+${factoryName}\\b[^{]*\\{`).exec(code);
+  const header = new RegExp(`function\\s+${factoryName}\\b\\s*(?:<[^>]*>\\s*)?\\(`).exec(code);
   if (!header || header.index === undefined) return undefined;
+  const openParen = header.index + header[0].length - 1;
+  let i = skipBalancedParens(code, openParen);
+  // Skip return type annotation (including generic braces like `Hono<{ Bindings: Env }>`) until body `{`.
+  let angleDepth = 0;
+  while (i < code.length) {
+    const ch = code[i];
+    if (ch === '<') {
+      angleDepth++;
+    } else if (ch === '>' && angleDepth > 0) {
+      angleDepth--;
+    } else if (ch === '{' && angleDepth === 0) {
+      i++;
+      break;
+    }
+    i++;
+  }
   let depth = 1;
-  let i = header.index + header[0].length;
+  let quote: string | undefined;
   while (i < code.length && depth > 0) {
     const ch = code[i];
+    if (quote) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote) quote = undefined;
+      i++;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+      i++;
+      continue;
+    }
     if (ch === '{') {
       depth++;
       i++;
@@ -218,7 +249,12 @@ function findFactoryReturnedIdent(code: string, factoryName: string): string | u
       const prev = i > 0 ? code[i - 1] : ' ';
       if (!/[A-Za-z0-9_$]/.test(prev ?? '')) {
         const retMatch = /^return\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;/.exec(code.slice(i));
-        if (retMatch?.[1] && retMatch[1] !== 'true' && retMatch[1] !== 'false' && retMatch[1] !== 'null') {
+        if (
+          retMatch?.[1] &&
+          retMatch[1] !== 'true' &&
+          retMatch[1] !== 'false' &&
+          retMatch[1] !== 'null'
+        ) {
           return retMatch[1];
         }
       }

@@ -95,22 +95,24 @@ export function CustomPricingContent() {
     <div className="flex w-full flex-col gap-y-6">
       <Card>
         <CardHeader>
-          <CardTitle>Free and Expensive Models</CardTitle>
+          <CardTitle>Free and expensive models</CardTitle>
           <CardDescription>
-            Exact model IDs in <code>free_models</code> are treated as free, in addition to the
-            built-in free model ID rules such as a <code>:free</code> suffix. Kilo bills nothing for
-            them. Exact model IDs in <code>expensive_models</code> get a <code>($$$$)</code> marker
-            in their model list name unless they are free; their pricing is unchanged. Changes apply
-            within about a minute.
+            Choose which models are free to use and which show a high-cost warning{' '}
+            <code>($$$$)</code> in the catalog. The warning doesn’t change the price and never
+            appears on free models. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. Only the built-in free model ID rules apply, and no model is
-              marked expensive.
+              No additional free models or high-cost warnings configured.
             </p>
           )}
+          <p className="text-muted-foreground text-sm">
+            Enter exact model IDs in <code>free_models</code> to make additional models free or in{' '}
+            <code>expensive_models</code> to show the warning. Built-in rules such as the{' '}
+            <code>:free</code> suffix still apply.
+          </p>
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
               height="320px"

@@ -194,10 +194,10 @@ export function OrganizationFeaturesContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card className="min-w-0">
         <CardHeader>
-          <CardTitle>Organization Features</CardTitle>
+          <CardTitle>Organization features</CardTitle>
           <CardDescription>
-            Enable features for specific organizations, one organization ID per line. Changes apply
-            within about a minute.
+            Choose which organizations can use each feature. Enter one organization ID per line.
+            Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">

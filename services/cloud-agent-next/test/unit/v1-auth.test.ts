@@ -530,68 +530,59 @@ it.each(['UTS', 'PAT'] as const)(
   }
 );
 
-it.each(['UTS', 'PAT'] as const)(
-  'rechecks %s account status after the cache TTL',
-  async kind => {
-    const input = await credentialFor(kind);
-    const auth = await admit(input);
-    if (!auth) throw new Error('Missing authorization');
-    const start = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
-    try {
-      expect(await auth.revalidate()).toBe(true);
-      mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
-      expect(await auth.revalidate()).toBe(true);
-      clock.mockReturnValue(start + ACCOUNT_REVALIDATION_CACHE_TTL_MS);
-      expect(await auth.revalidate()).toBe(false);
-    } finally {
-      clock.mockRestore();
-    }
-  }
-);
-
-it.each(['UTS', 'PAT'] as const)(
-  'does not cache a failed %s account lookup',
-  async kind => {
-    const input = await credentialFor(kind);
-    const auth = await admit(input);
-    if (!auth) throw new Error('Missing authorization');
-    const callsAfterAdmission = mocks.pepper.mock.calls.length;
-    mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
-    await expect(auth.revalidate()).rejects.toMatchObject({
-      status: 503,
-      code: 'authentication_unavailable',
-    });
+it.each(['UTS', 'PAT'] as const)('rechecks %s account status after the cache TTL', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  try {
     expect(await auth.revalidate()).toBe(true);
-    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth.revalidate()).toBe(true);
+    clock.mockReturnValue(start + ACCOUNT_REVALIDATION_CACHE_TTL_MS);
+    expect(await auth.revalidate()).toBe(false);
+  } finally {
+    clock.mockRestore();
   }
-);
+});
 
-it.each(['UTS', 'PAT'] as const)(
-  'coalesces concurrent %s account lookups',
-  async kind => {
-    const input = await credentialFor(kind);
-    const auth = await admit(input);
-    if (!auth) throw new Error('Missing authorization');
-    const callsAfterAdmission = mocks.pepper.mock.calls.length;
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => {
-      release = resolve;
-    });
-    mocks.pepper.mockImplementationOnce(async () => {
-      await gate;
-      return { pepper: 'fixture-pepper', blocked: false };
-    });
-    const stream = auth.revalidate();
-    const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
-    await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
-    await new Promise(resolve => setTimeout(resolve, 0));
-    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
-    release();
-    expect(await Promise.all([stream, preview])).toEqual([true, true]);
-    expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
-  }
-);
+it.each(['UTS', 'PAT'] as const)('does not cache a failed %s account lookup', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  mocks.pepper.mockRejectedValueOnce(new Error('database unavailable'));
+  await expect(auth.revalidate()).rejects.toMatchObject({
+    status: 503,
+    code: 'authentication_unavailable',
+  });
+  expect(await auth.revalidate()).toBe(true);
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 2);
+});
+
+it.each(['UTS', 'PAT'] as const)('coalesces concurrent %s account lookups', async kind => {
+  const input = await credentialFor(kind);
+  const auth = await admit(input);
+  if (!auth) throw new Error('Missing authorization');
+  const callsAfterAdmission = mocks.pepper.mock.calls.length;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => {
+    release = resolve;
+  });
+  mocks.pepper.mockImplementationOnce(async () => {
+    await gate;
+    return { pepper: 'fixture-pepper', blocked: false };
+  });
+  const stream = auth.revalidate();
+  const preview = revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+  await vi.waitFor(() => expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+  release();
+  expect(await Promise.all([stream, preview])).toEqual([true, true]);
+  expect(mocks.pepper).toHaveBeenCalledTimes(callsAfterAdmission + 1);
+});
 
 const SANDBOX_ID = crypto.randomUUID();
 const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;

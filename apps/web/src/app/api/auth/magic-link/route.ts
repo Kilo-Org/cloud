@@ -5,7 +5,7 @@ import { sendMagicLinkEmail } from '@kilocode/web-shared/lib/email';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { safeReturnPath } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 
@@ -33,7 +33,7 @@ const requestSchema = z.object({
  * For EXISTING users (sign-in), these restrictions are NOT enforced.
  */
 export async function POST(request: NextRequest) {
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
 

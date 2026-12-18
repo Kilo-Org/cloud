@@ -34,4 +34,15 @@ describe('event-service wrangler.jsonc', () => {
     ]);
     expect(production.secrets_store_secrets).toEqual([]);
   });
+
+  it('persists console logs and ships full telemetry via Logpush without duplicate invocation logs', () => {
+    const production = unstable_readConfig({ config });
+
+    expect(production.logpush).toBe(true);
+    expect(production.observability).toEqual({
+      enabled: true,
+      logs: { enabled: true, invocation_logs: false },
+      traces: { enabled: false },
+    });
+  });
 });

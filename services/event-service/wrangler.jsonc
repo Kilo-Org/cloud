@@ -7,7 +7,11 @@
   "compatibility_flags": ["nodejs_compat"],
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
-  "observability": { "enabled": true, "traces": { "enabled": false } },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false },
+  },
   "logpush": true,
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },

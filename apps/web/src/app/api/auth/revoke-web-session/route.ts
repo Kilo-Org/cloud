@@ -25,6 +25,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
+import { SIGN_OUT_CLEAR_SITE_DATA } from '@/lib/auth/sign-out-scope';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -81,6 +82,7 @@ function revokedBrowserSessionResponse(cookieHeader: string | null): NextRespons
     response.headers.append('set-cookie', setCookie);
   }
   response.headers.set('x-kilo-session-cleared', '1');
+  response.headers.set('Clear-Site-Data', SIGN_OUT_CLEAR_SITE_DATA);
   return response;
 }
 
@@ -119,7 +121,7 @@ async function revokeLocalWebSession(userId: string, webSessionId: string): Prom
  */
 function localNoSessionResponse(): NextResponse {
   return NextResponse.json(successResult({ revoked: false }), {
-    headers: { 'x-kilo-session-cleared': '1' },
+    headers: { 'x-kilo-session-cleared': '1', 'Clear-Site-Data': SIGN_OUT_CLEAR_SITE_DATA },
   });
 }
 

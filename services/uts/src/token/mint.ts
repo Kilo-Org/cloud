@@ -23,6 +23,7 @@ import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult, SignResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
+import { rfc8176AmrOf } from '../keys/amr';
 import {
   type SignableIdTokenClaims,
   type SignableLogoutTokenClaims,
@@ -162,7 +163,8 @@ export function signerAccess(
  * The ID Token claims of an authorization code exchange that chose an OIDC scope (OIDC Core 2 and
  * 3.1.3.6): `aud` is the client, and `at_hash` binds `accessToken`, the response's first token. For
  * EdDSA over Ed25519 that hash is the base64url left half of the SHA-512 digest of its ASCII
- * octets (OpenID Connect Token Hash Algorithms, table 1).
+ * octets (OpenID Connect Token Hash Algorithms, table 1). `amr` carries the sign-in's RFC 8176
+ * values, never the UTS method names access tokens carry.
  */
 export async function idTokenClaims(
   config: UtsConfig,
@@ -175,6 +177,7 @@ export async function idTokenClaims(
     await crypto.subtle.digest('SHA-512', new TextEncoder().encode(accessToken))
   );
   const oidc = minted.oidc;
+  const amr = rfc8176AmrOf(minted.amr);
   return SignableIdTokenClaimsSchema.parse({
     iss: config.endpoints.issuer,
     sub: minted.subjectId,
@@ -182,7 +185,7 @@ export async function idTokenClaims(
     iat: nowSeconds,
     exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
     auth_time: Math.floor(minted.authTime.getTime() / 1000),
-    amr: minted.amr,
+    ...(amr.length === 0 ? {} : { amr }),
     acr: acrOfAmr(minted.amr),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
     at_hash: base64url(digest.subarray(0, 32)),

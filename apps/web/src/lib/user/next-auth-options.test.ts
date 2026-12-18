@@ -106,6 +106,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import type { Account, NextAuthOptions, Profile } from 'next-auth';
 import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
+import { hkdfSync } from 'node:crypto';
 import { OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
@@ -1164,8 +1165,10 @@ describe('Sign-in verification address', () => {
       token ??
       jwt.sign(
         { guid: turnstileGuid, ip: turnstileIp, iat: now, exp: now + 3600 },
-        getEnvVariable('NEXTAUTH_SECRET'),
-        { algorithm: 'HS256' }
+        Buffer.from(
+          hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+        ),
+        { algorithm: 'HS256', keyid: 'hkdf-v1' }
       );
 
     jest.mocked(cookies).mockResolvedValue({

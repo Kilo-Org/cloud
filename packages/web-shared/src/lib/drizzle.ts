@@ -922,7 +922,8 @@ async function untruncatedHeaps(tables: readonly string[]): Promise<string[]> {
  * VACUUM truncates an emptied heap only while no transaction can still see the rows the cleanup
  * deleted: a snapshot taken before that DELETE keeps every page until it ends. A test database
  * can have such a reader, which is why a single pass left pages behind intermittently, so retry
- * while it finishes.
+ * while it finishes. The explicit TRUNCATE TRUE option overrides the table's `vacuum_truncate`
+ * reloption, so cleanup still truncates tables with `vacuum_truncate=false` (organizations).
  */
 async function vacuumEmptyHeaps(
   tables: readonly string[],
@@ -938,7 +939,7 @@ async function vacuumEmptyHeaps(
       setTimeout(resolve, VACUUM_TRUNCATE_RETRY_MS);
       await promise;
     }
-    await primaryDb.execute(drizzleSql.raw(`VACUUM ${pending.join(', ')}`));
+    await primaryDb.execute(drizzleSql.raw(`VACUUM (TRUNCATE TRUE) ${pending.join(', ')}`));
     pending = (await untruncatedHeaps(pending)).filter(name => !seeded.has(name));
     await onVacuumAttempt?.({ attempt, untruncated: pending });
     if (pending.length === 0) return;

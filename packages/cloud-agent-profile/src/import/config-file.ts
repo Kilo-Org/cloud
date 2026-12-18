@@ -1,6 +1,7 @@
 import { printParseErrorCode, visit, type JSONVisitor, type ParseError } from 'jsonc-parser';
 import type { ArchiveEntry } from './archive';
 import {
+  MAX_IMPORT_CONFIG_DUPLICATE_ISSUES,
   MAX_IMPORT_CONFIG_NESTING_DEPTH,
   MAX_IMPORT_INSTRUCTION_GLOB_LENGTH,
   MAX_IMPORT_INSTRUCTION_GLOB_WILDCARDS,
@@ -250,6 +251,7 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
   let rootKind: 'object' | 'array' | 'literal' | undefined;
   const parseError: { firstError: ParseError | null } = { firstError: null };
   let hasDuplicate = false;
+  let hasOmittedDuplicates = false;
   let nestingExceeded = false;
 
   const popFrame = (): void => {
@@ -378,7 +380,7 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
       if (!frame || frame.kind !== 'object') return;
       frame.pendingKey = property;
       frame.pendingStore = frame.isRoot ? IMPORTABLE_SECTION_KEYS.has(property) : frame.materialize;
-      if (parseError.firstError) return;
+      if (parseError.firstError || hasOmittedDuplicates) return;
       if (frame.seen === null) {
         frame.seen = new Map([[property, offset]]);
         return;
@@ -389,6 +391,11 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
         return;
       }
       hasDuplicate = true;
+      if (duplicates.length >= MAX_IMPORT_CONFIG_DUPLICATE_ISSUES) {
+        hasOmittedDuplicates = true;
+        for (const active of frames) active.seen = null;
+        return;
+      }
       const path = formatDuplicatePath(ancestorPrefix(frame), property);
       duplicates.push({ path, firstOffset, secondOffset: offset });
     },
@@ -494,6 +501,18 @@ export function readConfigSections(configEntry: ArchiveEntry, state: ParseState)
           `${configEntry.path}#${duplicate.path}`,
           null,
           `Duplicate property "${duplicate.path}" at ${positionOf(duplicate.firstOffset)} and ${positionOf(duplicate.secondOffset)} in ${configEntry.path}; import is ambiguous`
+        )
+      );
+    }
+    if (hasOmittedDuplicates) {
+      state.issues.push(
+        makeIssue(
+          'error',
+          'duplicate-definition',
+          'config',
+          configEntry.path,
+          null,
+          `Additional duplicate properties after the first ${MAX_IMPORT_CONFIG_DUPLICATE_ISSUES} in ${configEntry.path} are omitted; import is ambiguous`
         )
       );
     }

@@ -9,6 +9,7 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import {
   createWorktreeChanges,
+  readWorktreeFile,
   WORKTREE_CHANGES_KEY,
   WORKTREE_FILE_PREFIX,
   WORKTREE_RECOVERY_KEY,
@@ -47,26 +48,33 @@ export function createSharedWorktreeChanges(deps: {
     }
   >();
 
+  function storageFor(worktreeId: string) {
+    const prefix = `worktree_changes/${worktreeId}/`;
+    return {
+      prefix,
+      storage: {
+        kv: {
+          get: (key: string) => deps.storage.kv.get(`${prefix}${key}`),
+          put: (key: string, value: WorktreeChangesSnapshot | WorktreeFileRecord) =>
+            deps.storage.kv.put(`${prefix}${key}`, value),
+          delete: (key: string) => deps.storage.kv.delete(`${prefix}${key}`),
+          list: (options: { prefix: string }) =>
+            Array.from(
+              deps.storage.kv.list({ prefix: `${prefix}${options.prefix}` }),
+              ([key, value]): [string, unknown] => [key.slice(prefix.length), value]
+            ),
+        },
+        transactionSync: <T>(callback: () => T) => deps.storage.transactionSync(callback),
+      },
+    };
+  }
+
   function manager(input: SharedWorktreeChangesInput) {
     const { context } = input;
     const { worktreeId } = context;
     if (!worktreeId) throw new Error('Shared worktree changes require a worktree');
-    const prefix = `worktree_changes/${worktreeId}/`;
     const deleted = () => worktreeDeletionStarted(deps.storage.kv, worktreeId);
-    const storage = {
-      kv: {
-        get: (key: string) => deps.storage.kv.get(`${prefix}${key}`),
-        put: (key: string, value: WorktreeChangesSnapshot | WorktreeFileRecord) =>
-          deps.storage.kv.put(`${prefix}${key}`, value),
-        delete: (key: string) => deps.storage.kv.delete(`${prefix}${key}`),
-        list: (options: { prefix: string }) =>
-          Array.from(
-            deps.storage.kv.list({ prefix: `${prefix}${options.prefix}` }),
-            ([key, value]): [string, unknown] => [key.slice(prefix.length), value]
-          ),
-      },
-      transactionSync: <T>(callback: () => T) => deps.storage.transactionSync(callback),
-    };
+    const { prefix, storage } = storageFor(worktreeId);
     const previous = worktreeChangesSnapshotSchema.safeParse(storage.kv.get(WORKTREE_CHANGES_KEY));
     if (!deleted() && input.saved) {
       const saved = input.saved;
@@ -155,6 +163,15 @@ export function createSharedWorktreeChanges(deps: {
   }
 
   return {
+    readSnapshot(worktreeId: string): WorktreeChangesSnapshot | null {
+      const parsed = worktreeChangesSnapshotSchema.safeParse(
+        deps.storage.kv.get(`worktree_changes/${worktreeId}/${WORKTREE_CHANGES_KEY}`)
+      );
+      return parsed.success ? parsed.data : null;
+    },
+    readFile(worktreeId: string, query: unknown): ReturnType<typeof readWorktreeFile> {
+      return readWorktreeFile(query, storageFor(worktreeId).storage);
+    },
     get: (input: SharedWorktreeChangesInput) => manager(input).get(),
     getFile: (input: SharedWorktreeChangesInput, query: unknown) => manager(input).getFile(query),
     savedStates: (input: SharedWorktreeChangesInput) => manager(input).savedStates(),

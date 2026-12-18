@@ -102,11 +102,11 @@ const ORG_ID = crypto.randomUUID();
 const USER = 'user-1';
 const fixture = await createUtsFixture();
 const CHAT_SESSION = `workspace_${crypto.randomUUID()}`;
-type ChangesSessionStub = {
-  getWorktreeChangeStates: ReturnType<typeof vi.fn>;
-  getWorktreeFile: ReturnType<typeof vi.fn>;
+type ChangesControlStub = {
+  readWorkspaceChanges: ReturnType<typeof vi.fn>;
+  readWorkspaceChangeFile: ReturnType<typeof vi.fn>;
 };
-let changesSession: ChangesSessionStub;
+let changesControl: ChangesControlStub;
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
@@ -117,7 +117,7 @@ const env = {
   STS: {},
   SANDBOX_SESSION: {
     idFromName: (name: string) => name,
-    get: () => changesSession,
+    get: () => undefined,
   },
 } as Env;
 const ctx = { waitUntil: vi.fn(), passThroughOnException() {}, props: {} };
@@ -441,12 +441,27 @@ function installWorkspace() {
   mocks.listWorkspaceChats.mockResolvedValue([
     { sessionId: 'ses_1', cloudAgentSessionId: CHAT_SESSION },
   ]);
-  changesSession = {
-    getWorktreeChangeStates: vi.fn(async () => ({
-      snapshot: { revision: 7, files: [{ path: 'note.txt', revision: 7 }], truncated: false },
-      states: [],
+  changesControl = {
+    readWorkspaceChanges: vi.fn(async () => ({
+      schemaVersion: 2,
+      capturedAt: '2026-01-01T00:00:00.000Z',
+      revision: 7,
+      comparison: { baseRef: 'main', mergeBase: 'a'.repeat(40), head: 'b'.repeat(40) },
+      files: [
+        {
+          path: 'note.txt',
+          status: 'modified',
+          additions: 1,
+          deletions: 0,
+          tracked: true,
+          binary: false,
+          countsComplete: true,
+          revision: 7,
+        },
+      ],
+      truncated: false,
     })),
-    getWorktreeFile: vi.fn(async () => ({
+    readWorkspaceChangeFile: vi.fn(async () => ({
       status: 'available',
       file: {
         revision: 7,
@@ -454,10 +469,15 @@ function installWorkspace() {
         diff: { status: 'available', patch: 'fixture patch' },
       },
       capturedAt: '2026-01-01T00:00:00.000Z',
-      comparison: { status: 'available' },
+      comparison: {
+        baseRef: 'main',
+        mergeBase: 'a'.repeat(40),
+        head: 'b'.repeat(40),
+      },
     })),
   };
   const control = {
+    ...changesControl,
     startWorkspaceProcess: vi.fn(async ({ processId }: { processId: string }) => ({
       ok: true,
       processId,
@@ -1050,23 +1070,20 @@ it('binds change-file bytes and the ETag to the captured revision', async () => 
   expect(first.headers.get('etag')).toBe('"7"');
   expect(await first.text()).toBe('fixture file contents');
 
-  changesSession.getWorktreeChangeStates.mockResolvedValue({
-    snapshot: { revision: 8, files: [{ path: 'note.txt' }], truncated: false },
-    states: [],
-  });
-  changesSession.getWorktreeFile.mockImplementation(async (query: { expectedRevision: number }) =>
-    query.expectedRevision === 8
-      ? {
-          status: 'available',
-          file: {
-            revision: 8,
-            content: { status: 'available', source: 'current', text: 'second revision' },
-            diff: { status: 'available', patch: 'second patch' },
-          },
-          capturedAt: '2026-01-01T00:00:00.000Z',
-          comparison: { status: 'available' },
-        }
-      : { status: 'stale', currentRevision: 8 }
+  changesControl.readWorkspaceChangeFile.mockImplementation(
+    async (_worktreeId: string, query: { expectedRevision: number }) =>
+      query.expectedRevision === 8
+        ? {
+            status: 'available',
+            file: {
+              revision: 8,
+              content: { status: 'available', source: 'current', text: 'second revision' },
+              diff: { status: 'available', patch: 'second patch' },
+            },
+            capturedAt: '2026-01-01T00:00:00.000Z',
+            comparison: { status: 'available' },
+          }
+        : { status: 'stale', currentRevision: 8 }
   );
 
   const second = await http(token, 'GET', `${SANDBOX}/changes/file?path=note.txt&revision=8`);
@@ -1106,7 +1123,8 @@ it('refuses a command the wrapper would reject before reserving a process', asyn
 
 it('answers 409 when the workspace has no captured changes', async () => {
   installWorkspace();
-  mocks.listWorkspaceChats.mockResolvedValue([]);
+  changesControl.readWorkspaceChanges.mockResolvedValue(null);
+  changesControl.readWorkspaceChangeFile.mockResolvedValue({ status: 'not_captured' });
   const { token } = await personalAccessToken();
   const metadata = await http(token, 'GET', `${SANDBOX}/changes`);
   expect(metadata.status).toBe(409);

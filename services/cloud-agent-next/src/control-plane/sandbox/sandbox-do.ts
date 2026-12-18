@@ -317,6 +317,7 @@ import type {
   GetWorktreeChangesOutput,
   GetWorktreeFileOutput,
   RefreshWorktreeChangesOutput,
+  WorktreeChangesSnapshot,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { WorktreeChangeStates } from '../session/worktree-changes.js';
@@ -387,6 +388,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     markRetryable(
       this.prototype.getAllocationState,
       this.prototype.getWorkspaceSnapshotRecovery,
+      this.prototype.readWorkspaceChanges,
+      this.prototype.readWorkspaceChangeFile,
       this.prototype.getWrapperId,
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
@@ -1165,6 +1168,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     this.subscribeToWorktreeChanges(input.context);
     return this.worktreeChanges.getFile(input, query);
+  }
+
+  /** Reads the owning SandboxControl's shared worktree capture without a session context. */
+  async readWorkspaceChanges(worktreeId: string): Promise<WorktreeChangesSnapshot | null> {
+    await this.initialized;
+    return this.worktreeChanges.readSnapshot(worktreeId);
+  }
+
+  /** Reads one captured file record directly, without prefetching the snapshot or states. */
+  async readWorkspaceChangeFile(
+    worktreeId: string,
+    query: unknown
+  ): Promise<GetWorktreeFileOutput> {
+    await this.initialized;
+    return this.worktreeChanges.readFile(worktreeId, query);
   }
 
   async getWorktreeChangeStates(input: SharedWorktreeChangesInput): Promise<WorktreeChangeStates> {

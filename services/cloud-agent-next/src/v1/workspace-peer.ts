@@ -29,6 +29,8 @@ export type V1WorkspaceControl = Pick<
   | 'getWorkspaceProcesses'
   | 'readWorkspaceProcessOutput'
   | 'readWorkspaceFile'
+  | 'readWorkspaceChanges'
+  | 'readWorkspaceChangeFile'
   | 'writeWorkspaceFile'
   | 'listWorkspaceFiles'
   | 'removeWorkspacePath'

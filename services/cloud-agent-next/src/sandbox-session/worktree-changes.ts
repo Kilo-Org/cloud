@@ -137,6 +137,55 @@ function sameContext(left: WorktreeChangesContext, right: WorktreeChangesContext
   return right !== null && JSON.stringify(left) === JSON.stringify(right);
 }
 
+/**
+ * Reads one captured file from a worktree's stored snapshot and file record in one read-only
+ * transaction, performing at most two keyspace reads: the manifest and the requested record.
+ */
+export function readWorktreeFile(
+  input: unknown,
+  storage: {
+    kv: { get(key: string): unknown };
+    transactionSync<T>(callback: () => T): T;
+  }
+): GetWorktreeFileOutput {
+  const query = worktreeFileQuerySchema.safeParse(input);
+  if (!query.success) throw new Error('Invalid worktree file query');
+  return storage.transactionSync((): GetWorktreeFileOutput => {
+    const snapshotParsed = worktreeChangesSnapshotSchema.safeParse(
+      storage.kv.get(WORKTREE_CHANGES_KEY)
+    );
+    const snapshot = snapshotParsed.success ? snapshotParsed.data : null;
+    if (!snapshot) return { status: 'not_captured' };
+    const listed = snapshot.files.find(
+      file => worktreeFileIdentity(file) === worktreeFileIdentity(query.data)
+    );
+    if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
+    if (listed.revision !== query.data.expectedRevision)
+      return { status: 'stale', currentRevision: listed.revision };
+    const recordParsed = worktreeFileRecordSchema.safeParse(
+      storage.kv.get(`${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(query.data)}`)
+    );
+    if (!recordParsed.success) return { status: 'not_captured' };
+    const record = recordParsed.data;
+    if (
+      record.revision !== listed.revision ||
+      record.path !== listed.path ||
+      record.scope !== listed.scope ||
+      (record.content.status === 'available' &&
+        record.content.source !==
+          (listed.status === 'deleted' ? 'deleted-original' : 'current'))
+    ) {
+      return { status: 'not_captured' };
+    }
+    return {
+      status: record.diff.status,
+      file: record,
+      capturedAt: snapshot.capturedAt,
+      comparison: snapshot.comparison,
+    };
+  });
+}
+
 export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
   let generation = 0;
   let revision = 0;
@@ -454,27 +503,12 @@ export function createWorktreeChanges(deps: WorktreeChangesDependencies) {
     },
 
     getFile(input: unknown): GetWorktreeFileOutput {
-      const query = worktreeFileQuerySchema.safeParse(input);
-      if (!query.success) throw new Error('Invalid worktree file query');
-      if (suppressed) return { status: 'not_captured' };
-      return deps.storage.transactionSync((): GetWorktreeFileOutput => {
-        const snapshot = readSnapshot();
-        if (!snapshot) return { status: 'not_captured' };
-        const listed = snapshot.files.find(
-          file => worktreeFileIdentity(file) === worktreeFileIdentity(query.data)
-        );
-        if (!listed) return { status: 'no_longer_listed', currentRevision: snapshot.revision };
-        if (listed.revision !== query.data.expectedRevision)
-          return { status: 'stale', currentRevision: listed.revision };
-        const selected = readRecordAgainstManifest(snapshot, query.data);
-        if (!selected) return { status: 'not_captured' };
-        return {
-          status: selected.record.diff.status,
-          file: selected.record,
-          capturedAt: snapshot.capturedAt,
-          comparison: snapshot.comparison,
-        };
-      });
+      if (suppressed) {
+        if (!worktreeFileQuerySchema.safeParse(input).success)
+          throw new Error('Invalid worktree file query');
+        return { status: 'not_captured' };
+      }
+      return readWorktreeFile(input, deps.storage);
     },
 
     refresh(): Promise<RefreshWorktreeChangesOutput> {

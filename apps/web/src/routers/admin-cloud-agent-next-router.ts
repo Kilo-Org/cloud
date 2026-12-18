@@ -362,13 +362,7 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
         const error = topErrors[Number(diagnosticRow.index)];
         if (!error) continue;
         latestDiagnostics.set(
-          diagnosticKey(
-            error.source,
-            error.stage,
-            error.code,
-            error.responsibility,
-            error.reason
-          ),
+          diagnosticKey(error.source, error.stage, error.code, error.responsibility, error.reason),
           diagnosticRow.diagnostic
         );
       }
@@ -506,10 +500,7 @@ export const adminCloudAgentNextRouter = createTRPCRouter({
           totalSessions: sql<number>`COUNT(*) OVER ()`,
         })
         .from(latestMatchingRuns)
-        .orderBy(
-          desc(latestMatchingRuns.occurredAt),
-          desc(latestMatchingRuns.cloudAgentSessionId)
-        )
+        .orderBy(desc(latestMatchingRuns.occurredAt), desc(latestMatchingRuns.cloudAgentSessionId))
         .limit(HEALTH_ERROR_SESSION_LIMIT);
       return {
         totalSessions: count(rows[0]?.totalSessions),

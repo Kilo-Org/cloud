@@ -1,10 +1,11 @@
 import type { User } from '@kilocode/db/schema';
+import type * as ZodModule from 'zod';
 import { securityAgentRouter } from './security-agent-router';
 
 const mockHandlerCalls: string[] = [];
 
 jest.mock('@/lib/security-agent/router/shared-handlers', () => {
-  const { z } = jest.requireActual<typeof import('zod')>('zod');
+  const { z } = jest.requireActual<typeof ZodModule>('zod');
   const cache = new Map<string, unknown>();
   return {
     createSecurityAgentHandlers: () =>

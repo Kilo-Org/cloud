@@ -1,4 +1,5 @@
 import { BookOpenCheck, Check, Star } from 'lucide-react';
+import { memo } from 'react';
 import type { JSX } from 'react';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { modelRowDisplayId } from '@/src/shared/model-picker-rows';
@@ -12,7 +13,7 @@ const starButtonClass =
 const chipClass =
   'rounded-full border border-border bg-surface-overlay px-1.5 py-0.5 type-label text-foreground-muted';
 
-export const ModelPickerModelRow = ({
+const ModelPickerModelRowImpl = ({
   isFavorite,
   isSelected,
   model,
@@ -96,3 +97,5 @@ export const ModelPickerModelRow = ({
     </div>
   );
 };
+
+export const ModelPickerModelRow = memo(ModelPickerModelRowImpl);

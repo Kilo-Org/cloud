@@ -3,13 +3,27 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import type { buildExtensionModelPickerRows as BuildExtensionModelPickerRows } from '@/src/shared/model-picker-rows';
 import { ModelPicker } from './model-picker';
 import { useModelPreferences } from './use-model-preferences';
+
+class ResizeObserverStub implements ResizeObserver {
+  disconnect(): void {}
+  observe(): void {}
+  unobserve(): void {}
+}
+
+if (!('ResizeObserver' in globalThis)) {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: ResizeObserverStub,
+    writable: true,
+  });
+}
 
 const buildRowsSpy = vi.hoisted(() => vi.fn());
 
@@ -299,5 +313,126 @@ describe('model picker deferred preferences', () => {
       enabled: true,
       organizationId: undefined,
     });
+  });
+});
+
+describe('model picker virtualization', () => {
+  const catalogSize = 240;
+  const largeCatalog = Array.from({ length: catalogSize }, (_, index) =>
+    gatewayModel(`org/model-${index}`, `Model ${index}`)
+  );
+  let scrollToSpy: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    buildRowsSpy.mockClear();
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set<string>(),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    scrollToSpy = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollTo', {
+      configurable: true,
+      value: scrollToSpy,
+      writable: true,
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function readRect(
+      this: Element
+    ): DOMRect {
+      const height = this.getAttribute('role') === 'dialog' ? 600 : 0;
+      const width = this.getAttribute('role') === 'dialog' ? 400 : 0;
+      return {
+        bottom: height,
+        height,
+        left: 0,
+        right: width,
+        toJSON: () => ({}),
+        top: 0,
+        width,
+        x: 0,
+        y: 0,
+      };
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+      function readOffsetHeight(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 600 : 0;
+      }
+    );
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
+      function readOffsetWidth(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 400 : 0;
+      }
+    );
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function readScrollHeight(
+      this: Element
+    ) {
+      return this.getAttribute('role') === 'dialog' ? 20_000 : 0;
+    });
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function readClientHeight(
+      this: Element
+    ) {
+      return this.getAttribute('role') === 'dialog' ? 600 : 0;
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('mounts only a bounded window of rows for a large catalog', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    expect(buildRowsSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByLabelText('Model'));
+    expect(buildRowsSpy).toHaveBeenCalledOnce();
+
+    const mountedRows = document.querySelectorAll('[data-model-row]');
+    expect(mountedRows.length).toBeGreaterThan(0);
+    expect(mountedRows.length).toBeLessThan(60);
+  });
+
+  it('scrolls a selected model near the end into view and focuses search without scrolling', () => {
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    const view = renderModelPicker({ model: 'org/model-239', modelOptions: largeCatalog });
+
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const search = view.getByLabelText('Search models');
+    expect(document.activeElement).toBe(search);
+    expect(focusSpy.mock.calls.some(([options]) => options?.preventScroll === true)).toBe(true);
+
+    const scrollTops = scrollToSpy.mock.calls.map(call => {
+      const arg: unknown = call[0];
+      return typeof arg === 'object' && arg !== null ? (arg as { top?: number }).top : undefined;
+    });
+    expect(scrollTops.some(top => typeof top === 'number' && top > 0)).toBe(true);
+  });
+
+  it('resets scroll position to the top when the search changes', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    dialog.scrollTop = 400;
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'model 1' } });
+
+    expect(dialog.scrollTop).toBe(0);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('keeps the no-match empty state and clear-search behavior', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'no-such-model' } });
+
+    expect(view.getByText(/No models match/)).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Clear search' }));
+
+    expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);
   });
 });

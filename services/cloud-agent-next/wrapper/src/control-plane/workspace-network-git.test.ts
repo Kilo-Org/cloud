@@ -19,7 +19,12 @@ async function gitOutput(
   return result.stdout.trim();
 }
 
-async function createFetchFixture(root: string, commitCount: number, shallow = false) {
+async function createFetchFixture(
+  root: string,
+  commitCount: number,
+  shallow = false,
+  partial = false
+) {
   const home = path.join(root, 'home');
   await fs.mkdir(home);
   const env = {
@@ -49,11 +54,30 @@ async function createFetchFixture(root: string, commitCount: number, shallow = f
       env
     );
   }
+  if (partial) await gitOutput(source, ['config', 'uploadpack.allowFilter', 'true'], env);
   await gitOutput(
     root,
-    shallow
-      ? ['clone', '--depth', '1', '--no-hardlinks', '--quiet', pathToFileURL(source).href, checkout]
-      : ['clone', '--no-hardlinks', '--quiet', source, checkout],
+    partial
+      ? [
+          'clone',
+          '--filter=blob:none',
+          '--no-checkout',
+          '--no-local',
+          '--quiet',
+          pathToFileURL(source).href,
+          checkout,
+        ]
+      : shallow
+        ? [
+            'clone',
+            '--depth',
+            '1',
+            '--no-hardlinks',
+            '--quiet',
+            pathToFileURL(source).href,
+            checkout,
+          ]
+        : ['clone', '--no-hardlinks', '--quiet', source, checkout],
     env
   );
   const oldRevision = await gitOutput(checkout, ['rev-parse', 'HEAD'], env);
@@ -260,6 +284,12 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
             .map(line => line.split(' ')[1]);
           expect(seedRefs.length).toBe(12);
           expect(seedRefs).toEqual([...seedRefs].sort());
+          const alternates = (
+            await fs.readFile(path.join(bare, 'objects', 'info', 'alternates'), 'utf8')
+          ).trim();
+          expect(
+            path.relative(fixture.checkout, alternates).startsWith('..')
+          ).toBe(true);
           const counted = await git(['count-objects', '-v'], {
             cwd: bare,
             inheritEnv: false,
@@ -389,6 +419,35 @@ const fallbackCases = [
       await fs.symlink(target, pack);
     },
   },
+  {
+    name: 'a symlinked pack entry',
+    mutate: async (checkout: string) => {
+      await fs.symlink(
+        path.join(checkout, 'untrusted'),
+        path.join(checkout, '.git', 'objects', 'pack', 'fixture.pack')
+      );
+    },
+  },
+  {
+    name: 'a symlinked loose object',
+    mutate: async (checkout: string) => {
+      const fanout = path.join(checkout, '.git', 'objects', 'ab');
+      await fs.mkdir(fanout, { recursive: true });
+      await fs.symlink(
+        path.join(checkout, 'untrusted'),
+        path.join(fanout, 'c'.repeat(38))
+      );
+    },
+  },
+  {
+    name: 'an HTTP alternates file',
+    mutate: async (checkout: string) => {
+      await fs.writeFile(
+        path.join(checkout, '.git', 'objects', 'info', 'http-alternates'),
+        'https://example.test/objects\n'
+      );
+    },
+  },
   { name: 'a shallow clone', shallow: true, mutate: async () => {} },
 ] satisfies {
   name: string;
@@ -437,3 +496,44 @@ for (const scenario of fallbackCases) {
     }
   });
 }
+
+it('delivers missing partial-clone objects on the fallback fetch', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'workspace-network-git-partial-'));
+  try {
+    const fixture = await createFetchFixture(root, 6, false, true);
+    const oldBlob = await gitOutput(
+      fixture.source,
+      ['rev-parse', `${fixture.oldRevision}:file-0.txt`],
+      fixture.env
+    );
+    const missingBefore = await gitOutput(
+      fixture.checkout,
+      ['rev-list', '--objects', '--all', '--missing=print'],
+      fixture.env
+    );
+    expect(missingBefore).toContain(`?${oldBlob}`);
+    const newRevision = await advanceFetchFixture(fixture);
+    const newBlob = await gitOutput(
+      fixture.source,
+      ['rev-parse', `${newRevision}:remote.txt`],
+      fixture.env
+    );
+    const input = isolatedFetchInput(fixture, async () => {}, []);
+    expect(await fetchIsolatedWorkspace(input, undefined)).toMatchObject({ exitCode: 0 });
+    const offlineSource = `${fixture.source}-offline`;
+    await fs.rename(fixture.source, offlineSource);
+    for (const object of [oldBlob, newBlob]) {
+      const present = await git(['cat-file', '-e', object], {
+        cwd: fixture.checkout,
+        inheritEnv: false,
+        env: fixture.env,
+      });
+      expect(present.exitCode).toBe(0);
+    }
+    expect(
+      await gitOutput(fixture.checkout, ['rev-parse', 'refs/remotes/origin/main'], fixture.env)
+    ).toBe(newRevision);
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -50,6 +50,8 @@ function record(summary: WorktreeChangesFile, revision: number, text: string): W
 function fixture() {
   const values = new Map<string, unknown>();
   let kvReads = 0;
+  let kvLists = 0;
+  const puts: string[] = [];
   let summaries = [file('uncommitted'), file('against-base-branch')];
   let texts = ['working', 'committed'];
   let invalidRecords = false;
@@ -63,10 +65,14 @@ function fixture() {
           return values.get(key);
         },
         put: (key, value) => {
+          puts.push(key);
           values.set(key, value);
         },
         delete: key => values.delete(key),
-        list: ({ prefix }) => [...values].filter(([key]) => key.startsWith(prefix)),
+        list: ({ prefix }) => {
+          kvLists++;
+          return [...values].filter(([key]) => key.startsWith(prefix));
+        },
       },
       transactionSync: callback => callback(),
     },
@@ -109,6 +115,8 @@ function fixture() {
       omittedRecords = next;
     },
     kvReads: () => kvReads,
+    kvLists: () => kvLists,
+    puts,
   };
 }
 
@@ -351,8 +359,8 @@ describe('saved workspace change states', () => {
     expect(manager.savedStates()).toEqual({ snapshot: null, states: [] });
   });
 
-  it('reads each manifest file record once when deriving saved state and recovery', async () => {
-    const { manager, update, kvReads } = fixture();
+  it('loads all manifest file records with one KV prefix scan when deriving saved state and recovery', async () => {
+    const { manager, update, kvReads, kvLists } = fixture();
     const files = Array.from({ length: 64 }, (_, index) => file(undefined, `file-${index}.txt`));
     update(
       files,
@@ -360,11 +368,51 @@ describe('saved workspace change states', () => {
     );
     await manager.refresh();
 
-    const before = kvReads();
+    const beforeReads = kvReads();
+    const beforeLists = kvLists();
     const saved = manager.saved();
 
     expect(saved?.files).toHaveLength(files.length);
     expect(saved?.recovery?.files).toHaveLength(files.length);
-    expect(kvReads() - before).toBe(files.length + 2);
+    expect(kvReads() - beforeReads).toBe(2);
+    expect(kvLists() - beforeLists).toBe(1);
+  });
+
+  it('skips rewriting verified unchanged file records during capture', async () => {
+    const { manager, puts, omitPayloads } = fixture();
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+
+    puts.length = 0;
+    const unchanged = await manager.refresh();
+    expect(unchanged.status).toBe('refreshed');
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+    expect(puts).toEqual([WORKTREE_CHANGES_KEY]);
+
+    puts.length = 0;
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toEqual([]);
+
+    puts.length = 0;
+    omitPayloads(true);
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+
+    puts.length = 0;
+    await manager.refresh();
+    expect(puts.filter(key => key.startsWith(WORKTREE_FILE_PREFIX))).toHaveLength(2);
+  });
+
+  it('rewrites a corrupt stored file record even when the captured payload is unchanged', async () => {
+    const { manager, values, puts } = fixture();
+    await manager.refresh();
+    const key = `${WORKTREE_FILE_PREFIX}${worktreeFileIdentity(file('uncommitted'))}`;
+    values.set(key, { schemaVersion: 1 });
+
+    puts.length = 0;
+    const refreshed = await manager.refresh();
+
+    expect(refreshed.snapshot?.files.map(file => file.revision)).toEqual([2, 1]);
+    expect(puts).toContain(key);
   });
 });

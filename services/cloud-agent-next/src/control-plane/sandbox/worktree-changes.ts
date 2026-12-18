@@ -82,15 +82,15 @@ export function createSharedWorktreeChanges(deps: {
           previous.success ? previous.data.revision + 1 : 1
         );
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
+        const listedRevisions = new Map(
+          snapshot.files.map(listed => [worktreeFileIdentity(listed), listed.revision])
+        );
         const files = saved.files
           .map(file => worktreeFileRecordSchema.parse(file))
-          .filter(file =>
-            snapshot.files.some(
-              listed =>
-                worktreeFileIdentity(listed) === worktreeFileIdentity(file) &&
-                listed.revision === file.revision
-            )
-          );
+          .filter(file => {
+            const revision = listedRevisions.get(worktreeFileIdentity(file));
+            return revision !== undefined && revision === file.revision;
+          });
         storage.transactionSync(() => {
           for (const [key] of storage.kv.list({ prefix: WORKTREE_FILE_PREFIX })) {
             storage.kv.delete(key);

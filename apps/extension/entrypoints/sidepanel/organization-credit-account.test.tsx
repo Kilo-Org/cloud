@@ -496,8 +496,8 @@ describe('signed-in view organization hydration', () => {
 
     await waitFor(() => {
       expect(state.chatMounts).toStrictEqual(['org-1']);
-      expect(state.providerMounts).toStrictEqual(['org-1']);
     });
+    expect(state.providerMounts).toStrictEqual([]);
 
     organizations.resolve([{ id: 'org-1', name: 'Acme' }]);
 
@@ -508,7 +508,7 @@ describe('signed-in view organization hydration', () => {
       });
     });
     expect(state.chatMounts).toStrictEqual(['org-1']);
-    expect(state.providerMounts).toStrictEqual(['org-1']);
+    expect(state.providerMounts).toStrictEqual([]);
   });
 
   it('does not pass a persisted organization to children when the organizations query fails', async () => {
@@ -530,8 +530,8 @@ describe('signed-in view organization hydration', () => {
 
     await waitFor(() => {
       expect(state.chatMounts).toStrictEqual([undefined]);
-      expect(state.providerMounts).toStrictEqual([null]);
     });
+    expect(state.providerMounts).toStrictEqual([]);
     expect(state.headerStates.at(-1)?.selectedOrganizationId).toBe('');
     expect(state.storageRemoved).toStrictEqual([]);
   });

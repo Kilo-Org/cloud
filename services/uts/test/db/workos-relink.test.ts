@@ -544,16 +544,18 @@ describe('a WorkOS relink that cannot keep its method', () => {
       sessions: 0,
       account: quarantined,
     });
-    expect(await relinkAudits(subject)).toEqual([
+    const audits = await relinkAudits(subject);
+    expect(audits).toEqual([
       expect.objectContaining({
         removedMethods: 2,
         removedPasskeys: 1,
         workosKept: false,
         workosAdded: false,
-        workosConnectionId: null,
         recoveryRequired: true,
       }),
     ]);
+    // The audit omits a null attribute, so no relink guard can match a connection it never named.
+    expect(audits[0]).not.toHaveProperty('workosConnectionId');
     expect(await relink(body, appCountingSso)).toMatchObject({
       outcome: 'refused',
       error: 'credential_recovery_required',

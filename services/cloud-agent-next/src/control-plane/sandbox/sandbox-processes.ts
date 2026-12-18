@@ -152,7 +152,12 @@ export function pendingSandboxProcessSignals(db: SandboxProcessDatabase): Sandbo
   return db
     .select()
     .from(sandboxProcessesTable)
-    .where(isNotNull(sandboxProcessesTable.pending_signal))
+    .where(
+      and(
+        inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES),
+        isNotNull(sandboxProcessesTable.pending_signal)
+      )
+    )
     .all()
     .map(toRecord);
 }
@@ -352,6 +357,7 @@ export function acknowledgeSandboxProcessSignal(
       })
       .where(
         and(
+          inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES),
           eq(sandboxProcessesTable.pending_signal_request_id, requestId),
           eq(sandboxProcessesTable.allocation_generation, allocationId),
           gt(sandboxProcessesTable.pending_signal_expires_at, Date.now())
@@ -414,7 +420,14 @@ export function reconcileSandboxProcesses(
     if (status === 'exited') {
       exited.push(pid);
       db.update(sandboxProcessesTable)
-        .set({ status: 'exited', ended_at: now, updated_at: now })
+        .set({
+          status: 'exited',
+          ended_at: now,
+          updated_at: now,
+          pending_signal: null,
+          pending_signal_expires_at: null,
+          pending_signal_request_id: null,
+        })
         .where(eq(sandboxProcessesTable.pid, pid))
         .run();
       continue;
@@ -425,7 +438,14 @@ export function reconcileSandboxProcesses(
       continue;
     lost.push(pid);
     db.update(sandboxProcessesTable)
-      .set({ status: 'lost', ended_at: now, updated_at: now })
+      .set({
+        status: 'lost',
+        ended_at: now,
+        updated_at: now,
+        pending_signal: null,
+        pending_signal_expires_at: null,
+        pending_signal_request_id: null,
+      })
       .where(eq(sandboxProcessesTable.pid, pid))
       .run();
   }
@@ -478,7 +498,14 @@ export function abandonSandboxProcesses(
   if (live.length === 0) return [];
   const pids = live.map(record => record.pid);
   db.update(sandboxProcessesTable)
-    .set({ status: 'lost', ended_at: now, updated_at: now })
+    .set({
+      status: 'lost',
+      ended_at: now,
+      updated_at: now,
+      pending_signal: null,
+      pending_signal_expires_at: null,
+      pending_signal_request_id: null,
+    })
     .where(
       and(
         inArray(sandboxProcessesTable.pid, pids),

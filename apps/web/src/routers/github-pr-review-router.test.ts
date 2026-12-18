@@ -3335,3 +3335,118 @@ describe('githubPrReviewRouter.getFileLines', () => {
     expect(octokit.repos.getContent).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('githubPrReviewRouter personal tenant scope', () => {
+  const scopeForbidden = {
+    code: 'FORBIDDEN',
+    message: 'Organization does not match the credential',
+  };
+
+  const procedureInputs: Record<string, unknown> = {
+    getPullRequest: { owner: 'octocat', repo: 'hello', number: 1 },
+    listChecks: { owner: 'octocat', repo: 'hello', ref: 'main' },
+    listFiles: { owner: 'octocat', repo: 'hello', number: 1 },
+    getFileLines: {
+      owner: 'octocat',
+      repo: 'hello',
+      ref: 'main',
+      path: 'src/app.ts',
+      startLine: 1,
+      endLine: 2,
+    },
+    listReviewThreads: { owner: 'octocat', repo: 'hello', number: 1 },
+    listInbox: {},
+    createReviewComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      body: 'hi',
+      path: 'src/app.ts',
+      line: 1,
+      side: 'RIGHT',
+      commitSha: 'a'.repeat(40),
+    },
+    replyToComment: { owner: 'octocat', repo: 'hello', number: 1, commentId: 1, body: 'hi' },
+    addIssueComment: { owner: 'octocat', repo: 'hello', number: 1, body: 'hi' },
+    updateComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      commentId: 1,
+      kind: 'review',
+      body: 'hi',
+    },
+    deleteComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      commentId: 1,
+      kind: 'review',
+    },
+    submitReview: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      event: 'COMMENT',
+      commitSha: 'a'.repeat(40),
+    },
+    resolveThread: { threadId: 'PRRT_1' },
+    unresolveThread: { threadId: 'PRRT_1' },
+    addReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
+    removeReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
+    mergePullRequest: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      method: 'squash',
+      deleteBranch: false,
+      expectedHeadSha: 'a'.repeat(40),
+    },
+    updateBranch: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      expectedHeadSha: 'a'.repeat(40),
+    },
+    enableAutoMerge: { prNodeId: 'PR_1' },
+    disableAutoMerge: { prNodeId: 'PR_1' },
+  };
+
+  const procedureNames = Object.keys(procedureInputs);
+
+  it('declares all 20 procedures', () => {
+    expect(procedureNames).toHaveLength(20);
+  });
+
+  it.each([
+    { label: 'legacy HS256 organization claim', claims: { signedOrganizationId: 'org-1' } },
+    { label: 'UTS organization claim', claims: { utsSignedOrganizationId: 'org-1' } },
+  ])(
+    'rejects every procedure carrying a $label before token, terms, or ledger side effects',
+    async ({ claims }) => {
+      for (const name of procedureNames) {
+        const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
+        await expect(caller[name](procedureInputs[name])).rejects.toMatchObject(scopeForbidden);
+      }
+      expect(getGitHubUserAccessToken).not.toHaveBeenCalled();
+      expect(mockTermsLookup).not.toHaveBeenCalled();
+      expect(mockAdmitOperation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { label: 'personal caller without organization claim', claims: {} },
+    { label: 'personal-only UTS caller', claims: { utsPersonalScopeOnly: true as const } },
+  ])('lets every procedure through the scope gate for a $label', async ({ claims }) => {
+    getGitHubUserAccessToken.mockRejectedValue(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'no-token-sentinel' })
+    );
+    for (const name of procedureNames) {
+      const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
+      await expect(caller[name](procedureInputs[name])).rejects.toMatchObject({
+        message: 'no-token-sentinel',
+      });
+    }
+    expect(getGitHubUserAccessToken).toHaveBeenCalledTimes(procedureNames.length);
+  });
+});

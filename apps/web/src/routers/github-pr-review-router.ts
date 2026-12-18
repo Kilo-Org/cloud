@@ -7,6 +7,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq } from 'drizzle-orm';
 
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { assertSignedOrganizationScope } from '@kilocode/web-shared/routers/organizations/utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { user_terms_acceptances, type OperationLedgerRow } from '@kilocode/db/schema';
 import { PR_OPERATION_SETTLED_EVENT } from '@kilocode/app-shared/analytics';
@@ -1722,8 +1723,13 @@ async function fetchBoundedCheckList(args: {
   return { items, truncated: true };
 }
 
+const personalProcedure = baseProcedure.use(({ ctx, next }) => {
+  assertSignedOrganizationScope(ctx, undefined);
+  return next();
+});
+
 export const githubPrReviewRouter = createTRPCRouter({
-  getPullRequest: baseProcedure
+  getPullRequest: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(GetPullRequestInput)
     .query(async ({ ctx, input }) => {
@@ -1773,7 +1779,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return overview;
     }),
 
-  listChecks: baseProcedure
+  listChecks: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListChecksInput)
     .query(async ({ ctx, input }) => {
@@ -1833,7 +1839,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  listFiles: baseProcedure
+  listFiles: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListFilesInput)
     .query(async ({ ctx, input }) => {
@@ -1863,7 +1869,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  getFileLines: baseProcedure
+  getFileLines: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(GetFileLinesInput)
     .query(async ({ ctx, input }) => {
@@ -1926,7 +1932,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  listReviewThreads: baseProcedure
+  listReviewThreads: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListReviewThreadsInput)
     .query(async ({ ctx, input }) => {
@@ -2006,7 +2012,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // GitHub can leave the GraphQL read open for minutes; the mobile app budgets
   // the whole procedure, so the request carries the read's deadline signal and
   // a stall answers retryably instead of failing opaquely.
-  listInbox: baseProcedure
+  listInbox: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsRead })
     .input(ListInboxInput)
     .query(async ({ ctx, input }) =>
@@ -2050,7 +2056,7 @@ export const githubPrReviewRouter = createTRPCRouter({
     ),
 
   // Post a single immediate review comment (no pending review required).
-  createReviewComment: baseProcedure
+  createReviewComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(CreateReviewCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2093,7 +2099,7 @@ export const githubPrReviewRouter = createTRPCRouter({
 
   // Reply to an existing review comment (creates a child comment in the
   // same thread).
-  replyToComment: baseProcedure
+  replyToComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReplyToCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2132,7 +2138,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // Post a REGULAR PR conversation (issue) comment — not a review-thread
   // reply, not a review. Ledger dedupe (same operationKey replays the
   // canonical result) is the duplicate-submission guard for the GitHub write.
-  addIssueComment: baseProcedure
+  addIssueComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(AddIssueCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2171,7 +2177,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // still runs because an edit publishes new text. GitHub-only: GitLab and
   // Bitbucket have no note-edit seam, so the mobile surface withholds the
   // affordance there.
-  updateComment: baseProcedure
+  updateComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(UpdateCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2216,7 +2222,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // a missing PR / repo or a repo the App cannot see, so the write confirms the
   // PR itself is still reachable before reporting the delete as done. When it
   // is not, the 404 propagates and the client sees the real failure.
-  deleteComment: baseProcedure
+  deleteComment: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(DeleteCommentInput)
     .mutation(async ({ ctx, input }) => {
@@ -2267,7 +2273,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // an overall event (APPROVE / REQUEST_CHANGES / COMMENT). The confirmed
   // `state` is a bounded GitHub enum (not free text), so it is carried in the
   // canonical result and a replayed submitReview keeps the client's shape.
-  submitReview: baseProcedure
+  submitReview: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(SubmitReviewInput)
     .mutation(async ({ ctx, input }) => {
@@ -2315,7 +2321,7 @@ export const githubPrReviewRouter = createTRPCRouter({
     }),
 
   // Resolve a review thread (GraphQL — there is no REST endpoint for this).
-  resolveThread: baseProcedure
+  resolveThread: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ThreadIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -2340,7 +2346,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  unresolveThread: baseProcedure
+  unresolveThread: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ThreadIdInput)
     .mutation(async ({ ctx, input }) => {
@@ -2365,7 +2371,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  addReaction: baseProcedure
+  addReaction: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReactionInput)
     .mutation(async ({ ctx, input }) => {
@@ -2386,7 +2392,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  removeReaction: baseProcedure
+  removeReaction: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(ReactionInput)
     .mutation(async ({ ctx, input }) => {
@@ -2417,7 +2423,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // PR #N and then delete an arbitrary ref by spoofing `headRef`. With an
   // `operationKey` the merge reconciles same-key retries against authoritative
   // PR state and head lineage before ever re-merging.
-  mergePullRequest: baseProcedure
+  mergePullRequest: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(MergePullRequestInput)
     .mutation(async ({ ctx, input }) => {
@@ -2476,7 +2482,7 @@ export const githubPrReviewRouter = createTRPCRouter({
   // Update a PR's head branch from its base (the "Update branch" button).
   // `expectedHeadSha` is the same stale-screen fence as merge; a mismatch
   // 422s and the classifier surfaces it as BAD_REQUEST / CONFLICT.
-  updateBranch: baseProcedure
+  updateBranch: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsWrite })
     .input(UpdateBranchInput)
     .mutation(async ({ ctx, input }) => {
@@ -2497,7 +2503,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       });
     }),
 
-  enableAutoMerge: baseProcedure
+  enableAutoMerge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(EnableAutoMergeInput)
     .mutation(async ({ ctx, input }) => {
@@ -2523,7 +2529,7 @@ export const githubPrReviewRouter = createTRPCRouter({
       return result;
     }),
 
-  disableAutoMerge: baseProcedure
+  disableAutoMerge: personalProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.pullRequestsMerge })
     .input(AutoMergeNodeInput)
     .mutation(async ({ ctx, input }) => {

@@ -83,6 +83,7 @@ type SnapshotOutcome = { status: number } & (
  */
 const RETRYABLE_REASONS: ReadonlySet<SnapshotOutcome['reason']> = new Set([
   'read_deadline',
+  'credential_unavailable',
   'active_sessions_budget_exhausted',
   'hosted_summaries_unavailable',
 ]);
@@ -182,7 +183,7 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     if (error instanceof ActiveSessionsReadError) {
       const { failure } = error;
-      if (failure.reason === 'read_deadline') {
+      if (failure.reason === 'read_deadline' || failure.reason === 'credential_unavailable') {
         logOutcome({ ...failure, status: 503 });
         return NextResponse.json({ error: 'Snapshot temporarily unavailable' }, { status: 503 });
       }

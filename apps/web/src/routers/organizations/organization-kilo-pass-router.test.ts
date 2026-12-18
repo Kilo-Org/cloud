@@ -80,7 +80,9 @@ describe('organization Kilo Pass router', () => {
       .where(eq(organizations.id, child.id));
     await addUserToOrganization(parent.id, billingManager.id, 'billing_manager');
     await addUserToOrganization(parent.id, member.id, 'member');
-  });
+    // The first dynamic import of the app router compiles its whole module graph, which
+    // exceeds the default hook budget beside other suites in a full run.
+  }, 20_000);
 
   afterAll(async () => {
     const organizationIds = [parent.id, child.id, unrelatedOrganization.id];

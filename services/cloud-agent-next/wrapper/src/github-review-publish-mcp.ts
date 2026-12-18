@@ -26,8 +26,10 @@ const COUNCIL_BLOCK_PATTERN =
   /<!-- kilo-council-verdict:start -->[\s\S]*?<!-- kilo-council-verdict:end -->/g;
 const USAGE_FOOTER_MARKER = '<!-- kilo-usage -->';
 const GUIDANCE_FOOTER_MARKER = '<!-- kilo-review-guidance -->';
+const REVIEW_SUMMARY_MISSING_MARKER = '<!-- kilo-review-summary-missing -->';
 const FOOTER_MARKERS = [USAGE_FOOTER_MARKER, GUIDANCE_FOOTER_MARKER];
 const FOOTER_TAIL_MAX_LENGTH = 2_000;
+const MAX_SANITIZE_PASSES = 16;
 
 const HISTORY_BLOCK_DELIMITERS = ['<!-- kilo-review-history -->', '<!-- /kilo-review-history -->'];
 const COUNCIL_BLOCK_DELIMITERS = [
@@ -40,6 +42,7 @@ const COUNCIL_BLOCK_DELIMITERS = [
 const INNER_MARKERS = [
   GITHUB_REVIEW_SUMMARY_MARKER,
   GITHUB_REVIEW_PUBLICATION_FAILURE_MARKER,
+  REVIEW_SUMMARY_MISSING_MARKER,
   '<!-- kilo-review-history-entry -->',
   USAGE_FOOTER_MARKER,
   GUIDANCE_FOOTER_MARKER,
@@ -132,8 +135,11 @@ function firstCouncilBlock(body: string): string | null {
 export function extractSummaryRemainder(body: string): string {
   let value = body;
   // Iterate to a fixed point: removing a marker can reassemble a reserved
-  // block or another marker that an earlier pass did not match.
-  while (true) {
+  // block or another marker that an earlier pass did not match. Cap the passes
+  // so deeply nested marker fragments cannot make sanitization quadratic; if
+  // the cap is reached a reserved marker remains and composeReviewSummary
+  // rejects the body.
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass++) {
     const before = value;
     value = stripFooter(value);
     value = stripMarkers(value, INNER_MARKERS);
@@ -157,6 +163,9 @@ export function composeReviewSummary(input: {
   modelBody: string;
   existingBody?: string;
 }): ComposedSummary {
+  if (input.modelBody.length > GITHUB_COMMENT_MAX_CHARACTERS) {
+    return { ok: false, reason: 'rejected_body' };
+  }
   const remainder = extractSummaryRemainder(input.modelBody);
   if (remainder.length === 0) return { ok: false, reason: 'rejected_body' };
   if (RESERVED_MARKERS.some(marker => remainder.includes(marker))) {

@@ -104,6 +104,21 @@ describe('extractSummaryRemainder', () => {
     );
     expect(remainder).toBe('## Review\nWording before\nWording after\nMore');
   });
+
+  test('strips the summary-missing marker from model wording', () => {
+    const remainder = extractSummaryRemainder(
+      '## Review\nWording<!-- kilo-review-summary-missing -->\nMore'
+    );
+    expect(remainder).toBe('## Review\nWording\nMore');
+  });
+
+  test('rejects deeply nested marker fragments after capping sanitize passes', () => {
+    const nested = `${'<!-- kilo-rev'.repeat(50)}<!-- kilo-review -->${'iew -->'.repeat(50)}`;
+    expect(composeReviewSummary({ modelBody: `Wording ${nested}` })).toEqual({
+      ok: false,
+      reason: 'rejected_body',
+    });
+  });
 });
 
 describe('composeReviewSummary', () => {
@@ -125,6 +140,16 @@ describe('composeReviewSummary', () => {
     expect(composed).toEqual({
       ok: true,
       body: '<!-- kilo-review -->\n\n## Code Review\nHello',
+    });
+  });
+
+  test('rejects an over-long model body before sanitizing it', () => {
+    const body = `${' '.repeat(65_537)}<!-- kilo-review -->\nWording`;
+    expect(body.length).toBeGreaterThan(65_536);
+    expect(extractSummaryRemainder(body)).toBe('Wording');
+    expect(composeReviewSummary({ modelBody: body })).toEqual({
+      ok: false,
+      reason: 'rejected_body',
     });
   });
 

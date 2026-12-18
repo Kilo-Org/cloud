@@ -552,13 +552,8 @@ function gatewayEntryRejection(model: string, catalog: EligibleCatalog): string 
   return 'Unknown model. Choose a model from your catalog';
 }
 
-async function gatewayEntryRejections(params: {
-  userId: string;
-  owner: CustomRouterOwner;
-  entries: CustomRouterEntry[];
-}): Promise<ReadonlyMap<string, string>> {
-  const rejections = new Map<string, string>();
-  for (const entry of params.entries) {
+function validateMeasuredAs(entries: readonly CustomRouterEntry[]): void {
+  for (const entry of entries) {
     if (entry.kind === 'gateway' && !requiresClientEval(entry) && entry.measuredAs) {
       throw new CustomRouterApiError(
         'invalid_request',
@@ -566,6 +561,14 @@ async function gatewayEntryRejections(params: {
       );
     }
   }
+}
+
+async function gatewayEntryRejections(params: {
+  userId: string;
+  owner: CustomRouterOwner;
+  entries: CustomRouterEntry[];
+}): Promise<ReadonlyMap<string, string>> {
+  const rejections = new Map<string, string>();
   if (!params.entries.some(entry => entry.kind === 'gateway')) return rejections;
   const catalog = await buildEligibleCatalog({
     userId: params.userId,
@@ -1002,18 +1005,21 @@ export async function createCustomRouterResponse(
     },
     async owner => {
       assertCanCreate(await ownerRouterSlugs(db, owner), input.slug);
+      validateMeasuredAs(input.entries);
       const rejections = await gatewayEntryRejections({
         userId: context.user.id,
         owner,
         entries: input.entries,
       });
       validateNewGatewayEntries({ entries: input.entries, existingKeys: new Set(), rejections });
-      await validateNewGatewayModels({
-        models: newlyAddedGatewayModels(input.entries, new Set()),
-        entries: input.entries,
-        baseRouter: input.baseRouter,
-      });
-      await validateLinkedEntries(input.entries, input.baseRouter);
+      await Promise.all([
+        validateNewGatewayModels({
+          models: newlyAddedGatewayModels(input.entries, new Set()),
+          entries: input.entries,
+          baseRouter: input.baseRouter,
+        }),
+        validateLinkedEntries(input.entries, input.baseRouter),
+      ]);
 
       const router = await db.transaction(async tx => {
         await lockAliasPromotionWrite(tx);
@@ -1093,34 +1099,42 @@ export async function updateCustomRouterResponse(
     scope,
     { action: 'organization.custom_router.update', message: 'Updated a custom router', slug },
     async owner => {
+      const existing = await findRouter(db, owner, slug);
+      const planned = applyUpdate(existing, input);
+      validateMeasuredAs(planned.entries);
+      const existingKeys = new Set(existing.entries.map(customRouterEntryKey));
+      const plannedNewGatewayEntries = planned.entries.filter(
+        entry => entry.kind === 'gateway' && !existingKeys.has(customRouterEntryKey(entry))
+      );
+      const plannedCheckedKeys = new Set(plannedNewGatewayEntries.map(customRouterEntryKey));
       const rejections = await gatewayEntryRejections({
         userId: context.user.id,
         owner,
-        entries: input.entries ?? [],
+        entries: plannedNewGatewayEntries,
       });
-
-      const existing = await findRouter(db, owner, slug);
-      const planned = applyUpdate(existing, input);
-      const existingKeys = new Set(existing.entries.map(customRouterEntryKey));
       validateNewGatewayEntries({
         entries: planned.entries,
         existingKeys,
         rejections,
       });
       const plannedAdditions = newlyAddedGatewayModels(planned.entries, existingKeys);
-      await validateNewGatewayModels({
-        models: plannedAdditions,
-        entries: planned.entries,
-        baseRouter: planned.baseRouter,
-      });
       const changesPoolOrBase = input.entries !== undefined || input.baseRouter !== undefined;
-      if (changesPoolOrBase) {
-        await validateLinkedEntries(
-          planned.entries,
-          planned.baseRouter,
-          planned.baseRouter === existing.baseRouter ? existing.entries : []
-        );
-      }
+      await Promise.all([
+        validateNewGatewayModels({
+          models: plannedAdditions,
+          entries: planned.entries,
+          baseRouter: planned.baseRouter,
+        }),
+        ...(changesPoolOrBase
+          ? [
+              validateLinkedEntries(
+                planned.entries,
+                planned.baseRouter,
+                planned.baseRouter === existing.baseRouter ? existing.entries : []
+              ),
+            ]
+          : []),
+      ]);
 
       const router = await db.transaction(async tx => {
         await lockAliasPromotionWrite(tx);
@@ -1128,36 +1142,56 @@ export async function updateCustomRouterResponse(
         const current = await findRouter(tx, owner, slug);
         const next = applyUpdate(current, input);
         const currentKeys = new Set(current.entries.map(customRouterEntryKey));
+        const uncheckedGatewayEntries = next.entries.filter(entry => {
+          if (entry.kind !== 'gateway') return false;
+          const key = customRouterEntryKey(entry);
+          return !currentKeys.has(key) && !plannedCheckedKeys.has(key);
+        });
+        const lockedRejections = uncheckedGatewayEntries.length
+          ? new Map([
+              ...rejections,
+              ...(await gatewayEntryRejections({
+                userId: context.user.id,
+                owner,
+                entries: uncheckedGatewayEntries,
+              })),
+            ])
+          : rejections;
         validateNewGatewayEntries({
           entries: next.entries,
           existingKeys: currentKeys,
-          rejections,
+          rejections: lockedRejections,
         });
         if (changesPoolOrBase) {
           // Links the pre-lock check did not see (a concurrent save or base router change) are
           // checked again; unchanged links cost no request.
-          await validateLinkedEntries(
-            next.entries,
-            next.baseRouter,
-            next.baseRouter === planned.baseRouter ? planned.entries : []
-          );
+          const lockedAdditions = newlyAddedGatewayModels(next.entries, currentKeys);
+          const additionsMoved = [...lockedAdditions].some(model => !plannedAdditions.has(model));
+          const validations: Promise<void>[] = [
+            validateLinkedEntries(
+              next.entries,
+              next.baseRouter,
+              next.baseRouter === planned.baseRouter ? planned.entries : []
+            ),
+          ];
+          // A concurrent save can change which entries this write adds, or move the base router.
+          // The blocked-model lookup then runs against the locked definition; a save that adds
+          // nothing new repeats no request.
+          if (next.baseRouter !== planned.baseRouter || additionsMoved) {
+            validations.push(
+              validateNewGatewayModels({
+                models: lockedAdditions,
+                entries: next.entries,
+                baseRouter: next.baseRouter,
+              })
+            );
+          }
+          await Promise.all(validations);
           // A risky edit (removal, relink, or base move) stops the live request under this same
           // lock, before the write commits, so no confirmed request keeps measuring a pool that
           // lost a model. Additions alone change nothing in flight and start no work.
           if (requiresPauseBeforeEdit(current, next)) {
             await pausePoolBeforeMutation(owner, current.id);
-          }
-          // A concurrent save can change which entries this write adds, or move the base router.
-          // The blocked-model lookup then runs against the locked definition; a save that adds
-          // nothing new repeats no request.
-          const lockedAdditions = newlyAddedGatewayModels(next.entries, currentKeys);
-          const additionsMoved = [...lockedAdditions].some(model => !plannedAdditions.has(model));
-          if (next.baseRouter !== planned.baseRouter || additionsMoved) {
-            await validateNewGatewayModels({
-              models: lockedAdditions,
-              entries: next.entries,
-              baseRouter: next.baseRouter,
-            });
           }
         }
         return saveRouter(tx, next);

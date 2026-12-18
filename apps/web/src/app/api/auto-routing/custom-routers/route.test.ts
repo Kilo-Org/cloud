@@ -2143,4 +2143,189 @@ describe('/api/auto-routing/custom-routers', () => {
       ).toEqual([]);
     });
   });
+
+  describe('update validation work', () => {
+    test('skips the eligible catalog when an update adds no gateway entry', async () => {
+      const entries = [gateway(SONNET), gateway(FLASH)];
+      await create(
+        routerBody({
+          entries,
+          defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+        })
+      );
+      mockedGetEnhanced.mockClear();
+      const reordered = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries,
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      const missing = await updateRouter(
+        request('/user/missing', {
+          method: 'PATCH',
+          body: { entries, defaultEntryKey: customRouterEntryKey(gateway(SONNET)) },
+        }),
+        params('user', 'missing')
+      );
+
+      expect(reordered.status).toBe(200);
+      expect(await errorOf(missing)).toMatchObject({
+        status: 404,
+        body: { error: { code: 'router_not_found' } },
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
+    });
+
+    test('rejects a measuredAs link on a platform-servable entry without a catalog build', async () => {
+      const entry = { ...gateway(SONNET), measuredAs: SONNET };
+      const created = await create(
+        routerBody({
+          slug: 'fresh',
+          entries: [entry],
+          defaultEntryKey: customRouterEntryKey(entry),
+        })
+      );
+      expect(created).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: 'invalid_request',
+            message: 'measuredAs is only for entries the platform cannot serve',
+          },
+        },
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
+
+      await create(routerBody());
+      mockedGetEnhanced.mockClear();
+      mockedGetPlatformMeasurements.mockClear();
+
+      const response = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: { entries: [entry], defaultEntryKey: customRouterEntryKey(entry) },
+        }),
+        params('user', 'coding')
+      );
+
+      expect(await errorOf(response)).toMatchObject({
+        status: 400,
+        body: {
+          error: {
+            code: 'invalid_request',
+            message: 'measuredAs is only for entries the platform cannot serve',
+          },
+        },
+      });
+      expect(mockedGetEnhanced).not.toHaveBeenCalled();
+      expect(mockedGetPlatformMeasurements).not.toHaveBeenCalled();
+    });
+
+    test('runs independent worker validations concurrently on create and update', async () => {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const observe = async <T>(value: T): Promise<T> => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setImmediate(resolve));
+        inFlight--;
+        return value;
+      };
+      mockedBlocked.mockImplementation(async req => observe({ router: req.router, blocked: [] }));
+      mockedGetPlatformMeasurements.mockImplementation(async () =>
+        observe({
+          status: 200,
+          body: {
+            baseRouter: 'efficient',
+            models: [
+              { model: SONNET, variants: [null] },
+              { model: FLASH, variants: [null] },
+            ],
+          },
+        })
+      );
+      const linked = { ...gateway(BYOK), measuredAs: SONNET };
+      const added = gateway(FLASH);
+      const created = await create(
+        routerBody({
+          entries: [linked, added],
+          defaultEntryKey: customRouterEntryKey(added),
+        })
+      );
+      expect(created.status).toBe(201);
+      expect(maxInFlight).toBe(2);
+      maxInFlight = 0;
+
+      const relinked = { ...gateway(BYOK), measuredAs: FLASH };
+      const updated = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [relinked, added, gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(added),
+          },
+        }),
+        params('user', 'coding')
+      );
+      expect(updated.status).toBe(200);
+      expect(maxInFlight).toBe(2);
+    });
+
+    test('revalidates gateway catalog eligibility inside the transaction after a concurrent removal', async () => {
+      mockedGetEnhanced.mockResolvedValue({
+        data: [model(SONNET), model(DENIED)],
+      });
+      await create(
+        routerBody({
+          entries: [gateway(SONNET), gateway(DENIED)],
+          defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+        })
+      );
+
+      const catalogReady = Promise.withResolvers<void>();
+      const releaseCatalog = Promise.withResolvers<void>();
+      let catalogRequests = 0;
+      mockedGetEnhanced.mockImplementation(async () => {
+        if (++catalogRequests === 1) {
+          catalogReady.resolve();
+          await releaseCatalog.promise;
+        }
+        return { data: [model(SONNET), model(FLASH)] };
+      });
+
+      const reintroducing = updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET), gateway(DENIED), gateway(FLASH)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      await catalogReady.promise;
+      const removal = await updateRouter(
+        request('/user/coding', {
+          method: 'PATCH',
+          body: {
+            entries: [gateway(SONNET)],
+            defaultEntryKey: customRouterEntryKey(gateway(SONNET)),
+          },
+        }),
+        params('user', 'coding')
+      );
+      expect(removal.status).toBe(200);
+      releaseCatalog.resolve();
+
+      const refused = await errorOf(await reintroducing);
+      expect(refused.status).toBe(400);
+      expect(refused.body).toMatchObject({ error: { code: 'invalid_request' } });
+      const [row] = await db.select().from(auto_routing_custom_routers);
+      expect(row?.entries).toEqual([gateway(SONNET)]);
+    });
+  });
 });

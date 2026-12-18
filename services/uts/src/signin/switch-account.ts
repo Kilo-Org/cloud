@@ -8,13 +8,7 @@ import { CLI_ORG_SSO_CONTINUATION } from './cli-org-continuation';
 import type { SignInDeps } from './deps';
 import { approvalSession } from './device/continuation';
 import { returnPathOf } from './flows';
-import {
-  messagePage,
-  page,
-  type SwitchAccount,
-  switchAccountForm,
-  unavailablePage,
-} from './pages';
+import { messagePage, page, type SwitchAccount, switchAccountForm, unavailablePage } from './pages';
 import { isSameOriginPost } from './requests';
 import { endSessionCookie, sessionCookieValue } from './session';
 

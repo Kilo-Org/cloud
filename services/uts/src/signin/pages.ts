@@ -424,8 +424,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
       ? ''
       : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>\n`;
   const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
-  const value =
-    choices.loginHint === undefined ? '' : ` value="${escapeHtml(choices.loginHint)}"`;
+  const value = choices.loginHint === undefined ? '' : ` value="${escapeHtml(choices.loginHint)}"`;
   if (choices.email === null) {
     return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
 <input type="hidden" name="return_to" value="${formReturnTo}">

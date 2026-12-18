@@ -691,7 +691,10 @@ describe('passkey registration naming', () => {
 
 describe('a native bridge assertion', () => {
   // iOS `react-native-passkeys` serializes absent optional members as null.
-  const native = (overrides: Record<string, unknown> = {}, response: Record<string, unknown> = {}) => ({
+  const native = (
+    overrides: Record<string, unknown> = {},
+    response: Record<string, unknown> = {}
+  ) => ({
     id: 'Y3JlZA',
     rawId: 'Y3JlZA',
     type: 'public-key',

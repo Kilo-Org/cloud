@@ -3432,9 +3432,10 @@ describe('switch account', () => {
     const html = await result.response.text();
     expect(html).toContain('id="confirm-app"');
     expect(html).toContain(`<form method="post" action="${UTS_SWITCH_ACCOUNT_PATH}"`);
-    const form = /id="switch-account-form">\n<input type="hidden" name="return_to" value="([^"]+)">\n<input type="hidden" name="approval_session" value="([^"]+)">/.exec(
-      html
-    );
+    const form =
+      /id="switch-account-form">\n<input type="hidden" name="return_to" value="([^"]+)">\n<input type="hidden" name="approval_session" value="([^"]+)">/.exec(
+        html
+      );
     expect(form?.[1]?.replaceAll('&amp;', '&')).toBe(requested);
     expect(form?.[2]).toBe(await approvalSession(COOKIE));
   });

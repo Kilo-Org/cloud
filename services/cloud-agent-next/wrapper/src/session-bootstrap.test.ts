@@ -3654,7 +3654,7 @@ describe('prepareWrapperBootstrapWorkspace', () => {
     expect(maxActive).toBe(4);
     expect(result.message.parts).toEqual([
       { type: 'text', text: 'Read all' },
-      ...attachments.map((attachment, index) => ({
+      ...attachments.map(attachment => ({
         type: 'file' as const,
         mime: attachment.mime,
         url: `file://${attachment.localPath}`,

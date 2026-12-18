@@ -744,6 +744,99 @@ describe('model picker virtualization', () => {
     expect(rect.top).toBeLessThan(600);
   });
 
+  it('restores focus to a row visible below the sticky chrome', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    const search = view.getByLabelText('Search models');
+    const chromeElement = search.parentElement;
+    if (chromeElement === null) {
+      throw new Error('Expected the sticky search chrome around the search input');
+    }
+
+    const chromeBottom = 144;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function readRect(
+      this: Element
+    ): DOMRect {
+      if (this === chromeElement) {
+        return {
+          bottom: chromeBottom,
+          height: chromeBottom,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: 0,
+          width: 400,
+          x: 0,
+          y: 0,
+        };
+      }
+
+      if (this.getAttribute('role') === 'dialog') {
+        return {
+          bottom: 600,
+          height: 600,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: 0,
+          width: 400,
+          x: 0,
+          y: 0,
+        };
+      }
+
+      const index = this instanceof HTMLElement ? Number(this.dataset['index']) : Number.NaN;
+      if (!Number.isNaN(index)) {
+        return {
+          bottom: index * 48 + 48,
+          height: 48,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: index * 48,
+          width: 400,
+          x: 0,
+          y: index * 48,
+        };
+      }
+
+      return {
+        bottom: 0,
+        height: 0,
+        left: 0,
+        right: 0,
+        toJSON: () => ({}),
+        top: 0,
+        width: 0,
+        x: 0,
+        y: 0,
+      };
+    });
+
+    const firstModelButton = dialog.querySelector<HTMLElement>(
+      '[data-index] button[data-model-id]'
+    );
+    if (firstModelButton === null) {
+      throw new Error('Expected a mounted model row');
+    }
+
+    firstModelButton.focus();
+    expect(document.activeElement).toBe(firstModelButton);
+
+    fireEvent.change(search, { target: { value: 'model 2' } });
+
+    const activeRow = document.activeElement?.closest<HTMLElement>('[data-index]');
+    if (activeRow === null || activeRow === undefined) {
+      throw new Error('Expected focus to be restored inside a row');
+    }
+
+    const rect = activeRow.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(chromeBottom);
+    expect(rect.bottom).toBeLessThanOrEqual(600);
+  });
+
   it('follows a pending focus target after favorites reorder the rows', () => {
     const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
     fireEvent.click(view.getByLabelText('Model'));

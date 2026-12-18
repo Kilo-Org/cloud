@@ -7,6 +7,7 @@ import type {
   FocusEvent as ReactFocusEvent,
   JSX,
   KeyboardEvent as ReactKeyboardEvent,
+  RefObject,
 } from 'react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
@@ -133,6 +134,7 @@ const VirtualizedModelList = ({
   scrollElement,
   search,
   status,
+  stickyChromeRef,
   toggleError,
 }: {
   readonly favoriteIds: ReadonlySet<string>;
@@ -144,6 +146,7 @@ const VirtualizedModelList = ({
   readonly scrollElement: HTMLDivElement | null;
   readonly search: string;
   readonly status: ModelPreferencesStatus;
+  readonly stickyChromeRef: RefObject<HTMLDivElement | null>;
   readonly toggleError: boolean;
 }): JSX.Element => {
   const rows = useMemo(
@@ -380,13 +383,21 @@ const VirtualizedModelList = ({
     }
 
     const scrollRect = scrollElement.getBoundingClientRect();
+    // The sticky header and search wrapper paint over the top of the scroll viewport.
+    const chromeRect = stickyChromeRef.current?.getBoundingClientRect();
+    const visibleTop = Math.max(
+      scrollRect.top,
+      chromeRect !== undefined && chromeRect.height > 0
+        ? chromeRect.bottom
+        : scrollRect.top + scrollMargin
+    );
     const visibleModelRows: { element: HTMLElement; index: number }[] = [];
     let hasMeasuredRows = false;
     for (const mountedModelRow of mountedModelRows) {
       const rect = mountedModelRow.element.getBoundingClientRect();
       if (rect.height > 0) {
         hasMeasuredRows = true;
-        if (scrollRect.height > 0 && rect.bottom > scrollRect.top && rect.top < scrollRect.bottom) {
+        if (scrollRect.height > 0 && rect.top >= visibleTop && rect.bottom <= scrollRect.bottom) {
           visibleModelRows.push(mountedModelRow);
         }
       }
@@ -426,7 +437,15 @@ const VirtualizedModelList = ({
 
     lastFocusedRowRef.current = { index: nearestRow.index, part, rowKey: row.key };
     button.focus({ preventScroll: !shouldRevealSelectedRow });
-  }, [firstMountedIndex, lastMountedIndex, rows, scrollElement, status]);
+  }, [
+    firstMountedIndex,
+    lastMountedIndex,
+    rows,
+    scrollMargin,
+    scrollElement,
+    status,
+    stickyChromeRef,
+  ]);
 
   const handleListFocus = (event: ReactFocusEvent<HTMLDivElement>): void => {
     const { target } = event;
@@ -600,6 +619,7 @@ export const ModelPicker = ({
   const [search, setSearch] = useState('');
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const stickyChromeRef = useRef<HTMLDivElement | null>(null);
   const { favorites, refetch, status, toggleError, toggleFavorite } = useModelPreferences({
     auth,
     enabled: hasOpened,
@@ -694,7 +714,10 @@ export const ModelPicker = ({
 
           {/* Pinned under the h-14 header so search stays visible while the model
               list scrolls beneath it; the background hides rows passing under. */}
-          <div className="sticky top-14 z-10 border-b border-border bg-surface-background px-3 py-3">
+          <div
+            className="sticky top-14 z-10 border-b border-border bg-surface-background px-3 py-3"
+            ref={stickyChromeRef}
+          >
             <input
               aria-label="Search models"
               className="h-9 w-full rounded-md border border-border-strong bg-input-bg px-3 type-label text-foreground outline-none transition placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-brand-primary-ring ring-offset-2 ring-offset-surface-background"
@@ -745,6 +768,7 @@ export const ModelPicker = ({
             scrollElement={scrollElement}
             search={search}
             status={status}
+            stickyChromeRef={stickyChromeRef}
             toggleError={toggleError}
           />
         </div>

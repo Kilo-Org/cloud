@@ -114,18 +114,18 @@ const toConversationItem = (
   return undefined;
 };
 
-type CachedMessage = {
+interface CachedMessage {
   info: StoredMessage['info'];
-  parts: StoredMessage['parts'];
   items: GroupedConversationItem[];
+  parts: StoredMessage['parts'];
   toolImagesRevision: number | undefined;
-};
+}
 
-type CachedPart = {
+interface CachedPart {
   item: GroupedConversationItem | undefined;
   role: StoredMessage['info']['role'] | undefined;
   toolImagesRevision: number | undefined;
-};
+}
 
 const messageCache = new WeakMap<StoredMessage, CachedMessage>();
 const partCache = new WeakMap<Part, CachedPart>();
@@ -136,51 +136,28 @@ const isCompletedToolPart = (part: Part): boolean =>
   part.state.status !== 'running' &&
   part.state.status !== 'error';
 
-/**
- * Map stored agent messages to the shared conversation items the browser
- * renderer consumes. Parts keep their stored order within each message.
- * Unchanged messages and parts are served from WeakMap caches so streaming
- * frames only convert the parts that changed.
- */
-export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
-  const items: GroupedConversationItem[] = [];
-  const toolImagesRevision = getToolImagesRevision();
+const mapMessageItems = (
+  message: StoredMessage,
+  toolImagesRevision: number
+): GroupedConversationItem[] => {
+  const messageItems: GroupedConversationItem[] = [];
+  let hasCompletedTool = false;
 
-  for (const message of messages) {
-    const cachedMessage = messageCache.get(message);
+  for (const part of message.parts) {
+    const cachedPart = partCache.get(part);
     if (
-      cachedMessage !== undefined &&
-      cachedMessage.info === message.info &&
-      cachedMessage.parts === message.parts &&
-      (cachedMessage.toolImagesRevision === undefined ||
-        cachedMessage.toolImagesRevision === toolImagesRevision)
+      cachedPart !== undefined &&
+      (part.type !== 'text' || cachedPart.role === message.info.role) &&
+      (cachedPart.toolImagesRevision === undefined ||
+        cachedPart.toolImagesRevision === toolImagesRevision)
     ) {
-      for (const item of cachedMessage.items) {
-        items.push(item);
+      if (cachedPart.item !== undefined) {
+        messageItems.push(cachedPart.item);
       }
-      continue;
-    }
-
-    const messageItems: GroupedConversationItem[] = [];
-    let hasCompletedTool = false;
-
-    for (const part of message.parts) {
-      const cachedPart = partCache.get(part);
-      if (
-        cachedPart !== undefined &&
-        (part.type !== 'text' || cachedPart.role === message.info.role) &&
-        (cachedPart.toolImagesRevision === undefined ||
-          cachedPart.toolImagesRevision === toolImagesRevision)
-      ) {
-        if (cachedPart.item !== undefined) {
-          messageItems.push(cachedPart.item);
-        }
-        if (cachedPart.toolImagesRevision !== undefined) {
-          hasCompletedTool = true;
-        }
-        continue;
+      if (cachedPart.toolImagesRevision !== undefined) {
+        hasCompletedTool = true;
       }
-
+    } else {
       const item = toConversationItem(message, part);
       const completedTool = isCompletedToolPart(part);
       partCache.set(part, {
@@ -195,13 +172,37 @@ export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConv
         hasCompletedTool = true;
       }
     }
+  }
 
-    messageCache.set(message, {
-      info: message.info,
-      items: messageItems,
-      parts: message.parts,
-      toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
-    });
+  messageCache.set(message, {
+    info: message.info,
+    items: messageItems,
+    parts: message.parts,
+    toolImagesRevision: hasCompletedTool ? toolImagesRevision : undefined,
+  });
+  return messageItems;
+};
+
+/**
+ * Map stored agent messages to the shared conversation items the browser
+ * renderer consumes. Parts keep their stored order within each message.
+ * Unchanged messages and parts are served from WeakMap caches so streaming
+ * frames only convert the parts that changed.
+ */
+export const toAgentConversationItems = (messages: StoredMessage[]): GroupedConversationItem[] => {
+  const items: GroupedConversationItem[] = [];
+  const toolImagesRevision = getToolImagesRevision();
+
+  for (const message of messages) {
+    const cachedMessage = messageCache.get(message);
+    const messageItems =
+      cachedMessage !== undefined &&
+      cachedMessage.info === message.info &&
+      cachedMessage.parts === message.parts &&
+      (cachedMessage.toolImagesRevision === undefined ||
+        cachedMessage.toolImagesRevision === toolImagesRevision)
+        ? cachedMessage.items
+        : mapMessageItems(message, toolImagesRevision);
     for (const item of messageItems) {
       items.push(item);
     }

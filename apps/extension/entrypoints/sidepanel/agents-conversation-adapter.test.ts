@@ -650,13 +650,16 @@ describe('snapshot-only message detection', () => {
 });
 
 describe('conversation item memoization', () => {
+  const hasImageDataUrl = (
+    item: ReturnType<typeof toAgentConversationItems>[number] | undefined
+  ): boolean => item?.type === 'tool-exchange' && item.result?.imageDataUrl !== undefined;
+
   beforeEach(() => {
     clearToolImages();
   });
 
   it('reuses historical messages without re-reading their parts on streaming frames', () => {
     let historicalPartReads = 0;
-    let historicalPartIndexReads = 0;
     const historicalPart = {
       id: 'p-history',
       messageID: 'msg-history',
@@ -669,10 +672,8 @@ describe('conversation item memoization', () => {
     } as Extract<Part, { type: 'text' }>;
     const historicalParts = new Proxy<StoredMessage['parts']>([historicalPart], {
       get(target, property, receiver) {
-        if (typeof property === 'string' && /^\d+$/.test(property)) {
-          historicalPartIndexReads += 1;
-        }
-        return Reflect.get(target, property, receiver);
+        historicalPartReads += 1;
+        return Reflect.get(target, property, receiver) as unknown;
       },
     });
     const historicalMessage: StoredMessage = {
@@ -694,9 +695,7 @@ describe('conversation item memoization', () => {
 
     const first = toAgentConversationItems([historicalMessage, firstFrame]);
     const readsAfterFirst = historicalPartReads;
-    const indexReadsAfterFirst = historicalPartIndexReads;
     expect(readsAfterFirst).toBeGreaterThan(0);
-    expect(indexReadsAfterFirst).toBeGreaterThan(0);
 
     const secondFrame: StoredMessage = {
       info: streamingInfo,
@@ -715,7 +714,6 @@ describe('conversation item memoization', () => {
 
     expect(second[0]).toBe(first[0]);
     expect(historicalPartReads).toBe(readsAfterFirst);
-    expect(historicalPartIndexReads).toBe(indexReadsAfterFirst);
   });
 
   it('reuses unchanged parts inside an updated streaming message', () => {
@@ -787,7 +785,7 @@ describe('conversation item memoization', () => {
       ],
     };
     const initial = toAgentConversationItems([message]);
-    expect('imageDataUrl' in (initial[0] as unknown as { result: object }).result).toBe(false);
+    expect(hasImageDataUrl(initial[0])).toBe(false);
 
     rememberToolImage('p-image', {
       dataUrl: 'data:image/png;base64,IMAGE',
@@ -802,7 +800,7 @@ describe('conversation item memoization', () => {
     clearToolImages();
     const cleared = toAgentConversationItems([message]);
     expect(cleared[0]).not.toBe(withImage[0]);
-    expect('imageDataUrl' in (cleared[0] as unknown as { result: object }).result).toBe(false);
+    expect(hasImageDataUrl(cleared[0])).toBe(false);
   });
 
   it('invalidates completed tool items when their remembered image is evicted', () => {
@@ -844,9 +842,7 @@ describe('conversation item memoization', () => {
     }
     const afterEviction = toAgentConversationItems([message]);
     expect(afterEviction[0]).not.toBe(withImage[0]);
-    expect(
-      'imageDataUrl' in (afterEviction[0] as unknown as { result: object }).result
-    ).toBe(false);
+    expect(hasImageDataUrl(afterEviction[0])).toBe(false);
   });
 
   it('keeps non-completed-tool messages cached across tool image updates', () => {

@@ -80,9 +80,10 @@ interface SubagentOptions {
   readonly wait?: boolean;
   /**
    * Told what one subagent cost and where its transcript is, once it has
-   * answered. This is the only thing that crosses back: a caller adding up what
-   * a conversation spent needs the subagent's counts, and the parent session
-   * cannot see them.
+   * finished: after it answers, or when its session fails or is interrupted.
+   * `answered` says which, and `said` is empty when it is false. This is the
+   * only thing that crosses back: a caller adding up what a conversation spent
+   * needs the subagent's counts, and the parent session cannot see them.
    */
   readonly onFinished?: (report: SubagentReport) => Effect.Effect<void>;
 }
@@ -92,7 +93,13 @@ interface SubagentReport {
   /** The subagent's own session, which is where its turns are stored. */
   readonly sessionId: string;
   readonly usage: ModelUsage;
+  /** The final answer, or empty if the subagent failed or was interrupted. */
   readonly said: string;
+  /**
+   * Whether the subagent produced that final answer, as opposed to failing or
+   * being interrupted. Always present on a report from this tool.
+   */
+  readonly answered?: boolean;
 }
 
 /** Everything a subagent session needs, less the scope the tool opens itself. */
@@ -183,6 +190,7 @@ const answering = (
                   sessionId: session.id,
                   usage,
                   said: Exit.isSuccess(exit) ? exit.value : '',
+                  answered: Exit.isSuccess(exit),
                 })
               )
             )

@@ -912,7 +912,11 @@ snapshot (`src/environment-build/`); see `.specs/cloud-agent-session.md` "Enviro
   unknown tool stays unnamed. No command text, output or digest is logged. The Sandbox DO also
   stores a note of at most 2000 characters for the route's attempt. The first prompt delivered
   after that preparation carries the note in its
-  server-owned `context`, ahead of any existing context, which is never cut to make room; the note is consumed only after that prompt is handed to the wrapper.
+  server-owned `context`, after any existing context, which is never cut to make room. The note
+  escapes and normalizes untrusted command text and output, and frames them as diagnostic data in
+  `<startup-command-failures untrusted="true">` so sandbox output cannot spoof server context or
+  instructions; existing context stays whole and only the note's inner body is truncated to fit.
+  The note is consumed only after that prompt is handed to the wrapper.
   The Session DO records each command step under the `session_setup_commands` or `start_commands`
   phase, labelled with the kind and redacted command text; clients derive one row
   per failed step, with a link to its output in the preparation drawer. A workspace tail restore runs no commands.

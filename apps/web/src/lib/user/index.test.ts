@@ -2897,6 +2897,131 @@ describe('User', () => {
       expect(persistedUser?.hosted_domain).toBe('example.com');
     });
 
+    it('returns verified SSO authority on existing-user, auto-link, and new-user settlements', async () => {
+      const existingDomain = `${randomUUID()}.example.com`;
+      const existingEmail = `sso-existing@${existingDomain}`;
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: existingEmail,
+        google_user_name: 'SSO Existing',
+        hosted_domain: existingDomain,
+      });
+      const existing = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: existingDomain,
+          provider: 'google',
+          provider_account_id: `google-${existingUser.id}`,
+        },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(existing.success).toBe(true);
+      if (!existing.success) return;
+      expect(existing.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: existingDomain,
+      });
+
+      const linked = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: `github-sso-link-${existingUser.id}`,
+        },
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(linked.success).toBe(true);
+      if (!linked.success) return;
+      expect(linked.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: existingDomain,
+      });
+
+      const withoutForbid = await createOrUpdateUser(
+        {
+          google_user_email: existingEmail,
+          google_user_name: 'SSO Existing',
+          google_user_image_url: '',
+          hosted_domain: existingDomain,
+          provider: 'google',
+          provider_account_id: `google-${existingUser.id}`,
+        },
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        {}
+      );
+      expect(withoutForbid.success).toBe(true);
+      if (!withoutForbid.success) return;
+      expect(withoutForbid).not.toHaveProperty('verifiedSsoAuthority');
+
+      const newDomain = `${randomUUID()}.example.com`;
+      const newEmail = `sso-new@${newDomain}`;
+      const createdWithoutForbid = await createOrUpdateUser(
+        {
+          google_user_email: newEmail,
+          google_user_name: 'SSO New',
+          google_user_image_url: '',
+          hosted_domain: newDomain,
+          provider: 'email',
+          provider_account_id: newEmail,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' })
+      );
+      expect(createdWithoutForbid.success).toBe(true);
+      if (!createdWithoutForbid.success) return;
+      expect(createdWithoutForbid).not.toHaveProperty('verifiedSsoAuthority');
+
+      const created = await createOrUpdateUser(
+        {
+          google_user_email: `sso-new-forbid@${newDomain}`,
+          google_user_name: 'SSO New Forbid',
+          google_user_image_url: '',
+          hosted_domain: newDomain,
+          provider: 'email',
+          provider_account_id: `sso-new-forbid@${newDomain}`,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' }),
+        undefined,
+        undefined,
+        false,
+        undefined,
+        { forbidSsoRequiredDomain: true }
+      );
+      expect(created.success).toBe(true);
+      if (!created.success) return;
+      expect(created.verifiedSsoAuthority).toEqual({
+        status: 'not_required',
+        domain: newDomain,
+      });
+    });
+
     it('refuses a non-WorkOS auto-link when the account domain flipped to SSO-required', async () => {
       const domain = `${randomUUID()}.example.com`;
       const email = `sso-autolink@${domain}`;

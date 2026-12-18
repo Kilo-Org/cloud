@@ -23,6 +23,7 @@ import {
   type PasskeyChallenge,
   type PasskeyCredential,
   type PasskeySignInTicket,
+  type User,
 } from '@kilocode/db/schema';
 
 import assetLinks from '../../../public/.well-known/assetlinks.json';
@@ -33,6 +34,13 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+  userEmailDomain,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   advanceUserAuthorityVersion,
   credentialRemovalAuthorityEvent,
@@ -779,6 +787,49 @@ export async function readSignInTicket(ticket: string): Promise<PasskeySignInTic
     );
 
   return row ?? null;
+}
+
+/**
+ * Read a sign-in ticket with its owning account and live SSO authority in one
+ * primary SELECT, without redeeming it. A ticket whose user row is gone reads
+ * as `user: null` so the caller can still attribute the refusal to the ticket's
+ * `kilo_user_id`. `ssoAuthority` is undefined when {@link ssoAuthorityForUser}
+ * cannot decide from this read, so the SSO check falls back to its live
+ * resolver.
+ */
+export async function readSignInTicketWithUserAndSsoAuthority(ticket: string): Promise<{
+  ticket: PasskeySignInTicket;
+  user: User | null;
+  ssoAuthority: SsoDomainAuthority | undefined;
+} | null> {
+  const ticket_hash = hashSignInTicket(ticket);
+  const ssoClaims = ssoClaimsLateral(db);
+
+  const [row] = await db
+    .select({
+      ticket: passkey_sign_in_tickets,
+      user: kilocode_users,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: userEmailDomain,
+    })
+    .from(passkey_sign_in_tickets)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, passkey_sign_in_tickets.kilo_user_id))
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
+    .where(
+      and(
+        eq(passkey_sign_in_tickets.ticket_hash, ticket_hash),
+        isNull(passkey_sign_in_tickets.consumed_at),
+        sql`${passkey_sign_in_tickets.expires_at} > NOW()`
+      )
+    );
+
+  if (!row) return null;
+  const user = row.user ?? null;
+  return {
+    ticket: row.ticket,
+    user,
+    ssoAuthority: ssoAuthorityForUser(user, row.ssoClaims, row.ssoDomain),
+  };
 }
 
 /**

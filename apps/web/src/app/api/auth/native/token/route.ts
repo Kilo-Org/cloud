@@ -20,8 +20,7 @@ import {
   hosted_domain_specials,
   SIGNUP_STEP_UP_METHODS,
 } from '@kilocode/web-shared/lib/auth/constants';
-import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { consumeSignInTicket, readSignInTicketWithUserAndSsoAuthority } from '@/lib/auth/passkey';
 import {
   createOrUpdateUser,
   findUserBySignInCodeEmail,
@@ -352,6 +351,9 @@ async function settleNativeSignIn(params: {
   const email = result.user.google_user_email;
   const resolvedEligibility = await checkDomainSignInEligibility(email, {
     knownExistingUser: { google_user_email: email },
+    ...(result.verifiedSsoAuthority !== undefined
+      ? { preloadedSsoAuthority: result.verifiedSsoAuthority }
+      : {}),
   });
   if (!resolvedEligibility.ok) {
     return { ok: false, response: eligibilityResponse(resolvedEligibility) };
@@ -690,12 +692,12 @@ async function passkeySignIn(
   attempt: AuthAuditAttempt,
   signingSecret: Promise<string>
 ): Promise<Response> {
-  const ticket = await readSignInTicket(data.ticket);
-  if (!ticket) {
+  const resolved = await readSignInTicketWithUserAndSsoAuthority(data.ticket);
+  if (!resolved) {
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
 
-  const user = await findUserById(ticket.kilo_user_id);
+  const { ticket, user, ssoAuthority } = resolved;
   attempt.userId = ticket.kilo_user_id;
   attempt.email = user?.google_user_email ?? null;
   if (!user) {
@@ -714,6 +716,7 @@ async function passkeySignIn(
   // Same forced-SSO and blacklist gate every other native provider passes.
   const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
     knownExistingUser: { google_user_email: user.google_user_email },
+    ...(ssoAuthority !== undefined ? { preloadedSsoAuthority: ssoAuthority } : {}),
   });
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);

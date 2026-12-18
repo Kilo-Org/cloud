@@ -18,6 +18,7 @@ import {
   buildPublicClientMetadata,
   parseAuthorizationRedirect,
 } from '../../src/shared/remote-mcp-oauth';
+import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
 
 const REDIRECT_PATH = 'remote-mcp';
 
@@ -287,6 +288,9 @@ export const createRemoteMcpOAuthProvider = ({
     },
 
     async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
+      assertAllowedRemoteMcpRequestUrl(authorizationUrl, new URL(server.url), {
+        allowCrossOrigin: true,
+      });
       let redirect: string | undefined = undefined;
       try {
         redirect = await browser.identity.launchWebAuthFlow({

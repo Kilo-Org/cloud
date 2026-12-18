@@ -27,6 +27,7 @@ import {
 } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpStorageArea } from '../../src/shared/remote-mcp-storage';
 import type { RemoteMcpToolRoute } from '../../src/shared/remote-mcp-tools';
+import { assertAllowedRemoteMcpRequestUrl } from '../../src/shared/remote-mcp-url';
 import type { RemoteMcpOAuthProvider } from './remote-mcp-oauth-provider';
 import {
   AUTH_INCOMPLETE_MESSAGE,
@@ -619,6 +620,151 @@ const acquireSession = async (
   return { client: entry.client, entry, reused };
 };
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REDIRECT_HOPS = 5;
+const REDIRECT_BLOCKED_MESSAGE =
+  'Remote MCP redirect was blocked because it leaves the configured server origin.';
+
+const requestUrl = (input: RequestInfo | URL): URL => {
+  if (input instanceof URL) {
+    return input;
+  }
+  if (input instanceof Request) {
+    return new URL(input.url);
+  }
+  return new URL(input);
+};
+
+const resolveRedirectUrl = (location: string, base: URL): URL => {
+  try {
+    return new URL(location, base);
+  } catch {
+    throw new Error('Remote MCP redirect location was invalid.');
+  }
+};
+
+const BODY_HEADERS = [
+  'content-encoding',
+  'content-language',
+  'content-length',
+  'content-location',
+  'content-type',
+];
+
+const stripBodyHeaders = (headers: HeadersInit): Headers => {
+  const next = new Headers(headers);
+  for (const name of BODY_HEADERS) {
+    next.delete(name);
+  }
+  return next;
+};
+
+const cancelResponseBody = async (response: Response): Promise<void> => {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // Ignore stream cancellation failures on discarded redirect responses.
+  }
+};
+
+/*
+ * Every request the transport (and its OAuth flow) issues runs through this
+ * boundary: URLs must stay on the server origin (or a public HTTPS OAuth
+ * endpoint when OAuth is configured), redirects are handled manually so a
+ * cross-origin or downgrade Location is rejected before it is fetched, and
+ * same-origin redirects keep standard Fetch method/body rules within a small
+ * hop bound.
+ */
+const createTrustedFetch = (server: RemoteMcpServer, fetchFn: FetchLike): FetchLike => {
+  const serverUrl = new URL(server.url);
+  const allowCrossOrigin = server.auth.type === 'oauth';
+
+  return async (input, init) => {
+    let url = requestUrl(input);
+    assertAllowedRemoteMcpRequestUrl(url, serverUrl, { allowCrossOrigin });
+
+    const requestInput = input instanceof Request ? input : undefined;
+    const {
+      body: initBody,
+      headers: initHeaders,
+      method: initMethod,
+      signal: initSignal,
+      ...baseInit
+    } = init ?? {};
+    let method = (initMethod ?? requestInput?.method ?? 'GET').toUpperCase();
+    let headers = initHeaders === undefined ? undefined : new Headers(initHeaders);
+    if (headers === undefined && requestInput !== undefined) {
+      headers = new Headers(requestInput.headers);
+    }
+    /*
+     * Buffer a Request body once so it is a replayable ArrayBuffer rather than a
+     * ReadableStream, which Fetch rejects without duplex:'half' and Chromium
+     * rejects over HTTP/1.1.
+     */
+    const bufferedRequestBody =
+      initBody === undefined && requestInput !== undefined && requestInput.body !== null
+        ? await requestInput.clone().arrayBuffer()
+        : undefined;
+    let body: BodyInit | null | undefined = initBody === undefined ? bufferedRequestBody : initBody;
+    let includeBody = initBody !== undefined || bufferedRequestBody !== undefined;
+    const signal = initSignal ?? requestInput?.signal;
+
+    const buildInit = (): RequestInit => {
+      const hopInit: RequestInit = {
+        ...baseInit,
+        method,
+        redirect: 'manual',
+        ...(signal === undefined ? {} : { signal }),
+        ...(headers === undefined ? {} : { headers: new Headers(headers) }),
+      };
+      if (includeBody) {
+        hopInit.body = body ?? null;
+      }
+      return hopInit;
+    };
+
+    for (let hop = 0; ; hop += 1) {
+      // eslint-disable-next-line no-await-in-loop -- redirect hops must be followed sequentially.
+      const response = await fetchFn(url.href, buildInit());
+      if (response.type === 'opaqueredirect') {
+        // eslint-disable-next-line no-await-in-loop -- release stream before throwing.
+        await cancelResponseBody(response);
+        throw new Error(REDIRECT_BLOCKED_MESSAGE);
+      }
+      if (!REDIRECT_STATUSES.has(response.status)) {
+        return response;
+      }
+      const location = response.headers.get('location');
+      if (location === null) {
+        return response;
+      }
+      // eslint-disable-next-line no-await-in-loop -- release discarded redirect response before next hop or error.
+      await cancelResponseBody(response);
+      if (hop >= MAX_REDIRECT_HOPS) {
+        throw new Error('Remote MCP request exceeded the redirect limit.');
+      }
+      const next = resolveRedirectUrl(location, url);
+      if (next.origin !== url.origin) {
+        throw new Error(REDIRECT_BLOCKED_MESSAGE);
+      }
+      assertAllowedRemoteMcpRequestUrl(next, serverUrl, { allowCrossOrigin });
+
+      const switchToGet =
+        (response.status === 303 && method !== 'GET' && method !== 'HEAD') ||
+        ((response.status === 301 || response.status === 302) && method === 'POST');
+      if (switchToGet) {
+        method = 'GET';
+        body = null;
+        includeBody = true;
+        if (headers !== undefined) {
+          headers = stripBodyHeaders(headers);
+        }
+      }
+      url = next;
+    }
+  };
+};
+
 /*
  * A fresh transport per connect attempt: the SDK's connect() starts it, and a
  * started transport cannot be reused for the post-auth reconnect.
@@ -630,7 +776,7 @@ const makeTransport = (
 ): StreamableHTTPClientTransport =>
   new StreamableHTTPClientTransport(new URL(server.url), {
     ...(authProvider === undefined ? {} : { authProvider }),
-    fetch: fetchFn,
+    fetch: createTrustedFetch(server, fetchFn),
     requestInit: { headers: buildAuthHeaders(server.auth) },
   });
 

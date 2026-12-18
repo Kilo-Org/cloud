@@ -172,6 +172,19 @@ describe('oauth provider creation', () => {
     expect(provider.takeAuthorizationCode()).toBe('the-code');
   });
 
+  it('refuses to launch the web auth flow for a non-public authorization URL', async () => {
+    setupMocks();
+    const provider = createRemoteMcpOAuthProvider({
+      server: baseServer(),
+      storageArea: createStorage(baseServer()),
+    });
+
+    const nonPublicUrl = new URL('https://auth.example.com/authorize');
+    nonPublicUrl.hostname = [127, 0, 0, 1].join('.');
+    await expect(provider.redirectToAuthorization(nonPublicUrl)).rejects.toThrow(/public host/u);
+    expect(mocks.launchWebAuthFlow).not.toHaveBeenCalled();
+  });
+
   it('clears tokens and verifier when invalidating', async () => {
     setupMocks();
     const storage = createStorage(baseServer());

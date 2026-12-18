@@ -3,13 +3,27 @@
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
 import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import type { buildExtensionModelPickerRows as BuildExtensionModelPickerRows } from '@/src/shared/model-picker-rows';
 import { ModelPicker } from './model-picker';
 import { useModelPreferences } from './use-model-preferences';
+
+class ResizeObserverStub implements ResizeObserver {
+  disconnect(): void {}
+  observe(): void {}
+  unobserve(): void {}
+}
+
+if (!('ResizeObserver' in globalThis)) {
+  Object.defineProperty(globalThis, 'ResizeObserver', {
+    configurable: true,
+    value: ResizeObserverStub,
+    writable: true,
+  });
+}
 
 const buildRowsSpy = vi.hoisted(() => vi.fn());
 
@@ -299,5 +313,596 @@ describe('model picker deferred preferences', () => {
       enabled: true,
       organizationId: undefined,
     });
+  });
+});
+
+describe('model picker virtualization', () => {
+  const catalogSize = 240;
+  const largeCatalog = Array.from({ length: catalogSize }, (_, index) =>
+    gatewayModel(`org/model-${index}`, `Model ${index}`)
+  );
+  const originalScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
+  let scrollToSpy: ReturnType<typeof vi.fn>;
+
+  const restoreProperty = (
+    target: object,
+    key: string,
+    descriptor: PropertyDescriptor | undefined
+  ): void => {
+    if (descriptor) {
+      Object.defineProperty(target, key, descriptor);
+    } else {
+      Reflect.deleteProperty(target, key);
+    }
+  };
+
+  beforeEach(() => {
+    buildRowsSpy.mockClear();
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set<string>(),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    scrollToSpy = vi.fn();
+    Object.defineProperty(Element.prototype, 'scrollTo', {
+      configurable: true,
+      value: scrollToSpy,
+      writable: true,
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function readRect(
+      this: Element
+    ): DOMRect {
+      const height = this.getAttribute('role') === 'dialog' ? 600 : 0;
+      const width = this.getAttribute('role') === 'dialog' ? 400 : 0;
+      return {
+        bottom: height,
+        height,
+        left: 0,
+        right: width,
+        toJSON: () => ({}),
+        top: 0,
+        width,
+        x: 0,
+        y: 0,
+      };
+    });
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(
+      function readOffsetHeight(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 600 : 0;
+      }
+    );
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(
+      function readOffsetWidth(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 400 : 0;
+      }
+    );
+    vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function readScrollHeight(
+      this: Element
+    ) {
+      return this.getAttribute('role') === 'dialog' ? 20_000 : 0;
+    });
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function readClientHeight(
+      this: Element
+    ) {
+      return this.getAttribute('role') === 'dialog' ? 600 : 0;
+    });
+  });
+
+  afterEach(() => {
+    restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
+    vi.restoreAllMocks();
+  });
+
+  it('mounts only a bounded window of rows for a large catalog', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    expect(buildRowsSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(view.getByLabelText('Model'));
+    expect(buildRowsSpy).toHaveBeenCalledOnce();
+
+    const mountedRows = document.querySelectorAll('[data-model-row]');
+    expect(mountedRows.length).toBeGreaterThan(0);
+    expect(mountedRows.length).toBeLessThan(60);
+  });
+
+  it('exposes the virtualized list as a labeled group', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    expect(view.getByRole('group', { name: 'Models' })).toBeTruthy();
+    expect(view.queryByRole('listbox')).toBeNull();
+  });
+
+  it('keeps the virtualized list container out of the tab order', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const container = view.getByRole('group', { name: 'Models' }).parentElement;
+    if (container === null) {
+      throw new Error('Expected the list container around the model group');
+    }
+
+    expect(container.hasAttribute('tabindex')).toBe(false);
+
+    container.focus();
+    expect(document.activeElement).not.toBe(container);
+  });
+
+  it('scrolls a selected model near the end into view and focuses search without scrolling', () => {
+    const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus');
+    const view = renderModelPicker({ model: 'org/model-239', modelOptions: largeCatalog });
+
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const search = view.getByLabelText('Search models');
+    expect(document.activeElement).toBe(search);
+    expect(focusSpy.mock.calls.some(([options]) => options?.preventScroll === true)).toBe(true);
+
+    const scrollTops = scrollToSpy.mock.calls.map(call => {
+      const arg: unknown = call[0];
+      return typeof arg === 'object' && arg !== null ? (arg as { top?: number }).top : undefined;
+    });
+    expect(scrollTops.some(top => typeof top === 'number' && top > 0)).toBe(true);
+  });
+
+  it('resets scroll position to the top when the search changes', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    Object.defineProperty(dialog, 'scrollTop', { configurable: true, value: 400, writable: true });
+    scrollToSpy.mockClear();
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'model 1' } });
+
+    expect(dialog.scrollTop).toBe(0);
+    expect(scrollToSpy).toHaveBeenCalledWith(expect.objectContaining({ top: 0 }));
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('keeps the no-match empty state and clear-search behavior', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'no-such-model' } });
+
+    expect(view.getByText(/No models match/)).toBeTruthy();
+    fireEvent.click(view.getByRole('button', { name: 'Clear search' }));
+
+    expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);
+  });
+
+  it('keeps keyboard focus inside the dialog when the focused row unmounts', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButton = document.querySelector<HTMLElement>('[data-index] button[data-model-id]');
+    if (rowButton === null) {
+      throw new Error('Expected a mounted model row');
+    }
+
+    rowButton.focus();
+    expect(document.activeElement).toBe(rowButton);
+
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'model 239' } });
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(
+      dialog.querySelector('button[data-model-id="org/model-239"]')
+    );
+  });
+
+  it('tabs past the last mounted row by scrolling the virtualizer', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastMountedRowButton = rowButtons.at(-1);
+    if (lastMountedRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    lastMountedRowButton.focus();
+    fireEvent.keyDown(lastMountedRowButton, { key: 'Tab' });
+
+    const rowElement = lastMountedRowButton.closest<HTMLElement>('[data-index]');
+    const starButton = rowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    expect(document.activeElement).toBe(starButton);
+
+    scrollToSpy.mockClear();
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    const scrollTops = scrollToSpy.mock.calls.map(call => {
+      const arg: unknown = call[0];
+      return typeof arg === 'object' && arg !== null ? (arg as { top?: number }).top : undefined;
+    });
+    expect(scrollTops.some(top => typeof top === 'number')).toBe(true);
+    expect(document.activeElement).not.toBe(view.getByLabelText('Close model picker'));
+  });
+
+  it('drops a pending focus target once its row leaves the filtered rows', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastRowButton = rowButtons.at(-1);
+    if (lastRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    const lastRowElement = lastRowButton.closest<HTMLElement>('[data-index]');
+    lastRowButton.focus();
+    fireEvent.keyDown(lastRowButton, { key: 'Tab' });
+
+    const starButton = lastRowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    expect(document.activeElement).toBe(starButton);
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    const search = view.getByLabelText('Search models');
+    if (!(search instanceof HTMLInputElement)) {
+      throw new Error('Search models must be an input');
+    }
+
+    fireEvent.change(search, { target: { value: 'model 0' } });
+    search.focus();
+    fireEvent.change(search, { target: { value: '' } });
+
+    const focusedRow = document.activeElement?.closest<HTMLElement>('[data-index]');
+    expect(focusedRow === null || focusedRow === undefined).toBe(true);
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('does not steal focus when a pending focus target resolves after blurring to another control', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastRowButton = rowButtons.at(-1);
+    if (lastRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    const lastRowElement = lastRowButton.closest<HTMLElement>('[data-index]');
+    const lastRowIndex = Number(lastRowElement?.dataset['index']);
+    const targetModelId = `org/model-${lastRowIndex}`;
+    lastRowButton.focus();
+    fireEvent.keyDown(lastRowButton, { key: 'Tab' });
+
+    const starButton = lastRowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    expect(document.activeElement).toBe(starButton);
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    starButton.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    const search = view.getByLabelText('Search models');
+    if (!(search instanceof HTMLInputElement)) {
+      throw new Error('Search models must be an input');
+    }
+
+    search.focus();
+    expect(document.activeElement).toBe(search);
+
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set([targetModelId]),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    view.rerender(
+      modelPickerElement({
+        model: 'org/model-0',
+        modelOptions: largeCatalog,
+      })
+    );
+
+    expect(
+      document.querySelector<HTMLElement>(`button[data-model-id="${targetModelId}"]`)
+    ).not.toBeNull();
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('keeps focus in search when a pending focus target still matches the search', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastRowButton = rowButtons.at(-1);
+    if (lastRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    const lastRowElement = lastRowButton.closest<HTMLElement>('[data-index]');
+    const lastRowIndex = Number(lastRowElement?.dataset['index']);
+    const pendingModelId = `org/model-${lastRowIndex}`;
+    lastRowButton.focus();
+    fireEvent.keyDown(lastRowButton, { key: 'Tab' });
+
+    const starButton = lastRowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    expect(document.activeElement).toBe(starButton);
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    const search = view.getByLabelText('Search models');
+    if (!(search instanceof HTMLInputElement)) {
+      throw new Error('Search models must be an input');
+    }
+
+    search.focus();
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: pendingModelId } });
+
+    expect(
+      document.querySelector<HTMLElement>(`button[data-model-id="${pendingModelId}"]`)
+    ).not.toBeNull();
+    expect(document.activeElement).toBe(search);
+  });
+
+  it('restores focus to a visible row rather than an offscreen overscan row', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function readRect(
+      this: Element
+    ): DOMRect {
+      if (this.getAttribute('role') === 'dialog') {
+        return {
+          bottom: 600,
+          height: 600,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: 0,
+          width: 400,
+          x: 0,
+          y: 0,
+        };
+      }
+
+      const index = this instanceof HTMLElement ? Number(this.dataset['index']) : Number.NaN;
+      if (!Number.isNaN(index)) {
+        return {
+          bottom: index * 48 + 48,
+          height: 48,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: index * 48,
+          width: 400,
+          x: 0,
+          y: index * 48,
+        };
+      }
+
+      return {
+        bottom: 0,
+        height: 0,
+        left: 0,
+        right: 0,
+        toJSON: () => ({}),
+        top: 0,
+        width: 0,
+        x: 0,
+        y: 0,
+      };
+    });
+
+    const mountedButtons = [
+      ...dialog.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const overscanButton = mountedButtons.findLast(button => {
+      const row = button.closest<HTMLElement>('[data-index]');
+      return row !== null && Number(row.dataset['index']) > 12;
+    });
+    if (overscanButton === undefined) {
+      throw new Error('Expected a mounted overscan row');
+    }
+
+    overscanButton.focus();
+    expect(document.activeElement).toBe(overscanButton);
+
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'model 2' } });
+
+    const activeRow = document.activeElement?.closest<HTMLElement>('[data-index]');
+    if (activeRow === null || activeRow === undefined) {
+      throw new Error('Expected focus to be restored inside a row');
+    }
+
+    const rect = activeRow.getBoundingClientRect();
+    expect(rect.bottom).toBeGreaterThan(0);
+    expect(rect.top).toBeLessThan(600);
+  });
+
+  it('restores focus to a row visible below the sticky chrome', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    const search = view.getByLabelText('Search models');
+    const chromeElement = search.parentElement;
+    if (chromeElement === null) {
+      throw new Error('Expected the sticky search chrome around the search input');
+    }
+
+    const chromeBottom = 144;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function readRect(
+      this: Element
+    ): DOMRect {
+      if (this === chromeElement) {
+        return {
+          bottom: chromeBottom,
+          height: chromeBottom,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: 0,
+          width: 400,
+          x: 0,
+          y: 0,
+        };
+      }
+
+      if (this.getAttribute('role') === 'dialog') {
+        return {
+          bottom: 600,
+          height: 600,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: 0,
+          width: 400,
+          x: 0,
+          y: 0,
+        };
+      }
+
+      const index = this instanceof HTMLElement ? Number(this.dataset['index']) : Number.NaN;
+      if (!Number.isNaN(index)) {
+        return {
+          bottom: index * 48 + 48,
+          height: 48,
+          left: 0,
+          right: 400,
+          toJSON: () => ({}),
+          top: index * 48,
+          width: 400,
+          x: 0,
+          y: index * 48,
+        };
+      }
+
+      return {
+        bottom: 0,
+        height: 0,
+        left: 0,
+        right: 0,
+        toJSON: () => ({}),
+        top: 0,
+        width: 0,
+        x: 0,
+        y: 0,
+      };
+    });
+
+    const firstModelButton = dialog.querySelector<HTMLElement>(
+      '[data-index] button[data-model-id]'
+    );
+    if (firstModelButton === null) {
+      throw new Error('Expected a mounted model row');
+    }
+
+    firstModelButton.focus();
+    expect(document.activeElement).toBe(firstModelButton);
+
+    fireEvent.change(search, { target: { value: 'model 2' } });
+
+    const activeRow = document.activeElement?.closest<HTMLElement>('[data-index]');
+    if (activeRow === null || activeRow === undefined) {
+      throw new Error('Expected focus to be restored inside a row');
+    }
+
+    const rect = activeRow.getBoundingClientRect();
+    expect(rect.top).toBeGreaterThanOrEqual(chromeBottom);
+    expect(rect.bottom).toBeLessThanOrEqual(600);
+  });
+
+  it('follows a pending focus target after favorites reorder the rows', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastRowButton = rowButtons.at(-1);
+    if (lastRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    const lastRowElement = lastRowButton.closest<HTMLElement>('[data-index]');
+    const lastRowIndex = Number(lastRowElement?.dataset['index']);
+    const targetModelId = `org/model-${lastRowIndex}`;
+    lastRowButton.focus();
+    fireEvent.keyDown(lastRowButton, { key: 'Tab' });
+
+    const starButton = lastRowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set([targetModelId]),
+      refetch: vi.fn(),
+      status: 'ready',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    view.rerender(
+      modelPickerElement({
+        model: 'org/model-0',
+        modelOptions: largeCatalog,
+      })
+    );
+
+    expect(document.activeElement).toBe(
+      document.querySelector(`button[data-model-id="${targetModelId}"]`)
+    );
+  });
+
+  it('skips disabled star buttons when tabbing between rows', () => {
+    mockUseModelPreferences.mockReturnValue({
+      favorites: new Set<string>(),
+      refetch: vi.fn(),
+      status: 'loading',
+      toggleError: false,
+      toggleFavorite: vi.fn(),
+    });
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const [firstRowButton, secondRowButton] = rowButtons;
+    if (firstRowButton === undefined || secondRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    firstRowButton.focus();
+    fireEvent.keyDown(firstRowButton, { key: 'Tab' });
+
+    expect(document.activeElement).toBe(secondRowButton);
   });
 });

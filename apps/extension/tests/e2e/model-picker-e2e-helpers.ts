@@ -8,6 +8,7 @@ export const selectModelById = async (sidePanel: Page, modelId: string): Promise
   await sidePanel.getByLabel('Model').click();
 
   const dialog = modelDialog(sidePanel);
+  await dialog.getByLabel('Search models').fill(modelId);
   const option = dialog.locator(`button[data-model-id="${modelId}"]`);
 
   await expect(option).toBeVisible({ timeout: 30_000 });

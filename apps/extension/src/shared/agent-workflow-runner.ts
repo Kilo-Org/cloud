@@ -212,7 +212,12 @@ const textPrecheck = (wanted) => {
         const code = raw.charCodeAt(i);
         if (isTextSpace(code)) { continue; }
         const folded = foldTextCode(code);
-        if (folded < 0) { return true; }
+        if (folded < 0) {
+          // Target has no surrogate code units (the loop above bailed), and
+          // astral characters cannot case-fold to a BMP target, so skip them.
+          if (code >= 0xd800 && code <= 0xdfff) { continue; }
+          return true;
+        }
         if (folded === target[matched]) {
           matched += 1;
           if (matched === targetLen) { return true; }

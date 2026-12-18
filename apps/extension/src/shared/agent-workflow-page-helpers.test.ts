@@ -494,6 +494,45 @@ describe('text precheck correctness', () => {
     expect((result.value as { result: boolean }).result).toBe(true);
   });
 
+  it('does not read innerText for absent text on a page containing emoji', async () => {
+    document.body.innerHTML = '<p>Hello 🎉 world</p>';
+    const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');
+    let reads = 0;
+    Object.defineProperty(document.body, 'innerText', {
+      configurable: true,
+      get: () => {
+        reads += 1;
+        return 'Hello 🎉 world';
+      },
+    });
+
+    let result: WorkflowScriptEnvelope | null = null;
+    try {
+      result = await runPageCode('return { done: true, result: page.hasText("goodbye") };');
+    } finally {
+      if (bodyDesc) {
+        Object.defineProperty(document.body, 'innerText', bodyDesc);
+      } else {
+        Reflect.deleteProperty(document.body, 'innerText');
+      }
+    }
+
+    expect(result?.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result?.value as { result: boolean } | undefined)?.result).toBe(false);
+    expect(reads).toBe(0);
+  });
+
+  it('still matches text on a page containing emoji', async () => {
+    document.body.innerHTML = '<p>Hello world 🎉</p>';
+
+    const result = await runPageCode('return { done: true, result: page.hasText("hello world") };');
+
+    expect(result.ok).toBe(true);
+    // eslint-disable-next-line typescript-eslint/no-unsafe-type-assertion -- test-only shape
+    expect((result.value as { result: boolean }).result).toBe(true);
+  });
+
   it('falls back to innerText when text-transform can expand case-mapped characters', async () => {
     document.body.innerHTML = '<p>straße</p>';
     const bodyDesc = Object.getOwnPropertyDescriptor(document.body, 'innerText');

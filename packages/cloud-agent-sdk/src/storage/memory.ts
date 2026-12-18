@@ -214,6 +214,10 @@ function createMemoryStorage(): SessionStorage {
       return part ? createReadonlyPartView(part) : undefined;
     },
 
+    hasPart(messageId, partId) {
+      return parts.get(messageId)?.some(item => item.id === partId) ?? false;
+    },
+
     getPartIds(messageId) {
       return (parts.get(messageId) ?? []).map(p => p.id);
     },

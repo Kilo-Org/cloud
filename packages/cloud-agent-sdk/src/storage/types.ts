@@ -34,6 +34,11 @@ type SessionStorage = {
    */
   getPart(messageId: string, partId: string): ReadonlyPart | undefined;
   /**
+   * Whether the message stores the part. Optional so existing custom storage
+   * implementations remain compatible; callers fall back to `getPart`.
+   */
+  hasPart?(messageId: string, partId: string): boolean;
+  /**
    * Ids of the message's stored parts in storage order, without rebuilding the
    * `getParts` snapshot. The array is a copy, safe to iterate while storage
    * mutates. Same visibility of already accepted deltas as `getParts`.

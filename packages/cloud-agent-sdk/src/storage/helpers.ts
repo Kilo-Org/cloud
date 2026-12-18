@@ -453,6 +453,58 @@ function createReadonlyPartView(part: Part): ReadonlyPart {
 }
 
 /**
+ * Read-only view whose `text` is materialized on first read, so a presence or
+ * metadata check on a part with buffered deltas does not concatenate them.
+ */
+function createLazyTextPartView(part: Part, readText: () => string): ReadonlyPart {
+  let materialized = false;
+  let text = '';
+  return new Proxy(part, {
+    get(target, prop, receiver) {
+      if (prop === 'text') {
+        if (!materialized) {
+          text = readText();
+          materialized = true;
+        }
+        return text;
+      }
+      return Reflect.get(target, prop, receiver);
+    },
+    set() {
+      return true;
+    },
+    deleteProperty() {
+      return true;
+    },
+    defineProperty() {
+      return true;
+    },
+  });
+}
+
+/**
+ * Merge pending part ids into an ascending stored id list without draining the
+ * pending deltas. Returns a fresh array; ids already stored keep their order.
+ */
+function mergePendingPartIds(
+  storedIds: readonly string[],
+  pendingIds: ReadonlyMap<string, unknown>
+): string[] {
+  const merged = [...storedIds];
+  if (pendingIds.size === 0) return merged;
+  const stored = new Set(storedIds);
+  const additions: string[] = [];
+  for (const partId of pendingIds.keys()) {
+    if (stored.has(partId)) continue;
+    stored.add(partId);
+    additions.push(partId);
+  }
+  if (additions.length === 0) return merged;
+  additions.sort(compareStringIds);
+  return mergeSortedIds(merged, additions);
+}
+
+/**
  * Append a batch of streamed chunks to a text part with a single allocation.
  *
  * The delta path buffers every `message.part.delta` and joins the batch once
@@ -646,9 +698,11 @@ export {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createLazyTextPartView,
   createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
+  mergePendingPartIds,
   createSubscriberRegistry,
   forgetPartUpdateTime,
   applyMessageIdBatch,

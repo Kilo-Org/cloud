@@ -466,6 +466,27 @@ describe('createMemoryStorage', () => {
     });
   });
 
+  describe('part lookups', () => {
+    test('hasPart reports stored parts only', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'hello'));
+
+      expect(s.hasPart?.('msg-1', 'p-1')).toBe(true);
+      expect(s.hasPart?.('msg-1', 'missing')).toBe(false);
+      expect(s.hasPart?.('other', 'p-1')).toBe(false);
+    });
+
+    test('getPart and getPartIds reflect accepted deltas', () => {
+      s.upsertPart('msg-1', makePart('p-2', 'msg-1', 'two'));
+      s.applyPartDelta('msg-1', 'p-1', 'text', 'one');
+      s.applyPartDelta('msg-1', 'p-2', 'text', '!');
+
+      expect(s.getPartIds('msg-1')).toEqual(['p-1', 'p-2']);
+      const part = s.getPart('msg-1', 'p-2');
+      expect((part as (Part & { text: string }) | undefined)?.text).toBe('two!');
+      expect(s.getPart('msg-1', 'missing')).toBeUndefined();
+    });
+  });
+
   describe('subscribe', () => {
     test('messageIds subscription fires on new message insert', () => {
       const cb = jest.fn();

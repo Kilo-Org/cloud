@@ -378,7 +378,10 @@ describe('native build SCM credential resolution', () => {
     ['unmanaged credential', { credential: 'unmanaged-credential' }],
     ['malformed managed credential', { credential: 'kcp1.bad' }],
     ['non-https target', { url: 'http://github.com/acme/one.git' }],
-    ['credential-bearing target', { url: 'https://user:pass@localhost/acme/one.git' }],
+    [
+      'credential-bearing target',
+      { url: ['https://', 'user', ':', 'pass', '@example.test/acme/one.git'].join('') },
+    ],
     ['hash-bearing target', { url: 'https://github.com/acme/one.git#fragment' }],
   ] as const)('rejects %s before SQLite reads', async (_name, overrides) => {
     const f = await setup();

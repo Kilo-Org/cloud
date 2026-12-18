@@ -390,12 +390,16 @@ const createPageLoadWaiter = (
   let mainFrameId: string | undefined = undefined;
   // Per-frame start counts, so a subframe restart never hides a pre-response main-frame stop.
   const frameStarts = new Map<string, number>();
+  // Start sequence so a `load` completed before the target frame is known can be invalidated later.
+  let frameStartSequence = 0;
+  const lastFrameStartSequence = new Map<string, number>();
   const pendingFrameCompletions = new Map<
     string,
     { readonly generation: number; readonly kind: BrowserToolPageLoadEvent['kind'] }
   >();
   let completed = false;
   let completedAtGeneration = 0;
+  let completedAtFrameStartSequence = 0;
   let completedFrameId: string | undefined = undefined;
   let completedKind: BrowserToolPageLoadEvent['kind'] | undefined = undefined;
   let finished = false;
@@ -427,8 +431,32 @@ const createPageLoadWaiter = (
   const clearCompletion = (): void => {
     completed = false;
     completedAtGeneration = 0;
+    completedAtFrameStartSequence = 0;
     completedFrameId = undefined;
     completedKind = undefined;
+  };
+
+  const completionMatchesTarget = (): boolean => {
+    if (
+      !completed ||
+      completedKind === undefined ||
+      !matchesTarget(completedFrameId, completedKind)
+    ) {
+      return false;
+    }
+
+    if (completedKind === 'load' && completedFrameId === undefined) {
+      const target = targetFrameId();
+
+      if (
+        target !== undefined &&
+        (lastFrameStartSequence.get(target) ?? 0) > completedAtFrameStartSequence
+      ) {
+        return false;
+      }
+    }
+
+    return true;
   };
 
   const finish = (result: PageLoadWaitResult): void => {
@@ -439,6 +467,7 @@ const createPageLoadWaiter = (
     finished = true;
     finalResult = result;
     frameStarts.clear();
+    lastFrameStartSequence.clear();
     pendingFrameCompletions.clear();
 
     if (timer !== undefined) {
@@ -455,13 +484,7 @@ const createPageLoadWaiter = (
   };
 
   const maybeResolve = (): void => {
-    if (
-      finished ||
-      !completed ||
-      completedKind === undefined ||
-      resolveWait === undefined ||
-      !matchesTarget(completedFrameId, completedKind)
-    ) {
+    if (finished || resolveWait === undefined || !completionMatchesTarget()) {
       return;
     }
 
@@ -469,11 +492,7 @@ const createPageLoadWaiter = (
   };
 
   const adoptPendingCompletion = (): void => {
-    if (
-      completed &&
-      completedKind !== undefined &&
-      !matchesTarget(completedFrameId, completedKind)
-    ) {
+    if (completed && !completionMatchesTarget()) {
       clearCompletion();
     }
 
@@ -485,6 +504,7 @@ const createPageLoadWaiter = (
         pendingFrameCompletions.delete(target);
         completed = true;
         completedAtGeneration = pending.generation;
+        completedAtFrameStartSequence = frameStartSequence;
         completedFrameId = target;
         completedKind = pending.kind;
       }
@@ -511,6 +531,8 @@ const createPageLoadWaiter = (
       if (event.frameId !== undefined) {
         const starts = (frameStarts.get(event.frameId) ?? 0) + 1;
         frameStarts.set(event.frameId, starts);
+        frameStartSequence += 1;
+        lastFrameStartSequence.set(event.frameId, frameStartSequence);
         pendingFrameCompletions.delete(event.frameId);
 
         if (
@@ -530,6 +552,7 @@ const createPageLoadWaiter = (
     if (matchesTarget(event.frameId, event.kind)) {
       completed = true;
       completedAtGeneration = generation;
+      completedAtFrameStartSequence = frameStartSequence;
       completedFrameId = event.frameId;
       completedKind = event.kind;
       maybeResolve();
@@ -554,6 +577,7 @@ const createPageLoadWaiter = (
 
     finished = true;
     frameStarts.clear();
+    lastFrameStartSequence.clear();
     pendingFrameCompletions.clear();
 
     if (timer !== undefined) {
@@ -589,11 +613,7 @@ const createPageLoadWaiter = (
       clearCompletion();
     }
 
-    if (
-      completed &&
-      completedKind !== undefined &&
-      matchesTarget(completedFrameId, completedKind)
-    ) {
+    if (completionMatchesTarget()) {
       finish({});
       return Promise.resolve({});
     }
@@ -642,17 +662,6 @@ interface NavigationResult {
  * for a same-document navigation; `frameId` names the frame the browser
  * navigated.
  */
-const resolveMainFrameId = async (
-  session: BrowserToolPageActionSession
-): Promise<string | undefined> => {
-  try {
-    const parsed = cdpFrameTreeSchema.safeParse(await session.send('Page.getFrameTree'));
-    return parsed.success ? parsed.data.frameTree.frame.id : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
 const navigateToUrl = async (
   session: BrowserToolPageActionSession,
   url: string
@@ -671,6 +680,17 @@ const navigateToUrl = async (
     ...(frameId === undefined ? {} : { frameId }),
     ...(loaderId === undefined ? {} : { loaderId }),
   };
+};
+
+const resolveMainFrameId = async (
+  session: BrowserToolPageActionSession
+): Promise<string | undefined> => {
+  try {
+    const parsed = cdpFrameTreeSchema.safeParse(await session.send('Page.getFrameTree'));
+    return parsed.success ? parsed.data.frameTree.frame.id : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 const resolveElementObjectId = async (

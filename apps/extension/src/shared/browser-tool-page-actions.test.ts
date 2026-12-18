@@ -389,6 +389,39 @@ describe('browser-tool-page-actions', () => {
       expect(readyStateReads()).toBe(0);
     });
 
+    it('does not end a new navigation on a load completed before the main frame restarted', async () => {
+      const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
+
+      handlers.set('Page.getFrameTree', () => ({ frameTree: { frame: { id: 'main' } } }));
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({ kind: 'load' });
+        emitPageLoad({ frameId: 'main', kind: 'frame-started-loading' });
+        return {};
+      });
+
+      let settled = false;
+      const pending = (async () => {
+        const result = await runPageBrowserTool(
+          'browser_navigate',
+          { url: 'https://example.com/next' },
+          session,
+          { tabId: 1, tabsApi: tabsWithOnePage().tabsApi }
+        );
+
+        settled = true;
+        return result;
+      })();
+
+      await flushTasks();
+      expect(settled).toBe(false);
+
+      emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+      const result = await pending;
+
+      expect(result.ok).toBe(true);
+      expect(readyStateReads()).toBe(0);
+    });
+
     it('completes a bfcache history restore on a main-frame stopped event', async () => {
       const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
 

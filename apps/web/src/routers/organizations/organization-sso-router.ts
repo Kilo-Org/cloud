@@ -43,6 +43,10 @@ import {
   WorkOsOrganizationLinkError,
   linkWorkOsOrganization,
 } from '@/lib/organizations/workos-organization-link';
+import {
+  invalidateAllSsoDiscoveryWorkosFallback,
+  invalidateSsoDiscoveryWorkosFallbackDomain,
+} from '@/lib/auth/sso-discovery-workos-fallback';
 
 const OrgIdSchema = OrganizationIdInputSchema;
 
@@ -384,6 +388,7 @@ export const organizationSsoRouter = createTRPCRouter({
       });
 
       if (!workOSOrg) await recordLocalDeletion();
+      invalidateAllSsoDiscoveryWorkosFallback();
 
       return successResult({ message: 'SSO configuration deleted successfully' });
     }),
@@ -565,6 +570,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain added successfully' });
     }),
@@ -617,6 +623,7 @@ export const organizationSsoRouter = createTRPCRouter({
       };
 
       await withWebAuthorityWriter(apply);
+      invalidateSsoDiscoveryWorkosFallbackDomain(domain);
 
       return successResult({ message: 'SSO domain removed successfully' });
     }),

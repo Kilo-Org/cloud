@@ -4,6 +4,7 @@ import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import { getAllUserProviders, getWorkOSOrganization } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isNewAccountEligibleForMagicLink } from '@/lib/auth/email-signin-eligibility';
+import { invalidateAllSsoDiscoveryWorkosFallback } from '@/lib/auth/sso-discovery-workos-fallback';
 
 jest.mock('@sentry/nextjs');
 jest.mock('@/lib/auth/verify-turnstile-jwt');
@@ -38,6 +39,7 @@ const request = (body: unknown) =>
 describe('POST /api/sso/organizations', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    invalidateAllSsoDiscoveryWorkosFallback();
     mockVerifyTurnstileJWT.mockResolvedValue({ success: true, token: {} } as Awaited<
       ReturnType<typeof verifyTurnstileJWT>
     >);
@@ -144,6 +146,144 @@ describe('POST /api/sso/organizations', () => {
     await expect((await POST(request({ email: 'user@example.com' }))).json()).resolves.toEqual({
       kind: 'sso',
       organizationId: 'workos-org-1',
+    });
+  });
+
+  it('reuses a bound WorkOS organization id for a new user without calling WorkOS', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'new@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('reuses a bound WorkOS organization id for a linked WorkOS hosted domain without calling WorkOS', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+        workosHostedDomain: 'example.com',
+      },
+    });
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+  });
+
+  it('reuses a bound WorkOS organization id for a primary email domain without calling WorkOS', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+      },
+    });
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: 'workos-bound-org',
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-bound-org',
+    });
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('treats a blank bound WorkOS organization id as unbound legacy SSO', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: '   ',
+    });
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect((await POST(request({ email: 'user@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('example.com');
+  });
+
+  it('caches legacy fallback WorkOS lookups across discovery requests', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
+    });
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect((await POST(request({ email: 'one@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    await expect((await POST(request({ email: 'two@example.com' }))).json()).resolves.toEqual({
+      kind: 'sso',
+      organizationId: 'workos-org-1',
+    });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not repeat the domain authority lookup when workosHostedDomain matches primaryEmailDomain', async () => {
+    mockGetAllUserProviders.mockResolvedValue({
+      kind: 'found',
+      user: {
+        kiloUserId: 'user-1',
+        providers: ['google'],
+        primaryEmail: 'employee@example.com',
+        workosHostedDomain: 'example.com',
+      },
+    });
+
+    await expect((await POST(request({ email: 'employee@example.com' }))).json()).resolves.toEqual({
+      kind: 'existing',
+      providers: ['google'],
+    });
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledTimes(1);
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the legacy WorkOS fallback lookup errors', async () => {
+    mockResolveSsoAuthorityForDomain.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
+    });
+    mockGetWorkOSOrganization.mockRejectedValue(new Error('WorkOS unavailable'));
+
+    const response = await POST(request({ email: 'user@example.com' }));
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Unable to find sign-in methods. Please try again.',
     });
   });
 

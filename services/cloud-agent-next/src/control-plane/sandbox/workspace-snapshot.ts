@@ -31,6 +31,10 @@ import {
 export const WORKSPACE_SNAPSHOT_IDLE_MS = 60_000;
 /** A captured workspace is restorable for 30 days. After that the descriptor is kept but unusable. */
 export const WORKSPACE_SNAPSHOT_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+/** How long snapshot metadata stays in the in-memory cache before SQLite is read again. */
+export const WORKSPACE_SNAPSHOT_CACHE_TTL_MS = 60_000;
+/** Maximum number of workspace descriptor entries cached per DO storage. */
+export const WORKSPACE_SNAPSHOT_CACHE_MAX_ENTRIES = 64;
 const descriptorSchema = workspaceSnapshotIdentitySchema.extend({
   provider: snapshotProviderSchema.default('cloudflare-containers'),
   captureId: z.string().uuid().optional(),
@@ -91,6 +95,109 @@ const runtimeIdentitySchema = z.object({
 });
 export type WorkspaceSnapshotDescriptor = z.infer<typeof descriptorSchema>;
 export type WorkspaceSnapshotAllocation = z.infer<typeof allocationSchema>;
+
+type WorkspaceSnapshotAllocationCacheEntry = {
+  value: WorkspaceSnapshotAllocation;
+  serialized: string;
+  expiresAt: number;
+};
+type WorkspaceSnapshotDescriptorCacheEntry = {
+  value: WorkspaceSnapshotDescriptor;
+  serialized: string;
+  expiresAt: number;
+};
+type WorkspaceSnapshotCache = {
+  allocation?: WorkspaceSnapshotAllocationCacheEntry;
+  descriptors: Map<string, WorkspaceSnapshotDescriptorCacheEntry>;
+};
+/** Snapshot metadata is scoped to one DO storage so all RouteDatabase wrappers share rows. */
+const workspaceSnapshotCaches = new WeakMap<object, WorkspaceSnapshotCache>();
+
+function workspaceSnapshotCacheKey(db: RouteDatabase): object {
+  return db.$client;
+}
+
+function cachedWorkspaceSnapshotCache(db: RouteDatabase): WorkspaceSnapshotCache | undefined {
+  return workspaceSnapshotCaches.get(workspaceSnapshotCacheKey(db));
+}
+
+function workspaceSnapshotCache(db: RouteDatabase): WorkspaceSnapshotCache {
+  const key = workspaceSnapshotCacheKey(db);
+  let cache = workspaceSnapshotCaches.get(key);
+  if (cache === undefined) {
+    cache = { descriptors: new Map() };
+    workspaceSnapshotCaches.set(key, cache);
+  }
+  return cache;
+}
+
+function cacheEntryFresh(expiresAt: number, now: number): boolean {
+  return expiresAt > now;
+}
+
+function setDescriptorCacheEntry(
+  db: RouteDatabase,
+  workspaceId: string,
+  value: WorkspaceSnapshotDescriptor,
+  serialized: string,
+  now: number
+): void {
+  const cache = workspaceSnapshotCache(db);
+  cache.descriptors.delete(workspaceId);
+  while (cache.descriptors.size >= WORKSPACE_SNAPSHOT_CACHE_MAX_ENTRIES) {
+    const oldest = cache.descriptors.keys().next().value;
+    if (oldest === undefined) break;
+    cache.descriptors.delete(oldest);
+  }
+  cache.descriptors.set(workspaceId, {
+    value,
+    serialized,
+    expiresAt: now + WORKSPACE_SNAPSHOT_CACHE_TTL_MS,
+  });
+}
+
+function cacheDescriptor(
+  db: RouteDatabase,
+  workspaceId: string,
+  raw: unknown,
+  now: number
+): WorkspaceSnapshotDescriptor | null {
+  const parsed = descriptorSchema.safeParse(raw);
+  if (!parsed.success) {
+    cachedWorkspaceSnapshotCache(db)?.descriptors.delete(workspaceId);
+    return null;
+  }
+  setDescriptorCacheEntry(db, workspaceId, parsed.data, JSON.stringify(parsed.data), now);
+  return parsed.data;
+}
+
+function readWorkspaceSnapshotData(db: RouteDatabase, workspaceId: string): unknown {
+  return db
+    .select()
+    .from(workspaceDiskSnapshots)
+    .where(eq(workspaceDiskSnapshots.workspace_id, workspaceId))
+    .get()?.data;
+}
+
+function readFreshWorkspaceSnapshot(
+  db: RouteDatabase,
+  workspaceId: string
+): { raw: unknown; descriptor: WorkspaceSnapshotDescriptor | null } {
+  const raw = readWorkspaceSnapshotData(db, workspaceId);
+  const descriptor = cacheDescriptor(db, workspaceId, raw, Date.now());
+  return { raw, descriptor };
+}
+
+export function invalidateWorkspaceSnapshotCache(db: RouteDatabase, workspaceId?: string): void {
+  const cache = cachedWorkspaceSnapshotCache(db);
+  if (cache === undefined) return;
+  if (workspaceId !== undefined) {
+    cache.descriptors.delete(workspaceId);
+    return;
+  }
+  cache.allocation = undefined;
+  cache.descriptors.clear();
+}
 export type WorkspaceSnapshotSelectionReason =
   | 'missing'
   | 'invalid_descriptor'
@@ -139,16 +246,45 @@ export function sameWorkspaceSnapshotIdentity(
 export function readWorkspaceSnapshotAllocation(
   db: RouteDatabase
 ): WorkspaceSnapshotAllocation | undefined {
+  const now = Date.now();
+  const cache = cachedWorkspaceSnapshotCache(db);
+  const cached = cache?.allocation;
+  if (cached !== undefined) {
+    if (cacheEntryFresh(cached.expiresAt, now)) return cached.value;
+    if (cache !== undefined) cache.allocation = undefined;
+  }
   const parsed = allocationSchema.safeParse(db.select().from(workspaceDiskAllocation).get()?.data);
-  return parsed.success ? parsed.data : undefined;
+  if (!parsed.success) return undefined;
+  const serialized = JSON.stringify(parsed.data);
+  workspaceSnapshotCache(db).allocation = {
+    value: parsed.data,
+    serialized,
+    expiresAt: now + WORKSPACE_SNAPSHOT_CACHE_TTL_MS,
+  };
+  return parsed.data;
 }
 
 export function writeWorkspaceSnapshotAllocation(db: RouteDatabase, value: unknown): void {
   const data = allocationSchema.parse(value);
+  const serialized = JSON.stringify(data);
+  const now = Date.now();
+  const cache = workspaceSnapshotCache(db);
+  const cached = cache.allocation;
+  if (
+    cached !== undefined &&
+    cacheEntryFresh(cached.expiresAt, now) &&
+    cached.serialized === serialized
+  )
+    return;
   db.insert(workspaceDiskAllocation)
     .values({ id: 'current', data })
     .onConflictDoUpdate({ target: workspaceDiskAllocation.id, set: { data } })
     .run();
+  cache.allocation = {
+    value: JSON.parse(serialized) as WorkspaceSnapshotAllocation,
+    serialized,
+    expiresAt: now + WORKSPACE_SNAPSHOT_CACHE_TTL_MS,
+  };
 }
 
 /**
@@ -215,25 +351,45 @@ export function markWorkspaceSnapshotPrepared(
 
 export function clearWorkspaceSnapshotAllocation(db: RouteDatabase): void {
   db.delete(workspaceDiskAllocation).where(eq(workspaceDiskAllocation.id, 'current')).run();
+  const cache = cachedWorkspaceSnapshotCache(db);
+  if (cache !== undefined) cache.allocation = undefined;
 }
 
 export function readWorkspaceSnapshot(db: RouteDatabase, workspaceId: string) {
-  const parsed = descriptorSchema.safeParse(
-    db
-      .select()
-      .from(workspaceDiskSnapshots)
-      .where(eq(workspaceDiskSnapshots.workspace_id, workspaceId))
-      .get()?.data
-  );
-  return parsed.success ? parsed.data : null;
+  const now = Date.now();
+  const cache = cachedWorkspaceSnapshotCache(db);
+  const cached = cache?.descriptors.get(workspaceId);
+  if (cached !== undefined) {
+    if (cacheEntryFresh(cached.expiresAt, now)) return cached.value;
+    cache?.descriptors.delete(workspaceId);
+  }
+  const raw = readWorkspaceSnapshotData(db, workspaceId);
+  return cacheDescriptor(db, workspaceId, raw, now);
 }
 
 export function writeWorkspaceSnapshot(db: RouteDatabase, descriptor: WorkspaceSnapshotDescriptor) {
   const data = descriptorSchema.parse(descriptor);
+  const serialized = JSON.stringify(data);
+  const now = Date.now();
+  const cache = workspaceSnapshotCache(db);
+  const cached = cache.descriptors.get(data.workspaceId);
+  if (
+    cached !== undefined &&
+    cacheEntryFresh(cached.expiresAt, now) &&
+    cached.serialized === serialized
+  )
+    return;
   db.insert(workspaceDiskSnapshots)
     .values({ workspace_id: data.workspaceId, data })
     .onConflictDoUpdate({ target: workspaceDiskSnapshots.workspace_id, set: { data } })
     .run();
+  setDescriptorCacheEntry(
+    db,
+    data.workspaceId,
+    JSON.parse(serialized) as WorkspaceSnapshotDescriptor,
+    serialized,
+    now
+  );
 }
 
 /**
@@ -242,11 +398,7 @@ export function writeWorkspaceSnapshot(db: RouteDatabase, descriptor: WorkspaceS
  * and fails selection; it never silently falls through to another startup source.
  */
 export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string): unknown {
-  return db
-    .select()
-    .from(workspaceDiskSnapshots)
-    .where(eq(workspaceDiskSnapshots.workspace_id, workspaceId))
-    .get()?.data;
+  return readFreshWorkspaceSnapshot(db, workspaceId).raw;
 }
 
 /** The snapshot fields a status projection adds for one workspace identity. */
@@ -272,10 +424,11 @@ export function deleteWorkspaceSnapshot(
   const disk = readWorkspaceSnapshotAllocation(db);
   const currentWorkspaceId = workspaceId ?? disk?.owner.workspaceId;
   if (currentWorkspaceId === undefined) return false;
-  const descriptor = readWorkspaceSnapshot(db, currentWorkspaceId);
+  const { descriptor } = readFreshWorkspaceSnapshot(db, currentWorkspaceId);
   db.delete(workspaceDiskSnapshots)
     .where(eq(workspaceDiskSnapshots.workspace_id, currentWorkspaceId))
     .run();
+  invalidateWorkspaceSnapshotCache(db, currentWorkspaceId);
   if (descriptor !== null)
     logControlDiagnostic('workspace_snapshot_descriptor_removed', {
       sandboxId: descriptor.sandboxId,

@@ -536,8 +536,10 @@ async function acceptHeartbeat(
     !frame.active &&
     frame.workspaceBusy !== true &&
     !processBusy &&
-    disk?.allocationId === state.allocationId &&
-    state.connectionId !== null
+    disk !== undefined &&
+    disk.allocationId === state.allocationId &&
+    state.connectionId !== null &&
+    disk.idleConnectionId !== state.connectionId
   ) {
     writeWorkspaceSnapshotAllocation(db, {
       ...disk,

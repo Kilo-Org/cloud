@@ -210,7 +210,16 @@ const advanceLexer = (script: string, start: number, states: LexFrame[]): LexerS
         frame.afterDot = false;
         frame.regexAllowed = frame.parenStack.pop() === true;
         frame.controlPending = false;
+      } else if (char === '.' && script[start + 1] === '.' && script[start + 2] === '.') {
+        frame.afterDot = false;
+        frame.regexAllowed = true;
+        frame.controlPending = false;
+        return { escaped: false, nextIndex: start + 3, text: '...' };
       } else if (char === '.') {
+        frame.afterDot = true;
+        frame.regexAllowed = false;
+        frame.controlPending = false;
+      } else if (char === '#') {
         frame.afterDot = true;
         frame.regexAllowed = false;
         frame.controlPending = false;

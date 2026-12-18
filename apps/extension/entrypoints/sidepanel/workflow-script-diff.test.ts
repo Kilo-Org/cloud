@@ -455,6 +455,65 @@ describe('workflow script unified diff', () => {
     });
   });
 
+  it('does not treat control-flow private names as control heads', () => {
+    const oldScript =
+      'class C { #if() {} m() { this.#if() / `a/b` / 2; } }\nconst v = String.raw`a\r\nb`;';
+    const newScript =
+      'class C { #if() {} m() { this.#if() / `a/b` / 2; } }\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'class C { #if() {} m() { this.#if() / `a/b` / 2; } }' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('keeps member-access keyword suppression after a trailing-decimal numeric literal', () => {
+    const oldScript = '1..if() / `a/b` / 2;\nconst v = String.raw`a\r\nb`;';
+    const newScript = '1..if() / `a/b` / 2;\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: '1..if() / `a/b` / 2;' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('keeps regex context after a spread operator', () => {
+    const oldScript = 'fn(...await /`/.test(x) ? [1] : []);\nconst v = String.raw`a\r\nb`;';
+    const newScript = 'fn(...await /`/.test(x) ? [1] : []);\nconst v = String.raw`a\nb`;';
+    expect(buildUnifiedScriptDiff(oldScript, newScript)).toStrictEqual({
+      kind: 'hunks',
+      hunks: [
+        {
+          header: '@@ -1,3 +1,3 @@',
+          lines: [
+            { kind: 'context', text: 'fn(...await /`/.test(x) ? [1] : []);' },
+            { kind: 'context', text: 'const v = String.raw`a' },
+            { kind: 'del', text: 'b`;' },
+            { kind: 'add', text: 'b`;' },
+          ],
+        },
+      ],
+    });
+  });
+
   it('keeps U+2028 and U+2029 inside string literals as data characters', () => {
     for (const separator of ['\u2028', '\u2029']) {
       const oldScript = `const s = "a${separator}b"; const v = String.raw\`x\r\ny\`;`;

@@ -1466,12 +1466,9 @@ describe('the recorded state', () => {
     await vi.advanceTimersByTimeAsync(0);
     hold.tab(agentTab());
     hold.arm(armedNeed({ url: 'https://app.example/reports/q4.pdf' }));
-    hold.handle(
-      { id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' },
-      () => {
-        downloads.order.push('suggest');
-      }
-    );
+    hold.handle({ id: 1, referrer: page, url: 'https://app.example/reports/other.pdf' }, () => {
+      downloads.order.push('suggest');
+    });
     await vi.advanceTimersByTimeAsync(0);
 
     const writes = storage.writeCount();

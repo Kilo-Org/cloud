@@ -3,8 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_briefing_context_preferences,
+  github_app_installations,
+  github_custom_apps,
   organizations,
   organization_sso_domains,
+  platform_integrations,
   external_side_effect_outbox,
   organization_audit_logs,
   organization_invitations,
@@ -200,6 +203,97 @@ describe('Organizations', () => {
         personal: true,
         [organization.id]: false,
       });
+    });
+
+    test('disables organization custom GitHub Apps and wipes their keys without deleting associations', async () => {
+      const user = await insertTestUser();
+      const organization = await createOrganization('Deleted custom GitHub Apps', user.id);
+      const [customApp] = await db
+        .insert(github_custom_apps)
+        .values({
+          owned_by_organization_id: organization.id,
+          github_app_id: '9100001',
+          app_slug: 'org-custom-app',
+          app_name: 'Org Custom App',
+          app_owner_account_id: '12345',
+          app_owner_account_login: 'org-owner',
+          app_owner_account_type: 'Organization',
+          bot_login: 'org-custom-app[bot]',
+          private_key_encrypted: {
+            scheme: 'github_custom_app_private_key',
+            version: 1 as const,
+            keyId: 'key-1',
+            ciphertext: {
+              encryptedData: 'ciphertext',
+              encryptedDEK: 'dek',
+              algorithm: 'rsa-aes-256-gcm' as const,
+              version: 1 as const,
+            },
+          },
+          private_key_fingerprint: 'b'.repeat(64),
+          status: 'active',
+          verified_at: new Date().toISOString(),
+          created_by_user_id: user.id,
+          updated_by_user_id: user.id,
+        })
+        .returning();
+      if (!customApp) throw new Error('custom app fixture missing');
+      const [installation] = await db
+        .insert(github_app_installations)
+        .values({
+          github_app_type: 'custom',
+          github_custom_app_id: customApp.id,
+          installation_id: '9100002',
+          lifecycle_state: 'active',
+        })
+        .returning();
+      if (!installation) throw new Error('installation fixture missing');
+      const [integration] = await db
+        .insert(platform_integrations)
+        .values({
+          owned_by_organization_id: organization.id,
+          platform: 'github',
+          integration_type: 'app',
+          platform_installation_id: '9100002',
+          github_app_type: 'custom',
+          github_connection_role: 'agent_only',
+          github_installation_id: installation.id,
+          integration_status: 'active',
+        })
+        .returning();
+      if (!integration) throw new Error('integration fixture missing');
+
+      try {
+        await markOrganizationAsDeleted(organization.id);
+
+        const [storedApp] = await db
+          .select()
+          .from(github_custom_apps)
+          .where(eq(github_custom_apps.id, customApp.id));
+        expect(storedApp).toMatchObject({
+          status: 'disabled',
+          private_key_encrypted: null,
+        });
+        expect(storedApp?.disabled_at).not.toBeNull();
+        await expect(
+          db
+            .select({ id: platform_integrations.id })
+            .from(platform_integrations)
+            .where(eq(platform_integrations.id, integration.id))
+        ).resolves.toHaveLength(1);
+        await expect(
+          db
+            .select({ id: github_app_installations.id })
+            .from(github_app_installations)
+            .where(eq(github_app_installations.id, installation.id))
+        ).resolves.toHaveLength(1);
+      } finally {
+        await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+        await db
+          .delete(github_app_installations)
+          .where(eq(github_app_installations.id, installation.id));
+        await db.delete(github_custom_apps).where(eq(github_custom_apps.id, customApp.id));
+      }
     });
   });
 

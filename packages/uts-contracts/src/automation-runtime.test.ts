@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AutomationRepositorySchema,
   automationWorkspaceId,
   readAutomationRuntimeSource,
   sameAutomationRun,
@@ -42,6 +43,43 @@ function verified(claims: unknown, requestId?: string) {
   if (!parsed) throw new Error('test launch was refused');
   return parsed.source;
 }
+
+describe('automation repository githubIntegrationId expansion', () => {
+  const integrationId = '00000000-0000-4000-8000-000000000001';
+
+  it('accepts an optional UUID without requiring it', () => {
+    expect(
+      AutomationRepositorySchema.parse({
+        platform: 'github',
+        identity: 'acme/repo',
+        githubIntegrationId: integrationId,
+      })
+    ).toMatchObject({ identity: 'acme/repo', githubIntegrationId: integrationId });
+    expect(
+      AutomationRepositorySchema.parse({ platform: 'github', identity: 'acme/repo' })
+    ).not.toHaveProperty('githubIntegrationId');
+    expect(
+      AutomationRepositorySchema.safeParse({
+        platform: 'github',
+        identity: 'acme/repo',
+        githubIntegrationId: 'not-a-uuid',
+      }).success
+    ).toBe(false);
+  });
+
+  it.each(['gitlab', 'bitbucket'] as const)(
+    'rejects githubIntegrationId on %s repository entries',
+    platform => {
+      expect(
+        AutomationRepositorySchema.safeParse({
+          platform,
+          identity: 'acme/repo',
+          githubIntegrationId: integrationId,
+        }).success
+      ).toBe(false);
+    }
+  );
+});
 
 describe('automation execution source', () => {
   it('uses the same workspace for reminted and resume credentials of the exact Review attempt', async () => {

@@ -212,6 +212,27 @@ describe('isGitHubRuntimeAssociationAuthorized', () => {
     ).toBeNull();
   });
 
+  it('refuses delegated Code Review for a custom GitHub App association', () => {
+    const custom = {
+      ...association,
+      integration: {
+        ...association.integration,
+        github_connection_role: 'agent_only' as const,
+        github_app_type: 'custom' as const,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(custom, {
+        purpose: 'code_review',
+        delegatedCodeReview: true,
+      })
+    ).toBe('sharing_not_allowed');
+    expect(getGitHubRuntimeAssociationRejectionReason(custom, { purpose: 'code_review' })).toBe(
+      'sharing_not_allowed'
+    );
+  });
+
   it('accepts a roleless organization association that the workflow definition resolved', () => {
     const resolved = {
       ...association,

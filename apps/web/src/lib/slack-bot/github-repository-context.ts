@@ -5,6 +5,7 @@ import { isPlatformIntegrationHealthy } from '@/lib/integrations/core/health';
 import { parsePlatformRepositoryCache } from '@/lib/integrations/core/schemas';
 import { captureException } from '@sentry/nextjs';
 import { renderBoundedRepositoryList } from './repository-prompt-budget';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 
 export type GitHubRepositoryContext = {
   repositories: GitHubRepositoryChoice[] | null;
@@ -30,6 +31,8 @@ export async function getGitHubRepositoryContext(
     ) {
       return [];
     }
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return [];
 
     const repositories = parsePlatformRepositoryCache(integration.repositories, () => {
       captureException(new Error('Invalid cached GitHub repository inventory'), {
@@ -40,7 +43,7 @@ export async function getGitHubRepositoryContext(
     return repositories.map(repository => ({
       ...repository,
       githubIntegrationId: integration.id,
-      githubAppType: integration.github_app_type ?? 'standard',
+      githubAppType: appType,
     }));
   });
 

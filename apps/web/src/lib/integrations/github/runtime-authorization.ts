@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import type { GitHubInstallationAppType } from '@kilocode/db/schema-types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { effectiveAppTypeCondition } from '@/lib/integrations/db/predicates';
@@ -73,6 +74,7 @@ type RuntimeAssociation = GitHubInstallationHolderState & {
   integration: GitHubInstallationHolderState['integration'] & {
     github_installation_id: string | null;
     github_connection_role: 'workflow' | 'agent_only' | null;
+    github_app_type?: GitHubInstallationAppType | null;
   };
   installation: {
     lifecycle_state: 'unknown' | 'active' | 'suspended' | 'deleted';
@@ -157,15 +159,19 @@ export function getGitHubRuntimeAssociationRejectionReason(
   if (holderRejection !== null) return holderRejection;
 
   const { integration, installation } = association;
+  const appType = integration.github_app_type ?? 'standard';
   const isWorkflowConnection =
     integration.github_connection_role === 'workflow' ||
     (integration.github_connection_role === null &&
       integration.owned_by_organization_id !== null &&
       options?.resolvedOrganizationWorkflowConnection === true);
+  if (appType === 'custom' && options?.purpose === 'code_review') return 'sharing_not_allowed';
   const agentOnlyPurpose =
     options?.purpose === 'agent' ||
     options?.purpose === 'management' ||
-    (options?.purpose === 'code_review' && options?.delegatedCodeReview === true);
+    (options?.purpose === 'code_review' &&
+      options?.delegatedCodeReview === true &&
+      appType !== 'custom');
   if (
     !isWorkflowConnection &&
     !(integration.github_connection_role === 'agent_only' && agentOnlyPurpose)
@@ -215,6 +221,7 @@ export async function assertGitHubInstallationRuntimeAuthorized(
         github_disconnected_at: platform_integrations.github_disconnected_at,
         github_installation_id: platform_integrations.github_installation_id,
         github_connection_role: platform_integrations.github_connection_role,
+        github_app_type: platform_integrations.github_app_type,
       },
       installation: {
         lifecycle_state: github_app_installations.lifecycle_state,

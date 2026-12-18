@@ -44,6 +44,8 @@ import {
   fetchOpenPullRequests,
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { builtInGitHubAppTypeCondition } from '@/lib/integrations/db/predicates';
 import { isGitHubRepositoryAccessBlockedError } from '@/lib/integrations/platforms/github/repository-access-blocked';
 import {
   isPlatformIntegrationHealthy,
@@ -220,6 +222,7 @@ function installedRepositoriesSql(): SQL {
     FROM ${platform_integrations}
     CROSS JOIN LATERAL jsonb_array_elements(${platform_integrations.repositories}) AS entry(repository)
     WHERE ${platform_integrations.platform} = ${PLATFORM.GITHUB}
+      AND ${builtInGitHubAppTypeCondition()}
       AND (${platformIntegrationHealthSql()})
       AND ${platform_integrations.platform_installation_id} IS NOT NULL
       AND jsonb_typeof(${platform_integrations.repositories}) = 'array'
@@ -557,6 +560,8 @@ async function readIntegrationReadiness(
     const owner = await resolveReviewOwner(integration);
     if (owner === null) return { status: 'without_owner' };
 
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return { status: 'unauthorized' };
     const installationId = Number(integration.platform_installation_id);
     if (!Number.isInteger(installationId) || installationId <= 0) {
       warnExceptInTest('[recoverMissedReviews] Unusable installation', {
@@ -570,7 +575,7 @@ async function readIntegrationReadiness(
     // the webhook path.
     await assertGitHubInstallationRuntimeAuthorized(
       String(installationId),
-      integration.github_app_type ?? 'standard',
+      appType,
       integration.id
     );
     return { status: 'ready', owner, installationId };
@@ -865,10 +870,12 @@ async function resolveReviewTarget(params: {
     routing.status === 'assigned' ? await resolveReviewOwner(reviewIntegration) : owner;
   if (reviewOwner === null) return { kind: 'without_owner' };
   if (routing.status === 'assigned') {
+    const reviewAppType = resolveBuiltInGitHubAppType(reviewIntegration.github_app_type);
+    if (!reviewAppType) return { kind: 'assigned_unavailable' };
     try {
       await assertGitHubInstallationRuntimeAuthorized(
         String(installationId),
-        reviewIntegration.github_app_type ?? 'standard',
+        reviewAppType,
         reviewIntegration.id,
         'code_review',
         entry.repositoryId
@@ -1086,6 +1093,11 @@ async function recoverFailedReviewCandidate(params: {
     reportRepositoryFailure(entry, readiness.error, summary);
     return;
   }
+  const appType = resolveBuiltInGitHubAppType(workflowIntegration.github_app_type);
+  if (!appType) {
+    summary.integrationsUnavailable += 1;
+    return;
+  }
 
   if (run.startsReserved >= RECOVER_MISSED_REVIEWS_START_LIMIT) {
     summary.skippedStartLimit += 1;
@@ -1099,7 +1111,7 @@ async function recoverFailedReviewCandidate(params: {
       owner: entry.ownerLogin,
       repo: entry.repoName,
       number: candidate.prNumber,
-      appType: workflowIntegration.github_app_type ?? 'standard',
+      appType,
     });
   } catch (error) {
     if (isGitHubRepositoryAccessBlockedError(error)) {
@@ -1271,13 +1283,15 @@ async function recoverRepository(
   run: RecoveryRun
 ): Promise<void> {
   const { integration } = entry;
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) return;
 
   const pulls = await fetchOpenPullRequests({
     installationId: String(installationId),
     owner: entry.ownerLogin,
     repo: entry.repoName,
     limit: RECOVER_MISSED_REVIEWS_PR_LIMIT,
-    appType: integration.github_app_type ?? 'standard',
+    appType,
   });
 
   if (!isKnownRepositoryName(pulls, entry)) {

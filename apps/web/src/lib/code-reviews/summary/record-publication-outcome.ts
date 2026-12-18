@@ -1,6 +1,7 @@
 import { CodeReviewPublicationStatus } from '@kilocode/db/schema-types';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { findKiloReviewComment } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   claimCodeReviewAttemptPublicationOutcome,
   getCodeReviewAttemptPublicationStatus,
@@ -125,20 +126,15 @@ export async function recordCodeReviewPublicationOutcome(params: {
     }
     const integration = await getIntegrationById(params.platformIntegrationId);
     const installationId = integration?.platform_installation_id;
-    if (!installationId) {
+    const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+    if (!installationId || !appType) {
       return claim(CodeReviewPublicationStatus.Unknown, CODE_REVIEW_PUBLICATION_UNKNOWN_SENTENCE);
     }
     const [owner, repo] = params.repoFullName.split('/');
     const deadline = Date.now() + PUBLICATION_LOOKUP_TIMEOUT_MS;
     const readSummary = (readDeadline: number) =>
       withTimeout(
-        findKiloReviewComment(
-          installationId,
-          owner,
-          repo,
-          params.prNumber,
-          integration.github_app_type ?? 'standard'
-        ),
+        findKiloReviewComment(installationId, owner, repo, params.prNumber, appType),
         Math.max(0, readDeadline - Date.now())
       );
     const classify = (summaryBody: string | null) =>

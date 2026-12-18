@@ -3585,6 +3585,20 @@
       "when": 1797600000001,
       "tag": "0511_blocked_openai_identities",
       "breakpoints": true
+    },
+    {
+      "idx": 512,
+      "version": "7",
+      "when": 1797630000001,
+      "tag": "0512_custom_github_apps_schema",
+      "breakpoints": true
+    },
+    {
+      "idx": 513,
+      "version": "7",
+      "when": 1797630000002,
+      "tag": "0513_custom_github_apps_indexes",
+      "breakpoints": true
     }
   ]
 }

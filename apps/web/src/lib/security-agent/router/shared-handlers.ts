@@ -12,6 +12,7 @@ import {
   updateRepositoriesForIntegration,
 } from '@/lib/integrations/db/platform-integrations';
 import { fetchGitHubRepositories } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   shouldSyncProviderRepositories,
   type PlatformRepository,
@@ -1571,6 +1572,11 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         return [];
       }
 
+      const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+      if (!appType) {
+        return [];
+      }
+
       const snapshot = readRepositorySnapshot(owner, integration);
       let repos = snapshot.repositories;
       // A snapshot this router cannot fully read is rebuilt from the provider, so
@@ -1590,7 +1596,6 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
       ) {
         const readableCount = repos.length;
         try {
-          const appType = integration.github_app_type || 'standard';
           const fetchedRepos = await fetchGitHubRepositories(
             integration.platform_installation_id,
             appType,
@@ -1627,7 +1632,6 @@ export function createSecurityAgentHandlers<TExtra = {}>(deps: SecurityAgentDeps
         }));
       }
 
-      const appType = integration.github_app_type || 'standard';
       let availability: Awaited<ReturnType<typeof checkDependabotAlertsAvailability>>;
       try {
         availability = await checkDependabotAlertsAvailability(

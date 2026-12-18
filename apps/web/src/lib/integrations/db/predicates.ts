@@ -1,7 +1,8 @@
+import type { GitHubInstallationAppType } from '@kilocode/db/schema-types';
+import { assertNever } from '@kilocode/db/schema-types';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { Owner } from '../core/types';
-import type { GitHubAppType } from '../platforms/github/app-selector';
 
 /**
  * Owner scope for every `platform_integrations` query builder.
@@ -41,10 +42,22 @@ export function reviewWorkflowGitHubConnection() {
  * type use an exact match instead; see `exactAppTypeCondition` in
  * `platform-integrations.ts`.
  */
-export function effectiveAppTypeCondition(appType: GitHubAppType) {
-  return appType === 'standard'
-    ? sql`(${platform_integrations.github_app_type} = 'standard' OR ${platform_integrations.github_app_type} IS NULL)`
-    : eq(platform_integrations.github_app_type, 'lite');
+export function effectiveAppTypeCondition(appType: GitHubInstallationAppType) {
+  switch (appType) {
+    case 'standard':
+      return sql`(${platform_integrations.github_app_type} = 'standard' OR ${platform_integrations.github_app_type} IS NULL)`;
+    case 'lite':
+      return eq(platform_integrations.github_app_type, 'lite');
+    case 'custom':
+      return eq(platform_integrations.github_app_type, 'custom');
+    default:
+      return assertNever(appType, 'effectiveAppTypeCondition');
+  }
+}
+
+/** Scope for rows that act as a built-in Kilo GitHub App rather than a custom app. */
+export function builtInGitHubAppTypeCondition() {
+  return sql`${platform_integrations.github_app_type} IS DISTINCT FROM 'custom'`;
 }
 
 /**
@@ -53,7 +66,7 @@ export function effectiveAppTypeCondition(appType: GitHubAppType) {
  */
 export type GitHubInstallationSlot = {
   installationId: string | null;
-  appType: GitHubAppType | null;
+  appType: GitHubInstallationAppType | null;
 };
 
 /**
@@ -71,8 +84,9 @@ export type GitHubInstallationSlot = {
  */
 export function occupiesAnotherGitHubInstallationSlot(
   existing: GitHubInstallationSlot,
-  candidate: { installationId: string; appType: GitHubAppType }
+  candidate: { installationId: string; appType: GitHubInstallationAppType }
 ): boolean {
+  if (existing.appType === 'custom' || candidate.appType === 'custom') return false;
   if (existing.installationId === null) return false;
   return (
     existing.installationId !== candidate.installationId ||

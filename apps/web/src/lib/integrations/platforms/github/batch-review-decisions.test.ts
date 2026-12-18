@@ -177,6 +177,24 @@ describe('batch-review-decisions', () => {
       expect(row?.review_decision_fetching_at).toBeNull();
     });
 
+    it('abandons claimed rows when the only integration is a custom GitHub App', async () => {
+      const branch = 'batch/custom-app';
+      await seedSession(branch);
+      await seedPrRow(branch, 3, { pending: true });
+
+      mockGetIntegration.mockResolvedValue({
+        ...fakeIntegration(),
+        github_app_type: 'custom',
+      } as never);
+
+      await executeBatchReviewDecisionFetch(testOwner);
+
+      expect(mockFetchBatch).not.toHaveBeenCalled();
+      const row = await readRow(3);
+      expect(row?.review_decision_pending).toBe(false);
+      expect(row?.review_decision_fetching_at).toBeNull();
+    });
+
     it('claims and updates a pending row with the fetched decision', async () => {
       const branch = 'batch/fetch-success';
       await seedSession(branch);

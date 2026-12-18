@@ -20,6 +20,8 @@ import {
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { verifyGitHubInstallationAuthorization } from '@/lib/integrations/github/installation-authorization';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import { isInstallationAdministrationListingOverflow } from '@/lib/integrations/platforms/github/listing-budget';
 import { connectVerifiedGitHubInstallation } from '@/lib/integrations/db/github-installations';
 import {
@@ -141,7 +143,11 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
     return htmlPage('Link Failed', 'Request a fresh GitHub account link.', 400);
   }
 
-  const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type ?? stateAppType);
+  if (!appType) {
+    logCustomGitHubAppRefusal('github.account_link_custom_app_denied');
+    return htmlPage('Link Failed', 'Custom GitHub Apps do not support account linking.', 403);
+  }
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
   const bot = await getBot(PLATFORM.GITHUB);

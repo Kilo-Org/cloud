@@ -119,7 +119,7 @@ import type {
   CloudAgentCodeReviewAttempt,
   PlatformIntegration,
 } from '@kilocode/db/schema';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   CODE_REVIEW_TERMINAL_REASONS,
   CodeReviewPublicationStatus,
@@ -1067,8 +1067,9 @@ async function upsertFailureSummaryComment(
   );
 
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return;
     const [repoOwner, repoName] = review.repo_full_name.split('/');
-    const appType: GitHubAppType = integration.github_app_type || 'standard';
     const existing = await findKiloReviewComment(
       integration.platform_installation_id,
       repoOwner,
@@ -1333,6 +1334,8 @@ async function updatePRGateCheck(
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
     // GitHub: update Check Run (only if we have a check_run_id)
     if (!review.check_run_id) return;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType) return;
 
     const [repoOwner, repoName] = review.repo_full_name.split('/');
 
@@ -1350,7 +1353,7 @@ async function updatePRGateCheck(
           summary: checkRunMapping.summary,
         },
       },
-      integration.github_app_type ?? 'standard'
+      appType
     );
 
     logExceptInTest(
@@ -2819,10 +2822,10 @@ export async function POST(
         if (integration) {
           try {
             const platform = parseCodeReviewPlatform(review.platform);
+            const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
 
-            if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
+            if (platform === PLATFORM.GITHUB && integration.platform_installation_id && appType) {
               const [repoOwner, repoName] = review.repo_full_name.split('/');
-              const appType: GitHubAppType = integration.github_app_type || 'standard';
 
               // Reaction
               const reaction = status === 'completed' ? 'hooray' : 'confused';

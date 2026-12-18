@@ -30,6 +30,7 @@ import {
 import {
   agent_briefing_context_preferences,
   cloud_agent_environments,
+  github_custom_apps,
   github_review_repository_assignments,
   cli_sessions_v2,
   kilocode_users,
@@ -1798,6 +1799,14 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(github_review_repository_assignments)
       .where(eq(github_review_repository_assignments.organization_id, organizationId));
+    await tx
+      .update(github_custom_apps)
+      .set({
+        status: 'disabled',
+        disabled_at: sql`now()`,
+        private_key_encrypted: null,
+      })
+      .where(eq(github_custom_apps.owned_by_organization_id, organizationId));
     await tx
       .update(organizations)
       .set({ ...auto_deleted_at, anthropic_user_profile_id: null })

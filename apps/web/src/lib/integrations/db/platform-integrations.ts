@@ -35,6 +35,7 @@ import type { GitHubAppType } from '../platforms/github/app-selector';
 import { canOrganizationUseMultipleGitHubInstallations } from '../github/multiple-installations';
 import { ownerFromIntegration } from '../core/owner';
 import {
+  builtInGitHubAppTypeCondition,
   effectiveAppTypeCondition,
   occupiesAnotherGitHubInstallationSlot,
   ownerCondition,
@@ -763,6 +764,7 @@ export async function getIntegrationsByOrganization(
   const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
   const includesAgentOnly =
     platform === PLATFORM.GITHUB && (purpose === 'agent' || purpose === 'code_review');
+  const builtInCodeReview = platform === PLATFORM.GITHUB && purpose === 'code_review';
   return await db
     .select()
     .from(platform_integrations)
@@ -773,9 +775,12 @@ export async function getIntegrationsByOrganization(
         isGithubWorkflow
           ? organizationWorkflowGitHubConnectionSql()
           : includesAgentOnly
-            ? or(
-                eq(platform_integrations.github_connection_role, 'workflow'),
-                eq(platform_integrations.github_connection_role, 'agent_only')
+            ? and(
+                or(
+                  eq(platform_integrations.github_connection_role, 'workflow'),
+                  eq(platform_integrations.github_connection_role, 'agent_only')
+                ),
+                builtInCodeReview ? builtInGitHubAppTypeCondition() : undefined
               )
             : undefined
       )
@@ -1453,6 +1458,7 @@ export async function upsertPlatformIntegrationForOwner(
             and(
               eq(platform_integrations.owned_by_organization_id, owner.id),
               eq(platform_integrations.platform, PLATFORM.GITHUB),
+              builtInGitHubAppTypeCondition(),
               // A locally disconnected connection has relinquished its slot;
               // it must not block attaching a different installation.
               isNull(platform_integrations.github_disconnected_at)

@@ -392,6 +392,14 @@ function organizationInstallation(id: string, cachedRepository: string | null) {
   } as unknown as PlatformIntegration;
 }
 
+function customOrganizationInstallation(id: string, cachedRepository: string | null) {
+  return {
+    ...organizationInstallation(id, cachedRepository),
+    github_app_type: 'custom',
+    github_connection_role: 'agent_only',
+  } as unknown as PlatformIntegration;
+}
+
 describe('listProviderRepositoryBranches (organization github installations)', () => {
   const listing = {
     branches: [
@@ -407,6 +415,53 @@ describe('listProviderRepositoryBranches (organization github installations)', (
       organizationInstallation('intg_first', 'octocat/hello'),
       organizationInstallation('intg_second', null),
     ]);
+  });
+
+  it('skips a leading custom installation and lists branches from the built-in one', async () => {
+    mockGetIntegrationsByOrganization.mockResolvedValue([
+      customOrganizationInstallation('intg_custom', 'octocat/hello'),
+      organizationInstallation('intg_builtin', 'octocat/hello'),
+    ]);
+    mockListGitHubBranches.mockResolvedValue(listing);
+
+    await expect(
+      listProviderRepositoryBranches({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+      })
+    ).resolves.toEqual({
+      defaultBranch: 'main',
+      branches: ['main', 'release'],
+      truncated: false,
+    });
+    expect(mockListGitHubBranches).toHaveBeenCalledTimes(1);
+    expect(mockListGitHubBranches).toHaveBeenCalledWith(
+      { type: 'org', id: 'org_1' },
+      'intg_builtin',
+      'octocat/hello',
+      'agent'
+    );
+  });
+
+  it('treats a custom-only organization as having no built-in GitHub connection', async () => {
+    mockGetIntegrationsByOrganization.mockResolvedValue([
+      customOrganizationInstallation('intg_custom', 'octocat/hello'),
+    ]);
+
+    await expect(
+      listProviderRepositoryBranches({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+      })
+    ).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+      message: 'No GitHub connection found for this account. Connect GitHub first.',
+    });
+    expect(mockListGitHubBranches).not.toHaveBeenCalled();
   });
 
   it('ends retryable when every installation is rate-limited', async () => {
@@ -647,6 +702,33 @@ describe('getProviderBranchHead', () => {
     );
   });
 
+  it('rejects an explicit custom GitHub App selection with a countable reason code', async () => {
+    mockGetGitHubIntegrationById.mockResolvedValue({
+      ...githubIntegration,
+      github_app_type: 'custom',
+    });
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        repositoryFullName: 'acme/repo',
+        branch: 'feat',
+        githubIntegrationId: 'intg_github_exact',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Custom GitHub Apps are not supported by this action',
+    });
+    expect(mockFetchGitHubBranchHead).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'cloud_agent.github_branch_head_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
+  });
+
   it('returns the explicit missing state for an unpushed branch', async () => {
     mockGetGitHubIntegrationById.mockResolvedValue(githubIntegration);
     mockFetchGitHubBranchHead.mockResolvedValue(null);
@@ -831,6 +913,35 @@ describe('getProviderBranchHead (organization github installations)', () => {
       headInstallation('intg_first', 'octocat/hello', 'install_first'),
       headInstallation('intg_second', null, 'install_second'),
     ]);
+  });
+
+  it('skips a leading custom installation and reads the branch head from the built-in one', async () => {
+    mockGetIntegrationsByOrganization.mockResolvedValue([
+      {
+        ...customOrganizationInstallation('intg_custom', 'octocat/hello'),
+        platform_installation_id: 'install_custom',
+      },
+      headInstallation('intg_builtin', 'octocat/hello', 'install_builtin'),
+    ]);
+    mockFetchGitHubBranchHead.mockResolvedValue({ sha: 'b'.repeat(40) });
+
+    await expect(
+      getProviderBranchHead({
+        platform: 'github',
+        userId: 'user_1',
+        organizationId: 'org_1',
+        repositoryFullName: 'octocat/hello',
+        branch: 'feat',
+      })
+    ).resolves.toEqual({ sha: 'b'.repeat(40) });
+
+    expect(mockFetchGitHubBranchHead).toHaveBeenCalledTimes(1);
+    expect(mockFetchGitHubBranchHead).toHaveBeenCalledWith(
+      expect.objectContaining({
+        installationId: 'install_builtin',
+        expectedIntegrationId: 'intg_builtin',
+      })
+    );
   });
 
   it('falls through a refused credential to the installation that resolves the branch', async () => {

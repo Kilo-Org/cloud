@@ -12,6 +12,42 @@ import { RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
 import { AUDIT_REGION_TAGS } from '@kilocode/app-shared/organizations';
 import * as z from 'zod';
 
+export const GITHUB_INSTALLATION_APP_TYPES = ['standard', 'lite', 'custom'] as const;
+
+export type GitHubInstallationAppType = (typeof GITHUB_INSTALLATION_APP_TYPES)[number];
+
+export type BuiltInGitHubAppType = Exclude<GitHubInstallationAppType, 'custom'>;
+
+export function isBuiltInGitHubAppType(
+  appType: GitHubInstallationAppType
+): appType is BuiltInGitHubAppType {
+  return appType === 'standard' || appType === 'lite';
+}
+
+/**
+ * Resolve a stored app type to a built-in app type, treating a legacy NULL as
+ * Standard. Returns null for a custom GitHub App row so built-in-only callers
+ * can skip or reject it instead of using Kilo's app credentials.
+ */
+export function resolveBuiltInGitHubAppType(
+  appType: GitHubInstallationAppType | null | undefined
+): BuiltInGitHubAppType | null {
+  const resolved = appType ?? 'standard';
+  return isBuiltInGitHubAppType(resolved) ? resolved : null;
+}
+
+export function assertBuiltInGitHubAppType(
+  appType: GitHubInstallationAppType
+): asserts appType is BuiltInGitHubAppType {
+  if (!isBuiltInGitHubAppType(appType)) {
+    throw new Error(`GitHub app type "${appType}" is not a built-in Kilo GitHub App`);
+  }
+}
+
+export function assertNever(value: never, context: string): never {
+  throw new Error(`${context}: unexpected value ${String(value)}`);
+}
+
 export const watchPrPolicySchema = z
   .object({
     version: z.literal(1),

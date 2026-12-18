@@ -7,6 +7,7 @@ import {
 } from '@/lib/integrations/db/predicates';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { verifyGitHubInstallationRepository } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { githubForgeGrantRetirementPending } from '@/lib/integrations/platforms/github/forge-grant';
 import {
   fetchGitLabProjectAccessLevel,
@@ -357,11 +358,12 @@ async function activeReview(input: WorkGrantLink): Promise<boolean> {
   if (!match) return false;
   if (match.platform === 'github') {
     const repositoryId = z.number().int().positive().safeParse(Number(match.providerRepositoryId));
-    if (!repositoryId.success || !match.githubInstallationId || !match.githubAppType) return false;
+    const appType = resolveBuiltInGitHubAppType(match.githubAppType);
+    if (!repositoryId.success || !match.githubInstallationId || !appType) return false;
     return verifyGitHubInstallationRepository({
       integrationId,
       installationId: match.githubInstallationId,
-      appType: match.githubAppType,
+      appType,
       repositoryId: repositoryId.data,
       repositoryFullName: match.repositoryFullName,
     });

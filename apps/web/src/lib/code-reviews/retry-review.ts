@@ -35,6 +35,7 @@ import {
 } from '@/lib/code-reviews/manual-config';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
 import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
@@ -403,8 +404,8 @@ async function finalizeRetryGateCheck(
       : (terminalCopy?.checkSummary ?? 'Review failed.');
 
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
-    const appType = integration.github_app_type ?? 'standard';
-    if (appType === 'lite') return;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType || appType === 'lite') return;
     if (!review.check_run_id) return;
 
     const [repoOwner, repoName] = review.repo_full_name.split('/');
@@ -471,8 +472,8 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
   const detailsUrl = `${APP_URL}/code-reviews/${review.id}`;
 
   if (platform === PLATFORM.GITHUB && integration.platform_installation_id) {
-    const appType = integration.github_app_type ?? 'standard';
-    if (appType === 'lite') return;
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!appType || appType === 'lite') return;
 
     const [repoOwner, repoName] = review.repo_full_name.split('/');
     const checkRunId = await createCheckRun(

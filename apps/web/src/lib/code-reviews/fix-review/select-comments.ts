@@ -12,6 +12,7 @@ import {
   type CollaboratorPermission,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { lastLinkedPage } from '@/lib/integrations/platforms/github/link-header';
@@ -603,9 +604,12 @@ async function resolveCommentClient(input: {
 
   const target = { owner, repo, pullNumber: input.pullNumber };
   const integration = input.integration;
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+  if (integration?.platform_installation_id && !appType) {
+    throw new FixReviewCredentialUnavailableError();
+  }
 
-  if (integration?.platform_installation_id) {
-    const appType: GitHubAppType = integration.github_app_type ?? 'standard';
+  if (integration?.platform_installation_id && appType) {
     const { token } = await input.deps.generateInstallationToken(
       integration.platform_installation_id,
       appType,

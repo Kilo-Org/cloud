@@ -7,6 +7,7 @@ import {
   type CollaboratorPermission,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
@@ -369,6 +370,8 @@ export async function authorizeGitHubRepository(params: {
   const { platformIntegration, repository, threadRepository, actorLogin } = params;
 
   if (platformIntegration.platform !== PLATFORM.GITHUB) return { allowed: true };
+  const appType = resolveBuiltInGitHubAppType(platformIntegration.github_app_type);
+  if (!appType) return notAllowed(repository ?? null);
   // Personally owned GitHub integrations stay owner-controlled.
   if (!platformIntegration.owned_by_organization_id) return { allowed: true };
 
@@ -386,7 +389,7 @@ export async function authorizeGitHubRepository(params: {
 
   const writeAccess = await hasRepositoryWriteAccess({
     installationId,
-    appType: platformIntegration.github_app_type ?? 'standard',
+    appType,
     platformIntegrationId: platformIntegration.id,
     repository,
     username: actorLogin,

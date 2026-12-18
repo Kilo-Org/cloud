@@ -23,7 +23,11 @@ const gitlabCloneUrlSchema = z.string().transform(normalizeGitlabCloneUrl).pipe(
 const bitbucketUuidSchema = z.string().trim().pipe(z.uuid()).transform(normalizeBitbucketUuid);
 
 export const environmentRepositoryEntrySchema = z.discriminatedUnion('platform', [
-  z.strictObject({ platform: z.literal('github'), repoFullName: repoFullNameSchema }),
+  z.strictObject({
+    platform: z.literal('github'),
+    repoFullName: repoFullNameSchema,
+    githubIntegrationId: z.uuid().optional(),
+  }),
   z.strictObject({
     platform: z.literal('gitlab'),
     repoFullName: repoFullNameSchema,

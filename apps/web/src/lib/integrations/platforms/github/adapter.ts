@@ -7,6 +7,7 @@ import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/util
 import crypto from 'crypto';
 import type { InstallationToken } from '@/lib/integrations/core/types';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
+import { assertBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   type GitHubAppType,
   getGitHubAppCredentials,
@@ -146,6 +147,7 @@ export async function generateGitHubInstallationToken(
   signal?: AbortSignal,
   repositoryId?: number
 ): Promise<InstallationToken> {
+  assertBuiltInGitHubAppType(appType);
   signal?.throwIfAborted();
   await assertGitHubInstallationRuntimeAuthorized(
     installationId,
@@ -178,6 +180,7 @@ export async function generateGitHubInstallationTokenForMaintenance(
   signal?: AbortSignal,
   repositoryIds?: number[]
 ): Promise<InstallationToken> {
+  assertBuiltInGitHubAppType(appType);
   signal?.throwIfAborted();
   const credentials = await getGitHubAppCredentials(appType);
 
@@ -252,6 +255,7 @@ export async function deleteGitHubInstallation(
   installationId: string,
   appType: GitHubAppType = 'standard'
 ): Promise<void> {
+  assertBuiltInGitHubAppType(appType);
   // A local stack runs on the fixture app, and deleting its installation takes every forge fixture
   // offline. The guard runs before the credentials are read, so no request leaves Kilo.
   assertGitHubInstallationDeletable(installationId);
@@ -279,6 +283,7 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   accountId: string;
   appType: GitHubAppType;
 }): Promise<void> {
+  assertBuiltInGitHubAppType(params.appType);
   assertGitHubInstallationDeletable(params.installationId);
   const credentials = await getGitHubAppCredentials(params.appType);
   if (!credentials.appId || !credentials.privateKey)
@@ -390,6 +395,7 @@ export async function fetchGitHubRepositories(
   purpose: GitHubRuntimePurpose = 'workflow',
   repositoryId?: number
 ): Promise<GitHubRepository[]> {
+  assertBuiltInGitHubAppType(appType);
   const tokenData = await generateGitHubInstallationToken(
     installationId,
     appType,
@@ -405,6 +411,7 @@ export async function fetchGitHubRepositoriesForMaintenance(
   installationId: string,
   appType: GitHubAppType
 ): Promise<GitHubRepository[]> {
+  assertBuiltInGitHubAppType(appType);
   const tokenData = await generateGitHubInstallationTokenForMaintenance(installationId, appType);
   return listInstallationRepositories(await installationOctokit(installationId, tokenData.token));
 }
@@ -422,6 +429,7 @@ export async function fetchGitHubBranches(
   expectedIntegrationId?: string,
   purpose: GitHubRuntimePurpose = 'workflow'
 ): Promise<GitHubBranch[]> {
+  assertBuiltInGitHubAppType(appType);
   const tokenData = await generateGitHubInstallationToken(
     installationId,
     appType,
@@ -506,6 +514,7 @@ export async function fetchGitHubInstallationDetails(
   events: string[];
   created_at: string;
 }> {
+  assertBuiltInGitHubAppType(appType);
   const credentials = await getGitHubAppCredentials(appType);
 
   if (!credentials.appId || !credentials.privateKey) {

@@ -168,6 +168,37 @@ describe('GET /github/link', () => {
     expect(mockedGetGitHubAppCredentials).toHaveBeenCalledWith('lite');
   });
 
+  test.each(['GET', 'POST'] as const)(
+    'refuses account linking for a custom GitHub App integration on %s',
+    async method => {
+      mockedGetPlatformIntegrationById.mockResolvedValue({
+        id: PLATFORM_INTEGRATION_ID,
+        github_app_type: 'custom',
+        owned_by_organization_id: 'org_1',
+        owned_by_user_id: null,
+        platform_installation_id: INSTALLATION_ID,
+      } as never);
+
+      const { GET, POST } = await import('./route');
+      const response =
+        method === 'GET'
+          ? await GET(makeRequest('/github/link?token=signed-token') as never)
+          : await POST(
+              new NextRequest('http://localhost:3000/github/link?token=signed-token', {
+                method: 'POST',
+                headers: { origin: 'http://localhost:3000' },
+              }) as never
+            );
+
+      expect(response.status).toBe(403);
+      await expect(response.text()).resolves.toContain(
+        'Custom GitHub Apps do not support account linking.'
+      );
+      expect(mockedGetGitHubAppCredentials).not.toHaveBeenCalled();
+      expect(mockedCreateGitHubBotLinkState).not.toHaveBeenCalled();
+    }
+  );
+
   test('returns 404 when the integration has been removed since the token was issued', async () => {
     mockedGetPlatformIntegrationById.mockRejectedValue(
       new Error('Could not find platform integration pi_github_1')

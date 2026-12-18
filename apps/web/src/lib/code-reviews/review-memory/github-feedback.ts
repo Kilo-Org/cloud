@@ -6,6 +6,7 @@ import {
   type CollaboratorPermission,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import type { PullRequestReviewCommentPayload } from '@/lib/integrations/platforms/github/webhook-schemas';
 import { isKiloGitHubBotLogin, isKiloReviewBotAuthor } from '@/lib/code-reviews/kilo-bot-logins';
 import { recordReplyFeedbackEvent, type ReviewMemoryOwner } from './db';
@@ -71,7 +72,8 @@ export async function handleGitHubReviewCommentReply(input: {
   if (!repoOwner || !repo) return { recorded: false, reason: 'invalid-repo-name' };
 
   const installationId = input.payload.installation.id.toString();
-  const appType = input.integration.github_app_type ?? 'standard';
+  const appType = resolveBuiltInGitHubAppType(input.integration.github_app_type);
+  if (!appType) return { recorded: false, reason: 'unsupported-app-type' };
   const fetchParentComment = input.fetchParentComment ?? defaultFetchParentComment;
   const fetchRepositoryPermission =
     input.fetchRepositoryPermission ?? defaultFetchRepositoryPermission;

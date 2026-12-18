@@ -22,7 +22,7 @@ import {
   fetchGitHubRootTextFileAtRef,
   fetchGitHubRepositorySize,
 } from '@/lib/integrations/platforms/github/adapter';
-import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import type {
@@ -479,7 +479,10 @@ export async function prepareReviewPayload(
 
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
-        const appType: GitHubAppType = integration.github_app_type || 'standard';
+        const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+        if (!appType) {
+          throw new Error(`Provider Code Reviewer job ${reviewId} integration is unavailable`);
+        }
         // GitHub: Use installation token. Auth failures here (e.g. IP allow list
         // blocking, suspended/uninstalled app) are hard failures: without a token
         // we cannot clone private repos or post review comments. Let the error

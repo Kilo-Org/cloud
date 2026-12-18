@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import type { PlatformIntegration } from '@kilocode/db/schema';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import {
   getIntegrationsByOrganization,
   getIntegrationForOwner,
@@ -11,6 +12,7 @@ import {
   generateGitHubInstallationToken,
   checkExistingFork,
 } from '@/lib/integrations/platforms/github/adapter';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import {
   GITHUB_LISTING_BUDGET_MESSAGE,
   GitHubListingBudgetExceededError,
@@ -64,24 +66,26 @@ type GitHubRepositoriesResult = {
 
 const mapRepositories = (
   repositories: PlatformRepository[],
-  integration?: {
-    id: string;
-    platform_account_login: string | null;
-    github_app_type: 'standard' | 'lite' | null;
-  }
+  integration?: Pick<PlatformIntegration, 'id' | 'platform_account_login' | 'github_app_type'>
 ): GitHubRepositoriesResult['repositories'] => {
+  if (!integration) {
+    return repositories.map(repo => ({
+      id: repo.id,
+      name: repo.name,
+      fullName: repo.full_name,
+      private: repo.private,
+    }));
+  }
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) return [];
   return repositories.map(repo => ({
     id: repo.id,
     name: repo.name,
     fullName: repo.full_name,
     private: repo.private,
-    ...(integration
-      ? {
-          platformIntegrationId: integration.id,
-          platformAccountLogin: integration.platform_account_login ?? undefined,
-          githubAppType: integration.github_app_type ?? 'standard',
-        }
-      : {}),
+    platformIntegrationId: integration.id,
+    platformAccountLogin: integration.platform_account_login ?? undefined,
+    githubAppType: appType,
   }));
 };
 
@@ -148,11 +152,10 @@ export async function getGitHubTokenForOrganization(
 ): Promise<string | undefined> {
   const integration = await getPrimaryGitHubIntegrationForOrganization(organizationId);
 
-  if (!integration?.platform_installation_id) {
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+  if (!integration?.platform_installation_id || !appType) {
     return undefined;
   }
-
-  const appType = integration.github_app_type || 'standard';
 
   try {
     const tokenData = await generateGitHubInstallationToken(
@@ -171,11 +174,15 @@ export async function getGitHubTokenForOrganization(
 export async function getGitHubTokenForUser(userId: string): Promise<string | undefined> {
   const integration = await getIntegrationForOwner({ type: 'user', id: userId }, PLATFORM.GITHUB);
 
-  if (!isPlatformIntegrationHealthy(integration) || !integration.platform_installation_id) {
+  const appType = resolveBuiltInGitHubAppType(integration?.github_app_type);
+  if (
+    !integration ||
+    !appType ||
+    !isPlatformIntegrationHealthy(integration) ||
+    !integration.platform_installation_id
+  ) {
     return undefined;
   }
-
-  const appType = integration.github_app_type || 'standard';
 
   try {
     const tokenData = await generateGitHubInstallationToken(
@@ -223,14 +230,14 @@ export async function fetchAllGitHubRepositoriesForOrganization(
   forceRefresh: boolean = false,
   purpose: 'workflow' | 'agent' | 'code_review' = 'workflow'
 ): Promise<GitHubRepositoriesResult> {
-  // Every stored installation is passed through: an unhealthy one explains why
-  // the list is short, and dropping it before aggregation made a suspended
-  // connection read as "no integration found".
-  const integrations = await getIntegrationsByOrganization(
-    organizationId,
-    PLATFORM.GITHUB,
-    purpose
-  );
+  // Every built-in installation is passed through: an unhealthy one explains
+  // why the list is short, and dropping it before aggregation made a suspended
+  // connection read as "no integration found". Custom GitHub Apps are not
+  // served by these built-in repository listings, so they are filtered before
+  // aggregation and cannot make the result look partial.
+  const integrations = (
+    await getIntegrationsByOrganization(organizationId, PLATFORM.GITHUB, purpose)
+  ).filter(integration => resolveBuiltInGitHubAppType(integration.github_app_type) !== null);
   if (purpose !== 'code_review') {
     return fetchRepositoriesForIntegrations(integrations, forceRefresh, purpose);
   }
@@ -282,6 +289,11 @@ async function readIntegrationRepositories(
   if (!integration.platform_installation_id) {
     return { status: 'unavailable', reason: 'not_configured' };
   }
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    logCustomGitHubAppRefusal('github.list_repositories_custom_app_denied');
+    return { status: 'unavailable', reason: 'not_configured' };
+  }
   const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
   if (
     shouldSyncProviderRepositories({
@@ -292,7 +304,7 @@ async function readIntegrationRepositories(
   ) {
     const repositories = await fetchGitHubRepositories(
       integration.platform_installation_id,
-      integration.github_app_type || 'standard',
+      appType,
       integration.id,
       purpose === 'code_review' ? 'agent' : purpose
     );
@@ -411,6 +423,11 @@ export async function fetchGitHubRepositoriesForUser(
   if (!integration.platform_installation_id) {
     return unavailableIntegrationResponse('not_configured');
   }
+  const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+  if (!appType) {
+    logCustomGitHubAppRefusal('github.list_repositories_custom_app_denied');
+    return unavailableIntegrationResponse('not_configured');
+  }
 
   try {
     const cachedRepositories = requireNumericPlatformRepositories(integration.repositories);
@@ -424,7 +441,6 @@ export async function fetchGitHubRepositoriesForUser(
         repositoriesSyncedAt: integration.repositories_synced_at,
       })
     ) {
-      const appType = integration.github_app_type || 'standard';
       const repositories = await fetchGitHubRepositories(
         integration.platform_installation_id,
         appType,

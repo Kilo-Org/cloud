@@ -15,12 +15,14 @@ import {
   type CloudAgentPrWatch,
 } from '@kilocode/db/schema';
 import { watchPrPolicySchema } from '@kilocode/db/schema-types';
+import { isBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { generateGitHubInstallationToken } from '@/lib/integrations/platforms/github/adapter';
+import { logCustomGitHubAppRefusal } from '@/lib/integrations/github/custom-app-telemetry';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
@@ -57,6 +59,14 @@ export const watchPrMutationSchema = z.object({
   watchId: z.string().uuid(),
   generation: z.number().int().positive(),
 });
+
+const CUSTOM_GITHUB_APP_WATCH_PR_MESSAGE =
+  "Watch PR does not support custom GitHub Apps; use Kilo's built-in GitHub App connection instead.";
+
+function refuseCustomGitHubAppWatchPr(): never {
+  logCustomGitHubAppRefusal('github.watch_pr_custom_app_denied');
+  throw new TRPCError({ code: 'FORBIDDEN', message: CUSTOM_GITHUB_APP_WATCH_PR_MESSAGE });
+}
 
 export const WATCH_PR_REPAIR_UNAVAILABLE_REASON =
   'Automatic repairs are unavailable until worktree reservation and non-bypassable, revocable publication enforcement exist.';
@@ -247,11 +257,14 @@ async function verifySource(
           )
     ),
   });
-  if (!integration?.platform_installation_id)
+  if (!integration?.platform_installation_id) {
+    if (integration?.github_app_type === 'custom') refuseCustomGitHubAppWatchPr();
     throw new TRPCError({
       code: 'FORBIDDEN',
       message: 'Selected GitHub connection is unavailable',
     });
+  }
+  if (integration.github_app_type === 'custom') refuseCustomGitHubAppWatchPr();
   if (integration.permissions?.contents !== 'write') {
     throw new TRPCError({
       code: 'FORBIDDEN',
@@ -259,6 +272,7 @@ async function verifySource(
     });
   }
   const appType = integration.github_app_type ?? 'standard';
+  if (!isBuiltInGitHubAppType(appType)) refuseCustomGitHubAppWatchPr();
   if (
     existingWatch &&
     (integration.platform_installation_id !== existingWatch.installation_id ||
@@ -394,7 +408,13 @@ export async function getPrWatchOptions(
         ),
         orderBy: platform_integrations.id,
       });
+      let skippedCustom = false;
       for (const integration of integrations) {
+        const appType = integration.github_app_type ?? 'standard';
+        if (!isBuiltInGitHubAppType(appType)) {
+          skippedCustom = true;
+          continue;
+        }
         if (
           !integration.platform_installation_id ||
           integration.permissions?.contents !== 'write' ||
@@ -407,7 +427,6 @@ export async function getPrWatchOptions(
             ))
         )
           continue;
-        const appType = integration.github_app_type ?? 'standard';
         try {
           await assertGitHubInstallationRuntimeAuthorized(
             integration.platform_installation_id,
@@ -425,8 +444,14 @@ export async function getPrWatchOptions(
           accountLogin: integration.platform_account_login,
         });
       }
-      if (!integrationOptions.length)
-        unavailableReason = 'No eligible GitHub connection is available';
+      if (!integrationOptions.length) {
+        if (skippedCustom) {
+          logCustomGitHubAppRefusal('github.watch_pr_custom_app_denied');
+          unavailableReason = CUSTOM_GITHUB_APP_WATCH_PR_MESSAGE;
+        } else {
+          unavailableReason = 'No eligible GitHub connection is available';
+        }
+      }
     }
   } catch (error) {
     if (!(error instanceof TRPCError) || error.code !== 'BAD_REQUEST') throw error;

@@ -3,6 +3,7 @@ import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { github_branch_pull_requests } from '@kilocode/db/schema';
+import type { GitHubInstallationAppType } from '@kilocode/db/schema-types';
 import { fetchBatchedReviewDecisions } from '@/lib/integrations/platforms/github/adapter';
 import { isGitHubIpAllowListDenial } from '@/lib/integrations/platforms/github/ip-allow-list';
 import { parseGitHubOwnerRepo } from '@/lib/integrations/platforms/github/repository-coordinates';
@@ -209,7 +210,7 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
 
   let integration: {
     platform_installation_id: string | null;
-    github_app_type: string | null;
+    github_app_type: GitHubInstallationAppType | null;
   } | null;
   try {
     integration = await getIntegrationForOwner(
@@ -223,7 +224,7 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
     return;
   }
 
-  if (!integration?.platform_installation_id) {
+  if (!integration?.platform_installation_id || integration.github_app_type === 'custom') {
     logExceptInTest('batch review decision: no GitHub integration, abandoning claimed rows', {
       userId: owner.userId,
       organizationId: owner.organizationId,
@@ -238,7 +239,7 @@ export async function executeBatchReviewDecisionFetch(owner: TenantOwner): Promi
   }
 
   const installationId = integration.platform_installation_id;
-  const appType = (integration.github_app_type as 'standard' | 'lite' | null) ?? 'standard';
+  const appType = integration.github_app_type ?? 'standard';
 
   type BatchEntry = {
     alias: string;

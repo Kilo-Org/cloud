@@ -391,6 +391,31 @@ describe('authorizeGitHubRepository', () => {
     expect(fetchPermission).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['personally owned', { owned_by_organization_id: null, owned_by_user_id: 'user_1' }],
+    ['organization-owned without an actor', { owned_by_organization_id: 'org_1' }],
+  ])(
+    'refuses a custom GitHub App integration before early allow paths (%s)',
+    async (_label, overrides) => {
+      const fetchPermission = createFetchPermission('none');
+      const platformIntegration = createIntegration({
+        github_app_type: 'custom',
+        github_connection_role: 'agent_only',
+        ...overrides,
+      });
+
+      const result = await authorizeGitHubRepository({
+        platformIntegration,
+        repository: 'acme/thread-repo',
+        threadRepository: 'acme/thread-repo',
+        fetchPermission,
+      });
+
+      expect(result.allowed).toBe(false);
+      expect(fetchPermission).not.toHaveBeenCalled();
+    }
+  );
+
   test('a rejected installation authorization reports the connection unavailable', async () => {
     mockedAssertAuthorized.mockRejectedValueOnce(new GitHubRuntimeAuthorizationError());
     const fetchPermission = createFetchPermission('write');

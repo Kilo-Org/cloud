@@ -17,6 +17,7 @@ import {
   fetchGitHubRootTextFileAtRef,
   generateGitHubInstallationToken,
 } from '@/lib/integrations/platforms/github/adapter';
+import { resolveBuiltInGitHubAppType } from '@kilocode/db/schema-types';
 import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import {
   EDITABLE_PROPOSAL_STATUSES,
@@ -99,7 +100,8 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
     if (!repoOwner || !repo) {
       throw new Error(`Invalid repository name: ${proposal.repo_full_name}`);
     }
-    if (!integration.platform_installation_id) {
+    const appType = resolveBuiltInGitHubAppType(integration.github_app_type);
+    if (!integration.platform_installation_id || !appType) {
       throw new Error('GitHub installation id is missing.');
     }
 
@@ -107,7 +109,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
 
     const tokenData = await generateGitHubInstallationToken(
       integration.platform_installation_id,
-      integration.github_app_type ?? 'standard',
+      appType,
       integration.id,
       'workflow',
       AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)

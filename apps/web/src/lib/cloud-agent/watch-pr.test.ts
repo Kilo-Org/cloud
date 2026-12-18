@@ -57,6 +57,14 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 jest.mock('./watch-pr-ci-inbox', () => ({
   replayWatchPrCiEvents: jest.fn(async (_tx, _watch, next) => next),
 }));
+const mockLogExceptInTest = jest.fn();
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server') as object;
+  return {
+    ...actual,
+    logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+  };
+});
 
 const ctx = { user: { id: 'oauth/github|watch-owner' } } as Parameters<typeof enableWatchPr>[0];
 const policy = watchPrPolicySchema.parse({
@@ -289,6 +297,32 @@ describe('watch options', () => {
     );
     expect(prGet).not.toHaveBeenCalled();
     expect(generateGitHubInstallationToken).not.toHaveBeenCalled();
+  });
+
+  it('excludes custom GitHub Apps from watch options with clear copy', async () => {
+    const custom = {
+      id: watch.integration_id,
+      platform_installation_id: '123',
+      github_app_type: 'custom',
+      platform_account_login: 'Custom',
+      permissions: { contents: 'write' },
+      repository_access: 'all',
+      repositories: [],
+    };
+    jest.mocked(db.query.platform_integrations.findMany).mockResolvedValue([custom] as never);
+    await expect(getPrWatchOptions(ctx, queryInput)).resolves.toMatchObject({
+      enabled: true,
+      canEnable: false,
+      unavailableReason: expect.stringContaining('custom GitHub Apps'),
+      integrationOptions: [],
+    });
+    expect(assertGitHubInstallationRuntimeAuthorized).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github.watch_pr_custom_app_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
   });
 });
 
@@ -734,6 +768,28 @@ describe('manual PR recheck and resume', () => {
 });
 
 describe('watch lifecycle authorization', () => {
+  it('refuses to enable Watch PR for a custom GitHub App integration', async () => {
+    jest.mocked(db.query.platform_integrations.findFirst).mockResolvedValue({
+      id: watch.integration_id,
+      platform_installation_id: '123',
+      github_app_type: 'custom',
+      repository_access: 'all',
+      permissions: { contents: 'write' },
+    } as never);
+    await expect(enableWatchPr(ctx, input)).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: expect.stringContaining('custom GitHub Apps'),
+    });
+    expect(generateGitHubInstallationToken).not.toHaveBeenCalled();
+    expect(prGet).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'github.watch_pr_custom_app_denied',
+        reason: 'custom_github_app_unsupported',
+      })
+    );
+  });
+
   it('scopes session and integration reads to the owner rather than trusting identifiers', async () => {
     jest.mocked(db.query.platform_integrations.findFirst).mockResolvedValue(undefined);
     await expect(enableWatchPr(ctx, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });

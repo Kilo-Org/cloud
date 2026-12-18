@@ -1,0 +1,366 @@
+import { generateKeyPairSync } from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { encryptWithPublicKey } from '@kilocode/encryption';
+import { builderCredentialScope } from '../network-secrets/builder-scope.js';
+import { mintNetworkSecretGrants } from '../network-secrets/grants.js';
+import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import type { Env } from '../types.js';
+import { resolveBuilderNetworkSecret } from './network-secrets.js';
+import type { BuildRow } from './store.js';
+
+const readSecret = vi.hoisted(() => vi.fn());
+const decryptSpy = vi.hoisted(() => vi.fn());
+
+vi.mock('../secrets.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../secrets.js')>()),
+  readCloudAgentNextSecret: readSecret,
+}));
+
+vi.mock('@kilocode/encryption', async importOriginal => {
+  const actual = await importOriginal<typeof import('@kilocode/encryption')>();
+  return {
+    ...actual,
+    decryptWithPrivateKey: (
+      envelope: Parameters<typeof actual.decryptWithPrivateKey>[0],
+      privateKeyPem: Parameters<typeof actual.decryptWithPrivateKey>[1],
+      aad?: string
+    ) => {
+      decryptSpy(envelope, privateKeyPem, aad);
+      return actual.decryptWithPrivateKey(envelope, privateKeyPem, aad);
+    },
+  };
+});
+
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' });
+const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+const ENVIRONMENT_ID = '11111111-1111-4111-8111-111111111111';
+const SCOPE = builderCredentialScope(ENVIRONMENT_ID);
+const CONTAINER_ID = 'builder-container';
+const NOW = 1_800_000_000_000;
+const DEADLINE = NOW + 24 * 60 * 60_000;
+
+const INPUT = {
+  reference: {
+    environmentId: ENVIRONMENT_ID,
+    owner: { type: 'user', id: 'user-1' },
+    configurationRevision: 1,
+    repository: { platform: 'github', repoFullName: 'acme/widgets' },
+  },
+  repoFullName: 'acme/widgets',
+  commands: [],
+  plainVars: {},
+  target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+};
+const INPUT_JSON = JSON.stringify(INPUT);
+
+type SecretEntry = { key: string; value: string; hosts: string[] };
+
+function makeGrants(
+  entries: SecretEntry[] = [
+    { key: 'SERVICE_TOKEN', value: 'synthetic-value', hosts: ['api.example.com'] },
+  ]
+) {
+  const snapshot = Object.fromEntries(
+    entries.map(entry => [
+      entry.key,
+      {
+        envelope: encryptWithPublicKey(entry.value, Buffer.from(publicKeyPem)),
+        allowedHosts: entry.hosts,
+        locations: ['header'],
+      },
+    ])
+  );
+  return mintNetworkSecretGrants(SCOPE, snapshot, []);
+}
+
+function grantFor<T extends { key: string }>(grants: readonly T[], key: string): T {
+  const grant = grants.find(candidate => candidate.key === key);
+  if (!grant) throw new Error(`Missing grant ${key}`);
+  return grant;
+}
+
+function makeEnv(overrides: Record<string, unknown> = {}): Env {
+  return {
+    SANDBOX_CONTAINERS: { idFromName: () => ({ toString: () => CONTAINER_ID }) },
+    WORKER_URL: 'https://worker.example.com',
+    KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
+    KILO_OPENROUTER_BASE: 'https://provider.example.com',
+    KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+    ...overrides,
+  } as unknown as Env;
+}
+
+function makeBuild(
+  grantsJson: string,
+  overrides: Record<string, unknown> = {}
+): BuildRow {
+  return {
+    id: 'build-1',
+    input: INPUT_JSON,
+    network_secret_grants: grantsJson,
+    state: 'preparing',
+    allocation_id: 'allocation-1',
+    created_at: NOW - 1_000,
+    deadline_at: DEADLINE,
+    actor_user_id: 'user-1',
+    ...overrides,
+  } as unknown as BuildRow;
+}
+
+function makeStore(
+  build: BuildRow,
+  environment = { environmentId: ENVIRONMENT_ID, deletedAt: null as number | null }
+) {
+  const state = { build, environment };
+  const store = {
+    environment: vi.fn(() => state.environment),
+    activeBuild: vi.fn(() => state.build),
+  };
+  return { store, state };
+}
+
+function run(input: {
+  store: ReturnType<typeof makeStore>['store'];
+  credential: string;
+  env?: Env;
+  outboundContainerId?: string;
+  url?: string;
+  now?: () => number;
+}) {
+  return resolveBuilderNetworkSecret({
+    env: input.env ?? makeEnv(),
+    store: input.store,
+    environmentId: ENVIRONMENT_ID,
+    physicalSandboxId: 'sbx-builder',
+    request: {
+      credential: input.credential,
+      outboundContainerId: input.outboundContainerId ?? CONTAINER_ID,
+      url: input.url ?? 'https://api.example.com/v1',
+      method: 'GET',
+    },
+    now: input.now ?? (() => NOW),
+  });
+}
+
+beforeEach(() => {
+  readSecret.mockReset();
+  readSecret.mockResolvedValue(privateKeyPem);
+  decryptSpy.mockReset();
+});
+
+describe('resolveBuilderNetworkSecret', () => {
+  it('rejects non-secret, wrong-scope, and mismatched-container credentials before SQLite or key reads', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+
+    const wrongScope = createControlPlaneCredential(
+      'environment-build:22222222-2222-4222-8222-222222222222',
+      'secret'
+    );
+    const nonSecret = createControlPlaneCredential(SCOPE, 'github');
+    await expect(run({ store, credential: nonSecret })).resolves.toBeNull();
+    await expect(run({ store, credential: wrongScope })).resolves.toBeNull();
+    await expect(
+      run({ store, credential: alias, outboundContainerId: 'other-container' })
+    ).resolves.toBeNull();
+
+    expect(store.environment).not.toHaveBeenCalled();
+    expect(store.activeBuild).not.toHaveBeenCalled();
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('checks host and excluded destinations before reading the key, even when the value is cached', async () => {
+    const grants = makeGrants([
+      { key: 'SERVICE_TOKEN', value: 'synthetic-value', hosts: ['api.example.com'] },
+      { key: 'WORKER_TOKEN', value: 'worker-value', hosts: ['worker.example.com'] },
+    ]);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const service = grantFor(grants, 'SERVICE_TOKEN');
+    const worker = grantFor(grants, 'WORKER_TOKEN');
+
+    await expect(run({ store, credential: service.alias })).resolves.toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: 'synthetic-value',
+    });
+    await expect(
+      run({
+        store,
+        env: makeEnv({ WORKER_URL: 'https://unrelated.example.com' }),
+        credential: worker.alias,
+        url: 'https://worker.example.com/',
+      })
+    ).resolves.toMatchObject({ type: 'network', key: 'WORKER_TOKEN', value: 'worker-value' });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+    await expect(
+      run({ store, credential: service.alias, url: 'https://other.example.com/' })
+    ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'host_mismatch' });
+    await expect(
+      run({ store, credential: worker.alias, url: 'https://worker.example.com/' })
+    ).resolves.toEqual({ type: 'network-denied', key: 'WORKER_TOKEN', reason: 'policy_denied' });
+
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('throws for a missing key only when a matched envelope needs decryption', async () => {
+    readSecret.mockResolvedValue(undefined);
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+
+    await expect(
+      run({ store, credential: alias, url: 'https://other.example.com/' })
+    ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'host_mismatch' });
+    await expect(run({ store, credential: alias })).rejects.toThrow(
+      'Network secret encryption key unavailable'
+    );
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('caches parsed build state and decrypted secrets while limiting live reads', async () => {
+    const grants = makeGrants();
+    const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const first = await run({ store, credential: alias });
+      expect(first).toMatchObject({
+        type: 'network',
+        key: 'SERVICE_TOKEN',
+        value: 'synthetic-value',
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(decryptSpy).toHaveBeenCalledTimes(1);
+      expect(store.environment).toHaveBeenCalledTimes(2);
+      expect(store.activeBuild).toHaveBeenCalledTimes(2);
+
+      parseSpy.mockClear();
+      const second = await run({ store, credential: alias });
+      expect(second).toMatchObject({
+        type: 'network',
+        key: 'SERVICE_TOKEN',
+        value: 'synthetic-value',
+      });
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      expect(decryptSpy).toHaveBeenCalledTimes(1);
+      expect(store.environment).toHaveBeenCalledTimes(3);
+      expect(store.activeBuild).toHaveBeenCalledTimes(3);
+
+      if (first?.type === 'network') first.allowedHosts.push('mutated.example.com');
+      const third = await run({ store, credential: alias });
+      expect(third).toMatchObject({ type: 'network', allowedHosts: ['api.example.com'] });
+      expect(parseSpy).not.toHaveBeenCalled();
+
+      state.build = makeBuild(JSON.stringify(grants), {
+        input: JSON.stringify({ ...INPUT, commands: ['echo changed'] }),
+      });
+      await expect(run({ store, credential: alias })).resolves.toMatchObject({
+        type: 'network',
+        value: 'synthetic-value',
+      });
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+      expect(readSecret).toHaveBeenCalledTimes(2);
+      expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+      state.environment = { environmentId: ENVIRONMENT_ID, deletedAt: NOW };
+      await expect(run({ store, credential: alias })).resolves.toBeNull();
+      state.environment = { environmentId: ENVIRONMENT_ID, deletedAt: null };
+      await expect(run({ store, credential: alias })).resolves.toMatchObject({
+        type: 'network',
+        value: 'synthetic-value',
+      });
+      expect(readSecret).toHaveBeenCalledTimes(3);
+      expect(decryptSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('rechecks live state after awaiting the private key on a cache miss', async () => {
+    const grants = makeGrants();
+    const { store, state } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    let releaseKey: ((value: string) => void) | undefined;
+    readSecret.mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          releaseKey = resolve;
+        })
+    );
+
+    const pending = run({ store, credential: alias });
+    expect(store.activeBuild).toHaveBeenCalled();
+    state.build = { ...state.build, state: 'stopping' } as BuildRow;
+    releaseKey?.(privateKeyPem);
+
+    await expect(pending).resolves.toBeNull();
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).not.toHaveBeenCalled();
+  });
+
+  it('expires cached state at the TTL boundary before the build deadline', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+    let now = NOW;
+    const clock = () => now;
+
+    await expect(run({ store, credential: alias, now: clock })).resolves.toMatchObject({
+      type: 'network',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(1);
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    now = NOW + 60 * 60_000;
+    await expect(run({ store, credential: alias, now: clock })).resolves.toMatchObject({
+      type: 'network',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+
+    now = DEADLINE;
+    await expect(run({ store, credential: alias, now: clock })).resolves.toBeNull();
+  });
+
+  it('bounds the decrypted secret cache size per store', async () => {
+    const entries = Array.from({ length: 17 }, (_, index) => ({
+      key: `SERVICE_TOKEN_${index}`,
+      value: `value-${index}`,
+      hosts: ['api.example.com'],
+    }));
+    const grants = makeGrants(entries);
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+
+    for (const [index, entry] of entries.entries()) {
+      await expect(
+        run({ store, credential: grantFor(grants, entry.key).alias })
+      ).resolves.toMatchObject({ type: 'network', value: entry.value });
+      expect(decryptSpy).toHaveBeenCalledTimes(index + 1);
+    }
+    expect(readSecret).toHaveBeenCalledTimes(entries.length);
+
+    await expect(
+      run({ store, credential: grantFor(grants, entries[0].key).alias })
+    ).resolves.toMatchObject({ type: 'network', value: entries[0].value });
+    expect(readSecret).toHaveBeenCalledTimes(entries.length + 1);
+    expect(decryptSpy).toHaveBeenCalledTimes(entries.length + 1);
+
+    const lastEntry = entries[entries.length - 1];
+    if (!lastEntry) throw new Error('Missing last secret entry');
+    await expect(
+      run({ store, credential: grantFor(grants, lastEntry.key).alias })
+    ).resolves.toMatchObject({ type: 'network', value: lastEntry.value });
+    expect(readSecret).toHaveBeenCalledTimes(entries.length + 1);
+    expect(decryptSpy).toHaveBeenCalledTimes(entries.length + 1);
+  });
+});

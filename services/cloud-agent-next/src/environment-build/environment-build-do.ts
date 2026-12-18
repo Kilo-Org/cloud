@@ -62,7 +62,10 @@ import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderCredentialEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
-import { resolveBuilderNetworkSecret } from './network-secrets.js';
+import {
+  invalidateBuilderNetworkSecretCache,
+  resolveBuilderNetworkSecret,
+} from './network-secrets.js';
 import type { NetworkSecretResolution } from '../network-secrets/contract.js';
 
 /**
@@ -344,11 +347,19 @@ export class EnvironmentBuild extends DurableObject<Env> {
     environmentId: string;
     buildId: string;
   }): Promise<EnvironmentBuildCancelResult> {
-    return (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
+    try {
+      return await (await this.coordinatorFor(input.environmentId)).cancel(input.buildId);
+    } finally {
+      invalidateBuilderNetworkSecretCache(this.store);
+    }
   }
 
   async environmentDeleted(input: { environmentId: string }): Promise<void> {
-    await (await this.coordinatorFor(input.environmentId)).environmentDeleted();
+    try {
+      await (await this.coordinatorFor(input.environmentId)).environmentDeleted();
+    } finally {
+      invalidateBuilderNetworkSecretCache(this.store);
+    }
   }
 
   // --- session preflight secret reads ------------------------------------------
@@ -393,7 +404,11 @@ export class EnvironmentBuild extends DurableObject<Env> {
   // --- builder callbacks (authenticated Worker routes) ------------------------
 
   async runnerStartupFailure(auth: RunnerAuth, code: StartupFailureCode) {
-    return (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    try {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerStartupFailure(auth, code);
+    } finally {
+      invalidateBuilderNetworkSecretCache(this.store);
+    }
   }
   async recordAwsBuildEgressAudit(
     environmentId: string,
@@ -468,7 +483,11 @@ export class EnvironmentBuild extends DurableObject<Env> {
     auth: RunnerAuth,
     result: EnvironmentBuildResult
   ): Promise<'ok' | RunnerRefusal> {
-    return (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    try {
+      return await (await this.coordinatorFor(auth.environmentId)).runnerResult(auth, result);
+    } finally {
+      invalidateBuilderNetworkSecretCache(this.store);
+    }
   }
 
   async alarm(): Promise<void> {

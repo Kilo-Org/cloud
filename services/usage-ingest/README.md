@@ -455,7 +455,7 @@ The invocation has an 840-second monotonic launch budget. A new HTTP call starts
 only with **at least 180 seconds remaining**, including equality at that boundary,
 leaving room for its full unchanged 160-second timeout and margin. Later unstarted
 valid items retry conservatively with reason `invocation_budget`; they are neither
-ACKed nor labelled writer overload. This covers parallelism 1 fallback and growing
+ACKed nor labelled writer overload. This covers growing
 batches without shortening timeouts or abandoning in-flight writes. Current
 batch 6/par 2 has three 160-second waves (480 seconds of nominal HTTP allowance),
 so normal work stays unchanged. Scheduling/AbortSignal deadlines are cooperative,
@@ -708,7 +708,7 @@ other. Tests in this service fail if either name drifts from its consumer's
 DLQ in both places; the tagged pair stays in EU, so `ENKRYPT_DEAD_LETTER_QUEUE_NAME` stays
 unchanged. The hedge
 queue's global DLQ, `usage-ingest-processing-dlq`, is not
-watched while the hedge is an experiment.
+watched by this alert.
 
 It alerts when the backlog rises above the lowest backlog seen since the last
 alert: the first dead letter, more dead letters, or new ones after a replay or

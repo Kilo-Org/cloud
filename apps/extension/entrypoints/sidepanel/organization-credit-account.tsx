@@ -15,6 +15,8 @@ const fetchFromWindow: FetchLike = (input, init) => fetch(input, init);
 const selectedOrganizationIdSchema = z.string();
 const emptyOrganizationOptions: KiloOrganizationOption[] = [];
 
+type StorageReadResult = { ok: true; storedOrganizationId: unknown } | { ok: false };
+
 interface UseOrganizationCreditAccountResult {
   isHydrated: boolean;
   organizationOptions: KiloOrganizationOption[];
@@ -32,6 +34,7 @@ export const useOrganizationCreditAccount = (
   const hasExplicitSelection = useRef(false);
   const storageReadFailedRef = useRef(false);
   const hasStoredOrganizationRef = useRef(false);
+  const pendingStorageReadRef = useRef<Promise<StorageReadResult> | null>(null);
   const { data: organizations, isError: isOrganizationsError } = useQuery({
     queryFn: async ({ signal }) =>
       fetchKiloOrganizations({
@@ -52,13 +55,37 @@ export const useOrganizationCreditAccount = (
     storageReadFailedRef.current = false;
     hasStoredOrganizationRef.current = false;
 
-    void (async (): Promise<void> => {
+    pendingStorageReadRef.current ??= (async (): Promise<StorageReadResult> => {
       try {
         const storedOrganizationId = await storage.getItem<string>(selectedOrganizationStorageKey);
-        if (!isCurrent || hasExplicitSelection.current) {
-          return;
-        }
+        return { ok: true, storedOrganizationId };
+      } catch {
+        return { ok: false };
+      }
+    })();
 
+    const pendingStorageRead = pendingStorageReadRef.current;
+    void (async () => {
+      const result = await pendingStorageRead;
+      if (pendingStorageReadRef.current === pendingStorageRead) {
+        pendingStorageReadRef.current = null;
+      }
+      if (!isCurrent) {
+        return;
+      }
+
+      if (!result.ok) {
+        if (!hasExplicitSelection.current) {
+          storageReadFailedRef.current = true;
+          selectedOrganizationIdRef.current = '';
+          setSelectedOrganizationId('');
+        }
+        setIsHydrated(true);
+        return;
+      }
+
+      if (!hasExplicitSelection.current) {
+        const { storedOrganizationId } = result;
         hasStoredOrganizationRef.current =
           storedOrganizationId !== null && storedOrganizationId !== undefined;
         const parsedStoredOrganizationId =
@@ -68,17 +95,8 @@ export const useOrganizationCreditAccount = (
           : '';
         selectedOrganizationIdRef.current = nextOrganizationId;
         setSelectedOrganizationId(nextOrganizationId);
-      } catch {
-        if (isCurrent && !hasExplicitSelection.current) {
-          storageReadFailedRef.current = true;
-          selectedOrganizationIdRef.current = '';
-          setSelectedOrganizationId('');
-        }
-      } finally {
-        if (isCurrent) {
-          setIsHydrated(true);
-        }
       }
+      setIsHydrated(true);
     })();
 
     return () => {
@@ -86,19 +104,23 @@ export const useOrganizationCreditAccount = (
     };
   }, []);
 
+  const reconciliationOrganizations = isHydrated ? organizations : undefined;
+
   useEffect(() => {
-    if (!isHydrated || organizations === undefined) {
+    if (reconciliationOrganizations === undefined) {
       return;
     }
 
     const nextOrganizationId = getSelectableOrganizationId({
-      organizations,
+      organizations: reconciliationOrganizations,
       selectedOrganizationId: selectedOrganizationIdRef.current,
       storedOrganizationId: null,
     });
 
-    selectedOrganizationIdRef.current = nextOrganizationId;
-    setSelectedOrganizationId(nextOrganizationId);
+    if (nextOrganizationId !== selectedOrganizationIdRef.current) {
+      selectedOrganizationIdRef.current = nextOrganizationId;
+      setSelectedOrganizationId(nextOrganizationId);
+    }
 
     if (
       nextOrganizationId === '' &&
@@ -108,7 +130,7 @@ export const useOrganizationCreditAccount = (
       hasStoredOrganizationRef.current = false;
       void storage.removeItem(selectedOrganizationStorageKey);
     }
-  }, [isHydrated, organizations]);
+  }, [reconciliationOrganizations]);
 
   const selectOrganization = (organizationId: string): void => {
     hasExplicitSelection.current = true;

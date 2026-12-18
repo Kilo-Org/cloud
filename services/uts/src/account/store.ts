@@ -23,7 +23,7 @@ import {
   ssoAuthorityForConnection,
 } from '../sso-authority/ports';
 import { accountSessionTarget } from '../sso-authority/prefetch';
-import { readBotKeys, readPats } from './credential-reads';
+import { readBotKeys, readPats, validateOrgSession } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
 /**
@@ -442,10 +442,10 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.transaction(tx =>
-        readBotKeys(tx, session, admission.sso, sessionSso)
+      const check = await store.drizzle(db =>
+        validateOrgSession(db, session, admission.sso, sessionSso)
       );
-      if (check.outcome !== 'listed') return check;
+      if (check.outcome !== 'valid') return check;
       const policies = await listOidcPoliciesForOrg(store, session.orgId, botUserId);
       return { outcome: 'listed', policies };
     },
@@ -458,10 +458,10 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       ]);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.transaction(tx =>
-        readBotKeys(tx, input, admission.sso, sessionSso)
+      const check = await store.drizzle(db =>
+        validateOrgSession(db, input, admission.sso, sessionSso)
       );
-      if (check.outcome !== 'listed') return check;
+      if (check.outcome !== 'valid') return check;
       const botMembership = unwrapSettled(botMembershipResult);
       if (botMembership.kind === 'unavailable') return { outcome: 'unavailable' };
       if (botMembership.kind !== 'ok') return { outcome: 'bot_user_not_found' };
@@ -494,10 +494,10 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
       ]);
       if (admission.kind !== 'allowed') return admission.kind;
       const sessionSso = unwrapSettled(ssoResult);
-      const check = await store.transaction(tx =>
-        readBotKeys(tx, input, admission.sso, sessionSso)
+      const check = await store.drizzle(db =>
+        validateOrgSession(db, input, admission.sso, sessionSso)
       );
-      if (check.outcome !== 'listed') return check.outcome;
+      if (check.outcome !== 'valid') return check.outcome;
       const revoked = await revokeOidcTrustPolicy(
         store,
         input.orgId,

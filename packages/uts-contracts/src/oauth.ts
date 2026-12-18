@@ -25,6 +25,12 @@ export const UTS_PAR_REQUEST_URI_PREFIX = 'urn:ietf:params:oauth:request_uri:';
 export const UTS_PAR_EXPIRES_IN_SECONDS = 90;
 /** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
 export const UTS_USERINFO_PATH = '/userinfo';
+/** OIDC RP-Initiated Logout 1.0 section 2: the end-session endpoint, on the issuer origin. */
+export const UTS_END_SESSION_PATH = '/logout';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the `typ` header of a Logout Token. */
+export const UTS_LOGOUT_TOKEN_JWT_TYPE = 'logout+jwt';
+/** OIDC Back-Channel Logout 1.0 section 2.4: the one member of a Logout Token's `events`. */
+export const OIDC_BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 

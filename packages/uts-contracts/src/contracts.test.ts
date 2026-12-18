@@ -1692,6 +1692,40 @@ describe('OpenIdProviderMetadataSchema', () => {
     ).toBe(false);
   });
 
+  it('takes the logout members when present and a document without them', () => {
+    const withLogout = {
+      ...document,
+      end_session_endpoint: 'https://uts.kiloapps.io/logout',
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
+    };
+    const parsed = OpenIdProviderMetadataSchema.parse(withLogout);
+    expect(parsed).toEqual(withLogout);
+    expect(parsed.backchannel_logout_supported).toBe(true);
+    expect(parsed.backchannel_logout_session_supported).toBe(true);
+    const unsupported = OpenIdProviderMetadataSchema.parse({
+      ...withLogout,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
+    });
+    expect(unsupported.backchannel_logout_supported).toBe(false);
+    expect(unsupported.backchannel_logout_session_supported).toBe(false);
+    for (const member of [
+      'backchannel_logout_supported',
+      'backchannel_logout_session_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...withLogout, [member]: 'true' }).success,
+        member
+      ).toBe(false);
+    }
+    expect(OpenIdProviderMetadataSchema.safeParse(document).success).toBe(true);
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({ ...document, end_session_endpoint: '/logout' })
+        .success
+    ).toBe(false);
+  });
+
   it('refuses a document that claims request objects or the claims parameter', () => {
     for (const member of [
       'request_parameter_supported',

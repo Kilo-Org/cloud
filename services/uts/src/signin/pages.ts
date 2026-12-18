@@ -1558,6 +1558,51 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
   });
 }
 
+/**
+ * The end-session confirmation (OIDC RP-Initiated Logout 1.0 section 2): one same-origin form that
+ * posts `binding` (proof the page was rendered for this browser's issuer session) and the
+ * already-validated return back to the end-session endpoint. When the return is a registered
+ * `post_logout_redirect_uri`, the page names its host and its `form-action` allows that redirect.
+ * `retry` renders it as the retryable 503 of a sign-out that did not finish: posting again ends
+ * the same session once the store or the revocation feed recovers.
+ */
+export function logoutConfirmPage(view: {
+  action: string;
+  binding: string;
+  clientId: string | null;
+  postLogoutRedirectUri: string | null;
+  state: string | null;
+  retry: boolean;
+}): Response {
+  const hidden = (name: string, value: string | null) =>
+    value === null ? '' : `\n<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  const destination =
+    view.postLogoutRedirectUri === null
+      ? ''
+      : `\n<p>Afterwards you return to <code>${escapeHtml(redirectTargetSummary(view.postLogoutRedirectUri))}</code>.</p>`;
+  const notice = view.retry
+    ? '<p class="notice notice-error" role="alert">Signing out did not finish. Try again in a moment.</p>\n'
+    : '';
+  const response = page(
+    'Sign out of Kilo',
+    'logout',
+    `${notice}<p>Sign out of Kilo in this browser? Apps you connected stay connected.</p>${destination}
+<form method="post" action="${escapeHtml(view.action)}" id="logout-form">
+<input type="hidden" name="logout_binding" value="${escapeHtml(view.binding)}">${hidden('client_id', view.clientId)}${hidden('post_logout_redirect_uri', view.postLogoutRedirectUri)}${hidden('state', view.state)}
+<button type="submit" id="logout">Sign out</button>
+</form>`,
+    view.retry ? 503 : 200
+  );
+  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.postLogoutRedirectUri !== null) {
+    response.headers.set(
+      'Content-Security-Policy',
+      contentSecurityPolicy(formActionFor(view.postLogoutRedirectUri), null)
+    );
+  }
+  return response;
+}
+
 function thirdPartyClientDetails(clientId: string): string {
   const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
   return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;

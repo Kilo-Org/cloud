@@ -1932,6 +1932,43 @@ outbox against the mint and feed Workers: the import cases, each operation's eff
 a mobile grant, a PAT and a browser session with its feed entries, the unblock wait, a 503 while no
 feed object answers, terminal deletion and the audit rows.
 
+## Shared Signals receiver (SSF 1.0, CAEP 1.0)
+
+`POST /ssf/events` is an RFC 8935 push receiver (`src/ssf/`). It is served only once
+`SSF_TRANSMITTERS` lists a transmitter, as a JSON array of
+`{ "issuer", "provider", "workosConnectionId"? }`: the public HTTPS issuer of the transmitter and
+the UTS sign-in provider whose accounts it speaks for. A `workos` transmitter must name the WorkOS
+connection of its organization's IdP, and only a `workos` transmitter may name one, so one
+organization's IdP never reaches another organization's members. Absent, empty or malformed keeps
+both routes `404`. `GET /.well-known/ssf-configuration` then names the push endpoint and the
+supported events.
+
+Each request carries one Security Event Token (`Content-Type: application/secevent+jwt`, `typ`
+`secevent+jwt`) with exactly one event. The unverified `iss` only selects a configured transmitter:
+any other issuer is `400 invalid_issuer` before a key fetch. The signature is checked against the
+key set the transmitter's `/.well-known/ssf-configuration` names, fetched through the SSRF guards
+of `src/oidc-exchange/ssrf-jwks.ts`; `aud` must be the UTS issuer and `iat` at most 24 hours old
+and at most 30 seconds in the future. An invalid SET answers `400 { err, description }`
+(`invalid_request`, `invalid_issuer`, `invalid_key`, `invalid_audience`); a valid one answers
+`202`. Each isolate allows one writer (an IPv4 address or an IPv6 /48) 30 refused SETs a minute;
+after that every request from it answers `429` with `Retry-After` before its body is read.
+
+`session-revoked`, `credential-change` (other than `create`), `assurance-level-change` with
+`change_direction: decrease` and `device-compliance-change` to `not-compliant` end every browser
+and device session of the accounts the `sub_id` names, as the `end-browser-sessions` and
+`end-device-sessions` subject operations (workload `ssf`, reason `ssf_signal`, which no `/internal/`
+caller can send), and publish the feed entries. Like Apple's consent revocation, the device
+operation also deletes issued first-party native authorization codes, which the authorization-code
+delete guard admits for reason `ssf_signal` (migration `0110`). `iss_sub` (of the transmitter's own
+issuer) and `opaque` subjects match a sign-in method of the provider (and, for `workos`, of the
+configured connection); `email` matches the address that provider verified on such a method
+(`verified_email`). A mirrored `workos` method without a verified email matches its account's
+primary email instead, still only within the configured connection. A `complex` subject is read
+through `user`. The operation id derives from the issuer, `jti`, operation and account, so a
+retransmitted SET replays its stored result. The SSF `verification` event and every other event
+are accepted and change nothing. A retryable store failure, a feed failure, or an unreachable key
+set answers `503` with `Retry-After`; a permanent store failure answers `500`.
+
 ## Tests
 
 - `pnpm test:unit`: pure-Node unit tests (`test/unit`, except the Workers-runtime cases in

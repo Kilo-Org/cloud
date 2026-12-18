@@ -625,6 +625,16 @@ const EXCEPTIONS = {
       'UTS_ACCOUNT_AUDIENCE',
     ],
   },
+  'services/uts/src/oauth/id-token-hint.ts': {
+    reason:
+      'UTS, the issuer (OIDC RP-Initiated Logout 1.0): checks that the id_token_hint of its own /logout endpoint is an ID Token UTS signed (EdDSA, typ JWT, a uts-token- kid of its own signer key set, its own issuer) to pick the client whose registered redirect URIs bound post_logout_redirect_uri; it admits no Kilo API credential, so it is not a phase 4 verifier',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: [
+      'compactVerify(hint, await importKeyCached(kid.data, found.key)',
+      'header.typ !== UTS_ID_TOKEN_JWT_TYPE',
+      'claims.data.iss !== config.endpoints.issuer',
+    ],
+  },
   'services/uts/src/pat/format.ts': {
     reason:
       'UTS, the issuer (design section 5.3): creates and parses the PATs and organization bot keys UTS itself mints, through the shared @kilocode/verify format helpers; it accepts no inbound Kilo API credential here, so it is not a phase 4 verifier',
@@ -642,6 +652,12 @@ const EXCEPTIONS = {
       'Third party: UTS workload OIDC token exchange and ID-JAG JWT bearer grant verify an external IdP JWT under that issuer JWKS before minting a Kilo bot token',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['createLocalJWKSet(jwks as unknown as JSONWebKeySet)', 'algorithms: SUPPORTED_ALGS'],
+  },
+  'services/uts/src/ssf/set.ts': {
+    reason:
+      'Third party: the UTS OpenID Shared Signals receiver verifies a transmitter Security Event Token (RFC 8417) under the key set of an issuer SSF_TRANSMITTERS lists, before a CAEP event ends that subject sessions; it admits no Kilo API credential',
+    signals: { primitive: 1, 'auth-library-import': 1 },
+    pins: ['jwtVerify(token, createLocalJWKSet(jwks), {', 'typ: SET_TYP'],
   },
   'services/uts/src/signin/cli-org-continuation.ts': {
     reason:

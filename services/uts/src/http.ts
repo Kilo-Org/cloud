@@ -122,6 +122,14 @@ import {
 import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
+import { ssfTransmitters } from './ssf/config';
+import {
+  SSF_CONFIGURATION_PATH,
+  SSF_EVENTS_PATH,
+  handleSsfEvents,
+  ssfConfiguration,
+} from './ssf/receiver';
+import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
 import { type CredentialNotices, credentialNotices } from './notices/credential';
 import { noticesAccess } from './notices/store';
@@ -671,6 +679,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
+    pathname.startsWith('/ssf/') ||
     pathname.startsWith('/account/') ||
     pathname.startsWith('/pat/')
   );
@@ -876,6 +885,23 @@ async function handleMintRequest(
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
     }
     return answerHead(request, await managerKeySet(env, config, ctx));
+  }
+  if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
+    // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.
+    const transmitters = ssfTransmitters(env.SSF_TRANSMITTERS);
+    if (transmitters.length > 0) {
+      if (pathname === SSF_EVENTS_PATH) {
+        return await handleSsfEvents(request, ssfDeps(env, ctx, config, transmitters));
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, HEAD' });
+      }
+      const metadata = ssfConfiguration(config.endpoints.issuer);
+      return answerHead(
+        request,
+        jsonResponse(metadata, 200, { 'Cache-Control': 'public, max-age=300' })
+      );
+    }
   }
 
   const secrets = requestSecrets(env, config, ctx);

@@ -1,18 +1,23 @@
-import { type SignerPublicKeys, UTS_MAX_TOKENS_PER_CALL } from '@kilocode/uts-contracts';
+import {
+  type SignerPublicKeys,
+  UTS_LOGOUT_TOKEN_JWT_TYPE,
+  UTS_MAX_TOKENS_PER_CALL,
+} from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { SignJWT } from 'jose';
+import { type JWTPayload, SignJWT } from 'jose';
 import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   SignableClaimsSchema,
   SignableIdTokenClaimsSchema,
+  SignableLogoutTokenClaimsSchema,
   UTS_ID_TOKEN_TYPE,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+  UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
   UTS_MAX_TOKEN_LIFETIME_SECONDS,
   UTS_TOKEN_ALG,
   UTS_TOKEN_TYPE,
   type SignableClaims,
-  type SignableIdTokenClaims,
 } from '../keys/claims';
 import { generateSigningKey, importSigningKey } from '../keys/ed25519';
 import {
@@ -96,9 +101,34 @@ type Admission =
   | { status: 'admitted'; claims: SignableClaims }
   | { status: 'refused'; reason: SignRefusal };
 
-type IdTokenAdmission =
-  | { status: 'admitted'; claims: SignableIdTokenClaims }
+/** A token for a relying party (an ID Token or a Logout Token): its issuer and time claims. */
+type RelyingPartyClaims = JWTPayload & { iss: string; iat: number; exp: number };
+
+/** What a relying-party token's kind fixes: its claim profile, its `typ` and its longest life. */
+type RelyingPartyTokenKind<Claims extends RelyingPartyClaims> = {
+  method: 'signIdToken' | 'signLogoutToken';
+  schema: z.ZodType<Claims>;
+  typ: string;
+  maxLifetimeSeconds: number;
+};
+
+type RelyingPartyTokenAdmission<Claims extends RelyingPartyClaims> =
+  | { status: 'admitted'; claims: Claims }
   | { status: 'refused'; reason: Exclude<SignRefusal, 'environment_mismatch'> };
+
+const ID_TOKEN = {
+  method: 'signIdToken',
+  schema: SignableIdTokenClaimsSchema,
+  typ: UTS_ID_TOKEN_TYPE,
+  maxLifetimeSeconds: UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+} as const;
+
+const LOGOUT_TOKEN = {
+  method: 'signLogoutToken',
+  schema: SignableLogoutTokenClaimsSchema,
+  typ: UTS_LOGOUT_TOKEN_JWT_TYPE,
+  maxLifetimeSeconds: UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
+} as const;
 
 export type PublicKeysResult =
   | ({ status: 'ok' } & SignerPublicKeys)
@@ -146,8 +176,9 @@ async function signWith(loaded: Loaded, claims: SignableClaims): Promise<string>
 /**
  * One of the 16 UTS token signers (design 5.7). It generates its own Ed25519 keys and keeps them
  * in its own storage. Workers RPC exposes every public method of the class, so the only public
- * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`, `removeKid`
- * and the platform's `alarm`; the signing key is never sent over RPC.
+ * members are `publicKeys`, `sign`, `signMany`, `signCommittedBatch`, `signIdToken`,
+ * `signLogoutToken`, `removeKid` and the platform's `alarm`; the signing key is never sent over
+ * RPC.
  * An alarm rotates the signing key every 30 days, creates the next key at each rotation, and drops
  * a retired key once its window ends.
  */
@@ -263,17 +294,36 @@ export class UtsSignerDO extends DurableObject<Env> {
    * minutes. Access-token claim sets never pass here, and ID-token claim sets never pass `sign`.
    */
   async signIdToken(claims: unknown, auth?: string): Promise<SignResult> {
-    const gate = await this.#checkAuth('signIdToken', auth);
+    return await this.#signRelyingPartyToken(ID_TOKEN, claims, auth);
+  }
+
+  /**
+   * Signs one OIDC Back-Channel Logout Token with the current key: compact JWS, header `alg:
+   * EdDSA`, `typ: logout+jwt`, `kid` (section 2.4). The claim set must name this environment's
+   * issuer, be issued now, and expire within 2 minutes. No access-token or ID-token claim set
+   * passes here (a Logout Token carries `events` and never `nonce`), and a Logout Token claim set
+   * passes neither `sign` nor `signIdToken`.
+   */
+  async signLogoutToken(claims: unknown, auth?: string): Promise<SignResult> {
+    return await this.#signRelyingPartyToken(LOGOUT_TOKEN, claims, auth);
+  }
+
+  async #signRelyingPartyToken<Claims extends RelyingPartyClaims>(
+    kind: RelyingPartyTokenKind<Claims>,
+    claims: unknown,
+    auth: string | undefined
+  ): Promise<SignResult> {
+    const gate = await this.#checkAuth(kind.method, auth);
     if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
     if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
     if (gate.mode === 'unavailable') return { status: 'unavailable' };
-    const admission = this.#admitIdToken(claims, Math.floor(Date.now() / 1000));
+    const admission = this.#admitRelyingPartyToken(kind, claims, Math.floor(Date.now() / 1000));
     if (admission.status === 'refused') return admission;
     const phase = await this.#current();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const kid = phase.state.current.kid;
     const token = await new SignJWT(admission.claims)
-      .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: UTS_ID_TOKEN_TYPE, kid })
+      .setProtectedHeader({ alg: UTS_TOKEN_ALG, typ: kind.typ, kid })
       .sign(phase.signingKey);
     return await this.#withPublishedKey(kid, () => ({ status: 'signed', kid, token }) as const);
   }
@@ -463,9 +513,17 @@ export class UtsSignerDO extends DurableObject<Env> {
     return { status: 'admitted', claims: checked };
   }
 
-  /** The ID-token admission check: `#admit`'s issuer and time checks, with a 10-minute maximum. */
-  #admitIdToken(claims: unknown, nowSeconds: number): IdTokenAdmission {
-    const parsed = SignableIdTokenClaimsSchema.safeParse(claims);
+  /**
+   * The relying-party token admission check: the kind's claim profile, then `#admit`'s issuer and
+   * time checks with the kind's maximum lifetime (10 minutes for an ID Token, 2 for a Logout
+   * Token).
+   */
+  #admitRelyingPartyToken<Claims extends RelyingPartyClaims>(
+    kind: RelyingPartyTokenKind<Claims>,
+    claims: unknown,
+    nowSeconds: number
+  ): RelyingPartyTokenAdmission<Claims> {
+    const parsed = kind.schema.safeParse(claims);
     if (!parsed.success) return { status: 'refused', reason: 'invalid_claims' };
     const checked = parsed.data;
     if (checked.iss !== this.#config.endpoints.issuer) {
@@ -475,7 +533,7 @@ export class UtsSignerDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'issued_at_out_of_range' };
     }
     if (checked.exp <= nowSeconds) return { status: 'refused', reason: 'already_expired' };
-    if (checked.exp > nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS) {
+    if (checked.exp > nowSeconds + kind.maxLifetimeSeconds) {
       return { status: 'refused', reason: 'expires_too_late' };
     }
     return { status: 'admitted', claims: checked };

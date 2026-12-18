@@ -34,9 +34,7 @@ import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-ch
 import { computeSnapshotDiff } from '@/lib/providers/openrouter/snapshot-diff';
 import {
   lockSnapshotPublication,
-  MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-  reconcileModelAllowLists,
-  preservePinnedModelAccess,
+  preserveModelAccessOnCatalogChange,
 } from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
@@ -452,30 +450,25 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  *
  * Concurrency safety: the snapshot publication lock (`lockSnapshotPublication`) is taken before
  * the previous-snapshot read so two overlapping sync runs cannot both observe the same "previous"
- * row and emit duplicate system audit logs for the same diff. It also waits for an in-flight
- * `reconcileModelAllowLists` batch, which holds it in shared mode. The lock is released
- * automatically on commit/rollback.
+ * row and emit duplicate system audit logs for the same diff. Policy edits take the same lock
+ * in shared mode, so they see the catalog and access changes together.
  *
  * `aliasTargets` are the targets the snapshot was rendered from. A later promotion can commit
  * between that render and this write, so when given, the stored targets are compared under the
  * same lock and a mismatch stores nothing: the snapshot must never name an alias target the
  * database has replaced. The next sync cycle renders the newer targets.
  *
- * After the snapshot commits, the cycle's catalog change is applied (`logAutoModelChangesForAllOrgs`)
- * and then `model_allow_list` is reconciled (`reconcileModelAllowLists`) for at most
- * `MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, and not past `modelAllowListReconcile.deadline` (epoch
- * milliseconds), which the cron sets from its own start so the whole run fits its time limit.
+ * After the snapshot commits, `logAutoModelChangesForAllOrgs` audits the availability changes.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
   aliasTargets?: readonly LatestAliasTarget[];
-  modelAllowListReconcile?: { batchSize?: number; deadline?: number };
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
-  const { providers, aliasTargets, modelAllowListReconcile } = params;
+  const { providers, aliasTargets } = params;
 
   const { row, previousSnapshot, diff } = await db.transaction(async tx => {
     await lockSnapshotPublication(tx);
@@ -505,9 +498,9 @@ export async function applySnapshotChangesAndAudit(params: {
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
     const diff = computeSnapshotDiff(previousSnapshot, providers);
-    await preservePinnedModelAccess(
+    await preserveModelAccessOnCatalogChange(
       tx,
-      new Set(diff.oldModelProvidersIndex.keys()),
+      previousSnapshot ? new Set(diff.oldModelProvidersIndex.keys()) : null,
       new Set(diff.newModelProvidersIndex.keys())
     );
 
@@ -519,33 +512,11 @@ export async function applySnapshotChangesAndAudit(params: {
     return { row: results[0], previousSnapshot, diff };
   });
 
-  // Audit the diff before the time-budgeted legacy cleanup. Pinned lists already exclude
-  // unapproved additions, even if auditing fails.
   try {
-    await logAutoModelChangesForAllOrgs(diff).catch(err => {
-      console.error('[sync-providers] auto-change audit logging failed', err);
-      captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
-    });
-
-    const catalogModelIds = new Set(diff.newModelProvidersIndex.keys());
-    const result = await reconcileModelAllowLists({
-      snapshotId: row.id,
-      catalogModelIds,
-      newModelIds: catalogModelIds.difference(diff.oldModelProvidersIndex),
-      deadline: Math.min(
-        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
-        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
-      ),
-      batchSize: modelAllowListReconcile?.batchSize,
-    });
-    if (result.status !== 'complete') {
-      console.warn(
-        `[sync-providers] model allow list reconcile ${result.status} after ${result.updatedCount} updates; the next cycle continues`
-      );
-    }
+    await logAutoModelChangesForAllOrgs(diff);
   } catch (err) {
-    console.error('[sync-providers] model allow list reconcile failed', err);
-    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
+    console.error('[sync-providers] auto-change audit logging failed', err);
+    captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };
@@ -576,16 +547,8 @@ export async function resolveSnapshot(params: {
   return { providers: rendered, aliasTargets: [...targets] };
 }
 
-/**
- * How long after a sync starts its allow list reconcile may start a new batch. The cron route's
- * `maxDuration` is 240 seconds, so this leaves room for a last batch and `recordSyncCompleted`
- * however long the provider fetches and the catalog change took.
- */
-const MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS = 180_000;
-
 export async function syncAndStoreProviders() {
   const startTime = performance.now();
-  const reconcileDeadline = Date.now() + MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS;
 
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
@@ -659,7 +622,6 @@ export async function syncAndStoreProviders() {
   const result = await applySnapshotChangesAndAudit({
     providers,
     ...(snapshotTargets ? { aliasTargets: snapshotTargets } : {}),
-    modelAllowListReconcile: { deadline: reconcileDeadline },
   });
 
   const completed_at = await recordSyncCompleted('providers');

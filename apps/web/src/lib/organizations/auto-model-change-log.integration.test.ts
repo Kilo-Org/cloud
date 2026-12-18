@@ -653,14 +653,9 @@ describe('model allow-list maintenance during snapshot sync', () => {
   const oldSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-4.0', 'z-ai/glm-5'] }]);
   const newSnapshot = buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1'] }]);
 
-  /** One sync cycle from `oldSnapshot` to `newSnapshot`: the catalog change, then the reconcile pass. */
-  async function syncCatalogChange(
-    modelAllowListReconcile?: Parameters<
-      typeof applySnapshotChangesAndAudit
-    >[0]['modelAllowListReconcile']
-  ) {
+  async function syncCatalogChange() {
     await db.insert(modelsByProvider).values({ data: oldSnapshot });
-    return applySnapshotChangesAndAudit({ providers: newSnapshot, modelAllowListReconcile });
+    return applySnapshotChangesAndAudit({ providers: newSnapshot });
   }
 
   beforeEach(async () => {
@@ -677,7 +672,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     await clearSnapshots();
   });
 
-  test('logs a restricted org and leaves its allow list to the reconcile pass', async () => {
+  test('logging a catalog diff does not edit an organization’s model lists', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Allow List Restricted Org', owner.id, 0, {
       provider_allow_list: ['z-ai'],
@@ -842,6 +837,12 @@ describe('model allow-list maintenance during snapshot sync', () => {
 
       expect(await checkAccess()).not.toHaveProperty('model_allow_list');
       await applySnapshotChangesAndAudit({ providers: newSnapshot });
+      expect(await checkAccess()).not.toHaveProperty('model_allow_list');
+      await applySnapshotChangesAndAudit({
+        providers: buildSnapshot([
+          { slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'] },
+        ]),
+      });
       expect(await checkAccess()).toEqual({
         disable_new_models: disableNewModels,
         ...(disableNewModels && { model_allow_list: ['z-ai/glm-5.1'] }),
@@ -991,19 +992,51 @@ describe('model allow-list maintenance during snapshot sync', () => {
     expect(updated?.settings.model_allow_list).toBeUndefined();
   });
 
-  test('drops the redundant list even without catalog changes', async () => {
+  test('leaves restored settings alone until the catalog changes, then resumes inheritance', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Allow List No Change Sync Org', owner.id, 0, {
       model_deny_list: ['z-ai/glm-5'],
       model_allow_list: ['z-ai/glm-5.1'],
     });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, org.id));
     await db.insert(modelsByProvider).values({ data: newSnapshot });
-
+    await db.update(organizations).set({ deleted_at: null }).where(eq(organizations.id, org.id));
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
+    expect((await getOrganizationById(org.id))?.settings.model_allow_list).toEqual([
+      'z-ai/glm-5.1',
+    ]);
+    expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
 
+    await applySnapshotChangesAndAudit({ providers: oldSnapshot });
     const updated = await getOrganizationById(org.id);
     expect(updated?.settings).toEqual({ model_deny_list: ['z-ai/glm-5'] });
-    expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
+  });
+
+  test('distinguishes explicit deny-all from individual denials covering the old catalog', async () => {
+    const owner = await insertTestUser();
+    const all = await createTestOrganization('Deny all', owner.id, 0, { model_allow_list: [] });
+    const denied = ['z-ai/glm-4.0', 'z-ai/glm-5:free'];
+    const individual = await createTestOrganization('Deny current models', owner.id, 0, {
+      model_allow_list: [],
+      model_deny_list: denied,
+    });
+    await db.insert(modelsByProvider).values({ data: oldSnapshot });
+    await applySnapshotChangesAndAudit({
+      providers: buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5'] }]),
+    });
+    expect((await getOrganizationById(individual.id))?.settings.model_allow_list).toEqual([]);
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+    expect((await getOrganizationById(all.id))?.settings).toEqual({ model_allow_list: [] });
+    expect((await getOrganizationById(individual.id))?.settings).toEqual({
+      model_deny_list: denied,
+    });
+    expect(await fetchAutoChangeLogs(all.id)).toHaveLength(0);
+    expect((await fetchAutoChangeLogs(individual.id)).map(log => log.message)).toEqual([
+      'Added models from provider z-ai: z-ai/glm-5.1',
+    ]);
   });
 
   test('inherits the catalog on the first sync and subsequent catalog changes', async () => {
@@ -1019,7 +1052,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
     expect(updated?.updated_at).toEqual(before?.updated_at);
   });
 
-  test('freezes all missing pins before publishing a catalog change even without cleanup budget', async () => {
+  test('freezes all missing pins before publishing a catalog change', async () => {
     const owner = await insertTestUser();
     const orgs = await Promise.all(
       ['A', 'B'].map(name =>
@@ -1028,7 +1061,7 @@ describe('model allow-list maintenance during snapshot sync', () => {
         })
       )
     );
-    await syncCatalogChange({ batchSize: 1, deadline: 0 });
+    await syncCatalogChange();
     await applySnapshotChangesAndAudit({ providers: newSnapshot });
     for (const org of orgs) {
       // Keep the disappearing approval and exclude the new id even on a later no-diff sync.
@@ -1139,56 +1172,6 @@ describe('model allow-list maintenance during snapshot sync', () => {
       expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
     }
   );
-
-  test('applies the catalog change even when the allow list backlog exceeds the budget', async () => {
-    const owner = await insertTestUser();
-    const backlog = await Promise.all(
-      ['Allow List Backlog A', 'Allow List Backlog B', 'Allow List Backlog C'].map(name =>
-        createTestOrganization(name, owner.id, 0, {
-          model_allow_list: ['z-ai/glm-5.1'],
-          model_deny_list: ['z-ai/glm-5'],
-        })
-      )
-    );
-    const restricted = await createTestOrganization('Allow List Backlog Restricted', owner.id, 0, {
-      provider_allow_list: ['z-ai'],
-      model_deny_list: ['z-ai/glm-5'],
-    });
-    const policy = await createTestOrganization('Allow List Backlog Policy', owner.id, 0, {
-      disable_new_models: true,
-      model_deny_list: ['z-ai/glm-4.0'],
-    });
-    async function cleanedCount() {
-      let count = 0;
-      for (const org of backlog) {
-        const settings = (await getOrganizationById(org.id))?.settings;
-        if (settings && settings.model_allow_list === undefined) count++;
-      }
-      return count;
-    }
-
-    await syncCatalogChange({ batchSize: 1, deadline: 0 });
-
-    expect((await fetchAutoChangeLogs(restricted.id)).map(log => log.message)).toEqual([
-      'Added models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0',
-    ]);
-    expect((await getOrganizationById(policy.id))?.settings).toEqual({
-      disable_new_models: true,
-      model_deny_list: ['z-ai/glm-4.0'],
-      model_allow_list: ['z-ai/glm-5'],
-    });
-    expect((await fetchAutoChangeLogs(policy.id)).map(log => log.message)).toEqual([
-      'Disabled new models from provider z-ai: z-ai/glm-5.1',
-    ]);
-    // The missing pin was repaired during publication, so the first chunk can do cleanup.
-    expect(await cleanedCount()).toBe(1);
-
-    // The next cycle has no catalog change and finishes the backlog.
-    await applySnapshotChangesAndAudit({ providers: newSnapshot });
-
-    expect(await cleanedCount()).toBe(backlog.length);
-    expect(await fetchAutoChangeLogs(restricted.id)).toHaveLength(1);
-  });
 
   test('does not wait for a locked approval when archiving another organization’s denial', async () => {
     const owner = await insertTestUser();

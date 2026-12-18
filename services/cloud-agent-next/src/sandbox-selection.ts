@@ -1,7 +1,10 @@
 import { enrolledByocOwner } from './byoc/owner.js';
 import { fetchAwsByocConnection } from './byoc/aws-credential-resolver.js';
 import { TRPCError } from '@trpc/server';
-import { billingModeSchema, type BillingMode } from '@kilocode/container-usage';
+import {
+  billingPolicyAdmissionSchema,
+  type BillingPolicyAdmission,
+} from '@kilocode/container-usage';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { withTimeout } from '@kilocode/worker-utils';
 import {
@@ -72,6 +75,15 @@ export type SandboxAllocationCapability = 'review' | 'remediation';
 
 export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
   'Kilo-hosted container sizes are not available for code reviews. Choose Kilo default or a BYOC allocation.';
+
+/** The dedicated review container service whose policy decides its Kilo compute charge. */
+export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE =
+  'cloud-agent-next-sandbox-containers-code-review';
+
+/** Uncharged default runs do not grant access to selectable sizes or the managed API. */
+export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
+  return admission.admitted && admission.policy !== 'shadow';
+}
 
 export function sandboxAllocationProviderCapabilityReason(
   allocation: SandboxAllocation,
@@ -182,8 +194,9 @@ export async function getSandboxSelectionCapabilities(
         capability !== 'review' &&
         !billingExemptFromContainers &&
         instance !== undefined &&
-        (await billingModeForOwner(env, owner, containersBillingIdentity(instance).service)) !==
-          'paid'
+        !billingAllowsManagedSelection(
+          await billingPolicyForOwner(env, owner, containersBillingIdentity(instance).service)
+        )
       ) {
         unavailableReason = 'Paid compute billing is not enabled for this sandbox size';
       }
@@ -193,13 +206,60 @@ export async function getSandboxSelectionCapabilities(
       };
     })
   );
-  const enabled =
-    billingExemptFromContainers || candidates.some(candidate => !candidate.unavailableReason);
+  // A review defaults to the dedicated review container; its policy decides
+  // whether the picker finds that default placement available. BYOC offers stay
+  // independent of the container policy. A billing lookup failure leaves the
+  // default offer to the trusted dispatcher instead of failing the picker.
+  const hasAvailableCandidate = candidates.some(candidate => !candidate.unavailableReason);
+  const reviewContainerAdmitted =
+    capability === 'review' && !hasAvailableCandidate && !billingExemptFromContainers
+      ? await reviewContainerAdmittedForOwner(env, eligibility)
+      : false;
+  const enabled = billingExemptFromContainers || reviewContainerAdmitted || hasAvailableCandidate;
   return {
     enabled,
     defaultDestination: getDefaultSandboxDestination(env, owner),
     options: enabled ? candidates : [],
   };
+}
+
+/**
+ * Whether one AWS BYOC allocation is available for a code review: the
+ * organization is enrolled, the provider supports review tools, and its AWS
+ * connection is ready. It never consults the dedicated container policy,
+ * because callers use it only to resolve a saved BYOC placement.
+ */
+export async function isReviewByocAllocationAvailable(
+  env: Env,
+  owner: SelectionOwner,
+  allocation: SandboxAllocation,
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
+  if (getSandboxAllocationProvider(allocation) !== 'aws-ec2') return false;
+  const eligibility = eligibilityOwnerFor(owner, 'review');
+  if (eligibility.orgId === undefined) return false;
+  if (sandboxAllocationUnavailableReason(env, eligibility, allocation, 'review') !== undefined) {
+    return false;
+  }
+  return awsConnectionReady(env, eligibility, ctx);
+}
+
+async function reviewContainerAdmittedForOwner(
+  env: Env,
+  eligibility: EligibilityOwner
+): Promise<boolean> {
+  if (eligibility.orgId === undefined) return false;
+  try {
+    return billingAllowsManagedSelection(
+      await billingPolicyForOwner(
+        env,
+        { userId: eligibility.userId ?? '', orgId: eligibility.orgId },
+        CODE_REVIEW_CONTAINERS_BILLING_SERVICE
+      )
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -240,17 +300,17 @@ async function awsConnectionReady(
   }
 }
 
-export async function billingModeForOwner(
+export async function billingPolicyForOwner(
   env: Env,
   owner: SelectionOwner,
   service: string
-): Promise<BillingMode> {
+): Promise<BillingPolicyAdmission> {
   let cause: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      return billingModeSchema.parse(
+      return billingPolicyAdmissionSchema.parse(
         await withTimeout(
-          env.CONTAINER_USAGE_METER.getBillingMode({
+          env.CONTAINER_USAGE_METER.getBillingPolicy({
             service,
             subject: owner.orgId
               ? { type: 'org', id: owner.orgId }

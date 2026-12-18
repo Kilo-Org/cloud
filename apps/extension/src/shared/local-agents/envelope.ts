@@ -5,9 +5,9 @@ import type { JsonRpcMessage, JsonRpcWireMessage } from './jsonrpc';
 
 /*
  * Hub <-> extension envelope (SPEC "Transport / Hub"). Both transports carry
- * one JSON object per frame, discriminated by `type`. The extension only
- * accepts hub.hello, controller lifecycle frames, and rpc frames; anything else
- * is a protocol violation and drops the connection.
+ * one JSON object per frame, discriminated by `type`. The extension accepts
+ * hub.hello, hub.keepalive, controller lifecycle frames, and rpc frames;
+ * anything else is a protocol violation and drops the connection.
  */
 
 export const LOCAL_AGENT_PROTOCOL_VERSION = 1;

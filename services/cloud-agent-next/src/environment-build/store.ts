@@ -32,6 +32,25 @@ import { environmentScopeV1Schema, environmentScopeV2Schema } from './reference.
 export type BuildRow = typeof builds.$inferSelect;
 export type BuildPatch = Partial<Omit<BuildRow, 'id' | 'request_id' | 'created_at'>>;
 
+export const buildBillingAdmissionSchema = z
+  .object({
+    admitted: z.literal(true),
+    policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
+    billingGeneration: z.string().min(1),
+  })
+  .strict();
+export type BuildBillingAdmission = z.infer<typeof buildBillingAdmissionSchema>;
+
+export function parseBuildBillingAdmission(value: string | null): BuildBillingAdmission | null {
+  if (value === null) return null;
+  try {
+    const parsed = buildBillingAdmissionSchema.safeParse(JSON.parse(value));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
 export const TERMINAL_STATES: readonly BuildState[] = [
   'succeeded',
   'failed',

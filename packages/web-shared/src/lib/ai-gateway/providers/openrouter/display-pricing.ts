@@ -1,6 +1,17 @@
-import type { Endpoint } from '@kilocode/db/schema-types';
+import type { Endpoint, GatewayModel } from '@kilocode/db/schema-types';
 
 export type EndpointPricing = NonNullable<Endpoint['pricing']>;
+
+export function vercelCatalogPricing(
+  pricing: NonNullable<GatewayModel['pricing']>
+): EndpointPricing {
+  return {
+    prompt: pricing.input,
+    completion: pricing.output,
+    ...(pricing.input_cache_read && { input_cache_read: pricing.input_cache_read }),
+    ...(pricing.input_cache_write && { input_cache_write: pricing.input_cache_write }),
+  };
+}
 
 const PRICE_KEYS = [
   'prompt',

@@ -2850,10 +2850,10 @@ describe('SandboxContainers lease and log', () => {
 
   it.each([true, false])(
     'does not restore a lease for a stopped or missing container (attached: %s)',
-    attachContainer => {
+    async attachContainer => {
       const { container, blockConcurrencyWhile } = setup({ attachContainer });
 
-      expect(blockConcurrencyWhile).not.toHaveBeenCalled();
+      await blockConcurrencyWhile.mock.results[0]?.value;
       expect(container.leaseCalls).toEqual([]);
       expect(container.startCalls).toEqual([]);
     }

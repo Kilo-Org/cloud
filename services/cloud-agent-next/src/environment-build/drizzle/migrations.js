@@ -5,6 +5,7 @@ import m0002 from './0002_builder_provider_state.sql';
 import m0003 from './0003_nervous_hairball.sql';
 import m0004 from './0004_huge_rhino.sql';
 import m0005 from './0005_faulty_phalanx.sql';
+import m0006 from './0006_boring_apocalypse.sql';
 
 export default {
   journal,
@@ -15,5 +16,6 @@ export default {
     m0003,
     m0004,
     m0005,
+    m0006,
   },
 };

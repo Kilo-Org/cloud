@@ -21,15 +21,15 @@ import {
   type UsageContext,
 } from '@kilocode/container-usage';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
-import { SecretUnavailableError } from '@kilocode/secrets-client';
+
 import {
   applyHeartbeat,
   applyStart,
   applyStop,
   getContainerUsageDb,
-  resolveBillingMode,
+  resolveBillingPolicy,
 } from './postgres';
-import { loadBillingConfig, type BillingConfigEnv } from './billing-config';
+import { billingConfigFromEnv, type BillingConfigEnv } from './billing-config';
 import { notifyOrganizationBalanceAlert } from './balance-alert';
 
 function assertContextMatches(
@@ -60,11 +60,7 @@ function copyUsageContext(context: UsageContext): UsageContext {
 
 type MeterOperation = 'start' | 'heartbeat' | 'stop';
 
-type BillingPolicyFailureReason =
-  | 'invalid_input'
-  | 'secret_unavailable'
-  | 'configuration_failed'
-  | 'lookup_failed';
+type BillingPolicyFailureReason = 'invalid_input' | 'configuration_failed' | 'lookup_failed';
 
 function logBillingPolicyFailure(reasonCode: BillingPolicyFailureReason, error: unknown): void {
   console.log(
@@ -104,22 +100,9 @@ export class ContainerUsageMeter
   async getBillingMode(
     input: Parameters<ContainerBillingStatusRpcMethods['getBillingMode']>[0]
   ): Promise<'shadow' | 'paid'> {
-    const parsed = containerBillingStatusInputSchema.parse(input);
-    const config = await loadBillingConfig(this.env, this.ctx);
-    return resolveBillingMode(
-      getContainerUsageDb(this.env),
-      config,
-      parsed.service,
-      parsed.subject,
-      new Date()
-    );
+    return (await this.getBillingPolicy(input)).policy === 'charged' ? 'paid' : 'shadow';
   }
 
-  /**
-   * Compatibility deployment: legacy paid maps to charged+admitted and legacy
-   * shadow maps to shadow+not admitted. Exempt and shadow_not_admitted are not
-   * emitted until the policy predicate activates.
-   */
   async getBillingPolicy(
     input: Parameters<ContainerBillingStatusRpcMethods['getBillingPolicy']>[0]
   ): Promise<BillingPolicyAdmission> {
@@ -130,19 +113,15 @@ export class ContainerUsageMeter
       logBillingPolicyFailure('invalid_input', error);
       throw error;
     }
-    let config: Awaited<ReturnType<typeof loadBillingConfig>>;
+    let config: ReturnType<typeof billingConfigFromEnv>;
     try {
-      config = await loadBillingConfig(this.env, this.ctx);
+      config = billingConfigFromEnv(this.env);
     } catch (error) {
-      logBillingPolicyFailure(
-        error instanceof SecretUnavailableError ? 'secret_unavailable' : 'configuration_failed',
-        error
-      );
+      logBillingPolicyFailure('configuration_failed', error);
       throw error;
     }
-    let mode: Awaited<ReturnType<typeof resolveBillingMode>>;
     try {
-      mode = await resolveBillingMode(
+      return await resolveBillingPolicy(
         getContainerUsageDb(this.env),
         config,
         parsed.service,
@@ -153,9 +132,6 @@ export class ContainerUsageMeter
       logBillingPolicyFailure('lookup_failed', error);
       throw error;
     }
-    return mode === 'paid'
-      ? { policy: 'charged', admitted: true }
-      : { policy: 'shadow', admitted: false };
   }
 
   async recordStart(input: RecordStartInput): Promise<RecordStartResult> {
@@ -197,7 +173,7 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyStart>>;
     try {
-      const config = await loadBillingConfig(this.env, this.ctx);
+      const config = billingConfigFromEnv(this.env);
       result = await applyStart(
         this.env,
         parsed,
@@ -231,7 +207,7 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyHeartbeat>>;
     try {
-      const config = await loadBillingConfig(this.env, this.ctx);
+      const config = billingConfigFromEnv(this.env);
       result = await applyHeartbeat(
         this.env,
         parsed,
@@ -268,7 +244,7 @@ export class ContainerUsageMeter
     const id = intervalId(parsed.service, parsed.instanceId, parsed.startEpochMs);
     let result: Awaited<ReturnType<typeof applyStop>>;
     try {
-      const config = await loadBillingConfig(this.env, this.ctx);
+      const config = billingConfigFromEnv(this.env);
       result = await applyStop(
         this.env,
         parsed,

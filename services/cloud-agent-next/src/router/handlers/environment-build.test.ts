@@ -6,9 +6,22 @@ import type * as CloudAgentProfile from '@kilocode/cloud-agent-profile';
 import type { TRPCContext } from '../../types.js';
 import type * as BalanceValidation from '../../balance-validation.js';
 
-const { access, readReference, getPgDb, balance, getWorkerDb, collect } = vi.hoisted(() => ({
+const {
+  access,
+  readReference,
+  loadInput,
+  resolveTarget,
+  targetPolicy,
+  getPgDb,
+  balance,
+  getWorkerDb,
+  collect,
+} = vi.hoisted(() => ({
   access: vi.fn(),
   readReference: vi.fn(),
+  loadInput: vi.fn(),
+  resolveTarget: vi.fn(),
+  targetPolicy: vi.fn(),
   getPgDb: vi.fn(),
   balance: vi.fn(),
   collect: vi.fn(),
@@ -26,6 +39,15 @@ const { access, readReference, getPgDb, balance, getWorkerDb, collect } = vi.hoi
 vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
   ...(await importOriginal<typeof CloudAgentProfile>()),
   readEnvironmentReference: readReference,
+  loadEnvironmentBuildInput: loadInput,
+}));
+vi.mock('../../environment-build/target.js', () => ({
+  resolveEnvironmentBuildTarget: resolveTarget,
+}));
+vi.mock('../../v1/admission.js', () => ({
+  environmentBuildTargetPolicy: targetPolicy,
+  managedComputeSkipsBalance: (admission: { policy: string; admitted: boolean }) =>
+    admission.policy === 'exempt' || (admission.policy === 'shadow' && admission.admitted),
 }));
 vi.mock('../../db/pg.js', () => ({ getPgDb }));
 vi.mock('../../environment-build/access.js', () => ({ environmentActorAccess: access }));
@@ -111,6 +133,18 @@ function scoped(actor = 'personal-user') {
 beforeEach(() => {
   vi.clearAllMocks();
   readReference.mockResolvedValue(ownEnvironment);
+  loadInput.mockResolvedValue({
+    reference: ownEnvironment,
+    repoFullName: 'acme/repo',
+    commands: [],
+    sandboxAllocation: null,
+    egressMode: null,
+  });
+  resolveTarget.mockResolvedValue({
+    ok: true,
+    target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+  });
+  targetPolicy.mockResolvedValue({ policy: 'charged', admitted: true });
   access.mockResolvedValue('manage');
   getPgDb.mockReturnValue({} as WorkerDb);
   balance.mockResolvedValue({ success: true });
@@ -312,6 +346,74 @@ describe('existing customer environment build calls', () => {
     await expect(
       harness.caller.cancelEnvironmentBuild({ environmentId, buildId })
     ).resolves.toEqual({ status: 'canceled' });
+  });
+
+  it.each([
+    { policy: 'exempt', admitted: true },
+    { policy: 'shadow', admitted: true },
+  ])('skips the compute balance for a %j managed target', async ({ policy, admitted }) => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy, admitted });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'accepted', buildId, created: true });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
+  });
+
+  it('keeps the compute balance for a denied shadow managed target', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy: 'shadow', admitted: false });
+    balance.mockResolvedValue({ success: false, status: 402, message: 'no' });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'billing_blocked' });
+    expect(balance).toHaveBeenCalled();
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
+  });
+
+  it('refuses a build when the coordinator resolves a different target than the waived one', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    targetPolicy.mockResolvedValue({ policy: 'exempt', admitted: true });
+    resolveTarget.mockResolvedValue({
+      ok: true,
+      target: { provider: 'cloudflare-containers', instance: 'standard-3' },
+    });
+    const harness = setup();
+    harness.stub.requestBuild.mockResolvedValue({
+      status: 'rejected',
+      reason: 'unsupported_provider',
+    });
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).toHaveBeenCalledWith(
+      expect.objectContaining({
+        expectedTarget: { provider: 'cloudflare-containers', instance: 'standard-3' },
+      })
+    );
+  });
+
+  it('rejects an unsupported target before the compute balance', async () => {
+    readReference.mockResolvedValue(customerEnvironment);
+    resolveTarget.mockResolvedValue({
+      ok: false,
+      provider: null,
+      reason: 'The build has no repository',
+    });
+    const harness = setup();
+    await expect(
+      harness.caller.buildEnvironment({ environmentId, expectedRevision: 3, requestId: buildId })
+    ).resolves.toEqual({ status: 'rejected', reason: 'unsupported_provider' });
+    expect(balance).not.toHaveBeenCalled();
+    expect(harness.stub.requestBuild).not.toHaveBeenCalled();
   });
 });
 

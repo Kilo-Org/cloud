@@ -40,6 +40,15 @@ export function formatHourlyRate(hourlyUsd: number): string {
   }).format(hourlyUsd)}/hr`;
 }
 
+export function computePolicyLabel(status: {
+  policy?: 'charged' | 'shadow' | 'exempt';
+  admitted?: boolean;
+}) {
+  if (status.policy === 'exempt') return 'Included';
+  if (status.policy === 'shadow') return status.admitted ? 'No charge (rollout)' : 'Unavailable';
+  return undefined;
+}
+
 export type ComputeBillingMode = 'shadow' | 'paid';
 
 /** Shadow-mode usage is metered but not charged yet, so its price is an upcoming one. */

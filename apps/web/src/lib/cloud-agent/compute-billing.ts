@@ -112,6 +112,17 @@ export async function readSessionComputeCharges(
       : null;
   const interval = container_usage_interval;
   const charge = compute_usage_charge;
+  const sessionScope =
+    worktreeId === null
+      ? eq(interval.session_id, cloudAgentSessionId)
+      : or(
+          manifestRuntimeIds.length > 0
+            ? inArray(interval.session_id, manifestRuntimeIds)
+            : undefined,
+          legacySiblingSessions === null
+            ? undefined
+            : inArray(interval.session_id, legacySiblingSessions)
+        );
   const chargedRuns = database
     .select({
       id: interval.id,
@@ -139,16 +150,7 @@ export async function readSessionComputeCharges(
     )
     .where(
       and(
-        worktreeId === null
-          ? eq(interval.session_id, cloudAgentSessionId)
-          : or(
-              manifestRuntimeIds.length > 0
-                ? inArray(interval.session_id, manifestRuntimeIds)
-                : undefined,
-              legacySiblingSessions === null
-                ? undefined
-                : inArray(interval.session_id, legacySiblingSessions)
-            ),
+        sessionScope,
         input.organizationId === null
           ? eq(charge.user_id, input.userId)
           : and(
@@ -161,7 +163,7 @@ export async function readSessionComputeCharges(
     .as('charged_runs');
 
   // One snapshot keeps the listed runs and the earlier-runs remainder reconciled with the total.
-  const { total, runs } = await database.transaction(
+  const { total, runs, hasUnchargedUsage } = await database.transaction(
     async tx => {
       const [total] = await tx
         .select({
@@ -175,7 +177,20 @@ export async function readSessionComputeCharges(
         .from(chargedRuns)
         .orderBy(desc(chargedRuns.startedAt), desc(chargedRuns.id))
         .limit(SESSION_COMPUTE_RUN_LIMIT);
-      return { total, runs };
+      const [uncharged] = await tx
+        .select({ id: interval.id })
+        .from(interval)
+        .where(
+          and(
+            sessionScope,
+            eq(interval.billing_mode, 'shadow'),
+            eq(interval.subject_type, input.organizationId === null ? 'user' : 'org'),
+            eq(interval.subject_id, input.organizationId ?? input.userId),
+            input.organizationId === null ? undefined : eq(computeChargeMemberId, input.userId)
+          )
+        )
+        .limit(1);
+      return { total, runs, hasUnchargedUsage: !!uncharged };
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
@@ -184,6 +199,7 @@ export async function readSessionComputeCharges(
   const totalSeconds = total?.seconds ?? 0;
   const earlierCount = (total?.runCount ?? 0) - runs.length;
   return {
+    ...(hasUnchargedUsage ? { hasUnchargedUsage: true } : {}),
     amountMicrodollars: totalAmount,
     seconds: totalSeconds,
     scope: worktreeId === null ? ('session' as const) : ('workspace' as const),

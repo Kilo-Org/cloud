@@ -1,5 +1,10 @@
 'use client';
 
+import {
+  CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION,
+  getSandboxAllocationRequest,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import { useComputePrice } from '@/hooks/useComputePrice';
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, RefreshCw, Square, Hammer } from 'lucide-react';
@@ -35,6 +40,22 @@ import {
   type EnvironmentBuildStatus,
   type EnvironmentBuildSummary,
 } from './environment-build-display';
+
+function BuildComputePrice({ organizationId }: { organizationId?: string }) {
+  const price = useComputePrice(organizationId);
+  const standard = price(getSandboxAllocationRequest(CLOUDFLARE_CONTAINERS_DEFAULT_ALLOCATION));
+  const setup = price(getSandboxAllocationRequest('cloudflare-containers-standard-4'));
+  if (!standard || !setup) return null;
+  return (
+    <p className="text-muted-foreground text-xs">
+      Kilo-hosted builds ·{' '}
+      {standard === setup
+        ? standard
+        : `${standard} without setup commands, ${setup} with setup commands`}
+      . Your provider bills builds in your own cloud.
+    </p>
+  );
+}
 
 type EnvironmentBuildPanelProps = {
   organizationId?: string;
@@ -103,6 +124,7 @@ export function EnvironmentBuildPanel({
               status={status}
             />
           </div>
+          <BuildComputePrice organizationId={organizationId} />
           <BuildActivity
             status={status}
             organizationId={organizationId}

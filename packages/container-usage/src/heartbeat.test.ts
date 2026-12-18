@@ -1648,6 +1648,50 @@ describe('installBillingHeartbeat', () => {
     }
   });
 
+  it('abandons a running generation when heartbeat delivery is rejected with shadow_not_admitted', async () => {
+    const storage = memoryStorage();
+    await storedContext(storage);
+    const schedule = vi.fn();
+    const onGenerationClosed = vi.fn();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const controller = installBillingHeartbeat(
+        {
+          deleteSchedules: vi.fn(),
+          getState: vi.fn(async () => ({ status: 'healthy' as const, lastChange: Date.now() })),
+          schedule: schedule as Container['schedule'],
+        },
+        {
+          client: usageClient('continue'),
+          storage,
+          beforeHeartbeatDelivery: async () => {
+            throw new ContainerUsageAdmissionError(
+              'shadow_not_admitted',
+              'Shadow admission is not allowed'
+            );
+          },
+          onGenerationClosed,
+          enforceBudgetStop: vi.fn(),
+        }
+      );
+      schedule.mockClear();
+
+      await expect(controller.billingHeartbeatTick()).resolves.toBeUndefined();
+
+      expect(await getBillingContext(storage)).toBeUndefined();
+      expect(onGenerationClosed).toHaveBeenCalledWith(expect.anything(), {
+        nonRetryableSkuAdmissionCode: 'shadow_not_admitted',
+      });
+      expect(schedule).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ code: 'shadow_not_admitted' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('logs and swallows a close-callback rejection after a terminal SKU abandon', async () => {
     const storage = memoryStorage();
     await storedContext(storage);

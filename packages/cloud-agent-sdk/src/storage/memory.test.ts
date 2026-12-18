@@ -76,7 +76,7 @@ describe('createMemoryStorage', () => {
           s.batch!(() => {
             s.upsertMessage(makeMsg('msg-a'));
           });
-          idsCb.mockClear();
+          expect(idsCb).not.toHaveBeenCalled();
           s.upsertMessage(makeMsg('msg-b'));
           throw new Error('boom');
         })

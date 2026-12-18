@@ -2528,7 +2528,7 @@ describe('User', () => {
       const sessionId = await liveDeviceSession(user.id);
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_ACCOUNT_IMPORT_ENABLED: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         const result = await workosSignIn(user.google_user_email, 'conn_proven');
@@ -2590,7 +2590,7 @@ describe('User', () => {
       const externalId = `directory_user_${randomUUID()}`;
       const flags = jest.replaceProperty(process, 'env', {
         ...process.env,
-        UTS_ACCOUNT_IMPORT_ENABLED: 'on',
+        UTS_BROWSER_SESSIONS: 'on',
       });
       try {
         // The SCIM directory-sync call: no interactive SSO, so no connection, and no end user.

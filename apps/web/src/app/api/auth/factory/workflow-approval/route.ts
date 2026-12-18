@@ -91,11 +91,11 @@ export async function POST(request: Request) {
     }
 
     const [eligibility, handle] = await Promise.all([
-      approvalEligibility(auth, record),
+      approvalEligibility(auth, key, record),
       browserGrantHandle(setup, auth, request.headers.get('cookie')),
     ]);
     if (eligibility.status !== 'eligible' || !handle) return back();
-    const issuing = await transitionApproval(key, record, 'issuing');
+    const issuing = await transitionApproval(key, eligibility.approval, 'issuing');
     if (!issuing) return back();
 
     const result = await setup.browser.client.createWorkflowGrant(handle, {

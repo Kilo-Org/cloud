@@ -10,6 +10,7 @@ import { localBrokerCallerKey, localDirectBrokerCallers } from './broker-keys';
 import { localWorkloads } from './local-workloads';
 import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
+  localFactoryIdentityVars,
   localGitAssertionJwks,
   localGitEnvelopeVars,
   localGitHubAppIdentityVars,
@@ -357,6 +358,15 @@ async function main() {
     ? [join(dir, '.dev.vars.dev'), join(dir, '.dev.vars')].find(existsSync)
     : undefined;
   const varsPath = devVars ?? privateFile(`${service}.dev.vars`, () => '');
+  const factory = service === 'git-token-service' ? localFactoryIdentityVars() : undefined;
+  if (factory) {
+    writeFileSync(
+      varsPath,
+      Object.entries(factory)
+        .map(([key, value]) => `${key}=${JSON.stringify(value)}\n`)
+        .join('')
+    );
+  }
   // Event Service reads its legacy signer as a plain development binding (WORKER_ENV below), so
   // the env file carries the same value apps/web signs with; without it a local legacy bearer
   // never verifies. The other newly dual-accept Workers read theirs from the STS bundle.
@@ -438,7 +448,9 @@ async function main() {
       '--persist-to',
       isAuthWorker ? join(configDir, 'state') : join(dir, '.wrangler', 'state'),
       '--ip',
-      isAuthWorker || service === 'fake-llm' ? '127.0.0.1' : (args.ip ?? '127.0.0.1'),
+      isAuthWorker || service === 'fake-llm' || factory?.FACTORY_IDENTITY_DEV_SECRET
+        ? '127.0.0.1'
+        : (args.ip ?? '127.0.0.1'),
       ...(!isAuthWorker && args.port ? ['--port', args.port] : []),
       ...(args['inspector-port'] ? ['--inspector-port', args['inspector-port']] : []),
       ...(args['test-scheduled'] ? ['--test-scheduled'] : []),

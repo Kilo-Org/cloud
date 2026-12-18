@@ -32,6 +32,7 @@ import {
   type FactoryBrowser,
 } from './approval-authority';
 import {
+  APPROVAL_WINDOW_MS,
   approvalKey,
   type Approval,
   type ApprovalBinding,
@@ -165,8 +166,29 @@ async function html() {
   );
 }
 
+function useLiveInventory() {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    FACTORY_IDENTITY_DEV_SECRET: Buffer.alloc(32, 2).toString('base64url'),
+    FACTORY_GITHUB_DEV_ORIGIN: 'http://127.0.0.1:4790',
+  });
+  return jest.spyOn(globalThis, 'fetch').mockImplementation(async () => liveInventory());
+}
+
+function liveInventory(disabled = false) {
+  return Response.json({
+    installation_id: 12345,
+    account: { login: 'acme' },
+    suspended_at: null,
+    repositories: [{ id: 123, full_name: binding.factory.repository, archived: false, disabled }],
+  });
+}
+
 beforeEach(async () => {
   jest.resetAllMocks();
+  const env = { ...process.env };
+  delete env.FACTORY_IDENTITY_DEV_SECRET;
+  jest.replaceProperty(process, 'env', env);
   mockRedisData.clear();
   const user = await insertTestUser({ id: `oauth/${crypto.randomUUID()}` });
   const org = await createTestOrganization('Synthetic Factory Team', user.id, 0);
@@ -215,6 +237,8 @@ beforeEach(async () => {
     .values({
       github_app_type: 'standard',
       installation_id: '12345',
+      account_login: 'acme',
+      account_type: 'Organization',
       lifecycle_state: 'active',
       repository_access: 'selected',
       repositories: [{ id: 123, name: 'example', full_name: 'Acme/Example', private: true }],
@@ -287,6 +311,147 @@ it('separates sign-in from consent, issues once, and recovers only the bound rec
   jest.mocked(approvalBrowserAuth).mockResolvedValue(session);
   expect((await browserSubmit('revoke')).status).toBe(303);
   await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+});
+
+it.each(['all', 'selected'] as const)(
+  'keeps the %s installation pin live after logout, including through configuration outages',
+  async access => {
+    await db
+      .update(github_app_installations)
+      .set({
+        repository_access: access,
+        repositories:
+          access === 'all'
+            ? null
+            : [
+                {
+                  id: '123',
+                  name: 'example',
+                  full_name: binding.factory.repository,
+                  private: true,
+                },
+              ],
+      })
+      .where(eq(github_app_installations.installation_id, '12345'));
+    const upstream = useLiveInventory();
+    await handoff('begin');
+    expect((await browserSubmit('approve')).status).toBe(303);
+    jest.mocked(approvalBrowserAuth).mockResolvedValue(signedOut());
+    const identity = process.env.FACTORY_IDENTITY_DEV_SECRET;
+    delete process.env.FACTORY_IDENTITY_DEV_SECRET;
+    expect((await handoff('status')).status).toBe(503);
+    process.env.FACTORY_IDENTITY_DEV_SECRET = identity;
+    upstream
+      .mockResolvedValueOnce(liveInventory())
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(liveInventory(true));
+    await expect((await handoff('status')).json()).resolves.toMatchObject({
+      status: 'approved',
+      integrationId: associationId,
+    });
+    expect((await handoff('status')).status).toBe(503);
+    expect((await handoff('status')).status).toBe(503);
+    await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+  }
+);
+
+it.each(['issuing', 'approved'] as const)(
+  'persists the live pin before publishing a previously cached %s approval',
+  async phase => {
+    expect((await handoff('begin')).status).toBe(200);
+    if (phase === 'issuing') {
+      createGrant.mockResolvedValueOnce({
+        kind: 'retryable',
+        reason: 'timeout',
+        retryAfterSeconds: null,
+      });
+    }
+    expect((await browserSubmit('approve')).status).toBe(303);
+    const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+    const original = await readApproval(key);
+    expect(original?.phase).toBe(phase);
+    expect(original?.repository?.liveInventory).toBeUndefined();
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now() + APPROVAL_WINDOW_MS);
+    useLiveInventory();
+    jest.mocked(approvalBrowserAuth).mockResolvedValue(signedOut());
+
+    await expect((await handoff('status')).json()).resolves.toMatchObject({
+      status: 'approved',
+      integrationId: associationId,
+    });
+    expect(await readApproval(key)).toMatchObject({
+      phase: 'approved',
+      repository: { ...original?.repository, liveInventory: true },
+    });
+
+    delete process.env.FACTORY_IDENTITY_DEV_SECRET;
+    expect((await handoff('status')).status).toBe(503);
+    expect(recoverFactoryGrant).toHaveBeenCalledTimes(1);
+    await expect((await handoff('revoke')).json()).resolves.toEqual({ status: 'revoked' });
+  }
+);
+
+it('settles a definitive issuer refusal even when live status sees issuance in flight', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  createGrant.mockImplementationOnce(async () => {
+    useLiveInventory();
+    jest.mocked(recoverFactoryGrant).mockResolvedValueOnce(null);
+    await expect((await handoff('status')).json()).resolves.toEqual({ status: 'issuing' });
+    return { kind: 'failed', reason: 'refused', error: 'access_denied', httpStatus: 403 };
+  });
+
+  expect((await browserSubmit('approve')).status).toBe(303);
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'refused' });
+});
+
+it('pins a cached pending request on live review and binds the form to the updated record', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  const cachedCsrf = /name="csrf" value="([^"]+)"/.exec(await html())?.[1];
+  expect(cachedCsrf).toEqual(expect.any(String));
+
+  useLiveInventory();
+  const liveCsrf = /name="csrf" value="([^"]+)"/.exec(await html())?.[1];
+  expect(liveCsrf).toEqual(expect.any(String));
+  expect(liveCsrf).not.toBe(cachedCsrf);
+  expect((await browserSubmit('approve', cachedCsrf)).status).toBe(403);
+
+  const identity = process.env.FACTORY_IDENTITY_DEV_SECRET;
+  delete process.env.FACTORY_IDENTITY_DEV_SECRET;
+  expect((await browserSubmit('approve', liveCsrf)).status).toBe(503);
+  expect(createGrant).not.toHaveBeenCalled();
+
+  process.env.FACTORY_IDENTITY_DEV_SECRET = identity;
+  expect((await browserSubmit('approve', liveCsrf)).status).toBe(303);
+  expect(createGrant).toHaveBeenCalledTimes(1);
+});
+
+it('does not overwrite a revocation that wins during live promotion', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  expect((await browserSubmit('approve')).status).toBe(303);
+  useLiveInventory().mockImplementationOnce(async () => {
+    await expect((await handoff('revoke')).json()).resolves.toEqual({ status: 'revoked' });
+    return liveInventory();
+  });
+
+  const status = await handoff('status');
+  expect(await status.json()).not.toHaveProperty('grantId');
+  expect(recoverFactoryGrant).not.toHaveBeenCalled();
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+});
+
+it('rejects a personal GitHub installation in cached mode and revokes an existing approval', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  expect((await browserSubmit('approve')).status).toBe(303);
+  await db
+    .update(github_app_installations)
+    .set({ account_type: 'User' })
+    .where(eq(github_app_installations.installation_id, '12345'));
+
+  await expect((await handoff('status')).json()).resolves.toEqual({ status: 'revoked' });
+  expect(recoverFactoryGrant).not.toHaveBeenCalled();
+  binding.factory.activationVersion = crypto.randomUUID();
+  expect((await handoff('begin')).status).toBe(403);
 });
 
 it('rejects foreign service and browser credentials, tenants, sessions, and changed activation inputs', async () => {

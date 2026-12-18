@@ -19,6 +19,7 @@ const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
   '/api/auth/uts/callback': true,
   '/api/auth/uts/reset-browser': true,
   '/api/auth/uts/sso/initiate': true,
+  '/factory-auth': true,
   '/pages-auth': true,
 };
 
@@ -81,7 +82,9 @@ function baseProxy(request: NextRequestWithAuth) {
   if (!isUtsSelfContained && !isCallbackPath) {
     const isDenyFrame = normalizedPath === '/app-shell/handoff/continue';
     const isNoReferrer =
-      normalizedPath === '/auth/verify-magic-link' || /^\/s(?:\/|$)/.test(normalizedPath);
+      normalizedPath === '/auth/verify-magic-link' ||
+      /^\/api\/factory-auth\/(?:access|exchange|ready)$/.test(normalizedPath) ||
+      /^\/s(?:\/|$)/.test(normalizedPath);
     response.headers.set('X-Frame-Options', isDenyFrame ? 'DENY' : 'SAMEORIGIN');
     response.headers.set(
       'Referrer-Policy',

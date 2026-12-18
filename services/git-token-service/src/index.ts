@@ -18,6 +18,7 @@ import type {
   GitHubTaskPolicyFailure,
 } from '@kilocode/worker-utils/github-task-grant';
 import { timingSafeEqual } from '@kilocode/encryption';
+import { factoryRepositories } from './factory-repositories.js';
 import { RESOURCE_METADATA_PATH } from '@kilocode/worker-uts-auth';
 import {
   STS_GIT_TOKEN_SERVICE_AUDIENCE,
@@ -2305,7 +2306,11 @@ export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEn
 
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
-    const requestPath = new URL(request.url).pathname;
+    const url = new URL(request.url);
+    const requestPath = url.pathname;
+    if (requestPath === '/factory/repositories' || requestPath === '/factory/repositories/ready') {
+      return factoryRepositories(request, url, env);
+    }
     if (
       requestPath === RESOURCE_METADATA_PATH &&
       (request.method === 'GET' || request.method === 'HEAD')

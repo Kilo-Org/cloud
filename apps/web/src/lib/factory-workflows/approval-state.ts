@@ -30,6 +30,7 @@ export const handoffRequestSchema = bindingSchema.extend({
 export type ApprovalBinding = z.infer<typeof bindingSchema>;
 
 const repositorySchema = z.strictObject({
+  liveInventory: z.literal(true).optional(),
   associationId: z.uuid(),
   installationId: z.uuid(),
   repositoryId: z.string().regex(/^[1-9][0-9]*$/),
@@ -105,13 +106,29 @@ export async function insertApproval(
   return existing;
 }
 
-export async function transitionApproval(
+export function transitionApproval(key: string, from: Approval, phase: ApprovalPhase) {
+  return updateApproval(key, from, { phase });
+}
+
+export async function pinApprovalRepository(
   key: string,
   from: Approval,
-  phase: ApprovalPhase
+  current: ApprovalRepository
+): Promise<Approval | null> {
+  const repository = from.repository;
+  if (!repository || !sameRepository(repository, current)) return null;
+  if (!current.liveInventory) return repository.liveInventory ? null : from;
+  if (repository.liveInventory) return from;
+  return updateApproval(key, from, { repository: { ...repository, liveInventory: true } });
+}
+
+async function updateApproval(
+  key: string,
+  from: Approval,
+  changes: Partial<Pick<Approval, 'phase' | 'repository'>>
 ): Promise<Approval | null> {
   const redis = await getRedisClient();
-  const next = { ...from, phase, revision: randomUUID() };
+  const next = recordSchema.parse({ ...from, ...changes, revision: randomUUID() });
   // The phase, expiry and grant ID also fence records written before revisions existed.
   const changed = await redis.eval<[string, string, string, string, string, string], number>(
     `local stored = redis.call('GET', KEYS[1])
@@ -133,7 +150,7 @@ export async function transitionApproval(
       from.phase,
       String(from.expiresAt),
       from.idempotencyKey,
-      phase,
+      changes.phase ?? '',
       JSON.stringify(next),
     ]
   );

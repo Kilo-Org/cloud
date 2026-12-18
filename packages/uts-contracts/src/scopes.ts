@@ -93,8 +93,10 @@ export type UtsScopeEntry = {
   requiresSession: boolean;
   /**
    * Whether a token for it must carry the `org` claim, the organization the subject acts in; true
-   * exactly when the eligible subjects are the members of that organization. Verifiers map this
-   * through their scope registry port and compare the claim with the request (design 5.8, 7).
+   * exactly when the eligible subjects are the members of that organization. UTS enforces it at
+   * mint, authorization, and UTS account routes; resource routes check and match the verified
+   * `org` claim against the request directly. (`@kilocode/verify`'s scope registry port exposes
+   * only `requiresSession` and `patEligible`.)
    */
   requiresOrgClaim: boolean;
   /**
@@ -109,9 +111,12 @@ export type UtsScopeEntry = {
    */
   accountOnly?: boolean;
   /**
-   * Whether a delegated token (RFC 8693, with an `act` actor chain, design 5.10) can carry it. A
-   * token minted from a grant is never delegated; the sandbox broker's mint names only scopes
-   * that allow it.
+   * Whether the general RFC 8693 broker exchange (`token_exchange` issuance) may mint it as a
+   * delegated token with an `act` actor chain (design 5.10). A renewable runtime delegation rule
+   * can still mint its target scope when this is false (for example `kilo-gateway:inference`
+   * delegated from `kilo-api:cloud-agent.sessions.write`), and the sandbox broker's mint uses its
+   * own fixed scope allowlist (`kilo-api:profile.read`, `kilo-gateway:inference`, and role-checked
+   * `ai-attribution:identity.read`) instead of this flag.
    */
   delegable: boolean;
   /**
@@ -119,14 +124,16 @@ export type UtsScopeEntry = {
    * grant. `token_exchange`: only by the RFC 8693 broker exchange at `/token`, as a delegated token
    * whose `act` names the calling workload (design 5.9); `/authorize` and every grant mint refuse
    * such a scope. `bot_mint`: only through the STS-authenticated bot policy, never OAuth.
-   * `runtime_lease`: only from a live runtime lease of the one runtime workload
-   * (`session-ingest-runtime.ts`), as a delegated token whose `act` names that workload.
+   * `runtime_lease`: only from a live runtime lease, either `session-ingest:runtime.write` in
+   * `session-ingest-runtime.ts` as a delegated token whose `act` names the one runtime workload, or
+   * `kilo-api:runtime-organization-models.read` on worktree runtime renewal.
    */
   issuance: 'grant' | 'token_exchange' | 'bot_mint' | 'runtime_lease';
   /**
-   * The `token_exchange` scopes that a token for this scope may be exchanged for. A consent to this
-   * scope covers them: the consent row stores only this scope, and the exchange derives the
-   * delegation from this field when it runs, so a withdrawn consent ends both.
+   * The scopes a token for this may be exchanged for: the delegated `token_exchange` scopes, or a
+   * renewable runtime delegation target such as `kilo-gateway:inference`. A consent to this scope
+   * covers them: the consent row stores only this scope, and the exchange derives the delegation
+   * from this field when it runs, so a withdrawn consent ends both.
    */
   delegatesTo: readonly string[];
   /**
@@ -650,8 +657,9 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_WATCH_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
   // Only the web BFF mints an organization bot key, and only for the organization its session
-  // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
-  // membership check is the only authority check a bot key mint can rely on.
+  // acts in. UTS does not read an organization membership mirror: it verifies live organization
+  // membership and SSO policy at browser-session mint, and enforces live membership, owner/admin
+  // role, and SSO policy on every bot-key management route.
   [UTS_BOT_KEYS_MANAGE_SCOPE]: {
     ...ACCOUNT_API,
     allowedClients: [BFF],

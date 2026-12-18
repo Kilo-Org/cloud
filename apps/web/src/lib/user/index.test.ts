@@ -120,6 +120,7 @@ import {
   cloud_agent_environment_setup_runs,
   environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
+  blocked_openai_identities,
   impact_attribution_touches,
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -213,6 +214,10 @@ import {
   SsoRequiredDomainError,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { disableUserAccessForDeletion } from './deletion-queue/deletion-access';
+import { enqueueUserDeletionTargets } from './deletion-queue/deletion-enqueue';
+import { runDeletionPreflight } from './deletion-queue/deletion-preflight';
+import { DeletionHmacError } from './deletion-queue/deletion-hmac';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -452,6 +457,7 @@ describe('User', () => {
     await db.delete(impact_referral_conversions);
     await db.delete(impact_referrals);
     await db.delete(deleted_user_email_tombstones);
+    await db.delete(blocked_openai_identities);
     await db.delete(stripe_dispute_actions);
     await db.delete(stripe_dispute_cases);
     await db.delete(stripe_early_fraud_warning_actions);
@@ -4478,6 +4484,160 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
+    it.each([
+      { path: 'queued', block: { blocked_reason: 'abuse' } },
+      { path: 'direct', block: { blocked_at: new Date().toISOString() } },
+    ])(
+      'keeps a blocked ChatGPT identity unavailable after $path deletion',
+      async ({ path, block }) => {
+        const user = await insertTestUser(block);
+        const providerAccountId = `https://auth.openai.com#${randomUUID()}`;
+        await db.insert(user_auth_provider).values({
+          kilo_user_id: user.id,
+          provider: 'openai',
+          provider_account_id: providerAccountId,
+          email: user.google_user_email,
+          avatar_url: '',
+        });
+        if (path === 'queued') {
+          const admin = await insertTestUser({ is_admin: true });
+          const [queued] = await enqueueUserDeletionTargets({
+            actor: { kiloUserId: admin.id },
+            targets: [{ email: user.google_user_email, trustedUserId: user.id }],
+          });
+          if (queued.status !== 'enqueued') throw new Error('expected enqueued');
+          const env = jest.replaceProperty(process, 'env', {
+            ...process.env,
+            USER_DELETION_AUDIT_HMAC_KEY: 'malformed',
+          });
+          try {
+            await expect(runDeletionPreflight(queued.requestId)).rejects.toThrow(DeletionHmacError);
+            env.replaceValue({ ...process.env, USER_DELETION_AUDIT_HMAC_KEY: '' });
+            await expect(runDeletionPreflight(queued.requestId)).resolves.toEqual({
+              kind: 'skipped',
+              reason: 'retryable',
+            });
+            expect((await findUserById(user.id))?.blocked_reason).toBe('abuse');
+          } finally {
+            env.restore();
+          }
+          await expect(runDeletionPreflight(queued.requestId)).resolves.toEqual({
+            kind: 'promoted',
+            userId: user.id,
+          });
+          await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+        } else {
+          await softDeleteUser(user.id);
+        }
+
+        expect(await getUserAuthProviders(user.id)).toEqual([]);
+        const [reservation] = await db.select().from(blocked_openai_identities);
+        expect(reservation.provider_account_hmac).toMatch(/^[0-9a-f]{64}$/);
+        const identity = {
+          provider: 'openai' as const,
+          provider_account_id: providerAccountId,
+          google_user_email: `changed-${randomUUID()}@example.com`,
+          google_user_name: 'Test user',
+          google_user_image_url: '',
+          hosted_domain: null,
+        };
+        jest.mocked(createStripeCustomer).mockClear();
+        const target = await insertTestUser();
+        const info = jest.spyOn(console, 'info').mockImplementation(() => {});
+        try {
+          await expect(createOrUpdateUser(identity, undefined, true)).resolves.toMatchObject({
+            success: false,
+            error: 'BLOCKED',
+          });
+          expect(createStripeCustomer).not.toHaveBeenCalled();
+          await expect(linkAccountToExistingUser(target.id, identity)).resolves.toMatchObject({
+            success: false,
+            error: 'ACCOUNT-ALREADY-LINKED',
+          });
+          const event = 'auth.chatgpt_reservation_enforced';
+          expect(info.mock.calls.filter(([message]) => String(message).includes(event))).toEqual(
+            ['signup', 'link'].map(operation => [
+              JSON.stringify({ event, operation, reservationId: reservation.reservation_id }),
+            ])
+          );
+        } finally {
+          info.mockRestore();
+        }
+        expect(await findExistingUserByAuthProvider(identity)).toBeNull();
+        await expect(
+          linkAccountToExistingUser(target.id, {
+            ...identity,
+            provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+          })
+        ).resolves.toMatchObject({ success: true });
+      }
+    );
+
+    it.each(['', 'malformed'])(
+      'refuses ChatGPT signup and linking cleanly when the reservation key is %p',
+      async key => {
+        const target = await insertTestUser();
+        const identity = {
+          provider: 'openai' as const,
+          provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+          google_user_email: `unavailable-${randomUUID()}@example.com`,
+          google_user_name: 'Test user',
+          google_user_image_url: '',
+          hosted_domain: null,
+        };
+        const env = jest.replaceProperty(process, 'env', {
+          ...process.env,
+          USER_DELETION_AUDIT_HMAC_KEY: key,
+        });
+        try {
+          await expect(createOrUpdateUser(identity, undefined, true)).resolves.toEqual({
+            success: false,
+            error: 'SIGNUP-UNAVAILABLE',
+          });
+          await expect(
+            linkAuthProviderToUser({
+              kilo_user_id: target.id,
+              provider: identity.provider,
+              provider_account_id: identity.provider_account_id,
+              email: identity.google_user_email,
+              display_name: null,
+              avatar_url: '',
+              hosted_domain: null,
+            })
+          ).resolves.toEqual({ success: false, error: 'SIGNUP-UNAVAILABLE' });
+          expect(await findExistingUserByAuthProvider(identity)).toBeNull();
+        } finally {
+          env.restore();
+        }
+      }
+    );
+
+    it('does not treat the deletion queue’s own block as a ChatGPT ban', async () => {
+      const user = await insertTestUser();
+      const provider = {
+        provider: 'openai' as const,
+        provider_account_id: `https://auth.openai.com#${randomUUID()}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      };
+      await db.insert(user_auth_provider).values({ ...provider, kilo_user_id: user.id });
+      await db.transaction(tx =>
+        disableUserAccessForDeletion(tx, {
+          userId: user.id,
+          requestedByKiloUserId: null,
+          nowIso: new Date().toISOString(),
+        })
+      );
+      await db.transaction(tx => anonymizeCloudUserData(tx, user.id));
+
+      const target = await insertTestUser();
+      await expect(
+        linkAuthProviderToUser({ ...provider, kilo_user_id: target.id })
+      ).resolves.toMatchObject({ success: true });
+    });
+
     it('keeps the erased user on routing usage like general usage, with organization totals and labels', async () => {
       const erased = await insertTestUser();
       const control = await insertTestUser();

@@ -11,6 +11,10 @@ import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-de
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
+  reserveBlockedOpenAiIdentities,
+  type PreparedOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
+import {
   captureDeletedUserAuthority,
   revokeInternalReadProxyForSubjects,
   userAuthorityActor,
@@ -31,8 +35,20 @@ export async function disableUserAccessForDeletion(
     requestedByKiloUserId: string | null;
     nowIso: string;
     prepared?: boolean;
+    hashOpenAiIdentity?: PreparedOpenAiIdentityHasher | null;
   }
 ): Promise<void> {
+  const [user] = await tx
+    .select({
+      id: kilocode_users.id,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, params.userId))
+    .for('update');
+  if (user) await reserveBlockedOpenAiIdentities(tx, user, params.hashOpenAiIdentity ?? null);
+
   await tx
     .update(kilocode_users)
     .set({

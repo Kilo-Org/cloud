@@ -190,6 +190,7 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'bot_requests',
       'bot_request_cloud_agent_sessions',
       'user_avatars',
+      'blocked_openai_identities',
       'user_deletion_requests',
       'user_deletion_steps',
       'user_deletion_audit_events',
@@ -287,6 +288,11 @@ function suiteFor(label: string, superUrl: string | undefined) {
             );
             CREATE TABLE public.security_analysis_queue (id uuid PRIMARY KEY, claim_token text);
             CREATE TABLE public.cloud_agent_code_reviews (id uuid PRIMARY KEY, pr_title text);
+            CREATE TABLE public.blocked_openai_identities (
+              provider_account_hmac text PRIMARY KEY,
+              reservation_id uuid NOT NULL UNIQUE,
+              created_at timestamptz NOT NULL DEFAULT now()
+            );
             CREATE TABLE public.user_avatars (
               id uuid PRIMARY KEY,
               user_id text NOT NULL,
@@ -588,6 +594,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
             'web_browser_authorities',
             'cloud_agent_code_reviews',
             'user_avatars',
+            'blocked_openai_identities',
             'shared_cloud_agent_sessions',
             'shared_cli_sessions',
             'http_ip',

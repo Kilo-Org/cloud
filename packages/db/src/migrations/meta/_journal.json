@@ -3578,6 +3578,13 @@
       "when": 1797600000000,
       "tag": "0510_security_audit_log_finding_occurred_index",
       "breakpoints": true
+    },
+    {
+      "idx": 511,
+      "version": "7",
+      "when": 1797600000001,
+      "tag": "0511_blocked_openai_identities",
+      "breakpoints": true
     }
   ]
 }

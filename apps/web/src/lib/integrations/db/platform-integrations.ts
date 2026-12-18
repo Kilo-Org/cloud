@@ -3,8 +3,14 @@ import {
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { retireInstallationBotGrants } from '@/lib/bot-grants';
-import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
+import {
+  github_app_installations,
+  kilocode_users,
+  organizations,
+  platform_integrations,
+} from '@kilocode/db/schema';
 import {
   organizationWorkflowGitHubConnectionSql,
   organizationWorkflowGitHubPreferenceSql,
@@ -1552,6 +1558,43 @@ export type GitLabWebhookIntegration = {
   suspended_at: string | null;
   webhook_secret: string;
 };
+
+/**
+ * Whether an integration has exactly one live owner: an existing,
+ * non-soft-deleted organization, or an existing, unblocked personal user.
+ * Missing rows and malformed owner columns are ineligible.
+ */
+export async function isPlatformIntegrationOwnerActive(integration: {
+  owned_by_organization_id: string | null;
+  owned_by_user_id: string | null;
+}): Promise<boolean> {
+  const organizationId = integration.owned_by_organization_id;
+  const userId = integration.owned_by_user_id;
+  if ((organizationId !== null) === (userId !== null)) return false;
+
+  if (organizationId !== null) {
+    const [organization] = await db
+      .select({ deleted_at: organizations.deleted_at })
+      .from(organizations)
+      .where(eq(organizations.id, organizationId))
+      .limit(1);
+    return organization != null && organization.deleted_at === null;
+  }
+
+  if (userId !== null) {
+    const [user] = await db
+      .select({
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .limit(1);
+    return user != null && !isBlockedAccount(user);
+  }
+
+  return false;
+}
 
 /**
  * Resolve the GitLab integration that owns a webhook secret.

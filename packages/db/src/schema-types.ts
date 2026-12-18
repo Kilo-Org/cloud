@@ -2087,50 +2087,237 @@ export type EditGroupConfig = z.infer<typeof EditGroupConfigSchema>;
 const PermissionActionSchema = z.enum(['allow', 'ask', 'deny']);
 const PermissionActionOrNullSchema = z.union([PermissionActionSchema, z.null()]);
 
+export const AGENT_PERMISSION_MAX_TOOLS = 100;
+export const AGENT_PERMISSION_MAX_PATTERNS = 200;
+export const AGENT_PERMISSION_MAX_KEY_LENGTH = 200;
+export const AGENT_PERMISSION_MAX_BYTES = 16 * 1024;
+
+export const AGENT_OPTIONS_MAX_DEPTH = 8;
+export const AGENT_OPTIONS_MAX_ENTRIES = 200;
+export const AGENT_OPTIONS_MAX_KEY_LENGTH = 200;
+export const AGENT_OPTIONS_MAX_BYTES = 16 * 1024;
+
+type BoundedJsonMapBounds = {
+  label: string;
+  maxDepth: number;
+  maxEntries: number;
+  maxKeyLength: number;
+  maxBytes: number;
+};
+
+type BoundedJsonMapViolation = {
+  message: string;
+  path: Array<string | number>;
+};
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Bound an untrusted JSON-like map before any recursive parse or full
+ * serialization. The walk is iterative and stops at the first violated bound;
+ * the exact byte check only runs once depth, entry count, key length, and raw
+ * string length are already known to be bounded.
+ */
+function checkBoundedJsonMap(
+  value: unknown,
+  bounds: BoundedJsonMapBounds
+): BoundedJsonMapViolation | null {
+  if (!isPlainRecord(value)) return { message: `${bounds.label} must be an object`, path: [] };
+  let entries = 0;
+  let rawBytes = 0;
+  const stack: Array<{ value: unknown; depth: number; path: Array<string | number> }> = [
+    { value, depth: 1, path: [] },
+  ];
+  while (stack.length > 0) {
+    const frame = stack.pop();
+    if (!frame) break;
+    const { value: current, depth, path } = frame;
+    if (Array.isArray(current)) {
+      if (depth > bounds.maxDepth) {
+        return {
+          message: `${bounds.label} must not nest more than ${bounds.maxDepth} levels deep`,
+          path,
+        };
+      }
+      entries += current.length;
+      if (entries > bounds.maxEntries) {
+        return {
+          message: `${bounds.label} must contain at most ${bounds.maxEntries} entries`,
+          path,
+        };
+      }
+      rawBytes += 2 + Math.max(0, current.length - 1);
+      if (rawBytes > bounds.maxBytes) {
+        return {
+          message: `${bounds.label} must be at most ${bounds.maxBytes} bytes of JSON`,
+          path,
+        };
+      }
+      for (let index = current.length - 1; index >= 0; index -= 1) {
+        stack.push({ value: current[index], depth: depth + 1, path: [...path, index] });
+      }
+      continue;
+    }
+    if (isPlainRecord(current)) {
+      if (depth > bounds.maxDepth) {
+        return {
+          message: `${bounds.label} must not nest more than ${bounds.maxDepth} levels deep`,
+          path,
+        };
+      }
+      const keys = Object.keys(current);
+      entries += keys.length;
+      if (entries > bounds.maxEntries) {
+        return {
+          message: `${bounds.label} must contain at most ${bounds.maxEntries} entries`,
+          path,
+        };
+      }
+      rawBytes += 2 + Math.max(0, keys.length - 1);
+      if (rawBytes > bounds.maxBytes) {
+        return {
+          message: `${bounds.label} must be at most ${bounds.maxBytes} bytes of JSON`,
+          path,
+        };
+      }
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
+        const key = keys[index];
+        if (key.length > bounds.maxKeyLength) {
+          return {
+            message: `${bounds.label} keys must be at most ${bounds.maxKeyLength} characters`,
+            path: [...path, key],
+          };
+        }
+        rawBytes += key.length + 3;
+        if (rawBytes > bounds.maxBytes) {
+          return {
+            message: `${bounds.label} must be at most ${bounds.maxBytes} bytes of JSON`,
+            path: [...path, key],
+          };
+        }
+        stack.push({ value: current[key], depth: depth + 1, path: [...path, key] });
+      }
+      continue;
+    }
+    if (typeof current === 'bigint') {
+      return {
+        message: `${bounds.label} must contain only JSON-serializable values`,
+        path,
+      };
+    }
+    if (typeof current === 'string') {
+      rawBytes += current.length + 2;
+    } else if (typeof current === 'number' || typeof current === 'boolean' || current === null) {
+      const serialized = JSON.stringify(current);
+      rawBytes += serialized === undefined ? 0 : serialized.length;
+    }
+    if (rawBytes > bounds.maxBytes) {
+      return {
+        message: `${bounds.label} must be at most ${bounds.maxBytes} bytes of JSON`,
+        path,
+      };
+    }
+  }
+  if (jsonByteLength(value) > bounds.maxBytes) {
+    return {
+      message: `${bounds.label} must be at most ${bounds.maxBytes} bytes of JSON`,
+      path: [],
+    };
+  }
+  return null;
+}
+
+type PermissionActionValue = z.infer<typeof PermissionActionSchema>;
+
 /**
  * Permission rule: either a single action, or a per-pattern map of glob →
  * action. Used for tools like `read`, `edit`, `bash` that accept per-path
  * restrictions.
  */
-const PermissionRuleSchema = z.union([
-  PermissionActionOrNullSchema,
-  z.record(z.string(), PermissionActionOrNullSchema),
-]);
+const PermissionPatternMapSchema = z
+  .record(z.string().max(AGENT_PERMISSION_MAX_KEY_LENGTH), PermissionActionOrNullSchema)
+  .refine(
+    patterns => Object.keys(patterns).length <= AGENT_PERMISSION_MAX_PATTERNS,
+    `Permission pattern maps must contain at most ${AGENT_PERMISSION_MAX_PATTERNS} entries`
+  );
+
+const PermissionRuleSchema = z.union([PermissionActionOrNullSchema, PermissionPatternMapSchema]);
+
+const PermissionMapObjectSchema = z
+  .object({
+    read: PermissionRuleSchema.optional(),
+    edit: PermissionRuleSchema.optional(),
+    glob: PermissionRuleSchema.optional(),
+    grep: PermissionRuleSchema.optional(),
+    list: PermissionRuleSchema.optional(),
+    bash: PermissionRuleSchema.optional(),
+    task: PermissionRuleSchema.optional(),
+    external_directory: PermissionRuleSchema.optional(),
+    // Action-only (no per-pattern sub-targets) — matches CLI shape.
+    todowrite: PermissionActionOrNullSchema.optional(),
+    question: PermissionActionOrNullSchema.optional(),
+    webfetch: PermissionActionOrNullSchema.optional(),
+    websearch: PermissionActionOrNullSchema.optional(),
+    codesearch: PermissionActionOrNullSchema.optional(),
+    doom_loop: PermissionActionOrNullSchema.optional(),
+    lsp: PermissionRuleSchema.optional(),
+    skill: PermissionRuleSchema.optional(),
+    agent_manager: PermissionRuleSchema.optional(),
+  })
+  .catchall(PermissionRuleSchema)
+  .superRefine((value, ctx) => {
+    const keys = Object.keys(value);
+    if (keys.length > AGENT_PERMISSION_MAX_TOOLS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `Permission config must contain at most ${AGENT_PERMISSION_MAX_TOOLS} tools`,
+      });
+      return;
+    }
+    const violation = checkBoundedJsonMap(value, {
+      label: 'Permission config',
+      maxDepth: 2,
+      maxEntries:
+        AGENT_PERMISSION_MAX_TOOLS + AGENT_PERMISSION_MAX_TOOLS * AGENT_PERMISSION_MAX_PATTERNS,
+      maxKeyLength: AGENT_PERMISSION_MAX_KEY_LENGTH,
+      maxBytes: AGENT_PERMISSION_MAX_BYTES,
+    });
+    if (violation) {
+      ctx.addIssue({ code: 'custom', message: violation.message, path: violation.path });
+    }
+  });
+
+type PermissionConfigMap = z.infer<typeof PermissionMapObjectSchema>;
 
 /**
  * Permission config. Either a bare action (shorthand for "all tools at this
  * level") or a per-tool map. Accepts unknown tool keys so new CLI tools
  * don't immediately fail validation.
  */
-export const PermissionConfigSchema = z.union([
-  PermissionActionSchema,
-  z
-    .object({
-      read: PermissionRuleSchema.optional(),
-      edit: PermissionRuleSchema.optional(),
-      glob: PermissionRuleSchema.optional(),
-      grep: PermissionRuleSchema.optional(),
-      list: PermissionRuleSchema.optional(),
-      bash: PermissionRuleSchema.optional(),
-      task: PermissionRuleSchema.optional(),
-      external_directory: PermissionRuleSchema.optional(),
-      // Action-only (no per-pattern sub-targets) — matches CLI shape.
-      todowrite: PermissionActionOrNullSchema.optional(),
-      question: PermissionActionOrNullSchema.optional(),
-      webfetch: PermissionActionOrNullSchema.optional(),
-      websearch: PermissionActionOrNullSchema.optional(),
-      codesearch: PermissionActionOrNullSchema.optional(),
-      doom_loop: PermissionActionOrNullSchema.optional(),
-      lsp: PermissionRuleSchema.optional(),
-      skill: PermissionRuleSchema.optional(),
-      agent_manager: PermissionRuleSchema.optional(),
-    })
-    .catchall(PermissionRuleSchema),
-]);
+const PermissionMapSchema = PermissionMapObjectSchema;
 
-export type PermissionAction = z.infer<typeof PermissionActionSchema>;
+export const PermissionConfigSchema = z.union([PermissionActionSchema, PermissionMapSchema]);
+
+export type PermissionAction = PermissionActionValue;
 export type PermissionRule = z.infer<typeof PermissionRuleSchema>;
 export type PermissionConfig = z.infer<typeof PermissionConfigSchema>;
+
+const AgentOptionsSchema = z
+  .record(z.string().max(AGENT_OPTIONS_MAX_KEY_LENGTH), z.unknown())
+  .superRefine((value, ctx) => {
+    const violation = checkBoundedJsonMap(value, {
+      label: 'Agent options',
+      maxDepth: AGENT_OPTIONS_MAX_DEPTH,
+      maxEntries: AGENT_OPTIONS_MAX_ENTRIES,
+      maxKeyLength: AGENT_OPTIONS_MAX_KEY_LENGTH,
+      maxBytes: AGENT_OPTIONS_MAX_BYTES,
+    });
+    if (violation) {
+      ctx.addIssue({ code: 'custom', message: violation.message, path: violation.path });
+    }
+  });
 
 const AgentVisibilitySchema = z.enum(['subagent', 'primary', 'all']);
 
@@ -2160,7 +2347,7 @@ export const AgentConfigSchema = z
     color: AgentColorSchema.optional(),
     permission: PermissionConfigSchema.optional(),
     /** Freeform bag — CLI rolls unknown top-level keys into here. */
-    options: z.record(z.string(), z.unknown()).optional(),
+    options: AgentOptionsSchema.optional(),
   })
   // Variant keys are model-specific (each model defines its own
   // `opencode.variants` map), so a `variant` without a `model` has no

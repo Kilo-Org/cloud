@@ -1,6 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
 import { z } from 'zod';
 import {
+  AGENT_OPTIONS_MAX_BYTES,
+  AGENT_OPTIONS_MAX_DEPTH,
+  AGENT_OPTIONS_MAX_ENTRIES,
+  AGENT_OPTIONS_MAX_KEY_LENGTH,
+  AGENT_PERMISSION_MAX_KEY_LENGTH,
+  AGENT_PERMISSION_MAX_PATTERNS,
+  AGENT_PERMISSION_MAX_TOOLS,
+  AgentConfigSchema,
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
@@ -18,6 +26,7 @@ import {
   ReasoningDetailsTransformSchema,
   OrganizationBrowserAllowedOriginSchema,
   OrganizationSettingsSchema,
+  PermissionConfigSchema,
   normalizeOrganizationBrowserOrigin,
 } from './schema-types';
 import type { GatewayModel } from './schema-types';
@@ -1534,5 +1543,119 @@ describe('ByokPrivateProviderIdSchema', () => {
     expect(pattern.test('venice')).toBe(false);
     expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
     expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
+  });
+});
+
+describe('AgentConfigSchema bounds', () => {
+  const nestedOptions = (levels: number): Record<string, unknown> => {
+    let value: unknown = 'leaf';
+    for (let index = 0; index < levels; index += 1) value = { nested: value };
+    return value as Record<string, unknown>;
+  };
+
+  it('accepts legitimate options and permission configs unchanged', () => {
+    const config = {
+      prompt: 'Review carefully',
+      options: { custom: { nested: { flag: true, count: 2 } }, list: ['a', 'b'] },
+      permission: {
+        edit: 'deny',
+        bash: { 'git *': 'allow', '*': 'ask' },
+        external_directory: null,
+      },
+    };
+    expect(AgentConfigSchema.parse(config)).toEqual(config);
+  });
+
+  it('rejects options beyond the nesting depth bound', () => {
+    expect(
+      AgentConfigSchema.safeParse({
+        options: nestedOptions(AGENT_OPTIONS_MAX_DEPTH),
+      }).success
+    ).toBe(true);
+    expect(
+      AgentConfigSchema.safeParse({
+        options: nestedOptions(AGENT_OPTIONS_MAX_DEPTH + 1),
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects options with too many entries, a long key, or too many bytes', () => {
+    const wide = Object.fromEntries(
+      Array.from({ length: AGENT_OPTIONS_MAX_ENTRIES + 1 }, (_, index) => [`k${index}`, index])
+    );
+    expect(AgentConfigSchema.safeParse({ options: wide }).success).toBe(false);
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { ['k'.repeat(AGENT_OPTIONS_MAX_KEY_LENGTH + 1)]: true },
+      }).success
+    ).toBe(false);
+    expect(
+      AgentConfigSchema.safeParse({
+        options: { payload: 'x'.repeat(AGENT_OPTIONS_MAX_BYTES) },
+      }).success
+    ).toBe(false);
+  });
+
+  it('rejects permission configs past the tool, pattern, key, or byte limits', () => {
+    expect(
+      PermissionConfigSchema.safeParse(
+        Object.fromEntries(
+          Array.from({ length: AGENT_PERMISSION_MAX_TOOLS + 1 }, (_, index) => [
+            `tool${index}`,
+            'allow',
+          ])
+        )
+      ).success
+    ).toBe(false);
+    expect(
+      PermissionConfigSchema.safeParse({
+        bash: Object.fromEntries(
+          Array.from({ length: AGENT_PERMISSION_MAX_PATTERNS + 1 }, (_, index) => [
+            `pattern${index}`,
+            'allow',
+          ])
+        ),
+      }).success
+    ).toBe(false);
+    expect(
+      PermissionConfigSchema.safeParse({
+        ['t'.repeat(AGENT_PERMISSION_MAX_KEY_LENGTH + 1)]: 'allow',
+      }).success
+    ).toBe(false);
+    expect(
+      PermissionConfigSchema.safeParse({
+        bash: { ['p'.repeat(AGENT_PERMISSION_MAX_KEY_LENGTH + 1)]: 'allow' },
+      }).success
+    ).toBe(false);
+    expect(
+      PermissionConfigSchema.safeParse({
+        bash: Object.fromEntries(
+          Array.from({ length: 100 }, (_, index) => [`${'p'.repeat(190)}${index}`, 'allow'])
+        ),
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts options exactly at the serialized byte bound', () => {
+    const options = { a: ['x'.repeat(AGENT_OPTIONS_MAX_BYTES - 10)] };
+    expect(new TextEncoder().encode(JSON.stringify(options)).byteLength).toBe(
+      AGENT_OPTIONS_MAX_BYTES
+    );
+    expect(AgentConfigSchema.safeParse({ options }).success).toBe(true);
+  });
+
+  it('reports the bounded options violation with its nested path', () => {
+    const result = AgentConfigSchema.safeParse({
+      options: nestedOptions(AGENT_OPTIONS_MAX_DEPTH + 1),
+    });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      const issue = result.error.issues.find(issue => issue.path[0] === 'options');
+      expect(issue?.message).toContain(`must not nest more than ${AGENT_OPTIONS_MAX_DEPTH}`);
+      expect(issue?.path).toEqual([
+        'options',
+        ...Array.from({ length: AGENT_OPTIONS_MAX_DEPTH }, () => 'nested'),
+      ]);
+    }
   });
 });

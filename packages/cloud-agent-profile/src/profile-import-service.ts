@@ -173,35 +173,82 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+export const IMPORT_DIFF_MAX_DEPTH = 16;
+export const IMPORT_DIFF_MAX_CHANGES_PER_ITEM = 100;
+export const IMPORT_DIFF_MAX_PATH_LENGTH = 2048;
+
 function valuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (isPlainObject(a) && isPlainObject(b)) {
-    const aKeys = Object.keys(a);
-    if (aKeys.length !== Object.keys(b).length) return false;
-    return aKeys.every(
-      key => Object.prototype.hasOwnProperty.call(b, key) && valuesEqual(a[key], b[key])
-    );
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const pair = stack.pop();
+    if (!pair) break;
+    const [left, right] = pair;
+    if (left === right) continue;
+    if (isPlainObject(left) && isPlainObject(right)) {
+      const leftKeys = Object.keys(left);
+      if (leftKeys.length !== Object.keys(right).length) return false;
+      for (const key of leftKeys) {
+        if (!Object.prototype.hasOwnProperty.call(right, key)) return false;
+        stack.push([left[key], right[key]]);
+      }
+      continue;
+    }
+    if (Array.isArray(left) && Array.isArray(right)) {
+      if (left.length !== right.length) return false;
+      for (let index = left.length - 1; index >= 0; index -= 1) {
+        stack.push([left[index], right[index]]);
+      }
+      continue;
+    }
+    return false;
   }
-  if (Array.isArray(a) && Array.isArray(b)) {
-    return a.length === b.length && a.every((value, index) => valuesEqual(value, b[index]));
-  }
-  return false;
+  return true;
 }
 
-function collectFieldChanges(
+/**
+ * Collect field-level changes with bounded recursion, path length, and result
+ * count. Plain-object pairs recurse directly instead of re-running a subtree
+ * equality walk at every level, so shared prefixes are visited once. A branch
+ * that hits the depth or path-length bound compares its subtrees once and
+ * records one change at the last bounded path instead of dropping the diff.
+ */
+export function collectFieldChanges(
   before: unknown,
   after: unknown,
   path: string,
-  changes: ImportFieldChange[]
+  changes: ImportFieldChange[],
+  depth = 0
 ): void {
-  if (valuesEqual(before, after)) return;
-  if (isPlainObject(before) && isPlainObject(after)) {
-    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-    for (const key of keys) {
-      collectFieldChanges(before[key], after[key], path ? `${path}.${key}` : key, changes);
+  if (changes.length >= IMPORT_DIFF_MAX_CHANGES_PER_ITEM) return;
+  if (depth >= IMPORT_DIFF_MAX_DEPTH) {
+    if (!valuesEqual(before, after)) {
+      changes.push({ field: path, before: before ?? null, after: after ?? null });
     }
     return;
   }
+  if (isPlainObject(before) && isPlainObject(after)) {
+    const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+    let overflowDiffers = false;
+    for (const key of keys) {
+      const nextPath = path ? `${path}.${key}` : key;
+      if (nextPath.length > IMPORT_DIFF_MAX_PATH_LENGTH && !valuesEqual(before[key], after[key])) {
+        overflowDiffers = true;
+        break;
+      }
+    }
+    if (overflowDiffers) {
+      changes.push({ field: path, before: before ?? null, after: after ?? null });
+      return;
+    }
+    for (const key of keys) {
+      if (changes.length >= IMPORT_DIFF_MAX_CHANGES_PER_ITEM) return;
+      const nextPath = path ? `${path}.${key}` : key;
+      if (nextPath.length > IMPORT_DIFF_MAX_PATH_LENGTH) continue;
+      collectFieldChanges(before[key], after[key], nextPath, changes, depth + 1);
+    }
+    return;
+  }
+  if (valuesEqual(before, after)) return;
   changes.push({ field: path, before: before ?? null, after: after ?? null });
 }
 

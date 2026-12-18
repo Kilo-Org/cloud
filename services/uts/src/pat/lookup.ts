@@ -79,9 +79,11 @@ const INFLIGHT_POLL_MS = 5;
 /**
  * One in-flight lookup, as plain data: the request that owns it publishes its outcome here, and
  * a concurrent request for the same hash polls the slot instead of opening a second connection.
- * No promise is ever stored, because Workers promises do not cross requests, and the slot is
- * deleted the moment its owner settles, so a finished lookup never answers a later one: every
- * lookup after completion reads the store and its live revocation state again.
+ * Only non-positive outcomes are shared; a positive row is never reused, so a waiter reads the
+ * store again and observes revocations committed while it queued. No promise is ever stored,
+ * because Workers promises do not cross requests, and the slot is deleted the moment its owner
+ * settles, so a finished lookup never answers a later one: every lookup after completion reads
+ * the store and its live revocation state again.
  */
 export type LookupInflight = {
   startedAt: number;
@@ -148,9 +150,10 @@ export function identityStorePatLookup(
  * One hash lookup with at most `inFlightCap` of this isolate in flight at `now`. The admission
  * check and the lease are taken before the first await, and a lease is held while polling too,
  * so the cap counts every lookup that has not answered, coalesced or not. A lookup whose hash
- * is already in flight coalesces onto that lookup's slot (bounded by the lookup deadline)
- * instead of opening a second connection; a slot past its deadline is abandoned and the
- * waiter runs its own lookup.
+ * is already in flight waits on that lookup's slot (bounded by the lookup deadline) and shares
+ * its non-positive outcome instead of opening a second connection; a positive row is never
+ * shared, so the waiter runs its own lookup to observe revocations. A slot past its deadline
+ * is abandoned and the waiter runs its own lookup.
  */
 async function lookupHash<Row>(
   event: 'pat_lookup' | 'bot_key_lookup',
@@ -192,6 +195,10 @@ async function lookupHash<Row>(
         await slept.promise;
       }
       if (target.done && target.outcome !== undefined) {
+        // A positive outcome is never shared: the owner's read may predate a revocation
+        // committed while this waiter queued, so the waiter runs its own lookup instead.
+        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
+        if (target.outcome.status === 'row') return null;
         return target.outcome as LookupOutcome<Row>;
       }
       return null;

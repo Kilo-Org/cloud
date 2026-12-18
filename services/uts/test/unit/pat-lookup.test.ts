@@ -32,14 +32,23 @@ function botKeyRow(botKeyId = crypto.randomUUID()): BotKeyRow {
 }
 
 describe('the credential hash lookup', () => {
-  it('coalesces concurrent positive PAT lookups onto one store call and one lease each', async () => {
+  it('does not share a concurrent positive PAT lookup so revocation is observed', async () => {
     const limiter = lookupLimiter();
     const { promise: gate, resolve } = Promise.withResolvers<void>();
     let calls = 0;
+    let ownerSettled = false;
     const store = async (): Promise<PatRow | null> => {
+      const call = calls;
       calls += 1;
-      await gate;
-      return patRow('pat-1');
+      if (call === 0) {
+        await gate;
+        ownerSettled = true;
+        return patRow('pat-1');
+      }
+      // A waiter must read the store only after the owner settled, so a revocation committed
+      // in the meantime is visible.
+      expect(ownerSettled).toBe(true);
+      return patRow('pat-2');
     };
     const first = lookupPatHash(HASH, store, 2, limiter);
     const second = lookupPatHash(HASH, store, 2, limiter);
@@ -52,27 +61,33 @@ describe('the credential hash lookup', () => {
 
     resolve();
     const [a, b] = await Promise.all([first, second]);
-    expect(calls).toBe(1);
-    expect(a).toEqual(b);
-    expect(a).not.toBe(b);
+    expect(calls).toBe(2);
     if (a.status === 'found' && b.status === 'found') {
       expect(a.record.patId).toBe('pat-1');
+      expect(b.record.patId).toBe('pat-2');
       expect(a.record).not.toBe(b.record);
     } else {
-      throw new Error('expected both coalesced lookups to find the PAT');
+      throw new Error('expected both lookups to find the PAT');
     }
     expect(limiter.leases.size).toBe(0);
     expect(limiter.inflight.size).toBe(0);
   });
 
-  it('coalesces concurrent positive bot-key lookups onto one store call', async () => {
+  it('does not share a concurrent positive bot-key lookup so revocation is observed', async () => {
     const limiter = lookupLimiter();
     const { promise: gate, resolve } = Promise.withResolvers<void>();
     let calls = 0;
+    let ownerSettled = false;
     const store = async (): Promise<BotKeyRow | null> => {
+      const call = calls;
       calls += 1;
-      await gate;
-      return botKeyRow('bot-key-1');
+      if (call === 0) {
+        await gate;
+        ownerSettled = true;
+        return botKeyRow('bot-key-1');
+      }
+      expect(ownerSettled).toBe(true);
+      return botKeyRow('bot-key-2');
     };
     const first = lookupBotKeyHash(HASH, store, 4, limiter, Date.now(), 'inference');
     const second = lookupBotKeyHash(HASH, store, 4, limiter, Date.now(), 'inference');
@@ -81,13 +96,13 @@ describe('the credential hash lookup', () => {
 
     resolve();
     const [a, b] = await Promise.all([first, second]);
-    expect(calls).toBe(1);
-    expect(a).toEqual(b);
+    expect(calls).toBe(2);
     if (a.status === 'found' && b.status === 'found') {
       expect(a.record.botKeyId).toBe('bot-key-1');
+      expect(b.record.botKeyId).toBe('bot-key-2');
       expect(a.record).not.toBe(b.record);
     } else {
-      throw new Error('expected both coalesced lookups to find the bot key');
+      throw new Error('expected both lookups to find the bot key');
     }
     expect(limiter.leases.size).toBe(0);
     expect(limiter.inflight.size).toBe(0);
@@ -161,7 +176,7 @@ describe('the credential hash lookup', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
-  it('replaces an abandoned in-flight slot with one replacement store call', async () => {
+  it('replaces an abandoned in-flight slot and coalesces a negative result', async () => {
     const limiter = lookupLimiter();
     const now = 1_800_000_000_000;
     const key = `pat_lookup::${HASH}`;
@@ -175,7 +190,7 @@ describe('the credential hash lookup', () => {
     const store = async (): Promise<PatRow | null> => {
       calls += 1;
       await gate;
-      return patRow('pat-replaced');
+      return null;
     };
     const first = lookupPatHash(HASH, store, 4, limiter, now);
     const second = lookupPatHash(HASH, store, 4, limiter, now);
@@ -184,13 +199,8 @@ describe('the credential hash lookup', () => {
     resolve();
     const [a, b] = await Promise.all([first, second]);
     expect(calls).toBe(1);
-    expect(a).toEqual(b);
-    if (a.status === 'found' && b.status === 'found') {
-      expect(a.record.patId).toBe('pat-replaced');
-      expect(a.record).not.toBe(b.record);
-    } else {
-      throw new Error('expected both coalesced lookups to find the PAT');
-    }
+    expect(a).toEqual({ status: 'not_found' });
+    expect(b).toEqual({ status: 'not_found' });
     expect(limiter.inflight.size).toBe(0);
     expect(limiter.leases.size).toBe(0);
   });

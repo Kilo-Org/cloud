@@ -1030,6 +1030,30 @@ describe('browser_take_screenshot', () => {
     });
   });
 
+  it('keeps the capture media type when the masker returns the input unchanged', async () => {
+    const iframeRect = { content: [40, 120, 440, 120, 440, 320, 40, 320], height: 200, width: 400 };
+    const { session } = createSession({
+      boxes: { 12: iframeRect, 99: iframeRect },
+      frameTree: FRAME_TREE_WITH_PAY,
+      screenshot: 'QUJD',
+    });
+
+    const result = await runReadBrowserTool(
+      'browser_take_screenshot',
+      { scale: 'css', target: 'e12', type: 'jpeg' },
+      session,
+      {
+        agentScope: { readableOrigins: ['https://app.example.com'] },
+        maskScreenshot: input => Promise.resolve({ dataUrl: input.dataUrl, ok: true }),
+      }
+    );
+
+    expect(result).toMatchObject({
+      ok: true,
+      value: { dataUrl: 'data:image/jpeg;base64,QUJD', mediaType: 'image/jpeg' },
+    });
+  });
+
   it('keeps the capture media type when nothing is masked', async () => {
     const { session } = createSession({ frameTree: FRAME_TREE_WITH_PAY });
 

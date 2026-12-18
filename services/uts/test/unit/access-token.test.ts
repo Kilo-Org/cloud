@@ -56,6 +56,7 @@ describe('access-token claims', () => {
         sid: grantId,
         auth_time: NOW - 3600,
         amr: ['passkey'],
+        acr: 'urn:kilocode:acr:aal2',
         env: 'production',
       },
       expect.objectContaining({
@@ -178,23 +179,17 @@ describe('the sso_org claim', () => {
 });
 
 describe('the acr claim', () => {
-  it('is left out while the switch is off or unset', () => {
-    const [claimSet] = accessTokenClaims(config, 'kilo-cli', grantId, minted(), NOW);
-    expect(claimSet).not.toHaveProperty('acr');
-  });
-
-  it('states aal2 for a passkey proof and aal1 for any other sign-in once the switch is on', () => {
-    const on: UtsConfig = { ...config, emitAcrClaim: true };
-    const [passkey] = accessTokenClaims(on, 'kilo-cli', grantId, minted(), NOW);
+  it('states aal2 for a passkey proof and aal1 for any other sign-in', () => {
+    const [passkey] = accessTokenClaims(config, 'kilo-cli', grantId, minted(), NOW);
     const [stepUp] = accessTokenClaims(
-      on,
+      config,
       'kilo-cli',
       grantId,
       minted({ amr: ['oauth', 'passkey', 'device_grant'] }),
       NOW
     );
-    const [oauth] = accessTokenClaims(on, 'kilo-cli', grantId, minted({ amr: ['oauth'] }), NOW);
-    const [sso] = accessTokenClaims(on, 'kilo-cli', grantId, minted({ amr: ['sso'] }), NOW);
+    const [oauth] = accessTokenClaims(config, 'kilo-cli', grantId, minted({ amr: ['oauth'] }), NOW);
+    const [sso] = accessTokenClaims(config, 'kilo-cli', grantId, minted({ amr: ['sso'] }), NOW);
     expect([passkey.acr, stepUp.acr, oauth.acr, sso.acr]).toEqual([
       UTS_ACR_AAL2,
       UTS_ACR_AAL2,

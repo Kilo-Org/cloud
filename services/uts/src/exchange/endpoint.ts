@@ -428,10 +428,7 @@ export async function handleTokenExchange(
     sid: claims.sid,
     ...(delegationId === undefined ? {} : { dlg: delegationId }),
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
-    ...(claims.amr === undefined ? {} : { amr: claims.amr }),
-    ...(config.emitAcrClaim === true && claims.amr !== undefined
-      ? { acr: acrOfAmr(claims.amr) }
-      : {}),
+    ...(claims.amr === undefined ? {} : { amr: claims.amr, acr: acrOfAmr(claims.amr) }),
     env: config.environment,
   });
   const signed = await deps.sign(claims.sid, [issued]);

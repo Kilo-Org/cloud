@@ -156,7 +156,7 @@ export function openIdProviderMetadata(
       'iat',
       'auth_time',
       'amr',
-      ...(config.emitAcrClaim === true ? ['acr'] : []),
+      'acr',
       'nonce',
       'at_hash',
       'email',

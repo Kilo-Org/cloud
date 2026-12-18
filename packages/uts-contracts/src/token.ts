@@ -173,8 +173,8 @@ const UtsAccessTokenClaimShape = {
   auth_time: NumericDateSchema.optional(),
   amr: z.array(z.string().min(1)).min(1).max(8).optional(),
   /**
-   * RFC 9068 section 2.2.1: the level the sign-in reached (`acrOfAmr`), when UTS emits it (its
-   * `UTS_EMIT_ACR_CLAIM` switch). Any reference is accepted, so a later level never breaks an
+   * RFC 9068 section 2.2.1: the level the sign-in reached (`acrOfAmr`), on every token minted
+   * from a sign-in. Any reference is accepted, so a later level never breaks an
    * older verifier; a resource reads it with `UtsAcrSchema`, compares it with `acrSatisfies`, and
    * answers a lower or unknown one with the RFC 9470 challenge.
    */

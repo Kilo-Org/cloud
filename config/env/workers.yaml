@@ -1388,11 +1388,6 @@ vars:
     production: '{"apple":"sha256:2ad932c7c220f3d6c0a8b0a743f2f0cb0ae2c74fb70f70cd52426f8084038280","anthropic":"sha256:fda4abadd1d6101eb0f7c0b48fbbccefb9f1d063e7b2f08176c2d5c7e9af49b9","openai":"sha256:1a6bdbff1d72ea0ef7f44f46b70b1ec0ddeded3c6acaa8f2ae9323318896af24","anaconda":"sha256:746b836a3e13a545d51f4127463fd3c4764119c31289f21e51501644b181e701","linkedin":"sha256:3ee7f70b22a0d1034143f08c9bc5e7aa55673e7ce4c0a1df893ea824e35df20d"}'
     targets:
       - worker:uts
-  UTS_EMIT_ACR_CLAIM:
-    description: Cloudflare Worker Wrangler non-secret variable `UTS_EMIT_ACR_CLAIM`.
-    production: 'on'
-    targets:
-      - worker:uts
   UTS_ENVIRONMENT:
     description: Cloudflare Worker Wrangler non-secret variable `UTS_ENVIRONMENT`.
     production: production

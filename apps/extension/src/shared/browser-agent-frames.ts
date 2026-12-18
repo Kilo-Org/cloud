@@ -684,10 +684,12 @@ export const readFrameOwners = async (
  * an iframe element as living in its parent's document, so a target that is the
  * iframe itself is mapped to the frame it hosts through `DOM.getFrameOwner`.
  */
+// eslint-disable-next-line max-params -- session, frames, owner node id, and preloaded owners stay explicit
 export const frameWithOwnerNode = async (
   session: Pick<BrowserToolPageSession, 'send'>,
   frames: readonly BrowserAgentFrame[],
-  backendNodeId: number
+  backendNodeId: number,
+  preloadedOwners?: ReadonlyMap<string, number>
 ): Promise<BrowserAgentFrame | undefined> => {
   const children = frames.filter(frame => frame.parentId !== undefined);
 
@@ -695,10 +697,12 @@ export const frameWithOwnerNode = async (
     return undefined;
   }
 
-  const owners = await readFrameOwners(
-    session,
-    children.map(frame => frame.id)
-  );
+  const owners =
+    preloadedOwners ??
+    (await readFrameOwners(
+      session,
+      children.map(frame => frame.id)
+    ));
 
   return children.find(frame => owners.get(frame.id) === backendNodeId);
 };

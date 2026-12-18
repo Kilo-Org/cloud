@@ -1217,23 +1217,28 @@ const releaseObject = async (
   }
 };
 
+/** Classifies one `Runtime.callFunctionOn` reply carrying the target probe payload. */
+const classifyCallFunctionResponse = (response: unknown): SensitiveVerdict => {
+  const value = evaluateValueOf(response);
+
+  return value === undefined
+    ? { cause: 'the probe call returned no value', kind: 'unknown' }
+    : classifyProbeValue(value.value);
+};
+
 /** Classifies an element held as a remote object; a failed call is unknown. */
 const classifyObject = async (
   session: ProbeSession,
   objectId: string
 ): Promise<SensitiveVerdict> => {
   try {
-    const response = evaluateValueOf(
+    return classifyCallFunctionResponse(
       await session.send('Runtime.callFunctionOn', {
         functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
         objectId,
         returnByValue: true,
       })
     );
-
-    return response === undefined
-      ? { cause: 'the probe call returned no value', kind: 'unknown' }
-      : classifyProbeValue(response.value);
   } catch {
     return { cause: 'the probe call failed', kind: 'unknown' };
   }
@@ -1416,6 +1421,8 @@ export type ClassifiableTarget =
   | {
       readonly backendNodeId: number;
       readonly kind: 'ref';
+      /** A live handle already resolved in the main frame's isolated world for this preflight. */
+      readonly objectId?: string | undefined;
       readonly ref: string;
     }
   | {
@@ -1464,6 +1471,21 @@ export const classifyTargetElement = async (
             )
           )
         : { cause: 'the target has no selector to probe', kind: 'unknown' };
+    }
+
+    if (resolvedTarget?.kind === 'ref' && resolvedTarget.objectId !== undefined) {
+      try {
+        // The main frame's isolated world already resolved this node during the preflight probe.
+        return classifyCallFunctionResponse(
+          await session.send('Runtime.callFunctionOn', {
+            functionDeclaration: SENSITIVE_TARGET_PROBE_FUNCTION,
+            objectId: resolvedTarget.objectId,
+            returnByValue: true,
+          })
+        );
+      } catch {
+        // A stale or missing handle falls through to DOM.resolveNode and its fresh-world retry below.
+      }
     }
 
     const resolvedPromise =

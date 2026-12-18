@@ -2020,25 +2020,34 @@ export const createBrowserRuntime = ({
           noteInterceptedStop(tabId, owner, stop);
         });
 
-        if (interceptor === undefined) {
-          // A detach while Fetch.enable was in flight rejected the arm instead of installing a stale domain. Retry
-          // On the new attachment while the session is live, so the tool never runs without the pause guard.
-          if (closedSessions.has(owner) || session.attachmentGeneration() === generation) {
-            return undefined;
-          }
-        } else if (session.attachmentGeneration() !== generation) {
-          // The debugger detached while Fetch.enable was in flight: release the stale interceptor and arm again.
-          // eslint-disable-next-line no-await-in-loop -- release the stale interceptor before the next arm attempt
-          await interceptor.disarm();
-        } else if (closedSessions.has(owner)) {
-          // eslint-disable-next-line no-await-in-loop -- release the interceptor an arm just installed for a closed session
-          await interceptor.disarm();
-
-          return undefined;
-        } else {
+        if (
+          interceptor !== undefined &&
+          !closedSessions.has(owner) &&
+          session.attachmentGeneration() === generation
+        ) {
           responseInterceptors.set(tabId, { generation, interceptor, owner });
 
           return interceptor;
+        }
+
+        if (interceptor !== undefined) {
+          // The debugger detached while Fetch.enable was in flight, or the session closed while it armed: release
+          // The stale interceptor before retrying or stopping.
+          // eslint-disable-next-line no-await-in-loop -- release the stale interceptor before the next arm attempt
+          await interceptor.disarm();
+
+          if (closedSessions.has(owner)) {
+            return undefined;
+          }
+        }
+
+        // A detach while Fetch.enable was in flight rejected the arm instead of installing a stale domain. Retry
+        // On the new attachment while the session is live, so the tool never runs without the pause guard.
+        if (
+          interceptor === undefined &&
+          (closedSessions.has(owner) || session.attachmentGeneration() === generation)
+        ) {
+          return undefined;
         }
       }
 

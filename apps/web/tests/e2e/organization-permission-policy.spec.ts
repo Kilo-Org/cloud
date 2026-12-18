@@ -1019,8 +1019,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           'aria-pressed',
           'true'
         );
-        await button(mcp, 'Remove default for mcp tools in Windows').click();
+        await button(mcp, 'Remove default for mcp tools in Windows').press('Enter');
         await expect(mcp.getByText('All MCP tools (Windows)', { exact: true })).toHaveCount(0);
+        await expect(operatingSystem).toBeFocused();
 
         await operatingSystem.click();
         await page.getByRole('option', { name: 'All OS', exact: true }).click();
@@ -1040,8 +1041,9 @@ permissionPolicyTest.describe('Enterprise named permission policy editor', () =>
           'aria-pressed',
           'true'
         );
-        await button(custom, 'Remove default for custom tools in Linux').click();
+        await button(custom, 'Remove default for custom tools in Linux').press('Space');
         await expect(custom.getByText('All custom tools (Linux)', { exact: true })).toHaveCount(0);
+        await expect(operatingSystem).toBeFocused();
         await operatingSystem.click();
         await page.getByRole('option', { name: 'All OS', exact: true }).click();
         await expect(textbox(mcpRules, 'Pattern 1 for MCP tools')).toHaveValue('catalog_*');

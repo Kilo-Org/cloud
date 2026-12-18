@@ -229,7 +229,7 @@ function ToolCategoryCard<Rule extends PatternRule>({
   matchesRule,
   onEdit,
   setMoveError,
-  onMoveOutsideScope,
+  focusScopeFilter,
   onChange,
 }: {
   title: string;
@@ -255,7 +255,7 @@ function ToolCategoryCard<Rule extends PatternRule>({
   matchesRule?: (rule: Rule) => boolean;
   onEdit: (rule: Rule | null) => void;
   setMoveError: (message: string | null) => void;
-  onMoveOutsideScope: () => void;
+  focusScopeFilter: () => void;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const [patternOrder, setPatternOrder] = useState<Rule[]>([]);
@@ -306,7 +306,7 @@ function ToolCategoryCard<Rule extends PatternRule>({
     });
     setMoveError(null);
     onChange(next);
-    if (scope !== 'all' && destination !== scope) requestAnimationFrame(onMoveOutsideScope);
+    if (scope !== 'all' && destination !== scope) requestAnimationFrame(focusScopeFilter);
   }
 
   return (
@@ -357,7 +357,10 @@ function ToolCategoryCard<Rule extends PatternRule>({
               }
               onRemove={
                 scopedPolicy?.rules.length === 0
-                  ? () => onChange(setPolicy(document, ruleScope, undefined))
+                  ? () => {
+                      focusScopeFilter();
+                      onChange(setPolicy(document, ruleScope, undefined));
+                    }
                   : undefined
               }
               onReset={() => {
@@ -409,6 +412,10 @@ export function McpCustomToolsEditor({
         ].some(value => value?.toLocaleLowerCase().includes(normalizedSearch))
     : undefined;
 
+  function focusScopeFilter() {
+    scopeTrigger.current?.focus({ preventScroll: true });
+  }
+
   function clearFilterState() {
     setMoveError(null);
     setEditedMcpRule(null);
@@ -453,7 +460,7 @@ export function McpCustomToolsEditor({
         matchesRule={matchesMcpRule}
         onEdit={setEditedMcpRule}
         setMoveError={setMoveError}
-        onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
+        focusScopeFilter={focusScopeFilter}
         onChange={onChange}
       />
 
@@ -476,7 +483,7 @@ export function McpCustomToolsEditor({
         matchesRule={matchesCustomRule}
         onEdit={setEditedCustomRule}
         setMoveError={setMoveError}
-        onMoveOutsideScope={() => scopeTrigger.current?.focus({ preventScroll: true })}
+        focusScopeFilter={focusScopeFilter}
         onChange={onChange}
       />
     </div>

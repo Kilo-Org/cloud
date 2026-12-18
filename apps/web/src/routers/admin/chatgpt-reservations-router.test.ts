@@ -16,10 +16,10 @@ beforeEach(async () => {
   await cleanupDbForTest();
 });
 
-async function reserve(hmac: string) {
+async function reserve(hmac: string, createdAt?: string) {
   const [row] = await db
     .insert(blocked_openai_identities)
-    .values({ provider_account_hmac: hmac })
+    .values({ provider_account_hmac: hmac, created_at: createdAt })
     .returning({ reservationId: blocked_openai_identities.reservation_id });
   return row;
 }
@@ -41,9 +41,9 @@ it('looks up only the logged ID, audits release and protects a later reservation
   const caller = await createSessionCallerForUser(admin.id);
   const { lookup, release } = caller.admin.chatGptReservations;
   const hmac = 'b'.repeat(64);
-  const input = await reserve(hmac);
+  const input = await reserve(hmac, '2026-04-29 01:16:12.945+00');
   await expect(lookup({ reservationId: hmac })).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-  await expect(lookup(input)).resolves.toEqual({ ...input, createdAt: expect.any(String) });
+  await expect(lookup(input)).resolves.toEqual({ ...input, createdAt: '2026-04-29T01:16:12.945Z' });
   await expect(release(input)).resolves.toEqual(input);
   await expect(lookup(input)).resolves.toBeNull();
   await expect(isBlockedOpenAiIdentity(hmac, 'link')).resolves.toBe(false);

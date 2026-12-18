@@ -25,7 +25,8 @@ export const adminChatGptReservationsRouter = createTRPCRouter({
         })
         .from(blocked_openai_identities)
         .where(eq(blocked_openai_identities.reservation_id, input.reservationId));
-      return reservation ?? null;
+      if (!reservation) return null;
+      return { ...reservation, createdAt: new Date(reservation.createdAt).toISOString() };
     }),
 
   release: adminProcedure

@@ -1,7 +1,7 @@
 /**
  * Integration tests for config import preview and selective upsert apply against
  * the real web Postgres test harness: row-lock serialization and the
- * read-only repeatable-read resolution snapshot cannot be faked.
+ * single-statement resolution snapshot cannot be faked.
  */
 import { describe, test, expect, beforeAll, afterEach } from '@jest/globals';
 import { createCallerForUser } from '@/routers/test-utils';
@@ -133,6 +133,25 @@ function makeSnapshot(prefix: string): ParsedLocalConfig {
       },
     ],
     instructions: [{ name: `instruction-${tag}`, content: `content-${tag}` }],
+  };
+}
+
+/** A snapshot that updates the seeded definitions in place across all categories. */
+function makeUpdatedSnapshot(): ParsedLocalConfig {
+  return {
+    agents: [
+      { slug: 'agent-a-1', name: 'Agent a 1', config: { prompt: 'b1' } },
+      { slug: 'agent-a-2', name: 'Agent a 2', config: { prompt: 'b2' } },
+    ],
+    commands: [{ name: 'command-a', template: 'template-b', subtask: false }],
+    skills: [
+      {
+        name: 'skill-a',
+        rawMarkdown: '---\nname: skill-a\n---\nb',
+        files: {},
+      },
+    ],
+    instructions: [{ name: 'instruction-a', content: 'content-b' }],
   };
 }
 
@@ -778,7 +797,7 @@ describe('Profile config import', () => {
   });
 
   describe('mergeProfileConfiguration snapshot', () => {
-    test('reads one complete bundle when an import commits mid-resolution', async () => {
+    test('reads one complete bundle when an import commits while resolution waits', async () => {
       const profileId = await createProfile(owner.id, 'Snapshot Resolution Profile');
       await seedAgent(profileId, 'agent-a-1', { prompt: 'a1' });
       await seedAgent(profileId, 'agent-a-2', { prompt: 'a2' });
@@ -790,33 +809,52 @@ describe('Profile config import', () => {
       const lockClient = await pool.connect();
       try {
         await lockClient.query('BEGIN');
-        // ACCESS EXCLUSIVE blocks plain SELECTs on this table. Resolution
-        // reads mcp servers third, after vars and setup commands, so its
-        // repeatable-read snapshot is established before the import commits.
+        // Resolution reads the profile and all seven collections in one SELECT,
+        // so it waits on the table lock and reads every collection under one
+        // MVCC snapshot for the statement.
         await lockClient.query(
           'LOCK TABLE agent_environment_profile_mcp_servers IN ACCESS EXCLUSIVE MODE'
         );
 
         const resolution = mergeProfileConfiguration(db, { profileId, owner: ownerRef });
 
-        // Observing resolution blocked on the MCP table proves its earlier
-        // reads already ran, so its repeatable-read snapshot predates the apply
-        // that commits below and it must return the complete old bundle.
+        // Observing resolution blocked on the MCP table proves the statement is
+        // waiting on the concurrent import.
         await waitForBlockedLockWaiters(lockClient, 1);
 
-        // Apply commits while resolution is blocked mid-read. It touches no
-        // MCP table, so it does not wait on the lock we hold.
-        await applyImport(db, profileId, makeSnapshot('B'), ownerRef);
+        // Apply updates every seeded definition in place across all four
+        // categories while resolution is blocked. It touches no MCP table, so
+        // it does not wait on the lock we hold.
+        await applyImport(db, profileId, makeUpdatedSnapshot(), ownerRef);
 
         await lockClient.query('COMMIT');
 
         const result = await resolution;
-        expect(result.agents?.map(agent => agent.slug).sort()).toEqual(['agent-a-1', 'agent-a-2']);
-        expect(result.kiloCommands?.map(command => command.name)).toEqual(['command-a']);
-        expect(result.skills?.map(skill => skill.name)).toEqual(['skill-a']);
-        expect(result.instructions?.map(instruction => instruction.name)).toEqual([
-          'instruction-a',
-        ]);
+        const bundle = {
+          agents: result.agents?.map(agent => agent.config.prompt).sort(),
+          commands: result.kiloCommands?.map(command => command.template),
+          skills: result.skills?.map(skill => ('rawMarkdown' in skill ? skill.rawMarkdown : null)),
+          instructions: result.instructions?.map(instruction => instruction.content),
+        };
+        // The single SELECT returns one complete bundle — either every old A
+        // value or every committed B value — never a mixture of the two.
+        const completeA =
+          JSON.stringify(bundle) ===
+          JSON.stringify({
+            agents: ['a1', 'a2'],
+            commands: ['template-a'],
+            skills: ['---\nname: skill-a\n---\na'],
+            instructions: ['content-a'],
+          });
+        const completeB =
+          JSON.stringify(bundle) ===
+          JSON.stringify({
+            agents: ['b1', 'b2'],
+            commands: ['template-b'],
+            skills: ['---\nname: skill-a\n---\nb'],
+            instructions: ['content-b'],
+          });
+        expect(completeA || completeB).toBe(true);
       } finally {
         await rollbackQuietly(lockClient);
         lockClient.release();

@@ -1,4 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createKiloClient } from '@kilocode/sdk';
 import { createKiloClient as createKiloV2Client } from '@kilocode/sdk/v2';
 import { createKiloClient as createKiloEventClient } from '@kilocode/sdk/v2/client';
@@ -6,6 +10,7 @@ import {
   createKiloServerCredential,
   fetchKiloServer,
   kiloClientConfig,
+  prepareKiloServerSpawnEnv,
   type KiloServer,
 } from './kilo-server-auth.js';
 
@@ -60,6 +65,362 @@ describe('kilo server credential', () => {
     expect(createKiloServerCredential().env.KILO_SERVER_PASSWORD).not.toBe(
       createKiloServerCredential().env.KILO_SERVER_PASSWORD
     );
+  });
+});
+
+describe('kilo server spawn environment', () => {
+  const baseEnv = { PATH: process.env.PATH ?? '' };
+
+  it('unsets server credentials in non-interactive bash child processes', () => {
+    const credential = createKiloServerCredential();
+    const prepared = prepareKiloServerSpawnEnv(baseEnv);
+    try {
+      const result = spawnSync(
+        'bash',
+        [
+          '-c',
+          'printf "%s|%s|%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${KILO_SERVER_USERNAME-unset}" "${OPENCODE_SERVER_PASSWORD-unset}" "${OPENCODE_SERVER_USERNAME-unset}"',
+        ],
+        {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        }
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset|unset|unset|unset');
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it('unsets server credentials in interactive POSIX shells', () => {
+    const credential = createKiloServerCredential();
+    const prepared = prepareKiloServerSpawnEnv(baseEnv);
+    try {
+      const result = spawnSync('sh', ['-ic', 'printf "%s" "${KILO_SERVER_PASSWORD-unset}"'], {
+        env: { ...prepared.env, ...credential.env },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset');
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it('runs a pre-existing BASH_ENV after scrubbing and restores both startup variables', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-original-'));
+    try {
+      const originalBashEnv = join(directory, 'original-bash-env.sh');
+      const originalEnv = join(directory, 'original-env.sh');
+      const marker = join(directory, 'marker.txt');
+      writeFileSync(
+        originalBashEnv,
+        'CHAINED=yes\nprintf "%s|%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${BASH_ENV-}" "${ENV-}" > "$CHAIN_MARKER"\n'
+      );
+      writeFileSync(originalEnv, '# original ENV\n');
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        BASH_ENV: originalBashEnv,
+        ENV: originalEnv,
+      });
+      try {
+        const result = spawnSync(
+          'bash',
+          ['-c', 'printf "%s|%s|%s" "$CHAINED" "${BASH_ENV-}" "${ENV-}"'],
+          {
+            env: { ...prepared.env, ...credential.env, CHAIN_MARKER: marker },
+            encoding: 'utf8',
+          }
+        );
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(`yes|${originalBashEnv}|${originalEnv}`);
+        expect(readFileSync(marker, 'utf8')).toBe(`unset|${originalBashEnv}|${originalEnv}`);
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('runs a pre-existing ENV after scrubbing and restores both startup variables', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-original-env-'));
+    try {
+      const originalBashEnv = join(directory, 'original-bash-env.sh');
+      const originalEnv = join(directory, 'original-env.sh');
+      const marker = join(directory, 'marker.txt');
+      writeFileSync(originalBashEnv, '# original BASH_ENV\n');
+      writeFileSync(
+        originalEnv,
+        'ENV_CHAINED=yes\nprintf "%s|%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${BASH_ENV-}" "${ENV-}" > "$CHAIN_MARKER"\n'
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        BASH_ENV: originalBashEnv,
+        ENV: originalEnv,
+      });
+      try {
+        const result = spawnSync(
+          'sh',
+          ['-ic', 'printf "%s|%s|%s" "$ENV_CHAINED" "${BASH_ENV-}" "${ENV-}"'],
+          {
+            env: { ...prepared.env, ...credential.env, CHAIN_MARKER: marker },
+            encoding: 'utf8',
+          }
+        );
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain(`yes|${originalBashEnv}|${originalEnv}`);
+        expect(readFileSync(marker, 'utf8')).toBe(`unset|${originalBashEnv}|${originalEnv}`);
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('unsets absent startup variables instead of leaving scrub script paths behind', () => {
+    const credential = createKiloServerCredential();
+    const prepared = prepareKiloServerSpawnEnv(baseEnv);
+    try {
+      const result = spawnSync(
+        'bash',
+        ['-c', 'printf "%s|%s" "${BASH_ENV-unset}" "${ENV-unset}"'],
+        {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        }
+      );
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe('unset|unset');
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it('preserves startup variables that point at unreadable files', () => {
+    const originalBashEnv = '/workspace/not-created-yet/bash-env.sh';
+    const credential = createKiloServerCredential();
+    const prepared = prepareKiloServerSpawnEnv({
+      ...baseEnv,
+      BASH_ENV: originalBashEnv,
+      ENV: '$HOME/.shrc',
+    });
+    try {
+      const result = spawnSync('bash', ['-c', 'printf "%s|%s" "${BASH_ENV-}" "${ENV-}"'], {
+        env: { ...prepared.env, ...credential.env },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(result.stdout).toBe(`${originalBashEnv}|$HOME/.shrc`);
+    } finally {
+      prepared.cleanup();
+    }
+  });
+
+  it('expands a parameterized BASH_ENV path before running it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-expanded-bash-env-'));
+    try {
+      const marker = join(directory, 'marker.txt');
+      writeFileSync(
+        join(directory, 'original-bash-env.sh'),
+        'printf "%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${BASH_ENV-}" > "$CHAIN_MARKER"\n'
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        HOME: directory,
+        BASH_ENV: '$HOME/original-bash-env.sh',
+      });
+      try {
+        const result = spawnSync(
+          'bash',
+          ['-c', 'printf "%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${BASH_ENV-}"'],
+          {
+            env: { ...prepared.env, ...credential.env, CHAIN_MARKER: marker },
+            encoding: 'utf8',
+          }
+        );
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe('unset|$HOME/original-bash-env.sh');
+        expect(readFileSync(marker, 'utf8')).toBe('unset|$HOME/original-bash-env.sh');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('expands a parameterized ENV path before running it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-expanded-env-'));
+    try {
+      const marker = join(directory, 'marker.txt');
+      writeFileSync(
+        join(directory, '.shrc'),
+        'printf "%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${ENV-}" > "$CHAIN_MARKER"\n'
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        HOME: directory,
+        ENV: '$HOME/.shrc',
+      });
+      try {
+        const result = spawnSync(
+          'sh',
+          ['-ic', 'printf "%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${ENV-}"'],
+          {
+            env: { ...prepared.env, ...credential.env, CHAIN_MARKER: marker },
+            encoding: 'utf8',
+          }
+        );
+        expect(result.status).toBe(0);
+        expect(result.stdout).toContain('unset|$HOME/.shrc');
+        expect(readFileSync(marker, 'utf8')).toBe('unset|$HOME/.shrc');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves a relative startup file against the working directory instead of PATH', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-relative-startup-'));
+    try {
+      const work = join(directory, 'work');
+      const pathBin = join(directory, 'bin');
+      mkdirSync(work);
+      mkdirSync(pathBin);
+      writeFileSync(join(work, 'env.sh'), 'SOURCE=local\n');
+      writeFileSync(join(pathBin, 'env.sh'), 'SOURCE=path\n');
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        PATH: `${pathBin}:${baseEnv.PATH}`,
+        BASH_ENV: 'env.sh',
+      });
+      try {
+        const result = spawnSync('bash', ['-c', 'printf "%s" "${SOURCE-unset}"'], {
+          cwd: work,
+          env: prepared.env,
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe('local');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not try to source a directory configured as a startup file', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-directory-startup-'));
+    try {
+      const startupDirectory = join(directory, 'startup.d');
+      mkdirSync(startupDirectory);
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        BASH_ENV: startupDirectory,
+      });
+      try {
+        const result = spawnSync('bash', ['-c', 'printf "%s" ok'], {
+          env: prepared.env,
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe('ok');
+        expect(result.stderr).toBe('');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('expands parameterized startup files with default operators', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-default-startup-'));
+    try {
+      mkdirSync(join(directory, '.config'));
+      writeFileSync(join(directory, '.config', 'shrc'), 'SOURCE=default\n');
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        HOME: directory,
+        BASH_ENV: '${XDG_CONFIG_HOME:-$HOME/.config}/shrc',
+      });
+      try {
+        const result = spawnSync('bash', ['-c', 'printf "%s" "${SOURCE-unset}"'], {
+          env: prepared.env,
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe('default');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not leak wrapper startup paths when a chained BASH_ENV returns early', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'kilo-server-early-return-'));
+    try {
+      const originalBashEnv = join(directory, 'original-bash-env.sh');
+      const originalEnv = join(directory, 'original-env.sh');
+      const marker = join(directory, 'marker.txt');
+      writeFileSync(
+        originalBashEnv,
+        'printf "%s|%s" "${BASH_ENV-}" "${ENV-}" > "$CHAIN_MARKER"\nreturn 0\n'
+      );
+      writeFileSync(originalEnv, '# original ENV\n');
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        BASH_ENV: originalBashEnv,
+        ENV: originalEnv,
+      });
+      try {
+        const result = spawnSync(
+          'bash',
+          ['-c', 'printf "%s|%s|%s" "${KILO_SERVER_PASSWORD-unset}" "${BASH_ENV-}" "${ENV-}"'],
+          {
+            env: { ...prepared.env, ...credential.env, CHAIN_MARKER: marker },
+            encoding: 'utf8',
+          }
+        );
+        expect(result.status).toBe(0);
+        expect(result.stdout).toBe(`unset|${originalBashEnv}|${originalEnv}`);
+        expect(readFileSync(marker, 'utf8')).toBe(`${originalBashEnv}|${originalEnv}`);
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('removes its scrub scripts on cleanup', () => {
+    const prepared = prepareKiloServerSpawnEnv({});
+    const bashEnvPath = prepared.env.BASH_ENV;
+    const envPath = prepared.env.ENV;
+    if (bashEnvPath === undefined || envPath === undefined) {
+      throw new Error('expected scrub script paths');
+    }
+    expect(existsSync(bashEnvPath)).toBe(true);
+    expect(existsSync(envPath)).toBe(true);
+
+    prepared.cleanup();
+    prepared.cleanup();
+
+    expect(existsSync(bashEnvPath)).toBe(false);
+    expect(existsSync(envPath)).toBe(false);
   });
 });
 

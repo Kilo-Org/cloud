@@ -55,6 +55,7 @@ import type { AgentSandboxProvider } from '../../../src/shared/sandbox-provider.
 import {
   createKiloServerCredential,
   kiloClientConfig,
+  prepareKiloServerSpawnEnv,
   type KiloServer,
 } from '../kilo-server-auth.js';
 
@@ -255,19 +256,32 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
   const processes = createOwnedProcessScope(placement);
   input.onProcessScope?.(processes);
   const credential = createKiloServerCredential(backend.username);
+  const preparedEnv = prepareKiloServerSpawnEnv(env);
   // Own process group via the owned-process scope's detached spawn.
-  const proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
-    cwd: input.directory,
-    env: {
-      ...env,
-      ...credential.env,
-    },
-  });
+  let proc: ReturnType<typeof processes.spawn>;
+  try {
+    proc = processes.spawn(backend.cli, ['serve', '--hostname=127.0.0.1', '--port=0'], {
+      cwd: input.directory,
+      env: {
+        ...preparedEnv.env,
+        ...credential.env,
+      },
+    });
+  } catch (error) {
+    preparedEnv.cleanup();
+    throw error;
+  }
   proc.stderr.resume();
   const exited = new Promise<void>(resolve => {
-    proc.once('exit', () => resolve());
+    proc.once('exit', () => {
+      preparedEnv.cleanup();
+      resolve();
+    });
     proc.once('error', () => {
-      if (proc.pid === undefined) resolve();
+      if (proc.pid === undefined) {
+        preparedEnv.cleanup();
+        resolve();
+      }
     });
   });
   try {
@@ -310,7 +324,10 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
       stop: deadlineAt => processes.stop(deadlineAt),
     };
   } catch (error) {
-    void processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS);
+    void processes
+      .stop(Date.now() + KILO_STOP_TIMEOUT_MS)
+      .catch(() => false)
+      .finally(preparedEnv.cleanup);
     throw error;
   }
 }

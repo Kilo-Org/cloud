@@ -140,15 +140,20 @@ function expectSignedIn(status: UtsSessionStatus, email: string): void {
   expect(status.recheckAt).toBeGreaterThan(Date.now());
 }
 
+interface LockRequestOptions {
+  readonly mode?: 'exclusive' | 'shared';
+  readonly signal?: AbortSignal;
+}
+
 function lockRequest(
   _name: string,
-  input: { signal: AbortSignal } | (() => Promise<unknown>),
+  input: LockRequestOptions | (() => Promise<unknown>),
   work?: () => Promise<unknown>
 ): Promise<unknown> {
   if (typeof input === 'function') {
     return input();
   }
-  input.signal.throwIfAborted();
+  input.signal?.throwIfAborted();
   if (work === undefined) {
     throw new Error('Expected a lock function');
   }
@@ -157,55 +162,103 @@ function lockRequest(
 
 interface LockEntry {
   readonly cleanup: () => void;
+  readonly mode: 'exclusive' | 'shared';
   readonly reject: (reason: AbortSignal['reason']) => void;
   readonly resolve: (value: unknown) => void;
   readonly signal: AbortSignal;
   readonly work: () => Promise<unknown>;
 }
 
-function installLockQueue(): void {
-  const queues = new Map<string, LockEntry[]>();
-  const active = new Set<string>();
-  const scheduled = new Set<string>();
+interface LockQueueTracker {
+  isLocked(): boolean;
+  readonly modes: ('exclusive' | 'shared')[];
+}
 
-  const flushNow = (name: string): void => {
-    if (active.has(name)) {
+function installLockQueue(): LockQueueTracker {
+  const queues = new Map<string, LockEntry[]>();
+  const exclusive = new Set<string>();
+  const shared = new Map<string, number>();
+  const scheduled = new Set<string>();
+  const locks = { isLocked: () => false, modes: [] as ('exclusive' | 'shared')[] };
+
+  const hasActive = (name: string): boolean => exclusive.has(name) || (shared.get(name) ?? 0) > 0;
+
+  const startEntry = (name: string, entry: LockEntry): void => {
+    entry.cleanup();
+    if (entry.mode === 'exclusive') {
+      exclusive.add(name);
+    } else {
+      shared.set(name, (shared.get(name) ?? 0) + 1);
+    }
+    const release = (): void => {
+      if (entry.mode === 'exclusive') {
+        exclusive.delete(name);
+      } else {
+        shared.set(name, (shared.get(name) ?? 1) - 1);
+      }
+    };
+    let result: Promise<unknown> = Promise.resolve();
+    try {
+      result = Promise.resolve(entry.work());
+    } catch (error) {
+      release();
+      entry.reject(error);
+      flush(name);
       return;
     }
+    void (async () => {
+      try {
+        const value = await result;
+        release();
+        entry.resolve(value);
+      } catch (error) {
+        release();
+        entry.reject(error);
+      }
+      flush(name);
+    })();
+  };
+
+  const flushNow = (name: string): void => {
     const queue = queues.get(name);
-    // eslint-disable-next-line no-unmodified-loop-condition -- entries are shifted from the queue in the loop body.
-    while (queue !== undefined && queue.length > 0) {
-      const entry = queue.shift();
-      if (entry === undefined) {
+    if (queue === undefined || queue.length === 0) {
+      queues.delete(name);
+      return;
+    }
+    while (queue.length > 0) {
+      const [head] = queue;
+      if (head === undefined) {
         break;
       }
-      if (entry.signal.aborted) {
-        entry.reject(entry.signal.reason);
+      if (head.mode === 'exclusive') {
+        if (hasActive(name)) {
+          return;
+        }
+        queue.shift();
+        if (head.signal.aborted) {
+          head.reject(head.signal.reason);
+          // eslint-disable-next-line no-continue -- next queued lock holder.
+          continue;
+        }
+        startEntry(name, head);
+        return;
+      }
+      if (exclusive.has(name)) {
+        return;
+      }
+      queue.shift();
+      if (head.signal.aborted) {
+        head.reject(head.signal.reason);
         // eslint-disable-next-line no-continue -- next queued lock holder.
         continue;
       }
-      active.add(name);
-      entry.cleanup();
-      let result: Promise<unknown> = Promise.resolve();
-      try {
-        result = Promise.resolve(entry.work());
-      } catch (error) {
-        active.delete(name);
-        entry.reject(error);
-        // eslint-disable-next-line no-continue -- next queued lock holder.
-        continue;
-      }
-      void result.then(entry.resolve, entry.reject).finally(() => {
-        active.delete(name);
-        flush(name);
-      });
-      return;
+      startEntry(name, head);
     }
     queues.delete(name);
   };
 
   const flush = (name: string): void => {
-    if (active.has(name) || scheduled.has(name)) {
+    if (scheduled.has(name)) {
       return;
     }
     const queue = queues.get(name);
@@ -222,7 +275,7 @@ function installLockQueue(): void {
 
   const request = (
     name: string,
-    input: { signal: AbortSignal } | (() => Promise<unknown>),
+    input: LockRequestOptions | (() => Promise<unknown>),
     work?: () => Promise<unknown>
   ): Promise<unknown> => {
     if (typeof input === 'function') {
@@ -232,8 +285,9 @@ function installLockQueue(): void {
       throw new Error('Expected a lock function');
     }
     const { signal } = input;
+    const mode = input.mode ?? 'exclusive';
     return new Promise((resolve, reject) => {
-      if (signal.aborted) {
+      if (signal?.aborted === true) {
         reject(signal.reason);
         return;
       }
@@ -244,14 +298,15 @@ function installLockQueue(): void {
           return;
         }
         queue?.splice(index, 1);
-        entry.reject(signal.reason);
+        entry.reject(signal?.reason);
         flush(name);
       }
       const cleanup = (): void => {
-        signal.removeEventListener('abort', onAbort);
+        signal?.removeEventListener('abort', onAbort);
       };
       const entry: LockEntry = {
         cleanup,
+        mode,
         reject: reason => {
           cleanup();
           reject(reason);
@@ -260,17 +315,39 @@ function installLockQueue(): void {
           cleanup();
           resolve(value);
         },
-        signal,
+        signal: signal ?? new AbortController().signal,
         work,
       };
-      signal.addEventListener('abort', onAbort, { once: true });
+      locks.modes.push(mode);
+      signal?.addEventListener('abort', onAbort, { once: true });
       const queue = queues.get(name) ?? [];
       queue.push(entry);
       queues.set(name, queue);
       flush(name);
     });
   };
+  locks.isLocked = () =>
+    hasActive('kilo-uts-account-development') || hasActive('kilo-uts-account-production');
   vi.stubGlobal('navigator', { locks: { request } });
+  return locks;
+}
+
+async function withDeadline<TValue>(promise: Promise<TValue>, message: string): Promise<TValue> {
+  let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(message));
+        }, 2000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
 }
 
 function scopedTokenFetcher(requests: string[][], grantId: string): typeof fetch {
@@ -414,6 +491,28 @@ describe('extension account session commitment', () => {
     );
     expect(store.readSession.mock.calls).toStrictEqual([['development']]);
     expect(urls).toStrictEqual([`${dev.issuer}/token`, `${dev.resource}/api/profile`]);
+  });
+
+  it('clears an expired stored grant on sign-in without re-entering the session lock', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }))
+    );
+    await expect(
+      withDeadline(
+        signInUts(dev, identity, new AbortController().signal),
+        'signInUts deadlocked on the session lock'
+      )
+    ).resolves.toStrictEqual({ kind: 'signedOut', reason: 'expired' });
+    expect(sessions.has('development')).toBe(false);
   });
 
   it('serves the profile read the sign-in minted', async context => {
@@ -599,6 +698,40 @@ describe('extension account session commitment', () => {
     await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
     expect(network.urls).toStrictEqual([`${dev.issuer}/revoke`]);
     expect(network.revocations).toStrictEqual([canonical]);
+    expect(sessions.has('development')).toBe(false);
+  });
+
+  it('resolves signed-out when sign-out completes while the profile read is in flight', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    sessions.set('development', {
+      account: { grantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    const profileArrived = Promise.withResolvers<void>();
+    const profileGate = Promise.withResolvers<void>();
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname === '/revoke') {
+        return new Response(null, { status: 200 });
+      }
+      if (pathname === '/api/profile') {
+        profileArrived.resolve();
+        await profileGate.promise;
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      return tokenResponse(undefined, grantId);
+    });
+
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await profileArrived.promise;
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    profileGate.resolve();
+    await expect(checking).resolves.toStrictEqual({ kind: 'signedOut', reason: 'expired' });
     expect(sessions.has('development')).toBe(false);
   });
 
@@ -843,5 +976,412 @@ describe('batched access token supply', () => {
     ]);
     expect(store.writeSession).not.toHaveBeenCalled();
     expect(sessions.has('development')).toBe(true);
+  });
+
+  it('releases the shared read lock before token and profile network I/O', async context => {
+    setup(context);
+    const locks = installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const requests: string[][] = [];
+    const delegate = scopedTokenFetcher(requests, grantId);
+    const heldDuringNetwork: boolean[] = [];
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      heldDuringNetwork.push(locks.isLocked());
+      return delegate(input, init);
+    });
+
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    expect(locks.modes).toStrictEqual(['shared']);
+    expect(heldDuringNetwork).toStrictEqual([false, false]);
+
+    locks.modes.length = 0;
+    heldDuringNetwork.length = 0;
+    await expect(
+      utsAccessToken(dev, 'kilo-api:exa.search', {
+        account: { grantId, subject },
+        signal: new AbortController().signal,
+      })
+    ).resolves.toStrictEqual(expect.any(String));
+    expect(locks.modes).toStrictEqual(['shared']);
+    expect(heldDuringNetwork).toStrictEqual([false]);
+  });
+
+  it('runs concurrent session checks and cached-token resolution in parallel while a mint is in flight', async context => {
+    setup(context);
+    const locks = installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const gate = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    let tokenCalls = 0;
+    const heldDuringNetwork: boolean[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      heldDuringNetwork.push(locks.isLocked());
+      if (new URL(request.url).pathname === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      tokenCalls += 1;
+      if (tokenCalls === 2) {
+        arrived.resolve();
+      }
+      await gate.promise;
+      return tokenResponse(undefined, grantId);
+    });
+
+    const first = checkUtsSession(dev, new AbortController().signal);
+    const second = checkUtsSession(dev, new AbortController().signal);
+    await vi.waitFor(() => {
+      expect(tokenCalls).toBe(2);
+    });
+    expect(locks.modes.every(mode => mode === 'shared')).toBe(true);
+    gate.resolve();
+    expectSignedIn(await first, 'synthetic@example.test');
+    expectSignedIn(await second, 'synthetic@example.test');
+    expect(heldDuringNetwork).toStrictEqual([false, false, false, false]);
+
+    const cachedBefore = tokenCalls;
+    const mintGate = Promise.withResolvers<void>();
+    const mintArrived = Promise.withResolvers<void>();
+    const secondFetch = scopedTokenFetcher([], grantId);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      heldDuringNetwork.push(locks.isLocked());
+      mintArrived.resolve();
+      await mintGate.promise;
+      return secondFetch(input, init);
+    });
+    const pending = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await mintArrived.promise;
+    const cached = await utsAccessToken(dev, 'kilo-api:profile.read', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    expect(cached).toStrictEqual(expect.any(String));
+    expect(tokenCalls).toBe(cachedBefore);
+    expect(locks.isLocked()).toBe(false);
+    mintGate.resolve();
+    await expect(pending).resolves.toStrictEqual(expect.any(String));
+    expect(heldDuringNetwork.every(held => !held)).toBe(true);
+  });
+
+  it('keeps a replacement grant and its cached tokens when an older refresh expires', async context => {
+    setup(context);
+    installLockQueue();
+    const oldGrantId = crypto.randomUUID();
+    const newGrantId = crypto.randomUUID();
+    await installActiveGrant(oldGrantId);
+    const oldGate = Promise.withResolvers<Response>();
+    const oldArrived = Promise.withResolvers<void>();
+    const tokenRequests: string[][] = [];
+    let tokenCalls = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      const { pathname } = new URL(request.url);
+      if (pathname === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      if (pathname === '/revoke') {
+        return new Response(null, { status: 200 });
+      }
+      tokenCalls += 1;
+      if (tokenCalls === 1) {
+        oldArrived.resolve();
+        return oldGate.promise;
+      }
+      const body = new URLSearchParams(await request.text());
+      const scopes = (body.get('scope') ?? '').split(' ').filter(Boolean);
+      tokenRequests.push(scopes);
+      const issued = scopes.map(tokenScope => ({
+        access_token: accessToken('development', newGrantId, tokenScope),
+        audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+        expires_in: 600,
+        scope: tokenScope,
+        token_type: 'Bearer' as const,
+      }));
+      const [first] = issued;
+      if (first === undefined) {
+        throw new Error('expected at least one scope');
+      }
+      return Response.json({
+        access_token: first.access_token,
+        expires_in: 600,
+        issued_tokens: issued,
+        scope: first.scope,
+        token_type: 'Bearer',
+      });
+    });
+
+    const staleToken = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId: oldGrantId, subject },
+      signal: new AbortController().signal,
+    });
+    await oldArrived.promise;
+    sessions.set('development', {
+      account: { grantId: newGrantId, subject },
+      keys: await generateDeviceKey(),
+      kind: 'active',
+      refreshToken: canonical,
+    });
+    expectSignedIn(
+      await checkUtsSession(dev, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    expect(tokenCalls).toBe(2);
+
+    oldGate.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(staleToken).rejects.toMatchObject({ reason: 'expired' });
+    expect(sessions.get('development')).toMatchObject({
+      account: { grantId: newGrantId, subject },
+      kind: 'active',
+    });
+    const cached = await utsAccessToken(dev, 'kilo-api:profile.read', {
+      account: { grantId: newGrantId, subject },
+      signal: new AbortController().signal,
+    });
+    expect(cached).toStrictEqual(expect.any(String));
+    expect(tokenCalls).toBe(2);
+    expect(tokenRequests).toHaveLength(1);
+  });
+
+  it('does not expire an active grant when a concurrent sign-in rechecks it', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const gate = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    let tokenCalls = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      tokenCalls += 1;
+      if (tokenCalls === 1) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      return tokenResponse(undefined, grantId);
+    });
+
+    const check = checkUtsSession(dev, new AbortController().signal);
+    await arrived.promise;
+    expectSignedIn(
+      await signInUts(dev, identity, new AbortController().signal),
+      'synthetic@example.test'
+    );
+    gate.resolve();
+    expectSignedIn(await check, 'synthetic@example.test');
+    expect(sessions.get('development')).toMatchObject({
+      account: { grantId, subject },
+      kind: 'active',
+    });
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('keeps an active grant when a stale sign-out names another grant during a refresh', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const gate = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    const delegate = scopedTokenFetcher([], grantId);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      arrived.resolve();
+      await gate.promise;
+      return delegate(input, init);
+    });
+
+    const pending = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    await expect(signOutUts(dev, crypto.randomUUID())).resolves.toStrictEqual({
+      kind: 'signedOut',
+    });
+    gate.resolve();
+    await expect(pending).resolves.toStrictEqual(expect.any(String));
+    expect(sessions.get('development')).toMatchObject({
+      account: { grantId, subject },
+      kind: 'active',
+    });
+  });
+
+  it('drops a failed batch claim so a later token request starts a new batch', async context => {
+    setup(context);
+    let failNextLock = true;
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (
+          name: string,
+          input: LockRequestOptions | (() => Promise<unknown>),
+          work?: () => Promise<unknown>
+        ) => {
+          if (failNextLock) {
+            failNextLock = false;
+            return Promise.reject(new Error('lock unavailable'));
+          }
+          return lockRequest(name, input, work);
+        },
+      },
+    });
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    vi.stubGlobal('fetch', scopedTokenFetcher([], grantId));
+    const account = { grantId, subject };
+
+    await expect(
+      utsAccessToken(dev, 'kilo-api:exa.search', {
+        account,
+        signal: new AbortController().signal,
+      })
+    ).rejects.toThrow('lock unavailable');
+    await expect(
+      withDeadline(
+        utsAccessToken(dev, 'kilo-api:exa.search', {
+          account,
+          signal: new AbortController().signal,
+        }),
+        'token request attached to a failed batch'
+      )
+    ).resolves.toStrictEqual(expect.any(String));
+  });
+
+  it('does not repopulate cached tokens from a mint that finishes after sign-out', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const gate = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    let tokenCalls = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname === '/revoke') {
+        return new Response(null, { status: 200 });
+      }
+      tokenCalls += 1;
+      if (tokenCalls === 1) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      const body = new URLSearchParams(await request.text());
+      const scopes = (body.get('scope') ?? '').split(' ').filter(Boolean);
+      const issued = scopes.map(tokenScope => ({
+        access_token: accessToken('development', grantId, tokenScope),
+        audience: tokenScope.slice(0, tokenScope.indexOf(':')),
+        expires_in: 600,
+        scope: tokenScope,
+        token_type: 'Bearer' as const,
+      }));
+      const [first] = issued;
+      if (first === undefined) {
+        throw new Error('expected at least one scope');
+      }
+      return Response.json({
+        access_token: first.access_token,
+        expires_in: 600,
+        issued_tokens: issued,
+        scope: first.scope,
+        token_type: 'Bearer',
+      });
+    });
+
+    const pending = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    gate.resolve();
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+
+    await installActiveGrant(grantId);
+    await expect(
+      utsAccessToken(dev, 'kilo-api:exa.search', {
+        account: { grantId, subject },
+        signal: new AbortController().signal,
+      })
+    ).resolves.toStrictEqual(expect.any(String));
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('rejects an in-flight mint when sign-out finds the session already removed', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const gate = Promise.withResolvers<void>();
+    const arrived = Promise.withResolvers<void>();
+    const delegate = scopedTokenFetcher([], grantId);
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (new URL(url).pathname === '/revoke') {
+        return new Response(null, { status: 200 });
+      }
+      arrived.resolve();
+      await gate.promise;
+      return delegate(input, init);
+    });
+
+    const pending = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await arrived.promise;
+    // Another extension context already removed the session from the shared store.
+    sessions.delete('development');
+    await expect(signOutUts(dev, grantId)).resolves.toStrictEqual({ kind: 'signedOut' });
+    gate.resolve();
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    expect(sessions.has('development')).toBe(false);
+  });
+
+  it('invalidates cached tokens when expired cleanup finds the session already removed', async context => {
+    setup(context);
+    installLockQueue();
+    const grantId = crypto.randomUUID();
+    await installActiveGrant(grantId);
+    const checkArrived = Promise.withResolvers<void>();
+    const checkGate = Promise.withResolvers<void>();
+    const batchArrived = Promise.withResolvers<void>();
+    const batchResponse = Promise.withResolvers<Response>();
+    let tokenCalls = 0;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      if (new URL(request.url).pathname === '/api/profile') {
+        return Response.json({ user: { email: 'synthetic@example.test', id: subject } });
+      }
+      tokenCalls += 1;
+      if (tokenCalls === 1) {
+        checkArrived.resolve();
+        await checkGate.promise;
+        return tokenResponse(undefined, grantId);
+      }
+      batchArrived.resolve();
+      return batchResponse.promise;
+    });
+
+    const checking = checkUtsSession(dev, new AbortController().signal);
+    await checkArrived.promise;
+    const pending = utsAccessToken(dev, 'kilo-api:exa.search', {
+      account: { grantId, subject },
+      signal: new AbortController().signal,
+    });
+    await batchArrived.promise;
+    sessions.delete('development');
+    batchResponse.resolve(Response.json({ error: 'invalid_grant' }, { status: 400 }));
+    await expect(pending).rejects.toMatchObject({ reason: 'expired' });
+    checkGate.resolve();
+    await expect(checking).resolves.toStrictEqual({ kind: 'signedOut', reason: 'expired' });
   });
 });

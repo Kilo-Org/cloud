@@ -63,6 +63,42 @@ function clearAccessTokens(environment: UtsTarget['environment']): void {
   }
 }
 
+function clearGrantTokens(environment: UtsTarget['environment'], account: UtsAccount): void {
+  for (const [key, token] of accessTokens) {
+    if (
+      key.startsWith(`${environment}\n`) &&
+      token.grantId === account.grantId &&
+      token.subject === account.subject
+    ) {
+      accessTokens.delete(key);
+    }
+  }
+}
+
+/*
+ * Bounded per-environment generation counter. Any invalidation (sign-in, sign-out or confirmed
+ * expiry) increments it so an in-flight mint started before the invalidation cannot repopulate the
+ * cache when its response arrives. There are only two environments; prune the oldest if a caller
+ * ever passes another name.
+ */
+const sessionGenerations = new Map<string, number>();
+function sessionGeneration(environment: UtsTarget['environment']): number {
+  return sessionGenerations.get(environment) ?? 0;
+}
+function bumpSessionGeneration(environment: UtsTarget['environment']): void {
+  if (!sessionGenerations.has(environment) && sessionGenerations.size >= 2) {
+    const oldest = sessionGenerations.keys().next().value;
+    if (oldest !== undefined) {
+      sessionGenerations.delete(oldest);
+    }
+  }
+  sessionGenerations.set(environment, sessionGeneration(environment) + 1);
+}
+function invalidateAccessTokens(environment: UtsTarget['environment']): void {
+  clearAccessTokens(environment);
+  bumpSessionGeneration(environment);
+}
+
 /** The stored session, or the credential store's own refusal. */
 type StoredSessionRead = { ok: true; record: StoredUtsSession | undefined } | { ok: false };
 
@@ -78,19 +114,68 @@ async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> 
   }
 }
 
+interface SharedSessionRead {
+  readonly generation: number;
+  readonly read: StoredSessionRead;
+}
+
+/** Read the stored session under a brief shared lock, released before any network I/O. */
+function readStoredSessionShared(
+  target: UtsTarget,
+  signal?: AbortSignal
+): Promise<SharedSessionRead> {
+  return navigator.locks.request(
+    utsSessionStore(target.environment),
+    { mode: 'shared', ...(signal === undefined ? {} : { signal }) },
+    async () => ({
+      generation: sessionGeneration(target.environment),
+      read: await readStoredSession(target),
+    })
+  );
+}
+
 /**
- * The check-in decision for the session no other transition may change: the caller already holds
- * the session lock, so the record read under it is handed in instead of read again.
+ * Compare-and-swap cleanup for an expired grant: only delete the stored session if the expired
+ * grant still occupies the active slot, so a replacement grant written while the refresh was in
+ * flight is never wiped out. Only the stale grant's cached tokens are dropped when it changed.
+ */
+async function discardExpiredSession(target: UtsTarget, expected: UtsAccount): Promise<void> {
+  await navigator.locks.request(
+    utsSessionStore(target.environment),
+    { mode: 'exclusive' },
+    async () => {
+      const current = await readSession(target.environment);
+      if (current?.kind === 'active') {
+        if (
+          current.account.grantId === expected.grantId &&
+          current.account.subject === expected.subject
+        ) {
+          invalidateAccessTokens(target.environment);
+          await writeSession(target.environment);
+          return;
+        }
+        clearGrantTokens(target.environment, expected);
+        return;
+      }
+      invalidateAccessTokens(target.environment);
+    }
+  );
+}
+
+/**
+ * The check-in decision for the session no other transition may change: when the caller already
+ * holds the session lock, the record read under it is handed in instead of read again.
  */
 async function checkStoredSession(
   target: UtsTarget,
-  stored?: StoredSessionRead
+  snapshot: SharedSessionRead,
+  lockHeld: boolean
 ): Promise<UtsSessionStatus> {
-  const read = stored ?? (await readStoredSession(target));
-  if (!read.ok) {
+  const { generation, read: stored } = snapshot;
+  if (!stored.ok) {
     return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
   }
-  const current = read.record;
+  const current = stored.record;
   if (current === undefined) {
     return { kind: 'signedOut' };
   }
@@ -112,6 +197,9 @@ async function checkStoredSession(
     ) {
       throw new UtsAuthError('issuer');
     }
+    if (sessionGeneration(target.environment) !== generation) {
+      return { kind: 'signedOut', reason: 'expired' };
+    }
     for (const [scope, token] of minted.tokens) {
       accessTokens.set(cacheKey(target, scope), {
         ...token,
@@ -123,8 +211,12 @@ async function checkStoredSession(
     if (profile === undefined) {
       throw new UtsAuthError('issuer');
     }
+    const email = await readProfile(target, profile.token, current.account);
+    if (!lockHeld && sessionGeneration(target.environment) !== generation) {
+      return { kind: 'signedOut', reason: 'expired' };
+    }
     return {
-      email: await readProfile(target, profile.token, current.account),
+      email,
       grantId: current.account.grantId,
       kind: 'signedIn',
       recheckAt: profile.expiresAt,
@@ -132,18 +224,28 @@ async function checkStoredSession(
     };
   } catch (error) {
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      clearAccessTokens(target.environment);
-      await writeSession(target.environment);
+      if (lockHeld) {
+        invalidateAccessTokens(target.environment);
+        await writeSession(target.environment);
+      } else {
+        try {
+          await discardExpiredSession(target, current.account);
+        } catch {
+          // The stored grant is already refused; its caller still gets the expiry answer.
+        }
+      }
       return { kind: 'signedOut', reason: 'expired' };
     }
     return { canSignOut: true, kind: 'unavailable' };
   }
 }
 
-export function checkUtsSession(target: UtsTarget, signal: AbortSignal): Promise<UtsSessionStatus> {
-  return navigator.locks.request(utsSessionStore(target.environment), { signal }, () =>
-    checkStoredSession(target)
-  );
+export async function checkUtsSession(
+  target: UtsTarget,
+  signal: AbortSignal
+): Promise<UtsSessionStatus> {
+  const snapshot = await readStoredSessionShared(target, signal);
+  return checkStoredSession(target, snapshot, false);
 }
 
 export function signInUts(
@@ -153,7 +255,6 @@ export function signInUts(
 ): Promise<UtsSessionStatus> {
   const store = utsSessionStore(target.environment);
   return navigator.locks.request(store, { signal }, async () => {
-    clearAccessTokens(target.environment);
     const read = await readStoredSession(target);
     if (!read.ok) {
       return {
@@ -163,9 +264,14 @@ export function signInUts(
       } satisfies UtsSessionStatus;
     }
     if (read.record !== undefined) {
-      return checkStoredSession(target, read);
+      return checkStoredSession(
+        target,
+        { generation: sessionGeneration(target.environment), read },
+        true
+      );
     }
     signal.throwIfAborted();
+    invalidateAccessTokens(target.environment);
     try {
       const keys = await generateDeviceKey();
       const code = await authorize(target, identity, keys, signal);
@@ -260,14 +366,36 @@ function liveAccessToken(
     : undefined;
 }
 
+interface BatchSessionRead {
+  readonly generation: number;
+  readonly record: StoredUtsSession | undefined;
+}
+
+/**
+ * Claim the batch and read the stored session under a brief shared lock. The lock is released
+ * immediately after the IndexedDB read and before any token mint network I/O.
+ */
+function readBatchSession(batch: PendingBatch): Promise<BatchSessionRead> {
+  return navigator.locks.request(
+    utsSessionStore(batch.target.environment),
+    { mode: 'shared', signal: batch.controller.signal },
+    async () => {
+      batch.claimed = true;
+      if (pendingBatches.get(batch.key) === batch) {
+        pendingBatches.delete(batch.key);
+      }
+      return {
+        generation: sessionGeneration(batch.target.environment),
+        record: await readSession(batch.target.environment),
+      };
+    }
+  );
+}
+
 async function runBatch(batch: PendingBatch): Promise<void> {
   const { expected, target } = batch;
-  batch.claimed = true;
-  if (pendingBatches.get(batch.key) === batch) {
-    pendingBatches.delete(batch.key);
-  }
   try {
-    const current = await readSession(target.environment);
+    const { generation, record: current } = await readBatchSession(batch);
     const keys = current === undefined || current.kind !== 'active' ? undefined : current.keys;
     if (
       current === undefined ||
@@ -276,7 +404,7 @@ async function runBatch(batch: PendingBatch): Promise<void> {
       current.account.grantId !== expected.grantId ||
       current.account.subject !== expected.subject
     ) {
-      clearAccessTokens(target.environment);
+      clearGrantTokens(target.environment, expected);
       const expired = new UtsAuthError('expired');
       for (const waiter of batch.waiters) {
         waiter.reject(expired);
@@ -315,6 +443,13 @@ async function runBatch(batch: PendingBatch): Promise<void> {
       ) {
         throw new UtsAuthError('issuer');
       }
+      if (sessionGeneration(target.environment) !== generation) {
+        const expired = new UtsAuthError('expired');
+        for (const waiter of batch.waiters) {
+          waiter.reject(expired);
+        }
+        return;
+      }
       for (const scope of chunk) {
         const token = minted.tokens.get(scope);
         if (token === undefined) {
@@ -331,10 +466,12 @@ async function runBatch(batch: PendingBatch): Promise<void> {
       }
     }
   } catch (error) {
+    if (pendingBatches.get(batch.key) === batch) {
+      pendingBatches.delete(batch.key);
+    }
     if (error instanceof UtsAuthError && error.reason === 'expired') {
-      clearAccessTokens(target.environment);
       try {
-        await writeSession(target.environment);
+        await discardExpiredSession(target, expected);
       } catch {
         // The stored grant is already refused; its caller still gets the expiry answer.
       }
@@ -345,28 +482,15 @@ async function runBatch(batch: PendingBatch): Promise<void> {
   }
 }
 
-async function startBatch(batch: PendingBatch): Promise<void> {
-  try {
-    await navigator.locks.request(
-      utsSessionStore(batch.target.environment),
-      { signal: batch.controller.signal },
-      () => runBatch(batch)
-    );
-  } catch (error) {
-    if (pendingBatches.get(batch.key) === batch) {
-      pendingBatches.delete(batch.key);
-    }
-    for (const waiter of batch.waiters) {
-      waiter.reject(error);
-    }
-  }
+function startBatch(batch: PendingBatch): Promise<void> {
+  return runBatch(batch);
 }
 
 /**
  * A live access token for one scope: the cached one while it has more than a minute left,
  * otherwise a fresh mint from the stored grant. Concurrent callers for the same account share one
- * session lock acquisition and one stored-session read, and their uncached scopes are deduplicated
- * into mint requests of at most `UTS_MAX_TOKENS_PER_CALL`.
+ * session read and one deduplicated mint, and their uncached scopes are deduplicated into mint
+ * requests of at most `UTS_MAX_TOKENS_PER_CALL`.
  */
 export function utsAccessToken(
   target: UtsTarget,
@@ -444,15 +568,16 @@ export function signOutUts(
   expectedGrantId: string | null
 ): Promise<UtsSessionStatus> {
   return navigator.locks.request(utsSessionStore(target.environment), async () => {
-    clearAccessTokens(target.environment);
     const current = await readSession(target.environment);
     if (current === undefined) {
+      invalidateAccessTokens(target.environment);
       return { kind: 'signedOut' };
     }
     if (current.kind === 'active' && current.account.grantId !== expectedGrantId) {
       // Unspecified or replaced: only this grant's own transition may revoke it.
       return { kind: 'signedOut' };
     }
+    invalidateAccessTokens(target.environment);
     const grantId = current.kind === 'active' ? current.account.grantId : (current.grantId ?? null);
     if (current.kind === 'active') {
       // Stop local use before contacting UTS. Keep only the data needed for an idempotent retry.

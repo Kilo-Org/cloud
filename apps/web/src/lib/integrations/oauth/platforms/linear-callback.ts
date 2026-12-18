@@ -2,7 +2,6 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { TRPCError } from '@trpc/server';
 import type { GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -23,7 +22,7 @@ import {
 } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import {
-  buildInteractiveOrganizationSsoContext,
+  assertOAuthOrganizationSso,
   oauthCallbackRedirectPath,
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
@@ -154,10 +153,7 @@ async function handleLinearBotLinkCallback(
 
   if (integration.owned_by_organization_id) {
     try {
-      await assertOrganizationSso(
-        buildInteractiveOrganizationSsoContext(auth),
-        integration.owned_by_organization_id
-      );
+      await assertOAuthOrganizationSso(auth, integration.owned_by_organization_id);
     } catch (error) {
       if (!(error instanceof TRPCError)) throw error;
       if (error.code === 'FORBIDDEN') {
@@ -358,6 +354,9 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
     // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      if (actor.status === 'web_session') {
+        await assertOAuthOrganizationSso(actor.auth, owner.id);
+      }
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

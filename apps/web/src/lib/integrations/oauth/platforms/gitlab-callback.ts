@@ -20,6 +20,7 @@ import {
 import { getGitLabOAuthCredentials } from '@/lib/integrations/platforms/gitlab/oauth-credentials';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   oauthCallbackRedirectPath,
   organizationAccessDenialErrorCode,
   resolveOAuthCallbackActor,
@@ -131,6 +132,9 @@ export async function handleGitLabOAuthCallback(request: NextRequest) {
       // asked for, and refuses before exchanging a code or writing a row when
       // the caller's role changed in between.
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      if (actor.status === 'web_session') {
+        await assertOAuthOrganizationSso(actor.auth, owner.id);
+      }
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(
         new URL(oauthCallbackRedirectPath(request, '/integrations?error=unauthorized'), APP_URL)

@@ -6,8 +6,14 @@ import { getLinearOAuthUrl } from '@/lib/integrations/linear-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { captureException } from '@sentry/nextjs';
+import { TRPCError } from '@trpc/server';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  assertOrganizationSso: jest.fn(),
+}));
 jest.mock('@/lib/integrations/linear-service', () => ({
   getLinearOAuthUrl: jest.fn(),
 }));
@@ -30,6 +36,8 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetLinearOAuthUrl = jest.mocked(getLinearOAuthUrl);
 const mockedEnsureMemberOrganizationAccess = jest.mocked(ensureMemberOrganizationAccess);
 const mockedRequireActiveSubscriptionOrTrial = jest.mocked(requireActiveSubscriptionOrTrial);
+const mockedAssertOrganizationSso = jest.mocked(assertOrganizationSso);
+const mockedCaptureException = jest.mocked(captureException);
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 
 function makeRequest(pathWithQuery: string) {
@@ -109,6 +117,56 @@ describe('GET /api/integrations/linear/connect', () => {
         userId: USER_ID,
       })
     );
+  });
+
+  test('enforces organization SSO after the role check and before the subscription check', async () => {
+    const order: string[] = [];
+    mockedEnsureMemberOrganizationAccess.mockImplementationOnce(async () => {
+      order.push('role');
+      return 'owner';
+    });
+    mockedAssertOrganizationSso.mockImplementationOnce(async () => {
+      order.push('sso');
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    });
+
+    const response = await callLinearConnect(
+      makeRequest('/api/integrations/linear/connect?organizationId=ORG-LINEAR-123')
+    );
+
+    expect(order).toEqual(['role', 'sso']);
+    expect(mockedAssertOrganizationSso).toHaveBeenCalledWith({ browserSso: {} }, 'org-linear-123');
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(`${location.pathname}${location.search}`).toBe(
+      '/organizations/ORG-LINEAR-123/integrations/linear?error=sso_required'
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('fails closed when the organization SSO policy lookup is unavailable', async () => {
+    mockedAssertOrganizationSso.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      })
+    );
+
+    const response = await callLinearConnect(
+      makeRequest('/api/integrations/linear/connect?organizationId=org-linear-123')
+    );
+
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(`${location.pathname}${location.search}`).toBe(
+      '/organizations/org-linear-123/integrations/linear?error=oauth_init_failed'
+    );
+    expect(mockedRequireActiveSubscriptionOrTrial).not.toHaveBeenCalled();
+    expect(mockedGetLinearOAuthUrl).not.toHaveBeenCalled();
+    expect(mockedCaptureException).toHaveBeenCalled();
   });
 
   test('redirects org authorization failures without creating an OAuth URL', async () => {

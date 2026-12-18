@@ -28,6 +28,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
   buildIntegrationOAuthRedirectPath,
   buildIntegrationOAuthRedirectPathFromState,
   parseOAuthStateOwner,
@@ -154,6 +155,9 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
     // organization role that governs the integration, not just membership.
     if (owner.type === 'org') {
       await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
+      if (actor.status === 'web_session') {
+        await assertOAuthOrganizationSso(actor.auth, owner.id);
+      }
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {

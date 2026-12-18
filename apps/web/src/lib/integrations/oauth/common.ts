@@ -5,7 +5,10 @@ import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getUserFromAuth, type GetAuthResponse } from '@kilocode/web-shared/lib/user/server';
-import type { InteractiveOrganizationSsoContext } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
@@ -32,18 +35,49 @@ import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { OAuthConnectPlatform, StandardOAuthPlatform } from '@/lib/integrations/oauth/paths';
 
+/** The organization SSO policy refused this OAuth flow. */
+export class OAuthOrganizationSsoRequiredError extends TRPCError {
+  constructor() {
+    super({ code: 'FORBIDDEN', message: 'This organization requires SSO sign-in' });
+  }
+}
+
 /**
  * Maps an organization-access denial to a user-facing OAuth error code.
  * `ensureMemberOrganizationAccess` throws the same UNAUTHORIZED code for both
  * "no membership" and "insufficient role", so the message distinguishes them.
- * Returns null when the error is not an expected access denial.
+ * Returns null when the error is not an expected access denial; other FORBIDDEN
+ * errors (such as a subscription check) are failures, not SSO refusals.
  */
 export function organizationAccessDenialErrorCode(error: unknown): string | null {
+  if (error instanceof OAuthOrganizationSsoRequiredError) return 'sso_required';
   if (!(error instanceof TRPCError) || error.code !== 'UNAUTHORIZED') return null;
   if (error.message === 'You do not have access to this organization') {
     return 'organization_access_required';
   }
   return 'permission_required';
+}
+
+/**
+ * Enforces the live SSO policy of an organization-scoped OAuth flow using the
+ * browser credential's verified SSO provenance. Personal flows never call it.
+ */
+export async function assertOAuthOrganizationSso(
+  auth: AuthenticatedOAuthResponse,
+  organizationId: string | null | undefined
+): Promise<void> {
+  if (!organizationId) return;
+  try {
+    await assertOrganizationSso(
+      buildInteractiveOrganizationSsoContext(auth),
+      organizationId.toLowerCase()
+    );
+  } catch (error) {
+    if (error instanceof TRPCError && error.code === 'FORBIDDEN') {
+      throw new OAuthOrganizationSsoRequiredError();
+    }
+    throw error;
+  }
 }
 
 type AuthenticatedOAuthUser = User;
@@ -56,6 +90,8 @@ type AuthenticatedOAuthUser = User;
 export type ResolveConnectOwnerOptions = {
   organizationRoles?: readonly OrganizationRole[];
   requireActiveOrganizationSubscription?: boolean;
+  /** Web-session auth used to enforce live organization SSO policy. */
+  ssoAuth?: AuthenticatedOAuthResponse;
 };
 
 export type HandleStatefulOAuthConnectOptions = ResolveConnectOwnerOptions & {
@@ -232,6 +268,9 @@ export async function resolveOAuthConnectOwner(
   }
 
   await ensureMemberOrganizationAccess(user, organizationId, options.organizationRoles);
+  if (options.ssoAuth) {
+    await assertOAuthOrganizationSso(options.ssoAuth, organizationId);
+  }
 
   if (options.requireActiveOrganizationSubscription) {
     await requireActiveSubscriptionOrTrial(organizationId);
@@ -257,7 +296,7 @@ export async function handleStatefulPlatformOAuthConnect(
       request.nextUrl.searchParams.get('organizationId')
     );
     if (scopeMismatch) return scopeMismatch;
-    return await startStatefulOAuthConnect(request, { ...options, user: auth.user });
+    return await startStatefulOAuthConnect(request, { ...options, user: auth.user, ssoAuth: auth });
   } catch (error) {
     return oauthConnectFailure(request, options.platform, error, options.source);
   }
@@ -279,11 +318,13 @@ export async function startStatefulOAuthConnect(
     buildOAuthUrl,
     organizationRoles,
     requireActiveOrganizationSubscription,
+    ssoAuth,
   } = options;
   const organizationId = request.nextUrl.searchParams.get('organizationId');
   const { owner } = await resolveOAuthConnectOwner(request, user, {
     organizationRoles,
     requireActiveOrganizationSubscription,
+    ssoAuth,
   });
   const returnToParam = request.nextUrl.searchParams.get('returnTo');
   const returnTo = shellSession

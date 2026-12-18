@@ -6,6 +6,8 @@ import type { Owner } from '@/lib/integrations/core/types';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
+  assertOAuthOrganizationSso,
+  organizationAccessDenialErrorCode,
   parseOAuthStateOwner,
   signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
@@ -124,6 +126,9 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     } catch {
       return redirectWithStatus(verifiedState, 'error', 'unauthorized');
     }
+    if (owner.type === 'org') {
+      await assertOAuthOrganizationSso(auth, owner.id);
+    }
 
     if (searchParams.get('error')) {
       return redirectWithStatus(verifiedState, 'error', 'authorization_cancelled');
@@ -170,6 +175,11 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     }
     if (error instanceof BitbucketIntegrationConnectionConflictError) {
       return redirectWithStatus(verifiedState, 'error', 'connection_exists');
+    }
+
+    const denialCode = organizationAccessDenialErrorCode(error);
+    if (denialCode) {
+      return redirectWithStatus(verifiedState, 'error', denialCode);
     }
 
     const callbackContext = safeCallbackContext(searchParams);

@@ -8,6 +8,7 @@ import {
   retryableGapCount,
 } from './native-conversation-source';
 import {
+  NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES,
   NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES,
   NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
 } from './limits';
@@ -1374,15 +1375,19 @@ test('projection cache invalidates on parent, session model and referenced asset
   expect(second.messages[0]).toBe(first.messages[0]);
   expect(second.messages[1]).toBe(first.messages[1]);
 
-  const unresolved = readNativeConversation({ ...base, assetURLs: {} });
-  expect(unresolved.messages.map(item => item.info.id)).toEqual(['msg_inv_assistant']);
-  expect(unresolved.messages[0]?.info).toMatchObject({ role: 'assistant', parentID: '' });
-  expect(unresolved.incompleteMessageIDs).toEqual(['msg_inv_user']);
-
   const changedSession = { ...cacheSession, model: { id: 'other', providerID: 'vendor' } };
   const changed = readNativeConversation({ ...base, session: changedSession });
   expect(changed.messages[1]).not.toBe(first.messages[1]);
   expect(changed.messages[1]?.info).toMatchObject({ modelID: 'other' });
+
+  const rewarmed = readNativeConversation(base);
+  expect(rewarmed.messages[0]).not.toBe(changed.messages[0]);
+  expect(readNativeConversation(base).messages[0]).toBe(rewarmed.messages[0]);
+
+  const unresolved = readNativeConversation({ ...base, assetURLs: {} });
+  expect(unresolved.messages.map(item => item.info.id)).toEqual(['msg_inv_assistant']);
+  expect(unresolved.messages[0]?.info).toMatchObject({ role: 'assistant', parentID: '' });
+  expect(unresolved.incompleteMessageIDs).toEqual(['msg_inv_user']);
   invalidateNativeConversationCache(cacheSession.id);
 });
 
@@ -1476,4 +1481,239 @@ test('projection cache overwrites streamed messages in place and evicts inactive
   expect(revisited.messages[1]).toBe(streamed.messages[1]);
   expect(revisited.messages[lastIndex]).toBe(streamed.messages[lastIndex]);
   invalidateNativeConversationCache();
+});
+
+test('projection cache invalidates when an inline-source file loses its reference mapping', () => {
+  const mediaUri = `media:${'e'.repeat(64)}`;
+  const bytes = 'data:image/png;base64,AQID';
+  const variants = [
+    { messageID: 'msg_inline_absent', data: undefined },
+    { messageID: 'msg_inline_empty', data: '' },
+  ];
+  for (const variant of variants) {
+    const cacheSession = { ...session, id: `ses_stream_${variant.messageID}` };
+    invalidateNativeConversationCache(cacheSession.id);
+    const key = kilo2AssetKey(`${variant.messageID}_000001`, mediaUri, 'image/png');
+    const user: NativeSnapshotMessage =
+      variant.data === undefined
+        ? {
+            seq: 1,
+            message: {
+              id: variant.messageID,
+              type: 'user',
+              time: { created: 1 },
+              text: 'Attached',
+              files: [{ uri: mediaUri, mime: 'image/png', source: { type: 'uri', uri: bytes } }],
+            },
+          }
+        : {
+            seq: 1,
+            message: {
+              id: variant.messageID,
+              type: 'user',
+              time: { created: 1 },
+              text: 'Attached',
+              files: [
+                {
+                  uri: mediaUri,
+                  mime: 'image/png',
+                  data: variant.data,
+                  source: { type: 'uri', uri: bytes },
+                },
+              ],
+            },
+          };
+    const messages: NativeSnapshotMessage[] = [
+      user,
+      {
+        seq: 2,
+        message: {
+          id: `${variant.messageID}_answer`,
+          type: 'assistant',
+          time: { created: 2 },
+          content: [{ type: 'text', text: 'Answer' }],
+        },
+      },
+    ];
+    const base = { ...state, session: cacheSession, messages, assetURLs: { [key]: bytes } };
+    const first = readNativeConversation(base);
+    expect(first.messages[0]?.parts[1]).toMatchObject({ type: 'file', url: bytes });
+    expect(readNativeConversation(base).messages[0]).toBe(first.messages[0]);
+
+    const blocked = readNativeConversation({ ...base, assetURLs: {} });
+    expect(blocked.messages.map(item => item.info.id)).toEqual([`${variant.messageID}_answer`]);
+    expect(blocked.messages[0]?.info).toMatchObject({ role: 'assistant', parentID: '' });
+    expect(blocked.incompleteMessageIDs).toEqual([variant.messageID]);
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('an unresolved duplicate message ID withholds every complete sibling', () => {
+  const unresolvedUri = `media:${'f'.repeat(64)}`;
+  const resolved: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_dup',
+      type: 'user',
+      time: { created: 1 },
+      text: 'Resolved sibling',
+    },
+  };
+  const unresolved: NativeSnapshotMessage = {
+    seq: 2,
+    message: {
+      id: 'msg_dup',
+      type: 'user',
+      time: { created: 2 },
+      text: 'Unresolved sibling',
+      files: [{ uri: unresolvedUri, mime: 'image/png', source: { type: 'inline' } }],
+    },
+  };
+  const answer: NativeSnapshotMessage = {
+    seq: 3,
+    message: {
+      id: 'msg_dup_answer',
+      type: 'assistant',
+      time: { created: 3 },
+      content: [{ type: 'text', text: 'After' }],
+    },
+  };
+  for (const messages of [
+    [resolved, unresolved, answer],
+    [unresolved, resolved, answer],
+  ]) {
+    const cacheSession = { ...session, id: 'ses_stream_duplicate' };
+    invalidateNativeConversationCache(cacheSession.id);
+    const conversation = readNativeConversation({ ...state, session: cacheSession, messages });
+    expect(conversation.messages.map(item => item.info.id)).toEqual(['msg_dup_answer']);
+    expect(conversation.messages[0]?.info).toMatchObject({ role: 'assistant', parentID: '' });
+    expect(conversation.incompleteMessageIDs).toEqual(['msg_dup']);
+    expect(conversation.recoveryGaps).toBe(1);
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('projection cache evicts entries when retained payload bytes exceed the budget', () => {
+  invalidateNativeConversationCache();
+  const large = 'A'.repeat(Math.ceil(NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES / 6));
+  const sessionA = { ...session, id: 'ses_stream_bytes_a' };
+  const sessionB = { ...session, id: 'ses_stream_bytes_b' };
+  const message = (id: string): NativeSnapshotMessage => ({
+    seq: 1,
+    message: {
+      id,
+      type: 'user',
+      time: { created: 1 },
+      text: 'Large attachment',
+      files: [{ mime: 'image/png', data: large, source: { type: 'inline' } }],
+    },
+  });
+  const stateA = { ...state, session: sessionA, messages: [message('msg_bytes_a')] };
+  const stateB = { ...state, session: sessionB, messages: [message('msg_bytes_b')] };
+  try {
+    const firstA = readNativeConversation(stateA);
+    expect(readNativeConversation(stateA).messages[0]).toBe(firstA.messages[0]);
+    const firstB = readNativeConversation(stateB);
+    expect(readNativeConversation(stateB).messages[0]).toBe(firstB.messages[0]);
+    expect(readNativeConversation(stateA).messages[0]).not.toBe(firstA.messages[0]);
+  } finally {
+    invalidateNativeConversationCache();
+  }
+});
+
+test('projection cache prunes removed messages and expired idle sessions', () => {
+  invalidateNativeConversationCache();
+  const staleSession = { ...session, id: 'ses_stream_stale' };
+  const firstMessage: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_stale_first',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'text', text: 'First' }],
+    },
+  };
+  const secondMessage: NativeSnapshotMessage = {
+    seq: 2,
+    message: {
+      id: 'msg_stale_second',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'Second' }],
+    },
+  };
+  const staleBase = { ...state, session: staleSession, messages: [firstMessage, secondMessage] };
+  const stale = readNativeConversation(staleBase);
+  expect(readNativeConversation(staleBase).messages[1]).toBe(stale.messages[1]);
+  const trimmed = readNativeConversation({ ...staleBase, messages: [firstMessage] });
+  expect(trimmed.messages[0]).toBe(stale.messages[0]);
+  const restored = readNativeConversation(staleBase);
+  expect(restored.messages[0]).toBe(stale.messages[0]);
+  expect(restored.messages[1]).not.toBe(stale.messages[1]);
+
+  const idleSession = { ...session, id: 'ses_stream_idle' };
+  const activeSession = { ...session, id: 'ses_stream_active' };
+  const idleMessage: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_idle',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'text', text: 'Idle' }],
+    },
+  };
+  const activeMessage: NativeSnapshotMessage = {
+    seq: 1,
+    message: {
+      id: 'msg_active',
+      type: 'assistant',
+      time: { created: 1 },
+      content: [{ type: 'text', text: 'Active' }],
+    },
+  };
+  const idleBase = { ...state, session: idleSession, messages: [idleMessage] };
+  const now = jest.spyOn(Date, 'now').mockReturnValue(1_000_000);
+  try {
+    const idle = readNativeConversation(idleBase);
+    expect(readNativeConversation(idleBase).messages[0]).toBe(idle.messages[0]);
+    now.mockReturnValue(1_000_000 + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS);
+    readNativeConversation({ ...state, session: activeSession, messages: [activeMessage] });
+    now.mockReturnValue(1_001_000);
+    expect(readNativeConversation(idleBase).messages[0]).not.toBe(idle.messages[0]);
+  } finally {
+    now.mockRestore();
+    invalidateNativeConversationCache();
+  }
+});
+
+test('projection cache preserves cached tail across repeated reads of an over-capacity transcript', () => {
+  invalidateNativeConversationCache();
+  const overflowSession = { ...session, id: 'ses_stream_overflow' };
+  const count = NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES + 3;
+  const messages: NativeSnapshotMessage[] = [];
+  for (let index = 0; index < count; index++) {
+    messages.push({
+      seq: index + 1,
+      message: {
+        id: `msg_overflow_${index}`,
+        type: 'assistant',
+        time: { created: index },
+        content: [{ type: 'text', text: `part ${index}` }],
+      },
+    });
+  }
+  const base = { ...state, session: overflowSession, messages };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages).toHaveLength(count);
+    const second = readNativeConversation(base);
+    expect(second.messages[3]).toBe(first.messages[3]);
+    expect(second.messages[count - 1]).toBe(first.messages[count - 1]);
+    expect(second.messages[0]).not.toBe(first.messages[0]);
+    const third = readNativeConversation(base);
+    expect(third.messages[3]).toBe(first.messages[3]);
+    expect(third.messages[count - 1]).toBe(first.messages[count - 1]);
+  } finally {
+    invalidateNativeConversationCache();
+  }
 });

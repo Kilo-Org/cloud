@@ -8,6 +8,7 @@ import {
 } from './kilo2-source-messages';
 import type { NativeEvent, NativeSessionState } from './native-sync';
 import {
+  NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES,
   NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES,
   NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS,
 } from './limits';
@@ -281,10 +282,52 @@ type CachedMessageProjection = {
   setsParentID: boolean;
   projected: SessionSnapshot['messages'][number] | undefined;
   createdAt: number;
+  generation: number;
+  retainedBytes: number;
 };
+
+type NewCachedMessageProjection = Omit<CachedMessageProjection, 'generation' | 'retainedBytes'>;
 
 const projectionCache = new Map<string, Map<string, CachedMessageProjection>>();
 let projectionCacheSize = 0;
+let projectionCacheBytes = 0;
+let projectionReadGeneration = 0;
+let nextProjectionExpiryAt = Number.POSITIVE_INFINITY;
+
+function isExpiredProjection(entry: CachedMessageProjection, now: number): boolean {
+  return (
+    entry.createdAt > now ||
+    now - entry.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS
+  );
+}
+
+function estimateRetainedValueBytes(value: unknown): number {
+  let bytes = 0;
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (typeof current === 'string') {
+      bytes += current.length * 2 + 16;
+    } else if (typeof current === 'number') {
+      bytes += 8;
+    } else if (current === null || current === undefined || typeof current === 'boolean') {
+      bytes += 4;
+    } else if (Array.isArray(current)) {
+      const items: readonly unknown[] = current;
+      bytes += 32 + items.length * 8;
+      for (const item of items) stack.push(item);
+    } else if (typeof current === 'object') {
+      const record = current as Record<string, unknown>;
+      bytes += 32;
+      const keys = Object.keys(record);
+      for (const key of keys) {
+        bytes += key.length * 2 + 16;
+        stack.push(record[key]);
+      }
+    }
+  }
+  return bytes;
+}
 
 function sessionProjectionInputs(session: Kilo2Session): SessionProjectionInputs {
   return {
@@ -328,16 +371,17 @@ function snapshotAssetState(
 function cachedProjectionMatches(
   entry: CachedMessageProjection,
   message: Kilo2Message,
-  parentID: string,
+  parentID: string | undefined,
   inputs: SessionProjectionInputs,
   assetURLs: Readonly<Record<string, string>> | undefined,
   unavailable: ReadonlySet<string> | undefined,
   now: number
 ): boolean {
-  if (entry.createdAt > now) return false;
-  if (now - entry.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS) return false;
+  if (isExpiredProjection(entry, now)) return false;
   if (entry.message !== message) return false;
-  if (entry.parentID !== parentID) return false;
+  // An unresolved entry retains no projection, so classification does not depend on
+  // the parent its siblings assigned; every other entry is parent-sensitive.
+  if (parentID !== undefined && !entry.unresolved && entry.parentID !== parentID) return false;
   if (!sameSessionProjectionInputs(entry.inputs, inputs)) return false;
   for (const [index, key] of entry.assetKeys.entries()) {
     if (assetURLs?.[key] !== entry.assetURLs[index]) return false;
@@ -346,62 +390,138 @@ function cachedProjectionMatches(
   return true;
 }
 
-function deleteCachedProjection(sessionID: string, messageID: string): void {
-  const bucket = projectionCache.get(sessionID);
-  if (!bucket?.delete(messageID)) return;
+function removeCachedProjection(
+  sessionID: string,
+  bucket: Map<string, CachedMessageProjection>,
+  messageID: string
+): void {
+  const entry = bucket.get(messageID);
+  if (!entry) return;
+  bucket.delete(messageID);
   projectionCacheSize--;
-  if (bucket.size === 0) projectionCache.delete(sessionID);
+  projectionCacheBytes -= entry.retainedBytes;
+  if (bucket.size === 0) {
+    projectionCache.delete(sessionID);
+    if (projectionCacheSize === 0) nextProjectionExpiryAt = Number.POSITIVE_INFINITY;
+  }
 }
 
-function evictCachedProjection(activeSessionID: string): void {
+function deleteCachedProjection(sessionID: string, messageID: string): void {
+  const bucket = projectionCache.get(sessionID);
+  if (!bucket) return;
+  removeCachedProjection(sessionID, bucket, messageID);
+}
+
+function pruneExpiredProjections(now: number): void {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const [sessionID, bucket] of projectionCache) {
+    for (const [messageID, entry] of bucket) {
+      if (isExpiredProjection(entry, now)) {
+        removeCachedProjection(sessionID, bucket, messageID);
+        continue;
+      }
+      const expiresAt = entry.createdAt + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS;
+      if (expiresAt < earliest) earliest = expiresAt;
+    }
+  }
+  nextProjectionExpiryAt = earliest;
+}
+
+function maybePruneExpiredProjections(now: number): void {
+  if (now < nextProjectionExpiryAt) return;
+  pruneExpiredProjections(now);
+}
+
+function evictCachedProjection(activeSessionID: string, generation: number): boolean {
   // Prefer the oldest entry from an inactive session so the transcript being streamed
   // keeps its settled projections.
   for (const [sessionID, bucket] of projectionCache) {
     if (sessionID === activeSessionID || bucket.size === 0) continue;
     const oldest = bucket.keys().next().value;
     if (oldest === undefined) continue;
-    bucket.delete(oldest);
-    projectionCacheSize--;
-    if (bucket.size === 0) projectionCache.delete(sessionID);
-    return;
+    removeCachedProjection(sessionID, bucket, oldest);
+    return true;
   }
-  const active = projectionCache.get(activeSessionID);
-  const bucket = active ?? projectionCache.values().next().value;
-  if (!bucket || bucket.size === 0) return;
-  const oldest = bucket.keys().next().value;
-  if (oldest === undefined) return;
-  bucket.delete(oldest);
-  projectionCacheSize--;
-  if (bucket.size === 0) {
-    for (const [sessionID, candidate] of projectionCache)
-      if (candidate === bucket) {
-        projectionCache.delete(sessionID);
-        break;
-      }
+  const bucket = projectionCache.get(activeSessionID);
+  if (!bucket) return false;
+  // Only an entry the current pass already served is safe to evict; evicting a later
+  // message would make every repeated pass miss the whole transcript again.
+  for (const [messageID, entry] of bucket) {
+    if (entry.generation !== generation) continue;
+    removeCachedProjection(activeSessionID, bucket, messageID);
+    return true;
   }
+  return false;
 }
 
 function storeCachedProjection(
   sessionID: string,
   messageID: string,
-  entry: CachedMessageProjection
+  entry: NewCachedMessageProjection,
+  generation: number
 ): void {
-  if (NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES <= 0) return;
-  let bucket = projectionCache.get(sessionID);
-  if (bucket?.has(messageID)) {
-    // Overwrite in place so a streaming delta keeps its slot and evicts nothing.
-    bucket.set(messageID, entry);
+  if (
+    NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES <= 0 ||
+    NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES <= 0
+  )
     return;
+  const retainedBytes = estimateRetainedValueBytes(entry);
+  const existingBucket = projectionCache.get(sessionID);
+  if (existingBucket?.has(messageID))
+    removeCachedProjection(sessionID, existingBucket, messageID);
+  if (retainedBytes > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES) return;
+  while (
+    projectionCacheSize >= NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES ||
+    projectionCacheBytes + retainedBytes > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES
+  ) {
+    if (!evictCachedProjection(sessionID, generation)) return;
   }
-  if (projectionCacheSize >= NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES)
-    evictCachedProjection(sessionID);
-  bucket = projectionCache.get(sessionID);
+  let bucket = projectionCache.get(sessionID);
   if (!bucket) {
     bucket = new Map();
     projectionCache.set(sessionID, bucket);
   }
-  bucket.set(messageID, entry);
+  bucket.set(messageID, { ...entry, generation, retainedBytes });
   projectionCacheSize++;
+  projectionCacheBytes += retainedBytes;
+  const expiresAt = entry.createdAt + NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS;
+  if (expiresAt < nextProjectionExpiryAt) nextProjectionExpiryAt = expiresAt;
+}
+
+function pruneSessionProjections(sessionID: string, generation: number): void {
+  const bucket = projectionCache.get(sessionID);
+  if (!bucket) return;
+  for (const [messageID, entry] of bucket) {
+    if (entry.generation === generation) continue;
+    removeCachedProjection(sessionID, bucket, messageID);
+  }
+}
+
+function readCachedProjection(
+  sessionID: string,
+  message: Kilo2Message,
+  parentID: string | undefined,
+  inputs: SessionProjectionInputs,
+  assetURLs: Readonly<Record<string, string>> | undefined,
+  unavailable: ReadonlySet<string> | undefined,
+  now: number
+): CachedMessageProjection | undefined {
+  const existing = projectionCache.get(sessionID)?.get(message.id);
+  if (!existing) return undefined;
+  if (
+    cachedProjectionMatches(
+      existing,
+      message,
+      parentID,
+      inputs,
+      assetURLs,
+      unavailable,
+      now
+    )
+  )
+    return existing;
+  if (isExpiredProjection(existing, now)) deleteCachedProjection(sessionID, message.id);
+  return undefined;
 }
 
 /** Drop cached native message projections for one session, or every session. */
@@ -409,17 +529,29 @@ export function invalidateNativeConversationCache(sessionID?: string): void {
   if (sessionID === undefined) {
     projectionCache.clear();
     projectionCacheSize = 0;
+    projectionCacheBytes = 0;
+    nextProjectionExpiryAt = Number.POSITIVE_INFINITY;
     return;
   }
   const bucket = projectionCache.get(sessionID);
   if (!bucket) return;
+  for (const entry of bucket.values()) projectionCacheBytes -= entry.retainedBytes;
   projectionCacheSize -= bucket.size;
   projectionCache.delete(sessionID);
+  if (projectionCacheSize === 0) nextProjectionExpiryAt = Number.POSITIVE_INFINITY;
 }
+
+type PendingClassification = {
+  inspected: Kilo2InspectedMessage;
+  unresolved: boolean;
+  incomplete: boolean;
+};
 
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
   const now = Date.now();
+  const generation = ++projectionReadGeneration;
+  maybePruneExpiredProjections(now);
   const unavailable = state.unavailableAssetKeys?.length
     ? new Set(state.unavailableAssetKeys)
     : undefined;
@@ -435,122 +567,159 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
   // never silent. An absolute `http(s)` reference is never fetched on purpose, so it is
   // withheld from the display without being reported as missing content, unless the
   // snapshot declared that key unavailable.
-  const blockedIDs: string[] = [];
+  const blockedIDs = new Set<string>();
   const incompleteReferencedIDs: string[] = [];
-  const messages: SessionSnapshot['messages'] = [];
-  let projectionError: string | undefined;
-  let projectionFailed = false;
-  let parentID = '';
-
+  const pendingByMessage = new Map<Kilo2Message, PendingClassification>();
+  // Classify every complete message before projecting any, so a message ID repeated
+  // beside an unresolved sibling withholds both entries.
   for (const item of state.messages) {
     const nativeMessage = item.message;
     if (item.incomplete) {
       incompleteItemIDs.push(nativeMessage.id);
       continue;
     }
-    let cached: CachedMessageProjection | undefined;
-    let inspected: Kilo2InspectedMessage | undefined;
-    const existing =
-      cacheSessionID === undefined
-        ? undefined
-        : projectionCache.get(cacheSessionID)?.get(nativeMessage.id);
-    if (existing && inputs && cacheSessionID !== undefined) {
-      if (
-        cachedProjectionMatches(
-          existing,
-          nativeMessage,
-          parentID,
-          inputs,
-          state.assetURLs,
-          unavailable,
-          now
-        )
-      )
-        cached = existing;
-      else if (
-        existing.createdAt > now ||
-        now - existing.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS
-      )
-        deleteCachedProjection(cacheSessionID, nativeMessage.id);
-    }
+    const cached =
+      cacheSessionID !== undefined && inputs
+        ? readCachedProjection(
+            cacheSessionID,
+            nativeMessage,
+            undefined,
+            inputs,
+            state.assetURLs,
+            unavailable,
+            now
+          )
+        : undefined;
     let unresolved: boolean;
     let incomplete: boolean;
     if (cached) {
       unresolved = cached.unresolved;
       incomplete = cached.incomplete;
     } else {
-      inspected = inspectKilo2Message(nativeMessage);
+      const inspected = inspectKilo2Message(nativeMessage);
       const classification = classifyKilo2Assets(
         inspected.references,
         state.assetURLs,
         unavailable
       );
+      pendingByMessage.set(nativeMessage, {
+        inspected,
+        unresolved: classification.unresolved,
+        incomplete: classification.incomplete,
+      });
       unresolved = classification.unresolved;
       incomplete = classification.incomplete;
     }
-    if (unresolved) blockedIDs.push(nativeMessage.id);
+    if (unresolved) blockedIDs.add(nativeMessage.id);
     if (incomplete) incompleteReferencedIDs.push(nativeMessage.id);
-    if (projectionFailed || !session) continue;
-    if (unresolved) {
-      if (!cached && cacheSessionID !== undefined && inputs && inspected) {
-        const assetState = snapshotAssetState(inspected.assetKeys, state.assetURLs, unavailable);
-        storeCachedProjection(cacheSessionID, nativeMessage.id, {
-          message: nativeMessage,
-          parentID,
-          inputs,
-          assetKeys: inspected.assetKeys,
-          assetURLs: assetState.assetURLs,
-          unavailable: assetState.unavailable,
-          unresolved: true,
-          incomplete,
-          setsParentID: false,
-          projected: undefined,
-          createdAt: now,
-        });
-      }
-      continue;
-    }
-    if (cached) {
-      if (cached.projected) {
-        messages.push(cached.projected);
-        if (cached.setsParentID) parentID = nativeMessage.id;
-      }
-      continue;
-    }
-    const messageParentID = parentID;
-    try {
-      const projected = projectKilo2MessagePrepared(
-        session,
+  }
+
+  const messages: SessionSnapshot['messages'] = [];
+  let projectionError: string | undefined;
+  let projectionFailed = false;
+  let parentID = '';
+  if (session && inputs && cacheSessionID !== undefined) {
+    for (const item of state.messages) {
+      const nativeMessage = item.message;
+      if (item.incomplete) continue;
+      const cached = readCachedProjection(
+        cacheSessionID,
         nativeMessage,
-        messageParentID,
-        options,
-        inspected!
+        parentID,
+        inputs,
+        state.assetURLs,
+        unavailable,
+        now
       );
-      const setsParentID = projected.message?.info.role === 'user';
-      if (projected.message) messages.push(projected.message);
-      parentID = projected.nextParentID;
-      if (cacheSessionID !== undefined && inputs) {
-        const assetState = snapshotAssetState(inspected!.assetKeys, state.assetURLs, unavailable);
-        storeCachedProjection(cacheSessionID, nativeMessage.id, {
-          message: nativeMessage,
-          parentID: messageParentID,
-          inputs,
-          assetKeys: inspected!.assetKeys,
-          assetURLs: assetState.assetURLs,
-          unavailable: assetState.unavailable,
-          unresolved: false,
-          incomplete,
-          setsParentID,
-          projected: projected.message,
-          createdAt: now,
-        });
+      const pending = pendingByMessage.get(nativeMessage);
+      let inspected = pending?.inspected;
+      let unresolved = cached ? cached.unresolved : (pending?.unresolved ?? false);
+      let incomplete = cached ? cached.incomplete : (pending?.incomplete ?? false);
+      if (!cached && !pending) {
+        if (!inspected) inspected = inspectKilo2Message(nativeMessage);
+        const classification = classifyKilo2Assets(
+          inspected.references,
+          state.assetURLs,
+          unavailable
+        );
+        unresolved = classification.unresolved;
+        incomplete = classification.incomplete;
       }
-    } catch (error) {
-      projectionFailed = true;
-      projectionError =
-        error instanceof Error ? error.message : 'Native transcript projection failed.';
-      messages.length = 0;
+      if (blockedIDs.has(nativeMessage.id)) {
+        if (cached) {
+          cached.generation = generation;
+        } else if (unresolved && inspected) {
+          const assetState = snapshotAssetState(inspected.assetKeys, state.assetURLs, unavailable);
+          storeCachedProjection(
+            cacheSessionID,
+            nativeMessage.id,
+            {
+              message: nativeMessage,
+              parentID,
+              inputs,
+              assetKeys: inspected.assetKeys,
+              assetURLs: assetState.assetURLs,
+              unavailable: assetState.unavailable,
+              unresolved: true,
+              incomplete,
+              setsParentID: false,
+              projected: undefined,
+              createdAt: now,
+            },
+            generation
+          );
+        }
+        continue;
+      }
+      if (cached) {
+        if (cached.projected) {
+          messages.push(cached.projected);
+          if (cached.setsParentID) parentID = nativeMessage.id;
+        }
+        cached.generation = generation;
+        continue;
+      }
+      const messageParentID = parentID;
+      if (!inspected) inspected = inspectKilo2Message(nativeMessage);
+      try {
+        const projected = projectKilo2MessagePrepared(
+          session,
+          nativeMessage,
+          messageParentID,
+          options,
+          inspected
+        );
+        const setsParentID = projected.message?.info.role === 'user';
+        if (projected.message) messages.push(projected.message);
+        parentID = projected.nextParentID;
+        const assetState = snapshotAssetState(inspected.assetKeys, state.assetURLs, unavailable);
+        storeCachedProjection(
+          cacheSessionID,
+          nativeMessage.id,
+          {
+            message: nativeMessage,
+            parentID: messageParentID,
+            inputs,
+            assetKeys: inspected.assetKeys,
+            assetURLs: assetState.assetURLs,
+            unavailable: assetState.unavailable,
+            unresolved: false,
+            incomplete,
+            setsParentID,
+            projected: projected.message,
+            createdAt: now,
+          },
+          generation
+        );
+      } catch (error) {
+        projectionFailed = true;
+        projectionError =
+          error instanceof Error ? error.message : 'Native transcript projection failed.';
+        messages.length = 0;
+        break;
+      }
     }
+    if (!projectionFailed) pruneSessionProjections(cacheSessionID, generation);
   }
 
   const incompleteMessageIDs = [

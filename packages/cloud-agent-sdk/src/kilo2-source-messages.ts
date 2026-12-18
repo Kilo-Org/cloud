@@ -122,7 +122,7 @@ function kilo2ToolContentFiles(part: Kilo2NativeContent): Kilo2ToolContentFile[]
 export type Kilo2InspectedMessage = {
   references: Kilo2FileReference[];
   toolFilesByContent: Map<number, Kilo2ToolContentFile[]>;
-  /** Every asset key the message's classification or projection can consult. */
+  /** Every non-inline asset key the message's classification or projection can consult. */
   assetKeys: string[];
 };
 
@@ -134,24 +134,23 @@ export function inspectKilo2Message(message: Kilo2Message): Kilo2InspectedMessag
   const references: Kilo2FileReference[] = [];
   const toolFilesByContent = new Map<number, Kilo2ToolContentFile[]>();
   const assetKeys = new Set<string>();
+  const addReference = (reference: Kilo2FileReference): void => {
+    references.push(reference);
+    // Inline data needs no authorization and renders directly, so its key is never
+    // consulted; recording it would only retain another copy of the payload.
+    if (!isInlineDataUri(reference.uri))
+      assetKeys.add(kilo2AssetKey(reference.id, reference.uri, reference.mime));
+  };
   if (message.type === 'user' || message.type === 'synthetic') {
     for (const [fileIndex, file] of (message.files ?? []).entries()) {
-      const id = kilo2MessageFileId(message.id, fileIndex);
       const hasBytes = typeof file.data === 'string' && file.data !== '';
-      if (hasBytes) {
-        assetKeys.add(kilo2AssetKey(id, `data:${file.mime};base64,${file.data}`, file.mime));
-      } else {
-        const uri =
-          file.source.type === 'uri' && isInlineDataUri(file.source.uri)
-            ? file.source.uri
-            : typeof file.uri === 'string'
-              ? file.uri
-              : undefined;
-        if (uri !== undefined && !(file.data === '' && isInlineDataUri(uri)))
-          assetKeys.add(kilo2AssetKey(id, uri, file.mime));
-      }
       if (hasBytes || typeof file.uri !== 'string') continue;
-      references.push({ id, uri: file.uri, mime: file.mime, fileIndex });
+      addReference({
+        id: kilo2MessageFileId(message.id, fileIndex),
+        uri: file.uri,
+        mime: file.mime,
+        fileIndex,
+      });
     }
   }
   const offset = nativeContentOffset(message);
@@ -159,9 +158,13 @@ export function inspectKilo2Message(message: Kilo2Message): Kilo2InspectedMessag
     const files = kilo2ToolContentFiles(part);
     if (files.length > 0) toolFilesByContent.set(contentIndex, files);
     for (const { fileIndex, file } of files) {
-      const id = kilo2ToolFileId(message.id, contentIndex + offset, fileIndex);
-      references.push({ id, uri: file.uri, mime: file.mime, fileIndex, contentIndex });
-      assetKeys.add(kilo2AssetKey(id, file.uri, file.mime));
+      addReference({
+        id: kilo2ToolFileId(message.id, contentIndex + offset, fileIndex),
+        uri: file.uri,
+        mime: file.mime,
+        fileIndex,
+        contentIndex,
+      });
     }
   }
   return { references, toolFilesByContent, assetKeys: [...assetKeys] };
@@ -231,8 +234,9 @@ export function classifyKilo2Assets(
   let unresolved = false;
   let incomplete = false;
   for (const file of references) {
+    if (isInlineDataUri(file.uri)) continue;
     const key = kilo2AssetKey(file.id, file.uri, file.mime);
-    if (assetURLs?.[key] !== undefined || isInlineDataUri(file.uri)) continue;
+    if (assetURLs?.[key] !== undefined) continue;
     if (!unresolved && !isPermanentKilo2Asset(file, unavailable)) unresolved = true;
     if (!incomplete && (!/^https?:\/\//.test(file.uri) || unavailable?.has(key) === true))
       incomplete = true;
@@ -307,9 +311,9 @@ function projectKilo2NativeMessage(
   // the rest of the message still renders. A recoverable one keeps the throwing contract:
   // every call site gates the message before it reaches here.
   const fileURL = (file: Kilo2FileReference): string | undefined => {
+    if (isInlineDataUri(file.uri)) return file.uri;
     const resolved = options.assetURLs?.[kilo2AssetKey(file.id, file.uri, file.mime)];
     if (resolved !== undefined) return resolved;
-    if (isInlineDataUri(file.uri)) return file.uri;
     if (isPermanentKilo2Asset(file, options.unavailable)) return undefined;
     throw Object.assign(
       new Error(`Native attachment ${file.id} requires authorized asset resolution`),

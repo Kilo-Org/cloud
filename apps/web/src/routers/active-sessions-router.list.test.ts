@@ -1022,5 +1022,58 @@ describe('active-sessions-router.list', () => {
         message: 'Organization does not match the credential',
       });
     });
+
+    it('widgetSnapshot refuses a null or foreign target for organization-scoped credentials', async () => {
+      const orgA = await createTestOrganization('Widget Signed Org A', regularUser.id, 0);
+      const orgB = await createTestOrganization('Widget Signed Org B', regularUser.id, 0);
+      const user = await findUserById(regularUser.id);
+      if (!user) {
+        throw new Error(`Test user not found: ${regularUser.id}`);
+      }
+      fetchSpy = mockWorkerSessions([]);
+
+      const callers = [
+        await createSignedCallerForUser(regularUser.id, orgA.id),
+        createRootCaller({ user, utsSignedOrganizationId: orgA.id }),
+      ];
+
+      for (const caller of callers) {
+        for (const organizationId of [null, orgB.id]) {
+          await expect(
+            caller.activeSessions.widgetSnapshot({ organizationId })
+          ).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+            message: 'Organization does not match the credential',
+          });
+        }
+        // The refused targets never reach the upstream session read.
+        expect(fetchSpy).not.toHaveBeenCalled();
+        const response = await caller.activeSessions.widgetSnapshot({
+          organizationId: orgA.id,
+        });
+        expect(response.snapshot.needsInput).toBe(0);
+        fetchSpy.mockClear();
+      }
+    });
+
+    it('widgetSnapshot keeps personal behavior for personal-only credentials', async () => {
+      const orgA = await createTestOrganization('Widget Personal Org A', regularUser.id, 0);
+      const user = await findUserById(regularUser.id);
+      if (!user) {
+        throw new Error(`Test user not found: ${regularUser.id}`);
+      }
+      fetchSpy = mockWorkerSessions([]);
+      const caller = createRootCaller({ user, utsPersonalScopeOnly: true as const });
+
+      const response = await caller.activeSessions.widgetSnapshot({ organizationId: null });
+      expect(response.snapshot.needsInput).toBe(0);
+
+      await expect(
+        caller.activeSessions.widgetSnapshot({ organizationId: orgA.id })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
   });
 });

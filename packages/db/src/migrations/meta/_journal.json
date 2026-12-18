@@ -3648,6 +3648,13 @@
       "when": 1797620000007,
       "tag": "0520_kilo_pass_org_lookup_and_repair_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 521,
+      "version": "7",
+      "when": 1797620000008,
+      "tag": "0521_uts_web_authority_outbox_partial_indexes",
+      "breakpoints": true
     }
   ]
 }

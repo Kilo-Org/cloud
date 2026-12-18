@@ -2,6 +2,7 @@ import { JSON_SCHEMA, load } from 'js-yaml';
 import pLimit from 'p-limit';
 import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
 import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
+import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { fetchGitHubRepositoryDefaultBranchSha } from '@/lib/integrations/platforms/github/adapter';
 import { fetchGitHubRegularFileAtCommit } from '@/lib/integrations/platforms/github/regular-file-at-commit';
 import {
@@ -189,4 +190,83 @@ export async function resolveReviewGuidelines(params: {
     truncated,
     imports,
   };
+}
+
+export async function fetchRepositoryReviewInstructions(params: {
+  platform: CodeReviewPlatform;
+  repoFullName: string;
+  baseRef: string;
+  fetchInstructions: () => Promise<string | null>;
+  allowedRepositories?: readonly string[];
+  githubToken?: string;
+  githubEgress?: GitHubEgressFetch | null;
+}): Promise<RepositoryReviewInstructionsLookup> {
+  try {
+    const rawInstructions = await params.fetchInstructions();
+    const resolved = await resolveReviewGuidelines({
+      rawContent: rawInstructions,
+      platform: params.platform,
+      repository: params.repoFullName,
+      baseRef: params.baseRef,
+      allowedRepositories: params.allowedRepositories ?? [],
+      githubToken: params.githubToken,
+      ...(params.githubEgress === undefined ? {} : { githubFetch: params.githubEgress }),
+    });
+
+    logExceptInTest('[prepareReviewPayload] REVIEW.md lookup complete', {
+      platform: params.platform,
+      repoFullName: params.repoFullName,
+      baseRef: params.baseRef,
+      found: resolved.used,
+      truncated: resolved.truncated,
+      importCount: resolved.imports.length,
+    });
+
+    const failedImports = resolved.imports.filter(
+      entry => entry.status !== 'imported' && entry.status !== 'dropped_budget'
+    );
+    if (failedImports.length > 0) {
+      warnExceptInTest('[prepareReviewPayload] Review guideline imports not applied', {
+        platform: params.platform,
+        repoFullName: params.repoFullName,
+        baseRef: params.baseRef,
+        failedImportCount: failedImports.length,
+        failedImports: failedImports
+          .slice(0, MAX_REVIEW_GUIDELINE_IMPORTS)
+          .map(({ source, sha, status }) => ({ source: source.slice(0, 200), sha, status })),
+      });
+    }
+
+    return resolved;
+  } catch (error) {
+    warnExceptInTest('[prepareReviewPayload] REVIEW.md lookup failed; using default guidance', {
+      platform: params.platform,
+      repoFullName: params.repoFullName,
+      baseRef: params.baseRef,
+      error: getReviewInstructionsFetchErrorMetadata(error),
+    });
+    return unusedRepositoryReviewInstructionsLookup();
+  }
+}
+
+export function getReviewInstructionsFetchErrorMetadata(error: unknown): {
+  name?: string;
+  message?: string;
+  status?: number;
+} {
+  const metadata: { name?: string; message?: string; status?: number } = {};
+
+  if (error instanceof Error) {
+    metadata.name = error.name;
+    metadata.message = error.message;
+  }
+
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    const { status } = error;
+    if (typeof status === 'number') {
+      metadata.status = status;
+    }
+  }
+
+  return metadata;
 }

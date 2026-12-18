@@ -16,12 +16,15 @@ const mockGetOrCreateProjectAccessToken = jest.fn();
 const mockFindPreviousCompletedReview = jest.fn();
 const mockUpdatePreviousReviewSummary = jest.fn();
 const mockUpdateRepositoryReviewInstructionsMetadata = jest.fn();
-const mockGenerateReviewPrompt = jest.fn();
+const mockComposeProviderReviewPrompt = jest.fn();
+const mockIsFreeModel = jest.fn();
 const mockReadGitHubThreadResolutionState = jest.fn();
 const mockSelectGitHubCandidates = jest.fn();
 
 import type { CodeReviewAgentConfig } from '@/lib/agent-config/core/types';
 import type * as CodeReviewsDb from '@/lib/code-reviews/db/code-reviews';
+import type { CodeReviewPlan } from '@/lib/code-reviews/core/review-plan';
+import type { ProviderReviewPromptContext } from '@/lib/code-reviews/prompts/generate-prompt';
 
 jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   generateGitHubInstallationToken: (...args: unknown[]) =>
@@ -49,7 +52,11 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
 }));
 
 jest.mock('@/lib/code-reviews/prompts/generate-prompt', () => ({
-  generateReviewPrompt: (...args: unknown[]) => mockGenerateReviewPrompt(...args),
+  composeProviderReviewPrompt: (...args: unknown[]) => mockComposeProviderReviewPrompt(...args),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
+  isFreeModel: (...args: unknown[]) => mockIsFreeModel(...args),
 }));
 
 jest.mock('@/lib/provider-review/github-thread-resolution', () => ({
@@ -163,6 +170,33 @@ function defineReview(
 }
 
 /** The structured rejection lines prepare emits for a rejected GitLab credential. */
+function expectComposedPrompt(
+  params: {
+    context?: Record<string, unknown>;
+    repository?: unknown;
+    prNumber?: unknown;
+    guidanceContent?: unknown;
+    freeModel?: boolean;
+  } = {}
+) {
+  const call = mockComposeProviderReviewPrompt.mock.calls.at(-1);
+  if (!call) throw new Error('composeProviderReviewPrompt was not called');
+  const [plan, context] = call as [CodeReviewPlan, ProviderReviewPromptContext];
+  if ('guidanceContent' in params) {
+    expect(plan.guidance.content).toEqual(params.guidanceContent);
+  }
+  if ('freeModel' in params) {
+    expect(plan.freeModel).toBe(params.freeModel);
+  }
+  expect(context).toEqual(
+    expect.objectContaining({
+      repository: params.repository ?? REPO,
+      prNumber: params.prNumber ?? 123,
+      ...params.context,
+    })
+  );
+}
+
 function gitlabCredentialRejectionEvents() {
   return jest
     .mocked(logExceptInTest)
@@ -289,10 +323,11 @@ describe('prepareReviewPayload', () => {
     mockFindPreviousCompletedReview.mockResolvedValue(null);
     mockUpdatePreviousReviewSummary.mockResolvedValue(undefined);
     mockUpdateRepositoryReviewInstructionsMetadata.mockResolvedValue(undefined);
-    mockGenerateReviewPrompt.mockResolvedValue({
+    mockComposeProviderReviewPrompt.mockReturnValue({
       prompt: 'generated prompt',
       version: 'test-version',
     });
+    mockIsFreeModel.mockResolvedValue(false);
     mockReadGitHubThreadResolutionState.mockResolvedValue({
       canResolveThreads: true,
       truncated: false,
@@ -326,7 +361,8 @@ describe('prepareReviewPayload', () => {
     mockFindPreviousCompletedReview.mockReset();
     mockUpdatePreviousReviewSummary.mockReset();
     mockUpdateRepositoryReviewInstructionsMetadata.mockReset();
-    mockGenerateReviewPrompt.mockReset();
+    mockComposeProviderReviewPrompt.mockReset();
+    mockIsFreeModel.mockReset();
     mockReadGitHubThreadResolutionState.mockReset();
     mockSelectGitHubCandidates.mockReset();
   });
@@ -417,14 +453,9 @@ describe('prepareReviewPayload', () => {
       egress: null,
     });
     expect(payload.repositorySize).toBe('100 MB');
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
-        repositoryReviewInstructions: '# Review policy\n\nFlag only regressions.',
-      })
-    );
+    expectComposedPrompt({
+      guidanceContent: '# Review policy\n\nFlag only regressions.',
+    });
     expect(mockFindPreviousCompletedReview).toHaveBeenCalledWith(
       {
         owner: { type: 'user', id: testUser.id, userId: testUser.id },
@@ -448,7 +479,7 @@ describe('prepareReviewPayload', () => {
       truncated: false,
     });
     expect(mockUpdateRepositoryReviewInstructionsMetadata.mock.invocationCallOrder[0]).toBeLessThan(
-      mockGenerateReviewPrompt.mock.invocationCallOrder[0]
+      mockComposeProviderReviewPrompt.mock.invocationCallOrder[0]
     );
   });
 
@@ -480,7 +511,7 @@ describe('prepareReviewPayload', () => {
       observed: true,
     });
     expect(mockUpdatePreviousReviewSummary.mock.invocationCallOrder[0]).toBeLessThan(
-      mockGenerateReviewPrompt.mock.invocationCallOrder[0]
+      mockComposeProviderReviewPrompt.mock.invocationCallOrder[0]
     );
   });
 
@@ -506,12 +537,7 @@ describe('prepareReviewPayload', () => {
       headSha: null,
       observed: true,
     });
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ existingReviewState: null })
-    );
+    expectComposedPrompt({ context: { existingReviewState: null } });
   });
 
   it('snapshots observed false when the GitHub summary lookup rejects', async () => {
@@ -534,12 +560,7 @@ describe('prepareReviewPayload', () => {
       headSha: null,
       observed: false,
     });
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ existingReviewState: null })
-    );
+    expectComposedPrompt({ context: { existingReviewState: null } });
   });
 
   it('snapshots a resolved GitLab summary when a sibling lookup rejects', async () => {
@@ -570,12 +591,7 @@ describe('prepareReviewPayload', () => {
       headSha: null,
       observed: true,
     });
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ existingReviewState: null })
-    );
+    expectComposedPrompt({ context: { existingReviewState: null } });
   });
 
   it('snapshots observed false when the GitLab summary lookup rejects', async () => {
@@ -604,12 +620,7 @@ describe('prepareReviewPayload', () => {
       headSha: null,
       observed: false,
     });
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ existingReviewState: null })
-    );
+    expectComposedPrompt({ context: { existingReviewState: null } });
   });
 
   it('infers no-issues status from the current summary without archived warnings', async () => {
@@ -648,14 +659,9 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
-        existingReviewState: expect.objectContaining({ previousStatus: 'no-issues' }),
-      })
-    );
+    expectComposedPrompt({
+      context: { existingReviewState: expect.objectContaining({ previousStatus: 'no-issues' }) },
+    });
   });
 
   it('infers issues-found status from the current summary without archived no-issues text', async () => {
@@ -694,14 +700,9 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
-        existingReviewState: expect.objectContaining({ previousStatus: 'issues-found' }),
-      })
-    );
+    expectComposedPrompt({
+      context: { existingReviewState: expect.objectContaining({ previousStatus: 'issues-found' }) },
+    });
   });
 
   it('fetches GitLab REVIEW.md from the base ref when enabled', async () => {
@@ -769,15 +770,12 @@ describe('prepareReviewPayload', () => {
       'main',
       'https://gitlab.example.com'
     );
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
+    expectComposedPrompt({
+      guidanceContent: '# GitLab review policy',
+      context: {
         gitlabContext: { baseSha: 'base-sha', startSha: 'start-sha', headSha: 'headsha123' },
-        repositoryReviewInstructions: '# GitLab review policy',
-      })
-    );
+      },
+    });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: true,
@@ -1087,9 +1085,9 @@ describe('prepareReviewPayload', () => {
     expect(payload.sessionInput).not.toHaveProperty('githubToken');
     expect(payload.sessionInput).not.toHaveProperty('gitToken');
     expect(payload.sessionInput).not.toHaveProperty('gateThreshold');
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(bitbucketConfig, BITBUCKET_REPO, 123, {
-      platform: 'bitbucket',
-      expectedHeadSha: BITBUCKET_HEAD_SHA,
+    expectComposedPrompt({
+      repository: BITBUCKET_REPO,
+      context: { platform: 'bitbucket', expectedHeadSha: BITBUCKET_HEAD_SHA },
     });
     expect(mockFindPreviousCompletedReview).not.toHaveBeenCalled();
     expect(mockFetchGitHubRootTextFileAtRef).not.toHaveBeenCalled();
@@ -1322,7 +1320,7 @@ describe('prepareReviewPayload', () => {
       })
     ).rejects.toThrow('Bitbucket review repository identity does not match its integration cache');
 
-    expect(mockGenerateReviewPrompt).not.toHaveBeenCalled();
+    expect(mockComposeProviderReviewPrompt).not.toHaveBeenCalled();
   });
 
   it('normalizes trailing slashes in self-hosted GitLab review repository URLs', async () => {
@@ -1382,12 +1380,7 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ repositoryReviewInstructions: null })
-    );
+    expectComposedPrompt({ guidanceContent: null });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: false,
@@ -1411,12 +1404,7 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(payload.repositorySize).toBeNull();
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.any(Object)
-    );
+    expectComposedPrompt();
   });
 
   it('falls back to built-in guidance when REVIEW.md is empty', async () => {
@@ -1433,12 +1421,7 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ repositoryReviewInstructions: null })
-    );
+    expectComposedPrompt({ guidanceContent: null });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: false,
@@ -1461,12 +1444,7 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ repositoryReviewInstructions: null })
-    );
+    expectComposedPrompt({ guidanceContent: null });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: false,
@@ -1494,12 +1472,7 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(mockFetchGitHubRootTextFileAtRef).not.toHaveBeenCalled();
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ repositoryReviewInstructions: null })
-    );
+    expectComposedPrompt({ guidanceContent: null });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: false,
@@ -1533,12 +1506,7 @@ describe('prepareReviewPayload', () => {
     });
 
     expect(mockFetchGitLabRootTextFileAtRef).not.toHaveBeenCalled();
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({ repositoryReviewInstructions: null })
-    );
+    expectComposedPrompt({ guidanceContent: null });
     expect(mockUpdateRepositoryReviewInstructionsMetadata).toHaveBeenCalledWith(review.id, {
       imports: [],
       used: false,
@@ -1567,16 +1535,9 @@ describe('prepareReviewPayload', () => {
       ref: 'main',
       truncated: true,
     });
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
-        repositoryReviewInstructions: expect.stringContaining(
-          '[REVIEW.md truncated after 20000 characters.]'
-        ),
-      })
-    );
+    expectComposedPrompt({
+      guidanceContent: expect.stringContaining('[REVIEW.md truncated after 20000 characters.]'),
+    });
   });
 
   it('uses the stable GitHub pull ref for agent checkout when the stored head_ref is a branch name', async () => {
@@ -1798,14 +1759,12 @@ describe('prepareReviewPayload', () => {
       platform: 'gitlab',
     });
 
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
+    expectComposedPrompt({
       prNumber,
-      expect.objectContaining({
+      context: {
         previousHeadSha: bound ? 'verified-previous-sha' : 'gitlab-previous-sha',
-      })
-    );
+      },
+    });
     expect(payload.previousCloudAgentSessionId).toBeUndefined();
     expect(logExceptInTest).toHaveBeenCalledWith(
       '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
@@ -1882,16 +1841,13 @@ describe('prepareReviewPayload', () => {
       candidates: [candidate],
     });
     // The manual run still reviews the full change, not an incremental diff.
-    expect(mockGenerateReviewPrompt).toHaveBeenCalledWith(
-      expect.any(Object),
-      REPO,
-      123,
-      expect.objectContaining({
+    expectComposedPrompt({
+      context: {
         outputMode: 'provider',
         previousHeadSha: null,
         threadResolutionCandidates: [candidate],
-      })
-    );
+      },
+    });
   });
 
   it('uses current owner settings, not the manual snapshot, for eligibility', async () => {
@@ -2063,6 +2019,43 @@ describe('prepareReviewPayload', () => {
     expect(mockReadGitHubThreadResolutionState).not.toHaveBeenCalled();
     expect(mockSelectGitHubCandidates).not.toHaveBeenCalled();
     expect(mockGenerateGitHubInstallationToken).not.toHaveBeenCalled();
+    expect(mockIsFreeModel).not.toHaveBeenCalled();
+    expectComposedPrompt({ freeModel: false, context: { outputMode: 'kilo' } });
+  });
+
+  it('passes the resolved free-model flag and configured model slug to the plan', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id))
+      .returning();
+    mockIsFreeModel.mockResolvedValueOnce(true);
+
+    await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: { ...baseAgentConfig, model_slug: 'kilo-auto/free' } },
+      platform: 'github',
+    });
+
+    expect(mockIsFreeModel).toHaveBeenCalledWith('kilo-auto/free');
+    expectComposedPrompt({ freeModel: true });
+  });
+
+  it('uses the default model slug for the free-model lookup when model_slug is empty', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(defineReview(testUser.id, integration.id))
+      .returning();
+
+    await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: { ...baseAgentConfig, model_slug: '' } },
+      platform: 'github',
+    });
+
+    expect(mockIsFreeModel).toHaveBeenCalledWith('anthropic/claude-sonnet-4.6');
+    expectComposedPrompt({ freeModel: false });
   });
 
   it('prepares an organization review with the organization integration', async () => {

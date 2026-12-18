@@ -46,6 +46,7 @@ type RelinkAttributes = {
   workosAdded: boolean;
   workosEmail: string;
   workosConnectionId: string | null;
+  workosReplacedConnectionId: string | null;
   recoveryRequired: boolean;
 };
 
@@ -144,7 +145,7 @@ export async function syncWorkosRelink(
   // The mailbox locks cover the address read before them; a mailbox that moved since retries.
   if (account?.primaryEmail !== seen?.email) rejectAuthorityEffect('40001');
 
-  const attributes = {
+  const attributes: RelinkAttributes = {
     removedMethods: 0,
     removedPasskeys: 0,
     deletePasskeys,
@@ -152,6 +153,7 @@ export async function syncWorkosRelink(
     workosAdded: false,
     workosEmail: email,
     workosConnectionId: connectionId,
+    workosReplacedConnectionId: null,
     recoveryRequired: false,
   };
   if (!account) {
@@ -184,23 +186,20 @@ export async function syncWorkosRelink(
   const stale = account.importVersion !== null && BigInt(account.importVersion) > BigInt(version);
   const managed = account.importedAt !== null;
   const conflicts = await mailboxConflicts(tx, subject, email);
-  const holders = await tx
+  const [holder] = await tx
     .select({ accountId: m.accountId, connectionId: m.workosConnectionId })
     .from(m)
     .where(and(eq(m.provider, 'workos'), eq(m.providerSubject, providerSubject)));
-  const present = holders.find(row => row.accountId === subject);
-  // The relink keeps or adds the WorkOS method only for the account's own address and an identity
-  // no other account holds under another connection; otherwise it leaves the account no method.
   const eligible =
     managed &&
     account.primaryEmail === email &&
     !conflicts.anyPending &&
-    holders.every(row => row.accountId === subject) &&
-    (present === undefined || present.connectionId === connectionId);
+    (holder === undefined || holder.accountId === subject);
   const settled = stale || account.recovery;
   if (!stale && connection.kind === 'retry') throw remainingAuthorityUnavailable();
   const workosKept =
     eligible && connection.kind === 'ok' && connection.verifiedDomains.has(mailboxDomain(email));
+  const retainWorkos = workosKept && holder?.connectionId === connectionId;
   const quarantine = !settled && !workosKept;
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
 
@@ -215,13 +214,16 @@ export async function syncWorkosRelink(
           .where(
             and(
               eq(m.accountId, subject),
-              workosKept
-                ? sql`NOT (${m.provider} = 'workos' AND ${m.providerSubject} = ${providerSubject})`
+              retainWorkos
+                ? sql`NOT (${m.provider} = 'workos' AND ${m.providerSubject} = ${providerSubject}
+                  AND ${m.workosConnectionId} = ${connectionId})`
                 : undefined
             )
           )
       ).rowCount ?? 0;
-    attributes.workosAdded = workosKept && present === undefined;
+    attributes.workosAdded = workosKept && !retainWorkos;
+    if (attributes.workosAdded)
+      attributes.workosReplacedConnectionId = holder?.connectionId ?? null;
   }
   const removed = attributes.removedMethods + attributes.removedPasskeys !== 0;
   if (removed)

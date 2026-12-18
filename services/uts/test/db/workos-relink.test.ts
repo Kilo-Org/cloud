@@ -485,6 +485,105 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
   });
 });
 
+describe('a WorkOS connection rollover', () => {
+  async function seedConnection() {
+    const { org, workosOrganization, connection, domain } = company();
+    const first = account(domain);
+    const subject = first.app_user_id;
+    const providerSubject = `workos_${subject}`;
+    const snapshot: Snapshot = {
+      ...first,
+      passkeys: [],
+      sso_authority: {
+        app_organization_id: org,
+        workos_connection_id: connection,
+        workos_organization_id: workosOrganization,
+        role: 'member',
+      },
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: providerSubject,
+          linked_at: linkedAt,
+          verified_email: null,
+          workos_connection_id: connection,
+        },
+      ],
+    };
+    expect(await copy(snapshot)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(await signIn(subject)).toMatchObject({
+      methods: workosOnly(providerSubject, connection),
+      sessions: 1,
+      account: active,
+    });
+    return { org, workosOrganization, connection, snapshot, subject, providerSubject };
+  }
+
+  it('replaces the proven connection, revokes old sessions and preserves the new session on copy', async () => {
+    const { org, workosOrganization, snapshot, subject, providerSubject } = await seedConnection();
+    const connection = `conn_${randomUUID()}`;
+    authorityFixture.replaceConnection(org, connection);
+    const body = relinkBody(subject, snapshot.primary_email, connection, 101, {
+      providerSubject,
+    });
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(providerSubject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+    await insertBrowserSession(owner, subject);
+    expect(
+      await copy({
+        ...snapshot,
+        source_version: 102,
+        sso_authority: {
+          app_organization_id: org,
+          workos_connection_id: connection,
+          workos_organization_id: workosOrganization,
+          role: 'member',
+        },
+        verified_identities: [
+          {
+            provider: 'workos',
+            provider_subject: providerSubject,
+            linked_at: linkedAt,
+            verified_email: null,
+            workos_connection_id: connection,
+          },
+        ],
+      })
+    ).toMatchObject({ outcome: 'imported' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(providerSubject, connection),
+      passkeys: 0,
+      sessions: 1,
+      account: active,
+    });
+  });
+
+  it('quarantines the account rather than replacing its connection with an unproven one', async () => {
+    const { snapshot, subject, providerSubject } = await seedConnection();
+    const body = relinkBody(subject, snapshot.primary_email, `conn_${randomUUID()}`, 101, {
+      providerSubject,
+    });
+
+    expect(await relink(body)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+  });
+});
+
 describe('a WorkOS relink that cannot keep its method', () => {
   it('quarantines an account whose connection does not serve the address domain', async () => {
     const { connection } = company();

@@ -20,6 +20,13 @@ import { previewTargetId, type PreviewHostMatch } from './host.js';
 
 type Answer<T> = { status: 'ok'; value: T } | { status: 'denied' | 'unavailable' };
 
+/**
+ * Positive UTS preview-session verifications are cached briefly to coalesce
+ * bursts of HTTP requests for the same credential/host/target. WebSocket
+ * upgrades bypass the cache (`bypassCache`) so they always hit the live UTS
+ * endpoint, and any live denial evicts the cached key so a revoked credential
+ * cannot keep authorizing HTTP requests through the remaining TTL window.
+ */
 export const UTS_PREVIEW_SESSION_VERIFY_TTL_MS = 2_000;
 export const UTS_PREVIEW_SESSION_VERIFY_MAX_ENTRIES = 256;
 
@@ -107,6 +114,7 @@ type InflightVerification = {
   targetId: string | null;
   globalEpoch: number;
   targetEpoch: number;
+  markInvalidated: () => void;
 };
 
 const verificationCache = new Map<string, CachedVerification>();
@@ -189,6 +197,15 @@ function readCachedVerification(key: string, now: number): OkVerification | unde
   verificationCache.delete(key);
   verificationCache.set(key, entry);
   return entry.answer;
+}
+
+function evictCachedVerification(key: string): void {
+  verificationCache.delete(key);
+  const inflight = verificationInflight.get(key);
+  if (inflight !== undefined) {
+    inflight.markInvalidated();
+    verificationInflight.delete(key);
+  }
 }
 
 function writeCachedVerification(
@@ -297,14 +314,31 @@ export async function verifyUtsPreviewSession(
     targetEpoch: verificationTargetEpoch(targetId),
   };
   let created = verifyUtsPreviewSessionLive(env, credential, host, match, ctx);
-  if (!bypassCache) {
+  if (bypassCache) {
+    created = created.then(result => {
+      if (result.status === 'denied') evictCachedVerification(key);
+      return result;
+    });
+  } else {
+    const invalidation = { invalidated: false };
     created = created.then(result => {
       if (result.status === 'ok') {
-        writeCachedVerification(key, targetId, result, captured);
+        if (!invalidation.invalidated) {
+          writeCachedVerification(key, targetId, result, captured);
+        }
+      } else if (result.status === 'denied') {
+        evictCachedVerification(key);
       }
       return result;
     });
-    const entry: InflightVerification = { promise: created, targetId, ...captured };
+    const entry: InflightVerification = {
+      promise: created,
+      targetId,
+      ...captured,
+      markInvalidated: () => {
+        invalidation.invalidated = true;
+      },
+    };
     verificationInflight.set(key, entry);
     created
       .finally(() => {

@@ -219,6 +219,62 @@ describe('verifyUtsPreviewSession caching', () => {
     }
   });
 
+  it('evicts cached positive verification when a live bypass check is denied', async () => {
+    invalidateUtsPreviewSessionCache();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const verify = mockVerify()
+      .mockResolvedValueOnce(okPayload('cached-user', nowSeconds + 60))
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
+      .mockResolvedValueOnce(okPayload('fresh-user', nowSeconds + 60));
+    try {
+      expect((await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH)).status).toBe('ok');
+      expect(verify).toHaveBeenCalledTimes(1);
+      const live = await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH, undefined, {
+        bypassCache: true,
+      });
+      expect(live.status).toBe('denied');
+      expect(verify).toHaveBeenCalledTimes(2);
+      const refreshed = await verifyUtsPreviewSession(env, 'cred-ws-denied', HOST, MATCH);
+      expect(refreshed.status === 'ok' && refreshed.value.userId).toBe('fresh-user');
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      verify.mockRestore();
+      invalidateUtsPreviewSessionCache();
+    }
+  });
+
+  it('blocks stale in-flight write-back when a live bypass verification is denied', async () => {
+    invalidateUtsPreviewSessionCache();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    const verify = mockVerify()
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return okPayload('stale-user', nowSeconds + 60);
+      })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null })
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
+    try {
+      const inflight = verifyUtsPreviewSession(env, 'cred-race-denied', HOST, MATCH);
+      await started.promise;
+      const live = await verifyUtsPreviewSession(env, 'cred-race-denied', HOST, MATCH, undefined, {
+        bypassCache: true,
+      });
+      expect(live.status).toBe('denied');
+      gate.resolve();
+      expect((await inflight).status).toBe('ok');
+      expect((await verifyUtsPreviewSession(env, 'cred-race-denied', HOST, MATCH)).status).toBe(
+        'denied'
+      );
+      expect(verify).toHaveBeenCalledTimes(3);
+    } finally {
+      verify.mockRestore();
+      invalidateUtsPreviewSessionCache();
+    }
+  });
+
   it('invalidates untargeted in-flight verifications on targeted invalidation', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);

@@ -281,12 +281,14 @@ export default function AppLayout() {
                 headerShown: false,
               }}
             />
+            {/* Full-screen card, not `modal`: keeps `tour` aligned with
+                `consent` so external deep links arriving while the tour is
+                open are never promoted into stacked iOS page sheets. */}
             <Stack.Screen
               name="tour"
               options={{
-                presentation: 'modal',
                 headerShown: false,
-                // A swipe-down dismissal would bypass the tour's own dismissal
+                // A swipe-back dismissal would bypass the tour's own dismissal
                 // (which records the per-account decision). Match `consent`:
                 // the only exits are the tour's own controls and
                 // Android hardware Back, both of which record first.

@@ -197,6 +197,7 @@ import {
 } from '../../runtime-credential-proxy-rpc.js';
 import {
   backingTokenGrantScope,
+  invalidateUtsRuntimeHandleVerificationCache,
   isUtsRuntimeHandle,
   matchesRuntimeProxyGrantHandle,
   RUNTIME_PROXY_GRANT_KEY,
@@ -4500,12 +4501,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /** Ends superseded (or with `all`, every) sandbox grant; pending ends retry from the alarm. */
   private async retireSandboxGrantsNow(all: boolean): Promise<number | null> {
-    const retryAt = await retireSandboxGrants({
-      env: this.env,
-      ctx: this.ctx,
-      storage: this.ctx.storage,
-      all,
-    });
+    const sessionId = this.sessionId;
+    invalidateUtsRuntimeHandleVerificationCache({ sessionId });
+    let retryAt: number | null;
+    try {
+      retryAt = await retireSandboxGrants({
+        env: this.env,
+        ctx: this.ctx,
+        storage: this.ctx.storage,
+        all,
+      });
+    } finally {
+      // A verification started while retirement was in flight observed the pre-retirement state,
+      // and a partially retired grant must not leave cached handles valid.
+      invalidateUtsRuntimeHandleVerificationCache({ sessionId });
+    }
     if (retryAt !== null) await this.armAlarm();
     return retryAt;
   }
@@ -7196,10 +7206,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (!custody.revoked)
       await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
     this.utsInference = undefined;
+    invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
     const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
       delegationId: custody.delegation_id,
       signal: runtimeDelegationSignal(),
     });
+    // A verification that started while revocation was in flight observed the pre-revocation
+    // state; clear the epoch again so its result cannot repopulate the cache.
+    invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
     if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
   }
 

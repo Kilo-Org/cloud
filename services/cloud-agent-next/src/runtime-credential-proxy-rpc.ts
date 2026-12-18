@@ -29,6 +29,7 @@ import {
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
   sameRuntimeProxyGrantFence,
+  invalidateUtsRuntimeHandleVerificationCache,
   isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
@@ -336,6 +337,9 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     )
       return null;
     await input.storage.put(RUNTIME_PROXY_GRANT_KEY, stored);
+    if (grant.utsHandle !== undefined && grant.utsHandle !== credential) {
+      invalidateUtsRuntimeHandleVerificationCache({ handle: grant.utsHandle });
+    }
     return credential;
   };
   const existing = await input.storage.get<unknown>(RUNTIME_PROXY_GRANT_KEY);

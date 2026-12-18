@@ -6,7 +6,7 @@ import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bear
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
-import { generateSignedUploadUrl } from '@/lib/r2/cli-sessions';
+import { generateSignedUploadUrl, getBlobKey } from '@/lib/r2/cli-sessions';
 import { BLOB_TYPES, CLI_SESSION_BLOB_MAX_BYTES } from '@/lib/cli-sessions/session-copies';
 
 const BodySchema = z.object({
@@ -50,23 +50,7 @@ export async function POST(request: NextRequest) {
 
   const { session_id, blob_type, content_length } = bodyResult.data;
 
-  const [existingSession] = await db
-    .select()
-    .from(cliSessions)
-    .where(and(eq(cliSessions.session_id, session_id), eq(cliSessions.kilo_user_id, user.id)))
-    .limit(1);
-
-  if (!existingSession) {
-    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
-  }
-
-  const { signedUrl, key: blobKey } = await generateSignedUploadUrl(
-    session_id,
-    user.id,
-    'sessions',
-    blob_type,
-    content_length
-  );
+  const blobKey = getBlobKey(session_id, 'sessions', blob_type);
 
   const [updatedSession] = await db
     .update(cliSessions)
@@ -78,8 +62,16 @@ export async function POST(request: NextRequest) {
     });
 
   if (!updatedSession) {
-    return NextResponse.json({ error: 'Failed to update session' }, { status: 500 });
+    return NextResponse.json({ error: 'Session not found' }, { status: 404 });
   }
+
+  const { signedUrl } = await generateSignedUploadUrl(
+    session_id,
+    user.id,
+    'sessions',
+    blob_type,
+    content_length
+  );
 
   return NextResponse.json({
     signed_url: signedUrl,

@@ -1,4 +1,5 @@
 import type { Part } from '@kilocode/app-shared/opencode';
+import { deepEqual } from '../deep-equal';
 import type { ReadonlyPart } from '../types';
 import type { MessageInfo } from '../types';
 import type { SessionStorage } from './types';
@@ -73,6 +74,7 @@ function createMemoryStorage(): SessionStorage {
   const storage: SessionStorage = {
     upsertMessage(info) {
       const existing = messages.get(info.id);
+      if (existing && deepEqual(existing, info)) return;
       messages.set(info.id, info);
       if (existing) {
         subscribers.notifyMessage(info.id);

@@ -883,6 +883,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
 
     return {
       connect() {
+        sources.reset();
         liveReadsShouldRun = false;
         applyLiveReadState();
         closeConnection('destroy');
@@ -915,6 +916,7 @@ function createCloudAgentTransport(config: CloudAgentTransportConfig): Transport
       },
 
       destroy() {
+        sources.reset();
         liveReadsShouldRun = false;
         applyLiveReadState();
         cancelReplay();

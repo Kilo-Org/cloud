@@ -248,10 +248,14 @@ describe('versioned native conversation sources', () => {
     expect(running[1]).toMatchObject({
       part: { id: kilo2PartId(message.id, 0), type: 'compaction', auto: true },
     });
-    expect(completed[1]).toEqual(running[1]);
     const restored = readKilo2Messages(session, [completedMessage])[0];
+    expect(completed[0]).toMatchObject({ type: 'message.updated' });
+    // Completion only adds the summary part: the unchanged compaction and
+    // reasoning parts are not re-emitted.
     expect(completed.slice(1)).toEqual(
-      restored.parts.map(part => ({ type: 'message.part.updated', part }))
+      restored.parts
+        .filter(part => isCompactionSummaryPart(part))
+        .map(part => ({ type: 'message.part.updated', part }))
     );
     expect(restored.parts[2]).toMatchObject({
       id: kilo2PartId(message.id, 1),
@@ -575,10 +579,11 @@ describe('versioned native conversation sources', () => {
     // The second text item follows the tool, although its text ordinal is 1.
     expect(partIds(text('session.text.started', 1))).toEqual(['msg_live_000002']);
     expect(partIds(text('session.text.delta', 1, { delta: 'af' }))).toEqual(['msg_live_000002']);
-    // A snapshot that already holds the item keeps its identity, so no part is duplicated.
+    // A snapshot reconciles only the streamed part; the untouched siblings are
+    // not re-emitted, and the item keeps its identity so no part is duplicated.
     expect(
       partIds(snapshot([{ type: 'text', text: 'before' }, tool, { type: 'text', text: 'after' }]))
-    ).toEqual(['msg_live_000000', 'msg_live_000001', 'msg_live_000002']);
+    ).toEqual(['msg_live_000002']);
     expect(partIds(text('session.text.ended', 1, { text: 'after' }))).toEqual(['msg_live_000002']);
     expect(partIds(text('session.reasoning.started', 0))).toEqual(['msg_live_000003']);
   });
@@ -1170,5 +1175,137 @@ describe('absolute remote native attachments display without their file part', (
     });
     expect(hasIncompleteKilo2Assets(unmappedMediaTool)).toBe(true);
     expect(hasUnresolvedKilo2Assets(unmappedMediaTool)).toBe(true);
+  });
+});
+
+describe('conversation source emitted-state diffing', () => {
+  const linearMessage = (content: unknown[], extra: Record<string, unknown> = {}) => ({
+    id: 'msg_linear',
+    type: 'assistant',
+    time: { created: 2 },
+    content,
+    ...extra,
+  });
+
+  it('emits one part update per appended part and nothing for an identical update', () => {
+    const reader = createConversationSourceReader();
+    const read = (message: unknown) =>
+      reader.read(
+        wire('conversation.message.updated', { sessionID: session.id, source, message })
+      ).events;
+    const content = Array.from({ length: 12 }, (_, i) => ({ type: 'text', text: `part ${i}` }));
+    let partUpdates = 0;
+    for (let count = 1; count <= content.length; count += 1) {
+      const events = read(linearMessage(content.slice(0, count)));
+      const emitted = events.filter(event => event.type === 'message.part.updated');
+      expect(emitted).toHaveLength(1);
+      partUpdates += emitted.length;
+    }
+    expect(partUpdates).toBe(content.length);
+
+    // An identical duplicate snapshot emits nothing.
+    expect(read(linearMessage(content))).toEqual([]);
+
+    // A changed display.info emits message.updated but no unchanged parts.
+    const withCompletion = read(linearMessage(content, { time: { created: 2, completed: 9 } }));
+    expect(withCompletion).toEqual([expect.objectContaining({ type: 'message.updated' })]);
+  });
+
+  it('reconciles only the streamed part on the next message update', () => {
+    const reader = createConversationSourceReader();
+    const message = (text: string) => ({
+      id: 'msg_stream',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [
+        { type: 'reasoning', text: 'thinking' },
+        { type: 'text', text },
+      ],
+    });
+    const first = reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source,
+        message: message('a'),
+      })
+    ).events;
+    expect(first.filter(event => event.type === 'message.part.updated')).toHaveLength(2);
+
+    const delta = reader.read(
+      wire('conversation.event', {
+        sessionID: session.id,
+        source: { version: 'v2' },
+        event: {
+          id: 'evt_stream_delta',
+          type: 'session.text.delta',
+          data: {
+            sessionID: session.id,
+            assistantMessageID: message('a').id,
+            ordinal: 0,
+            delta: 'b',
+          },
+        },
+      })
+    ).events;
+    expect(delta).toEqual([
+      expect.objectContaining({
+        type: 'message.part.delta',
+        partId: kilo2PartId(message('a').id, 1),
+      }),
+    ]);
+
+    const next = reader.read(
+      wire('conversation.message.updated', {
+        sessionID: session.id,
+        source,
+        message: message('ab'),
+      })
+    ).events;
+    expect(next).toEqual([
+      {
+        type: 'message.part.updated',
+        part: expect.objectContaining({
+          id: kilo2PartId(message('a').id, 1),
+          text: 'ab',
+        }),
+      },
+    ]);
+  });
+
+  it('expires emitted state after the TTL and invalidates on reset and part removal', () => {
+    let now = 1_000;
+    const reader = createConversationSourceReader({ now: () => now, ttlMs: 100 });
+    const message = {
+      id: 'msg_cache',
+      type: 'assistant',
+      time: { created: 2 },
+      content: [{ type: 'text', text: 'stable' }],
+    };
+    const read = () =>
+      reader.read(
+        wire('conversation.message.updated', { sessionID: session.id, source, message })
+      ).events;
+    const first = read();
+    expect(first).toHaveLength(2);
+    expect(read()).toEqual([]);
+
+    now += 101;
+    expect(read()).toHaveLength(2);
+
+    // A part removal invalidates only that part id.
+    const partId = kilo2PartId(message.id, 0);
+    const removed = {
+      ...wire('conversation.event', {}),
+      streamEventType: 'message.part.removed',
+      data: { sessionID: session.id, messageID: message.id, partID: partId },
+    } as unknown as CloudAgentEvent;
+    reader.read(removed);
+    expect(read()).toEqual([
+      { type: 'message.part.updated', part: expect.objectContaining({ id: partId }) },
+    ]);
+
+    // Reset clears the cache, so the next snapshot re-emits the message.
+    reader.reset();
+    expect(read()).toHaveLength(2);
   });
 });

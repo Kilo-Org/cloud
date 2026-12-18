@@ -60,6 +60,26 @@ describe('createJotaiStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('skips revision bumps and notifications for an equal message', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const rev = store.get(s.atoms.messagesRevision);
+      const cb = jest.fn();
+      store.sub(s.atoms.messagesRevision, cb);
+      const channel = jest.fn();
+      s.subscribe('message:msg-1', channel);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(store.get(s.atoms.messagesRevision)).toBe(rev);
+      expect(cb).not.toHaveBeenCalled();
+      expect(channel).not.toHaveBeenCalled();
+
+      // Control: a changed message still publishes.
+      s.upsertMessage(makeMsg('msg-1', 'assistant'));
+      expect(store.get(s.atoms.messagesRevision)).toBe(rev + 1);
+      expect(channel).toHaveBeenCalledTimes(1);
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));
@@ -103,6 +123,26 @@ describe('createJotaiStorage', () => {
       const parts = s.getParts('msg-1');
       expect(parts).toHaveLength(1);
       expect((parts[0] as Part & { text: string }).text).toBe('new');
+    });
+
+    test('skips revision bumps, notifications and snapshot invalidation for an equal part', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'same'));
+      const before = s.getParts('msg-1');
+      const rev = store.get(s.atoms.partsRevision);
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'same'));
+
+      expect(store.get(s.atoms.partsRevision)).toBe(rev);
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
+
+      // Control: a changed part still publishes and rebuilds.
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'changed'));
+      expect(store.get(s.atoms.partsRevision)).toBe(rev + 1);
+      expect(cb).toHaveBeenCalledTimes(1);
+      expect(s.getParts('msg-1')).not.toBe(before);
     });
 
     test('parts are sorted by ID', () => {

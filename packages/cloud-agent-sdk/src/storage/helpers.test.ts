@@ -538,6 +538,31 @@ describe('upsertPartDroppingStaleSyntheticParts', () => {
 
     expect(result.map(part => part.id)).toEqual(['prt-real']);
   });
+
+  test('returns the stored array without cloning when the incoming part is deeply equal', () => {
+    const arr = upsert([], makeToolPart('p-1', 'running'), 100);
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    try {
+      const equal = upsert(arr, makeToolPart('p-1', 'running'), 200);
+      expect(equal).toBe(arr);
+      expect(cloneSpy).not.toHaveBeenCalled();
+    } finally {
+      cloneSpy.mockRestore();
+    }
+    // The accepted equal update still records its ordering evidence: a stale
+    // terminal whose event time predates it must not settle the running run.
+    const stale = upsert(arr, makeToolPart('p-1', 'completed', { start: 1, end: 150 }), 150);
+    expect(stale).toBe(arr);
+    expect(toolStatus(stale, 'p-1')).toBe('running');
+  });
+
+  test('still drops synthetic placeholders and copies when equality comes with a drop', () => {
+    const synthetic = { ...makePart('optimistic', 'same'), synthetic: true };
+    const stored = makePart('prt-real', 'same');
+    const arr = upsert([synthetic, stored], stored);
+    expect(arr).toHaveLength(1);
+    expect(arr[0]?.id).toBe('prt-real');
+  });
 });
 
 describe('tool part lifecycle ordering', () => {

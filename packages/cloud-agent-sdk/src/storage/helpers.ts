@@ -1,6 +1,7 @@
 import type { Part, TextPart } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import { partSettledAt } from '../part-utils';
+import { deepEqual } from '../deep-equal';
 import { isPreviewOfStoredTool } from '../tool-detail-marker';
 import type { SessionSubscriptionKey } from './types';
 
@@ -260,7 +261,16 @@ function upsertPartDroppingStaleSyntheticParts(
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
     !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
+  const needsDropSynthetic =
+    shouldDropSynthetic &&
+    arr.some(
+      existing =>
+        existing.id !== part.id &&
+        existing.messageID === messageId &&
+        existing.type === part.type &&
+        Reflect.get(existing, 'synthetic') === true
+    );
+  const filtered = needsDropSynthetic
     ? arr.filter(
         existing =>
           existing.id === part.id ||
@@ -285,6 +295,17 @@ function upsertPartDroppingStaleSyntheticParts(
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
     if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
+    if (existing !== undefined && filtered === arr && deepEqual(existing, part)) {
+      // Identical to the stored part: keep the stored array without copying or
+      // cloning, while still recording the ordering evidence this update won on.
+      rememberPartUpdateTime(
+        evidence,
+        messageId,
+        existing.id,
+        eventTime ?? partSettledAt(part) ?? storedEventTime
+      );
+      return arr;
+    }
     // The rejection paths above drop the incoming part, so they must not pay
     // for a copy of it.
     const nextPart = clonePart(part);

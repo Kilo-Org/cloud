@@ -2,6 +2,7 @@ import { atom } from 'jotai';
 import type { Atom } from 'jotai';
 import type { createStore } from 'jotai';
 import type { Part } from '@kilocode/app-shared/opencode';
+import { deepEqual } from '../deep-equal';
 import type { ReadonlyPart } from '../types';
 import type { MessageInfo } from '../types';
 import type { SessionStorage } from './types';
@@ -191,6 +192,7 @@ function createJotaiStorage(
     upsertMessage(info) {
       flushPendingDeltas();
       const existing = messagesMap.get(info.id);
+      if (existing && deepEqual(existing, info)) return;
       messagesMap.set(info.id, info);
       bumpMessagesRevision();
       if (existing) {

@@ -4,8 +4,9 @@ import {
   kilo2ConversationMessageSchema,
   kilo2PartId,
 } from '@kilocode/session-ingest-contracts';
-import { normalize, type ChatEvent, type NormalizedEvent } from './normalizer';
+import { normalize, type NormalizedEvent } from './normalizer';
 import { setBounded } from './bounded-map';
+import { deepEqual } from './deep-equal';
 import type { CloudAgentEvent } from './cloud-conversation-schemas';
 import {
   projectKilo2Message,
@@ -18,6 +19,20 @@ import {
 import type { SessionSnapshot } from './types';
 
 const MAX_TRACKED_MESSAGES = 2048;
+const DEFAULT_EMITTED_TTL_MS = 5 * 60 * 1000;
+
+type EmittedMessage = {
+  info: SessionSnapshot['messages'][number]['info'];
+  parts: Map<string, SessionSnapshot['messages'][number]['parts'][number]>;
+  updatedAt: number;
+};
+
+export type ConversationSourceReaderOptions = {
+  /** Injectable clock for deterministic TTL tests. */
+  now?: () => number;
+  /** How long an emitted message snapshot stays valid. */
+  ttlMs?: number;
+};
 
 const conversationEnvelopeSchema = z.object({ type: z.string(), properties: z.unknown() });
 
@@ -53,11 +68,38 @@ function layoutFromProjected(
   return { positions, next };
 }
 
-export function createConversationSourceReader() {
+export function createConversationSourceReader(options: ConversationSourceReaderOptions = {}) {
+  const now = options.now ?? Date.now;
+  const ttlMs = options.ttlMs ?? DEFAULT_EMITTED_TTL_MS;
   const completed = new Set<string>();
   // Native content order is array position; a text event names its part by ordinal.
   const layouts = new Map<string, Kilo2ContentLayout>();
   const reasoningStarts = new Map<string, Map<string, number>>();
+  // Last emitted info and parts per message so an update that only appends or
+  // changes one part does not re-emit the whole message.
+  const emitted = new Map<string, EmittedMessage>();
+  function readEmitted(messageId: string): EmittedMessage | undefined {
+    const entry = emitted.get(messageId);
+    if (!entry) return undefined;
+    if (now() - entry.updatedAt > ttlMs) {
+      emitted.delete(messageId);
+      return undefined;
+    }
+    return entry;
+  }
+  function invalidateEmittedPart(messageId: string, partId: string): void {
+    const entry = readEmitted(messageId);
+    if (entry) entry.parts.delete(partId);
+  }
+  function invalidateEmitted(events: NormalizedEvent[]): void {
+    for (const event of events) {
+      if (event.type === 'message.removed') {
+        emitted.delete(event.messageId);
+      } else if (event.type === 'message.part.removed') {
+        invalidateEmittedPart(event.messageId, event.partId);
+      }
+    }
+  }
   function observeReasoning(
     messageId: string,
     parts: SessionSnapshot['messages'][number]['parts']
@@ -99,10 +141,26 @@ export function createConversationSourceReader() {
       const display = projectKilo2Message(source.session, message, parentID);
       if (!display) return [];
       observeReasoning(message.id, display.parts);
-      return [
-        { type: 'message.updated', info: display.info },
-        ...display.parts.map((part): ChatEvent => ({ type: 'message.part.updated', part })),
-      ];
+      const previous = readEmitted(message.id);
+      const events: NormalizedEvent[] = [];
+      if (!previous || !deepEqual(previous.info, display.info)) {
+        events.push({ type: 'message.updated', info: display.info });
+      }
+      const nextParts = new Map<string, SessionSnapshot['messages'][number]['parts'][number]>();
+      for (const part of display.parts) {
+        nextParts.set(part.id, part);
+        const previousPart = previous?.parts.get(part.id);
+        if (!previousPart || !deepEqual(previousPart, part)) {
+          events.push({ type: 'message.part.updated', part });
+        }
+      }
+      setBounded(
+        emitted,
+        message.id,
+        { info: display.info, parts: nextParts, updatedAt: now() },
+        MAX_TRACKED_MESSAGES
+      );
+      return events;
     }
     if (type !== 'conversation.event') return [];
     const parsed = kilo2ConversationEventSchema.safeParse(properties);
@@ -121,6 +179,7 @@ export function createConversationSourceReader() {
       data.data.assistantMessageID,
       positionOf(data.data.assistantMessageID, kind, data.data.ordinal)
     );
+    invalidateEmittedPart(data.data.assistantMessageID, id);
     if (event.type.endsWith('.delta'))
       return [
         {
@@ -185,7 +244,15 @@ export function createConversationSourceReader() {
           };
       }
       const event = normalize(raw);
-      return { source: { version: 'v1' }, events: event ? [event] : [] };
+      const events = event ? [event] : [];
+      invalidateEmitted(events);
+      return { source: { version: 'v1' }, events };
+    },
+    reset(): void {
+      emitted.clear();
+      completed.clear();
+      layouts.clear();
+      reasoningStarts.clear();
     },
   };
 }

@@ -58,6 +58,19 @@ describe('createMemoryStorage', () => {
       expect(s.getMessageInfo('msg-1')?.role).toBe('assistant');
     });
 
+    test('an equal message notifies nothing', () => {
+      s.upsertMessage(makeMsg('msg-1'));
+      const messageCb = jest.fn();
+      const idsCb = jest.fn();
+      s.subscribe('message:msg-1', messageCb);
+      s.subscribe('messageIds', idsCb);
+
+      s.upsertMessage(makeMsg('msg-1'));
+
+      expect(messageCb).not.toHaveBeenCalled();
+      expect(idsCb).not.toHaveBeenCalled();
+    });
+
     test('messages are sorted by ID', () => {
       s.upsertMessage(makeMsg('c'));
       s.upsertMessage(makeMsg('a'));
@@ -101,6 +114,18 @@ describe('createMemoryStorage', () => {
       const parts = s.getParts('msg-1');
       expect(parts).toHaveLength(1);
       expect((parts[0] as Part & { text: string }).text).toBe('new');
+    });
+
+    test('an equal part notifies nothing and keeps the snapshot', () => {
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'same'));
+      const before = s.getParts('msg-1');
+      const cb = jest.fn();
+      s.subscribe('parts:msg-1', cb);
+
+      s.upsertPart('msg-1', makePart('p-1', 'msg-1', 'same'));
+
+      expect(cb).not.toHaveBeenCalled();
+      expect(s.getParts('msg-1')).toBe(before);
     });
 
     test('parts are sorted by ID', () => {

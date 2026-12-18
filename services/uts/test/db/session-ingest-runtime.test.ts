@@ -7,6 +7,7 @@ import {
   type RuntimeTokenStore,
   identityStoreRuntimeTokens,
 } from '../../src/session-ingest-runtime/store';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -403,6 +404,104 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     } finally {
       await owner.query('ROLLBACK');
     }
+  });
+
+  it('denies a required-SSO organization without calling the SSO port', async () => {
+    const orgId = randomUUID();
+    const accountId = await insertAccount();
+    authorityFixture.policy(orgId, 'required').member(accountId, orgId, 'member');
+    const parent = { id: randomUUID(), accountId, orgId, root: rootSession() };
+    await insertParent(parent);
+    let ssoCalls = 0;
+    const ports: AuthorityPorts = {
+      orgs: authorityFixture.orgs,
+      sso: async () => {
+        ssoCalls++;
+        return { outcome: 'retry' };
+      },
+    };
+    const store = identityStoreRuntimeTokens(
+      new IdentityStore(await db.connect('uts_app_a')),
+      ports
+    );
+    expect(await store(input(parent))).toEqual({ outcome: 'membership_denied' });
+    expect(ssoCalls).toBe(0);
+  });
+
+  it('fences a versioned membership behind a newer subject operation', async () => {
+    const orgId = randomUUID();
+    const accountId = await insertAccount();
+    authorityFixture.organization(orgId).policy(orgId, 'off').member(accountId, orgId, 'member');
+    const parent = { id: randomUUID(), accountId, orgId, root: rootSession() };
+    await insertParent(parent);
+    const version = 41;
+    const ports: AuthorityPorts = {
+      orgs: async request => {
+        const answer = await authorityFixture.orgs(request);
+        return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+      },
+      sso: authorityFixture.sso,
+    };
+    await owner.query(
+      `INSERT INTO uts.subject_operations
+         (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+       VALUES ($1, 'membership_sync', $2, $3, '[]'::jsonb, now(), now() + interval '7 days')`,
+      [randomUUID(), accountId, version + 1]
+    );
+    const store = identityStoreRuntimeTokens(
+      new IdentityStore(await db.connect('uts_app_a')),
+      ports
+    );
+    await expect(store(input(parent))).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+  });
+
+  it('refuses a prepared authority hold retryable and mints once it aborts', async () => {
+    const parent = await livePersonalParent();
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('03', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), parent.accountId]
+    );
+    await expect(mint(input(parent))).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    await owner.query(
+      `UPDATE uts.authority_holds
+       SET state = 'aborted', resolved_at = now()
+       WHERE subject = $1`,
+      [parent.accountId]
+    );
+    expect((await mint(input(parent))).outcome).toBe('issued');
+  });
+
+  it('validates the requested lifetime before touching the database', async () => {
+    await expect(
+      mint(
+        input(
+          { id: randomUUID(), accountId: 'x', orgId: null, root: rootSession() },
+          { maxLifetimeSeconds: 0 }
+        )
+      )
+    ).rejects.toMatchObject({
+      failure: 'permanent',
+      sqlState: '22023',
+    });
+    await expect(
+      mint(
+        input(
+          { id: randomUUID(), accountId: 'x', orgId: null, root: rootSession() },
+          { maxLifetimeSeconds: 301 }
+        )
+      )
+    ).rejects.toMatchObject({
+      failure: 'permanent',
+      sqlState: '22023',
+    });
   });
 
   it('keeps an expired parent as the tombstone of its id', async () => {

@@ -6,7 +6,10 @@ import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
-import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
+import {
+  persistVerifiedNativeAdmission,
+  verifyNativeAdmissionOrRefuse,
+} from '@/lib/auth/native-admission-gate';
 import {
   admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
@@ -41,12 +44,10 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const admission = await verifyNativeAdmissionOrRefuse(parsed.data);
+  const admission = await verifyNativeAdmissionOrRefuse(parsed.data, { recovery: true });
   if (!admission.ok) return admission.response;
-  const { existingKeyUserId } = admission.verification;
-  if (existingKeyUserId && existingKeyUserId !== user.id) {
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
+  const persisted = await persistVerifiedNativeAdmission(user.id, admission.verification);
+  if (!persisted.ok) return persisted.response;
 
   // SSO is a proof only for accounts that must sign in through it. Everyone
   // else proves this change with the email code or a passkey assertion.

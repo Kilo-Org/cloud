@@ -18,6 +18,12 @@ export const UTS_AUTHORIZE_PATH = '/authorize';
 export const UTS_TOKEN_PATH = '/token';
 export const UTS_REVOKE_PATH = '/revoke';
 export const UTS_INTROSPECT_PATH = '/introspect';
+/** RFC 9126: the pushed authorization request endpoint, on the issuer origin. */
+export const UTS_PAR_PATH = '/par';
+/** RFC 9126 section 2.2: the URN prefix of every `request_uri` the PAR endpoint issues. */
+export const UTS_PAR_REQUEST_URI_PREFIX = 'urn:ietf:params:oauth:request_uri:';
+/** RFC 9126 section 2.2: seconds a pushed `request_uri` stays usable (`expires_in`). */
+export const UTS_PAR_EXPIRES_IN_SECONDS = 90;
 /** OIDC Core 1.0 section 5.3: the UserInfo endpoint, on the issuer origin. */
 export const UTS_USERINFO_PATH = '/userinfo';
 /** OIDC RP-Initiated Logout 1.0 section 2: the end-session endpoint, on the issuer origin. */
@@ -26,6 +32,11 @@ export const UTS_END_SESSION_PATH = '/logout';
 export const UTS_LOGOUT_TOKEN_JWT_TYPE = 'logout+jwt';
 /** OIDC Back-Channel Logout 1.0 section 2.4: the one member of a Logout Token's `events`. */
 export const OIDC_BACKCHANNEL_LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
+/**
+ * The OIDC `prompt` values `/authorize` honors (OIDC Core 1.0 section 3.1.2.1; `create` from
+ * Initiating User Registration via OpenID Connect 1.0); `select_account` is not offered.
+ */
+export const OIDC_PROMPT_VALUES = ['none', 'login', 'consent', 'create'] as const;
 /** The `typ` header of an `id_token` (OIDC Core 1.0 section 2, RFC 7519 section 5.1). */
 export const UTS_ID_TOKEN_JWT_TYPE = 'JWT';
 
@@ -265,6 +276,11 @@ export const OAUTH_ERROR_CODES = [
   'request_not_supported',
   /** OIDC Core 1.0 section 6.2: the client sent a `request_uri` parameter. */
   'request_uri_not_supported',
+  /**
+   * RFC 9470 section 4 (OpenID Connect Unmet Authentication Requirements 1.0): no requested
+   * `acr_values` is one UTS offers, or the sign-in did not reach the requested level.
+   */
+  'unmet_authentication_requirements',
   /** RFC 9396 section 5: `authorization_details` is malformed or names an unsupported type. */
   'invalid_authorization_details',
 ] as const;

@@ -48,11 +48,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  BENCHMARK_CATALOG_BEARER_ACCEPT:
-    description: Production non-secret Vercel configuration variable `BENCHMARK_CATALOG_BEARER_ACCEPT` for kilocode-ai-gateway.
-    production: legacy-and-uts
-    targets:
-      - vercel:kilocode-ai-gateway
   BITBUCKET_CLIENT_ID:
     description: Production non-secret Vercel config for BITBUCKET_CLIENT_ID.
     production: Jc3XkYW8EsEw8wGIu5j8CE3J0HjFN2V5
@@ -206,12 +201,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  CODING_PLANS_PURCHASE_ENABLED:
-    description: Production non-secret Vercel config for CODING_PLANS_PURCHASE_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
   CUSTOMERIO_SITE_ID:
     description: Production non-secret Vercel config for CUSTOMERIO_SITE_ID.
     production: df4352aa36a2ec607b81
@@ -296,18 +285,6 @@ vars:
       - vercel:kilocode-app
   EMAIL_SIGNUPS_ENABLED:
     description: Production non-secret Vercel config for EMAIL_SIGNUPS_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
-  ENKRYPT_PUBLICATION_ENABLED:
-    description: Production non-secret Vercel config for ENKRYPT_PUBLICATION_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
-  ENKRYPT_SYNC_ENABLED:
-    description: Production non-secret Vercel config for ENKRYPT_SYNC_ENABLED.
     production: 'true'
     targets:
       - vercel:kilocode-ai-gateway
@@ -506,27 +483,13 @@ vars:
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
       - vercel:kilocode-ai-gateway-secure-proxy
-  KILO_API_BEARER_ACCEPT:
-    description: Production non-secret Vercel config for KILO_API_BEARER_ACCEPT.
-    production: legacy-and-uts-additive
-    targets:
-      - vercel:kilocode-app
   KILO_CHAT_INTERNAL_URL:
     description: Production non-secret Vercel config for KILO_CHAT_INTERNAL_URL.
     production: https://chat.kiloapps.io
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  KILO_GATEWAY_BEARER_ACCEPT:
-    description: Production non-secret Vercel config for KILO_GATEWAY_BEARER_ACCEPT.
-    production: legacy-and-uts-additive
-    targets:
-      - vercel:kilocode-ai-gateway
-  KILO_ORG_LOCK_ENABLED:
-    description: Production non-secret Vercel config for KILO_ORG_LOCK_ENABLED.
-    production: 'true'
-    targets:
-      - vercel:kilocode-app
+
   LINEAR_CLIENT_ID:
     description: Production non-secret Vercel config for LINEAR_CLIENT_ID.
     production: 2862ce1d510393e7b853f24d11cc12ec
@@ -698,12 +661,6 @@ vars:
     targets:
       - vercel:kilocode-ai-gateway
       - vercel:kilocode-app
-  PAID_CREDIT_EXPIRATION_EFFECTIVE_AT:
-    description: Production non-secret Vercel config for PAID_CREDIT_EXPIRATION_EFFECTIVE_AT.
-    production: '2026-10-27T12:00:00Z'
-    targets:
-      - vercel:kilocode-ai-gateway
-      - vercel:kilocode-app
   POSTGRES_CONNECT_TIMEOUT:
     description: Production non-secret Vercel config for POSTGRES_CONNECT_TIMEOUT.
     production: '10000'
@@ -759,11 +716,6 @@ vars:
     production: https://kilocode-ai-gateway-secure-proxy.vercel.app
     targets:
       - vercel:kilocode-ai-gateway
-  SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START:
-    description: Production non-secret Vercel config for SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START.
-    production: '2026-06-22T00:00:00.000Z'
-    targets:
-      - vercel:kilocode-app
   SECURITY_AUTO_ANALYSIS_WORKER_URL:
     description: Production non-secret Vercel config for SECURITY_AUTO_ANALYSIS_WORKER_URL.
     production: https://security-auto-analysis.kilosessions.ai

@@ -162,7 +162,7 @@ with welcome-promo overrides. Yearly subscriptions use a flat 50% monthly bonus.
 
 ### Paid Base-Credit Expiry (approved target behavior)
 
-These rules extend rules 8-12 and take effect only after `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` is set.
+These rules extend rules 8-12 and take effect from `PAID_CREDIT_EXPIRATION_EFFECTIVE_AT` (`2026-10-27T12:00:00Z`).
 
 - A base grant issued under `one_year` terms MUST expire one calendar year (UTC) after its own issuance. February 29
   MUST clamp to February 28. Yearly cadence anchors each monthly allotment to its issuance, not to the annual payment.

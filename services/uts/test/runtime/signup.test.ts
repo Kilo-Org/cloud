@@ -29,7 +29,6 @@ const MAIL = {
   UTS_MAIL_ALLOWED_RECIPIENTS: '@example.test',
   SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
   SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
-  SIGNIN_APPLE_ENABLED: 'true',
   SIGNIN_APPLE_CLIENT_ID: 'apple-client',
   SIGNIN_APPLE_TEAM_ID: 'TEAM',
   SIGNIN_APPLE_KEY_ID: 'KEYID',

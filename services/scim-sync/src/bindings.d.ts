@@ -10,7 +10,6 @@ declare global {
    * shape assignable to `Cloudflare.Env`, so the Durable Object stays a `DurableObject`.
    */
   type Env = Omit<ScimSyncBindings, 'STS'> & {
-    SCIM_PROTECTION_BYPASS?: string;
     STS_BROKER_CALLER_HMAC_KEY?: string;
     STS?: Service & BundleBinding & NonNullable<WebInternalAuthEnv['STS']>;
   };

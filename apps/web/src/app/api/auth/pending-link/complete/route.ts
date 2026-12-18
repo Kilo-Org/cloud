@@ -5,7 +5,7 @@ import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { browserProblemResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
-import { isSameOrigin } from '@/lib/auth/same-origin';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
   clearPendingLinkCookie,
   completePendingLink,
@@ -146,7 +146,7 @@ export const POST = withRestTiming('/api/auth/pending-link/complete', async (req
 });
 
 async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): Promise<Response> {
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginSubmission(request)) {
     return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
   }
 

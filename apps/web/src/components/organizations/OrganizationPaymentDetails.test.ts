@@ -184,20 +184,12 @@ beforeEach(() => {
   });
 });
 
-function renderPaymentDetails({
-  role = 'owner' as OrganizationRole,
-  isLocked = true,
-  isAutoTopUpEnabled = true,
-} = {}) {
+function renderPaymentDetails({ role = 'owner' as OrganizationRole, isLocked = true } = {}) {
   return renderToStaticMarkup(
     createElement(
       LockableContainerProvider,
       { value: { isLocked, tooltipWhenLocked: 'Upgrade to Use' } },
-      createElement(OrganizationPaymentDetails, {
-        organizationId: 'org_123',
-        role,
-        isAutoTopUpEnabled,
-      })
+      createElement(OrganizationPaymentDetails, { organizationId: 'org_123', role })
     )
   );
 }

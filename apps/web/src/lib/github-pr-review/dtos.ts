@@ -193,9 +193,14 @@ export const GitHubPrReviewReviewThreadsResultSchema = z
     threads: z.array(GitHubPrReviewReviewThreadSchema),
     conversation: z.array(GitHubPrReviewReviewCommentSchema),
     nextCursor: z.string().nullable(),
-    // Present only when the result is partial; omitted for complete listings
-    // so PRs under the ceiling keep the existing result shape.
+    // Present only when the issue-comment conversation was cut at its page
+    // ceiling; omitted for complete listings so PRs under the ceiling keep the
+    // existing result shape. Mobile reads this as conversation truncation.
     truncated: z.boolean().optional(),
+    // Present only when any review thread stopped reading its comments at the
+    // per-thread page ceiling. Kept separate from `truncated` so a cut thread
+    // is never reported as a cut conversation.
+    threadCommentsTruncated: z.boolean().optional(),
   })
   .strict();
 export type GitHubPrReviewReviewThreadsResult = z.infer<
@@ -242,7 +247,16 @@ export const FILE_READ_TOO_LARGE_MESSAGE = `The file exceeds the ${FILE_READ_MAX
 export const CHECKS_PAGE_SIZE = 100;
 export const CHECKS_MAX_PAGES = 5;
 export const REVIEW_THREADS_PAGE_SIZE = 50;
-export const REVIEW_THREAD_COMMENTS_PAGE_SIZE = 50;
+// GitHub's GraphQL connection node limit. Threads with <= 100 comments need no
+// follow-up request.
+export const REVIEW_THREAD_COMMENTS_PAGE_SIZE = 100;
+// Per-thread comment pagination ceiling (1 initial page + at most 4 follow-up
+// pages = 500 comments max), matching CHECKS_MAX_PAGES and
+// CONVERSATION_COMMENTS_MAX_PAGES.
+export const REVIEW_THREAD_COMMENTS_MAX_PAGES = 5;
+// Overflow threads whose follow-up comment pages are batched into one aliased
+// GraphQL request.
+export const REVIEW_THREAD_COMMENTS_BATCH_SIZE = 10;
 // Conversation (issue) comments on the first listReviewThreads page only.
 // Page size 100, at most 5 pages — same ceiling spirit as bot review-comment
 // pagination (bot/platforms/github.ts). Past the cap, the result carries

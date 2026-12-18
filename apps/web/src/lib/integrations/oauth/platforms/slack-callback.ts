@@ -23,6 +23,7 @@ import {
   resolveOAuthCallbackActor,
   cancelMissingCodeProviderOAuthAttempt,
   organizationAccessDenialErrorCode,
+  signedOrganizationScopeMismatchResponse,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
@@ -53,6 +54,15 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       );
     }
     const user = actor.user;
+
+    const verifiedOwner = verified?.owner ? parseOAuthStateOwner(verified.owner) : null;
+    if (actor.status === 'web_session') {
+      const scopeMismatch = signedOrganizationScopeMismatchResponse(
+        actor.auth,
+        verifiedOwner?.type === 'org' ? verifiedOwner.id : undefined
+      );
+      if (scopeMismatch) return scopeMismatch;
+    }
 
     // Handle OAuth errors from Slack
     if (error) {

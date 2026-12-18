@@ -3863,7 +3863,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           operation: 'clone',
           route: 'managed',
           termination: 'nonzero_exit',
-          httpStatus: 502,
+          errorClass: 'repository_not_found',
+          httpStatus: 404,
         },
       });
       await waitFor(() =>
@@ -3883,7 +3884,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           gitOperation: 'clone',
           gitRoute: 'managed',
           gitTermination: 'nonzero_exit',
-          httpStatus: 502,
+          gitErrorClass: 'repository_not_found',
+          httpStatus: 404,
         })
       );
     } finally {
@@ -4246,6 +4248,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'bitbucket',
               reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
@@ -4263,15 +4266,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
           sessionId: SESSION,
           reason: 'recovery_failed',
           summaryWrite: 'attempted_exit_nonzero',
+          summaryWriteErrorClass: 'diffstat_limit',
         },
       ]);
       expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
-      // The value is log-only: the forwarded warning keeps its text and provider.
+      // Both values are log-only: the forwarded warning keeps its text and provider.
       expect(
         peer.events
           .flatMap(entry => entry.notification.events)
-          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
-      ).toEqual([false]);
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([[false, false]]);
 
       // A value outside the fixed enum is dropped, so command text cannot reach the log.
       wrapper.send({
@@ -4286,6 +4293,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'unverified',
               reviewPublicationRecoveryProvider: 'bitbucket',
               reviewPublicationSummaryWrite: 'bb comments create 42',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
@@ -4309,11 +4317,52 @@ describe('SandboxControlV2 routes and forwarding', () => {
         reason: 'unverified',
       });
       expect(JSON.stringify(withFields.mock.calls)).not.toContain('bb comments create');
+
+      // An invalid error class is dropped while the valid summary write value stays.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'unverified',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+              reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'provider secret detail',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+          .at(-1)
+      ).toEqual({
+        event: 'code_review_bitbucket_publication_recovery_warning',
+        sessionId: SESSION,
+        reason: 'unverified',
+        summaryWrite: 'attempted_exit_nonzero',
+      });
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('provider secret detail');
       expect(
         peer.events
           .flatMap(entry => entry.notification.events)
-          .map(event => 'reviewPublicationSummaryWrite' in event.properties)
-      ).toEqual([false, false]);
+          .map(event => [
+            'reviewPublicationSummaryWrite' in event.properties,
+            'reviewPublicationSummaryWriteErrorClass' in event.properties,
+          ])
+      ).toEqual([
+        [false, false],
+        [false, false],
+        [false, false],
+      ]);
 
       // A GitLab warning keeps the fields it had before the stop signal existed.
       wrapper.send({
@@ -4328,12 +4377,13 @@ describe('SandboxControlV2 routes and forwarding', () => {
               gitLabReviewRecoveryWarning: 'recovery_failed',
               reviewPublicationRecoveryProvider: 'gitlab',
               reviewPublicationSummaryWrite: 'attempted_exit_nonzero',
+              reviewPublicationSummaryWriteErrorClass: 'diffstat_limit',
             },
           },
         ],
       });
       await waitFor(() =>
-        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(3)
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(4)
       );
       expect(
         withFields.mock.calls

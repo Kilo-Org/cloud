@@ -203,6 +203,40 @@ describe('egress failure diagnostics at the transparent listeners', () => {
     }
   });
 
+  it('records TLS per-source listener cap rejections', async () => {
+    const f = fixture();
+    const c = diagnosticCollector();
+    const proxy = createTransparentTlsServer({
+      leases: f.leases,
+      resolve: async () => [publicAddress],
+      certificate: host => certificates.certificate(host),
+      diagnostics: c.diagnostics,
+      maxConnections: 16,
+      maxConnectionsPerSource: 1,
+    });
+    const port = await listen(proxy.server);
+    const first = connectTcp({ host: '127.0.0.1', port });
+    first.on('error', () => {});
+    await once(first, 'connect');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const second = connectTcp({ host: '127.0.0.1', port });
+    second.on('error', () => {});
+    try {
+      await expectDiagnostic(c, {
+        reason: 'listener_max_connections',
+        destinationBucket: 'unknown',
+        protocol: 'https',
+        count: 1,
+      });
+    } finally {
+      first.destroy();
+      second.destroy();
+      proxy.close();
+      f.leases.close();
+      c.diagnostics.close();
+    }
+  });
+
   it('records HTTP per-source listener cap rejections', async () => {
     const f = fixture({ allowlist: ['example.com'] });
     const c = diagnosticCollector();

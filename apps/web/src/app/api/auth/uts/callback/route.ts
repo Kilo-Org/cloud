@@ -14,6 +14,15 @@ import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-au
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  DBSC_REGISTRATION_HEADER,
+  dbscOriginSupported,
+  dbscRegistrationEnabled,
+  dbscRegistrationHeader,
+  dbscRegistrationScope,
+  mintDbscChallenge,
+} from '@kilocode/web-shared/lib/uts-bff/dbsc';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import {
   consumeBrowserContinuation,
   ownsBrowserReservation,
   publishBrowserAuthority,
@@ -33,6 +42,24 @@ const ROUTE = '/api/auth/uts/callback';
 /** One structured line per retryable 503: a fixed reason code only, never request values. */
 function warnCallbackRetry503(reason: string, retryAfterSeconds: number | null = null): void {
   console.warn(JSON.stringify({ event: 'uts.callback.retry_503', reason, retryAfterSeconds }));
+}
+
+/**
+ * Chrome carries the callback's initiator into its registration POST. A cross-site issuer
+ * navigation can leave that POST without Lax cookies. Keep the existing cookie policy: this
+ * attempt then gets 401 and the original sign-in still works. Verify registration and refresh
+ * on real Chrome before turning on `UTS_BROWSER_DBSC` in a deployment.
+ */
+async function dbscRegistration(appOrigin: string, generation: string): Promise<string | null> {
+  if (!dbscRegistrationEnabled() || !dbscOriginSupported(appOrigin)) return null;
+  try {
+    const secret = await readNextAuthSecret();
+    return dbscRegistrationHeader(
+      mintDbscChallenge(secret, dbscRegistrationScope(appOrigin, generation))
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -190,12 +217,15 @@ export async function GET(request: NextRequest): Promise<Response> {
         method: 'uts',
         userId: outcome.userId,
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
-      const attributionProofCookie = await createAfterSignInAttributionProofCookie({
-        userId: outcome.userId,
-        destination: outcome.location,
-        secure,
-      }).catch(() => null);
-      return browserSessionResponse({
+      const [attributionProofCookie, registration] = await Promise.all([
+        createAfterSignInAttributionProofCookie({
+          userId: outcome.userId,
+          destination: outcome.location,
+          secure,
+        }).catch(() => null),
+        dbscRegistration(setup.appOrigin, generation),
+      ]);
+      const response = browserSessionResponse({
         status: 303,
         location: outcome.location,
         setCookies: [
@@ -208,6 +238,8 @@ export async function GET(request: NextRequest): Promise<Response> {
             : []),
         ],
       });
+      if (registration !== null) response.headers.set(DBSC_REGISTRATION_HEADER, registration);
+      return response;
     }
     case 'retry':
       // The retry page tells the browser to reload, so the claim must be claimable again once the

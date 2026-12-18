@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 
 import { createElement as h, StrictMode } from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -1159,6 +1159,7 @@ describe('agents session view integration', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Retrying did not help');
     });
+    expect(container.textContent?.match(/Retrying did not help/g)).toHaveLength(1);
     const labels = [...container.querySelectorAll('button')].map(button => button.textContent);
     expect(labels).not.toContain('Retry');
     expect(labels).toContain('Dismiss');
@@ -1534,6 +1535,20 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Dismiss');
   });
 
+  it('shows Add credits instead of Retry and suppresses failed-prompt banner for credits errors', async () => {
+    storedAtomValues['error'] = 'Insufficient credits. Please add at least $1 to continue.';
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+
+    expect(container.textContent).toContain('Add credits');
+    expect(container.textContent).not.toContain('Message failed to send');
+    expect([...container.querySelectorAll('button')].every(b => b.textContent !== 'Retry')).toBe(
+      true
+    );
+  });
+
   it('suppresses error atom Retry while failed-prompt recovery is active', async () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['failedPrompt'] = 'hello world';
@@ -1633,6 +1648,37 @@ describe('agents session view integration', () => {
         mode: 'code',
         model: 'gpt-4',
       },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for composer send', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['canSend'] = true;
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const textarea = container.querySelector('textarea');
+    fireEvent.change(textarea!, { target: { value: 'hello' } });
+    fireEvent.click(
+      [...container.querySelectorAll('button')].find(b => b.textContent === 'Send message')!
+    );
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: '' },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for failed-prompt retry', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
+    fireEvent.click(retryBtn!);
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello world', mode: 'code', model: '' },
     });
   });
 
@@ -1779,9 +1825,49 @@ describe('agents session view integration', () => {
     expect(compactBtn?.getAttribute('disabled')).not.toBeNull();
   });
 
+  const originalScrollIntoView = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'scrollIntoView'
+  );
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'offsetHeight'
+  );
+  const originalScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
+
+  const restoreProperty = (
+    target: object,
+    key: string,
+    descriptor: PropertyDescriptor | undefined
+  ): void => {
+    if (descriptor) {
+      Object.defineProperty(target, key, descriptor);
+    } else {
+      Reflect.deleteProperty(target, key);
+    }
+  };
+
+  const restorePickerDomStubs = (): void => {
+    restoreProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView);
+    restoreProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+    restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
+  };
+
   async function renderWithPicker(sessionType: string, protocol: string) {
-    // Jsdom has no scrollIntoView; the picker scrolls its selected row into view.
+    // Jsdom has no layout or scrolling; the virtualized picker needs the dialog
+    // to report a viewport height before it mounts any rows.
     Element.prototype.scrollIntoView = () => {};
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.getAttribute('role') === 'dialog' ? 600 : 0;
+      },
+    });
+    Object.defineProperty(Element.prototype, 'scrollTo', {
+      configurable: true,
+      value: () => {},
+      writable: true,
+    });
     storedModelOptions = [gatewayModel, { ...gatewayModel, id: 'c/d', name: 'C D' }];
     storedAtomValues['activeSessionType'] = sessionType;
     storedAtomValues['remoteModelState'] = {
@@ -1793,6 +1879,11 @@ describe('agents session view integration', () => {
     const view = await renderView();
     return view;
   }
+
+  // eslint-disable-next-line vitest/no-hooks, vitest/prefer-hooks-on-top -- restore DOM stubs after picker tests
+  afterEach(() => {
+    restorePickerDomStubs();
+  });
 
   it('shows the session model in the composer picker for a cloud-agent session', async () => {
     storedAtomValues['sessionConfig'] = { mode: 'code', model: 'a/b' };

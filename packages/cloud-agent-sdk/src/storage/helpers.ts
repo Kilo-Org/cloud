@@ -1,7 +1,7 @@
 import type { Part, TextPart } from '@kilocode/app-shared/opencode';
 import type { ReadonlyPart } from '../types';
 import { partSettledAt } from '../part-utils';
-import { isPreviewOfStoredTool } from '../tool-detail-marker';
+import { isPreviewOfStoredTool, TOOL_DETAIL_MARKER_FIELD } from '../tool-detail-marker';
 import type { SessionSubscriptionKey } from './types';
 
 function messageIdKey(value: string): string {
@@ -284,7 +284,14 @@ function upsertPartDroppingStaleSyntheticParts(
     }
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
-    if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
+    if (
+      existing !== undefined &&
+      existing.type === 'tool' &&
+      part.type === 'tool' &&
+      Reflect.get(part, TOOL_DETAIL_MARKER_FIELD) != null &&
+      isPreviewOfStoredTool(existing, part)
+    )
+      return arr;
     // The rejection paths above drop the incoming part, so they must not pay
     // for a copy of it.
     const nextPart = clonePart(part);

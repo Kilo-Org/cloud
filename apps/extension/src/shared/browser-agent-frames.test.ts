@@ -896,3 +896,29 @@ describe('out-of-process iframes', () => {
     ]);
   });
 });
+
+describe('snapshot probe caching', () => {
+  it('reuses each readable frame’s isolated world across snapshots on one session', async () => {
+    const worlds: string[] = [];
+    let nextContextId = 0;
+    const session = createFakeSession({
+      ...snapshotHandlers(CHILD_TREE),
+      'DOM.getFrameOwner': () => ({ backendNodeId: 10 }),
+      'Page.createIsolatedWorld': params => {
+        worlds.push(String(params?.['frameId']));
+        nextContextId += 1;
+        return { executionContextId: nextContextId };
+      },
+    });
+
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+    await captureAgentSnapshotView(session, {
+      readableOrigins: ['https://app.example.com', 'https://pay.example.com'],
+    });
+
+    expect(worlds).toHaveLength(2);
+    expect(new Set(worlds)).toStrictEqual(new Set(['main', 'f1']));
+  });
+});

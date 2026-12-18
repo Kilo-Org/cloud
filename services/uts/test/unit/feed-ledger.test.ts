@@ -23,7 +23,6 @@ import {
   FEED_LIST_KEEP_MS,
   FEED_MAX_OLD_LIST_BYTES,
   FEED_RECENT_READ_MAX_GAP_MS,
-  FEED_RECENT_WINDOW_MS,
   FeedLedger,
   type HeadSigner,
   type SignedHead,
@@ -136,13 +135,10 @@ describe('startBackfill', () => {
     expect(ledger.startBackfill(T0 + FEED_BACKFILL_STALL_MS)).toEqual({ kind: 'all' });
   });
 
-  it('reads the last 20 minutes after a recent good read, and everything after a long gap', () => {
-    const ledger = backfilled();
+  it('reads feed_seq deltas after a recent good read, and everything after a long gap', () => {
+    const ledger = backfilled([], T0, 12);
     const next = T0 + 5000;
-    expect(ledger.startBackfill(next)).toEqual({
-      kind: 'recent',
-      since: new Date(next - FEED_RECENT_WINDOW_MS),
-    });
+    expect(ledger.startBackfill(next)).toEqual({ kind: 'since', afterSeq: 12 });
     ledger.endBackfill(next, null, next);
     const gap = T0 + FEED_RECENT_READ_MAX_GAP_MS;
     expect(ledger.startBackfill(gap)).toEqual({ kind: 'all' });

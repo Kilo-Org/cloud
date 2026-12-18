@@ -343,7 +343,7 @@ describe('enqueueUsage', () => {
 });
 
 describe('enqueueUsage transient retries', () => {
-  test.each([408, 429, 500, 502, 503, 504, 'network'])(
+  test.each([408, 409, 429, 500, 502, 503, 504, 'network'])(
     'recovers from %s with the identical serialized event and fresh timeout',
     async failure => {
       jest.useFakeTimers();

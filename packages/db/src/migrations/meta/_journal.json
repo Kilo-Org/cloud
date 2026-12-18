@@ -3543,6 +3543,55 @@
       "when": 1797560000000,
       "tag": "0505_outbox_retention_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 506,
+      "version": "7",
+      "when": 1797570000000,
+      "tag": "0506_user_avatars_and_avatar_edited_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 507,
+      "version": "7",
+      "when": 1797580000000,
+      "tag": "0507_container_usage_interval_instance_started_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 508,
+      "version": "7",
+      "when": 1797586737955,
+      "tag": "0508_usage_hourly_repairs",
+      "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1797590000000,
+      "tag": "0509_cli_sessions_v2_live_roster_active_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 510,
+      "version": "7",
+      "when": 1797600000000,
+      "tag": "0510_security_audit_log_finding_occurred_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 511,
+      "version": "7",
+      "when": 1797600000001,
+      "tag": "0511_blocked_openai_identities",
+      "breakpoints": true
+    },
+    {
+      "idx": 512,
+      "version": "7",
+      "when": 1797610000000,
+      "tag": "0512_platform_integrations_gitlab_webhook_secret_index",
+      "breakpoints": true
     }
   ]
 }

@@ -69,7 +69,6 @@ const createSession = ({
   runtimeResult,
   screenshot = 'QUJD',
   timeOrigin,
-  webMcpTools,
 }: {
   attachError?: Error;
   axNodes?: BrowserAriaNode[];
@@ -88,7 +87,6 @@ const createSession = ({
   runtimeResult?: (expression: string) => Record<string, unknown>;
   screenshot?: string;
   timeOrigin?: number;
-  webMcpTools?: { description?: string; name?: string; title?: string }[];
 } = {}): {
   commands: RecordedCommand[];
   freshRequests: string[];
@@ -172,10 +170,6 @@ const createSession = ({
           return { result: { value: timeOrigin } };
         }
 
-        if (expression.includes('modelContext')) {
-          return { result: { value: JSON.stringify({ tools: webMcpTools ?? [] }) } };
-        }
-
         if (runtimeResult !== undefined) {
           return runtimeResult(expression);
         }
@@ -188,6 +182,13 @@ const createSession = ({
   };
 
   return { commands, freshRequests, freshSizes, session };
+};
+
+const flushMicrotasks = async (): Promise<void> => {
+  for (let turn = 0; turn < 20; turn += 1) {
+    // eslint-disable-next-line no-await-in-loop -- each await drains one microtask turn of the handler chain
+    await Promise.resolve();
+  }
 };
 
 const consoleMessage = (
@@ -211,10 +212,10 @@ const networkRequest = (
 
 describe('read browser tool names', () => {
   it('covers the whole read-only surface and accepts the kilo_ prefix', () => {
-    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(8);
+    expect(READ_BROWSER_TOOL_NAMES).toHaveLength(7);
     expect(isReadBrowserToolName('browser_snapshot')).toBe(true);
     expect(isReadBrowserToolName('browser_click')).toBe(false);
-    expect(READ_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');
+    expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
   });
 
   it('rejects an unknown tool without throwing', async () => {
@@ -224,6 +225,17 @@ describe('read browser tool names', () => {
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({
       error: expect.stringContaining('Unknown read-only browser tool'),
+    });
+  });
+
+  it('rejects browser_webmcp_list because the page-actions family owns it', async () => {
+    const { session } = createSession();
+    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
+
+    expect(isReadBrowserToolName('browser_webmcp_list')).toBe(false);
+    expect(result).toStrictEqual({
+      error: 'Unknown read-only browser tool: browser_webmcp_list.',
+      ok: false,
     });
   });
 });
@@ -806,6 +818,80 @@ describe('browser_take_screenshot', () => {
       },
     };
   };
+
+  it('starts mask-box probes while the screenshot capture is still pending', async () => {
+    const base = createSession({
+      frameTree: FRAME_TREE_WITH_PAY,
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const captureGate = Promise.withResolvers<void>();
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'Page.captureScreenshot') {
+          await captureGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { type: 'png' }, session, {
+      agentScope: { readableOrigins: ['https://app.example.com'] },
+      maskScreenshot: async () => ({ dataUrl: 'data:image/png;base64,TUFTS0VE', ok: true }),
+    });
+
+    await flushMicrotasks();
+    const probesStarted = base.commands.some(command => command.method === 'Page.getFrameTree');
+    captureGate.resolve();
+    const result = await pending;
+
+    expect(probesStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
+
+  it('measures an element box and layout metrics concurrently', async () => {
+    const base = createSession({
+      layoutMetrics: {
+        cssLayoutViewport: { clientHeight: 400, clientWidth: 800 },
+        cssVisualViewport: { pageX: 0, pageY: 0 },
+        layoutViewport: { clientHeight: 400, clientWidth: 800 },
+      },
+    });
+    const boxGate = Promise.withResolvers<void>();
+    const metricsGate = Promise.withResolvers<void>();
+    let boxStarted = false;
+    let metricsStarted = false;
+    const session: BrowserToolPageSession = {
+      ...base.session,
+      send: async (method, params) => {
+        if (method === 'DOM.getBoxModel') {
+          boxStarted = true;
+          await boxGate.promise;
+        }
+
+        if (method === 'Page.getLayoutMetrics') {
+          metricsStarted = true;
+          await metricsGate.promise;
+        }
+
+        return base.session.send(method, params);
+      },
+    };
+    const pending = runReadBrowserTool('browser_take_screenshot', { target: 'e12' }, session);
+
+    await flushMicrotasks();
+    const bothStarted = boxStarted && metricsStarted;
+    boxGate.resolve();
+    metricsGate.resolve();
+    const result = await pending;
+
+    expect(bothStarted).toBe(true);
+    expect(result.ok).toBe(true);
+  });
 
   it('takes the frame the tab can force instead of waiting for the next presented one', async () => {
     const { commands, freshRequests, session } = createSession({ freshFrame: 'RlJFU0g=' });
@@ -1939,24 +2025,5 @@ describe('browser_network_request', () => {
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ error: expect.stringContaining('No request #9') });
-  });
-});
-
-describe('browser_webmcp_list', () => {
-  it('lists the tools the page registered', async () => {
-    const { session } = createSession({
-      webMcpTools: [{ description: 'Does a thing', name: 'do_thing', title: 'Do thing' }],
-    });
-
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(String(result.ok ? result.value : '')).toContain('1. do_thing — Do thing: Does a thing');
-  });
-
-  it('returns the empty sentinel', async () => {
-    const { session } = createSession();
-    const result = await runReadBrowserTool('browser_webmcp_list', {}, session);
-
-    expect(result).toMatchObject({ ok: true, value: 'No WebMCP tools.' });
   });
 });

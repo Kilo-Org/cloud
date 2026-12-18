@@ -3,6 +3,8 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_INFERENCE_SCOPE,
 } from '@kilocode/uts-contracts';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type BotTokenInput,
@@ -12,9 +14,13 @@ import {
 import type * as DbClientModule from '../../src/db/client';
 import type { OrgsDirectory } from '../../src/sso-authority/ports';
 
+const dialect = new PgDialect();
+
 const state = vi.hoisted(() => ({
   checkouts: 0,
   events: [] as string[],
+  queries: [] as { sql: string; params: unknown[] }[],
+  precheck: { account_status: 'active' as string | null, revoked: false, fenced: false },
 }));
 
 function selectChain() {
@@ -32,9 +38,12 @@ function selectChain() {
 }
 
 const tx = {
-  execute: async () => ({
-    rows: [{ account_status: 'active', revoked: false, held: false }],
-  }),
+  execute: async (query: SQL) => {
+    const compiled = dialect.sqlToQuery(query);
+    state.queries.push(compiled);
+    if (compiled.sql.includes('authority_holds')) return { rows: [state.precheck] };
+    return { rows: [] };
+  },
   select: () => selectChain(),
 };
 
@@ -80,6 +89,8 @@ const memberOrgs = (): OrgsDirectory => async () => ({
 beforeEach(() => {
   state.checkouts = 0;
   state.events.length = 0;
+  state.queries.length = 0;
+  state.precheck = { account_status: 'active', revoked: false, fenced: false };
 });
 
 describe('botTokenAccess', () => {
@@ -176,6 +187,79 @@ describe('botTokenAccess', () => {
   });
 });
 
+describe('mint transaction queries', () => {
+  it('uses the shared subject lock and one post-lock pre-check with one accounts reference', async () => {
+    const access = botTokenAccess(connectionString, context, memberOrgs());
+
+    await expect(access(store => store.mint(input))).resolves.toMatchObject({
+      outcome: 'issued',
+    });
+
+    expect(state.queries).toHaveLength(3);
+    const [lock, precheck, audit] = state.queries;
+    expect(lock?.sql).toContain('pg_advisory_xact_lock_shared');
+    expect(lock?.sql).not.toMatch(/pg_advisory_xact_lock\(/);
+    expect(lock?.sql).not.toContain('authority_holds');
+    expect(precheck?.sql).toContain('authority_holds');
+    expect(precheck?.sql).toContain('subject_operations');
+    expect(precheck?.sql).toContain('a.revoked_before');
+    expect(precheck?.params).toContain('7');
+    expect(precheck?.sql.match(/"accounts"/g)).toHaveLength(1);
+    expect(audit?.sql).toContain('INSERT INTO');
+  });
+
+  it('omits the subject_operations fence when membership has no authorityVersion', async () => {
+    const workload = 'ci-kilocode-docs-sync';
+    const accountId = gatewayCiBotAccountId(workload);
+    if (accountId === undefined) throw new Error('registered CI bot');
+    const access = botTokenAccess(connectionString, context, vi.fn(memberOrgs()));
+
+    await expect(
+      access(store =>
+        store.mint({
+          ...input,
+          accountId,
+          workload,
+          orgId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        })
+      )
+    ).resolves.toMatchObject({ outcome: 'issued' });
+
+    const precheck = state.queries[1];
+    expect(precheck?.sql).toContain('authority_holds');
+    expect(precheck?.sql).not.toContain('subject_operations');
+    expect(precheck?.params).not.toContain('7');
+  });
+
+  it('folds the version fence when authorityVersion is 0', async () => {
+    const orgs: OrgsDirectory = async () => ({
+      outcome: 'ok',
+      authority_version: 0,
+      organizations: [{ id: ORG, name: 'Test org', role: 'member', ssoEnforcement: 'off' }],
+    });
+    const access = botTokenAccess(connectionString, context, orgs);
+
+    await expect(access(store => store.mint(input))).resolves.toMatchObject({ outcome: 'issued' });
+
+    const precheck = state.queries[1];
+    expect(precheck?.sql).toContain('subject_operations');
+    expect(precheck?.params).toContain('0');
+  });
+
+  it('refuses a fenced pre-check as retryable before reading account denial or writing audit', async () => {
+    state.precheck = { account_status: 'disabled', revoked: true, fenced: true };
+    const access = botTokenAccess(connectionString, context, memberOrgs());
+
+    await expect(access(store => store.mint(input))).rejects.toMatchObject({
+      name: 'IdentityStoreError',
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    expect(state.queries).toHaveLength(2);
+    expect(state.queries[1]?.sql).toContain('authority_holds');
+  });
+});
+
 describe('identityStoreBotTokens', () => {
   it('runs the mint inside the supplied transaction', async () => {
     let transactions = 0;
@@ -192,5 +276,6 @@ describe('identityStoreBotTokens', () => {
     expect((await store.mint(input)).outcome).toBe('issued');
     expect(transactions).toBe(1);
     expect(state.checkouts).toBe(0);
+    expect(state.queries).toHaveLength(3);
   });
 });

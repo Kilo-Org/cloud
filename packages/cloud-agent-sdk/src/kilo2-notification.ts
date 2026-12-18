@@ -45,22 +45,41 @@ function readSystemReminder(
 }
 
 export function projectKilo2Notification(message: Kilo2Message): Kilo2Message {
-  const shell = projectKilo2ShellNotification(message);
-  if (shell !== message) return shell;
-  const subagent = projectKilo2SubagentNotification(message);
-  if (subagent !== message) return subagent;
-  const notice = noticeSchema.safeParse(message);
-  if (notice.success) {
-    if (hasPreservedPromptSource(notice.data.metadata)) return message;
-    return projectBackgroundResult(message, {
-      kind: 'notice',
-      state: 'unknown',
-      outcome: 'unknown',
-      description: notice.data.description,
-      output: notice.data.text,
-    });
+  // Every notification kind is a synthetic message; user, assistant,
+  // compaction, and idle messages project unchanged without running schemas.
+  if (message.type !== 'synthetic') return message;
+  const metadata = Reflect.get(message, 'metadata');
+  if (typeof metadata === 'object' && metadata !== null) {
+    const source = Reflect.get(metadata, 'source');
+    if (source === 'shell') {
+      const shell = projectKilo2ShellNotification(message);
+      if (shell !== message) return shell;
+    } else if (source === 'subagent') {
+      const subagent = projectKilo2SubagentNotification(message);
+      if (subagent !== message) return subagent;
+    }
   }
-  if (hasPreservedPromptSource(message['metadata'])) return message;
+  if (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    typeof Reflect.get(message, 'text') === 'string' &&
+    typeof Reflect.get(message, 'description') === 'string' &&
+    (typeof Reflect.get(metadata, 'source') === 'string' ||
+      typeof Reflect.get(metadata, 'instruction') === 'object')
+  ) {
+    const notice = noticeSchema.safeParse(message);
+    if (notice.success) {
+      if (hasPreservedPromptSource(notice.data.metadata)) return message;
+      return projectBackgroundResult(message, {
+        kind: 'notice',
+        state: 'unknown',
+        outcome: 'unknown',
+        description: notice.data.description,
+        output: notice.data.text,
+      });
+    }
+  }
+  if (hasPreservedPromptSource(metadata)) return message;
   const reminder = readSystemReminder(message);
   if (reminder)
     return projectBackgroundResult(message, {

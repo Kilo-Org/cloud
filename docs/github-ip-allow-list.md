@@ -11,7 +11,7 @@ covers, and the v1 limits.
 
 | Set | Addresses | Where it comes from | What it covers |
 |:---|:---|:---|:---|
-| Kilo shared egress | Two addresses, `EgressAddressA` and `EgressAddressB` | The `github-egress` CloudFormation stack outputs | GitHub App installation-token calls from Kilo servers |
+| Kilo shared egress | Two addresses, `EgressAddressA` and `EgressAddressB` | Open **Integrations** > **GitHub** in your Kilo organization and look for **GitHub egress IP addresses** after enrollment. | GitHub App installation-token calls from Kilo servers |
 | AWS compute stack | One IPv4 address, the stack Elastic IP | Copy the **Egress IP** shown in Kilo Cloud Agent compute settings. Kilo resolves the stack's `EgressAllocationId` allocation and displays the address. | All network egress from your AWS Cloud Agent sandboxes, Git included |
 
 The shared egress sends traffic through both Availability Zones at the same time, with one
@@ -20,12 +20,6 @@ is not allowed, calls that leave through it are refused even when both zones are
 
 The egress uses IPv4 only. Add IPv4 entries. GitHub is rolling out IPv6, but this feature
 does not provide IPv6 egress addresses.
-
-This guide uses `203.0.113.10` and `203.0.113.11` as placeholders for the shared pair, and
-`198.51.100.10` as the placeholder for the compute stack address. The deployment owns the
-real values. Read the shared pair from the stack outputs. Copy the compute address from the
-**Egress IP** field in Kilo compute settings; do not use the `EgressAllocationId` value.
-Do not copy the placeholders.
 
 ## What the feature covers
 
@@ -81,7 +75,9 @@ either is missing, GitHub refuses the installation-token call with an IP allow l
 5. Ask Kilo to enroll your Kilo organization for the shared egress. Wait for Kilo to
    confirm that enrollment is live. Until then, Kilo keeps installation-token calls on the
    direct path, and GitHub can still refuse them.
-6. Wait a few minutes. GitHub caches allow-list changes.
+6. Open **Integrations** > **GitHub** in your Kilo organization. Check that both
+   **GitHub egress IP addresses** appear in the GitHub organization’s IP allow list.
+   GitHub can take a few minutes to apply changes.
 
 ## Cloud Agent compute
 
@@ -173,5 +169,7 @@ that GitHub did not accept the caller's source address. Check these items in ord
 - User-token flows stay direct and need a manual entry, as described above.
 - Cloudflare container Git stays direct and is not supported under an allow list in v1.
 - If an egress stack replacement creates new addresses, Kilo must add the new addresses to
-  both GitHub Apps. To reuse the earlier addresses, follow the
+  both GitHub Apps. Update `githubEgressIps` in
+  [OrganizationGitHubInstallations.tsx](../apps/web/src/components/integrations/OrganizationGitHubInstallations.tsx)
+  to match the stack outputs and verify the new pair in the web app. To reuse the earlier addresses, follow the
   [retained address import procedure](../services/github-egress/deploy/aws/README.md#retained-addresses).

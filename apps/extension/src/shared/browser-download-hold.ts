@@ -783,7 +783,6 @@ export const createDownloadHold = ({
       tabId: state.tabId,
       url: state.url,
     });
-    noteSettled(state.tabId, state.url, state.since);
     suggest();
   };
 
@@ -813,7 +812,6 @@ export const createDownloadHold = ({
     suggest();
     report(settled);
     tracked.set(state.itemId, settled);
-    noteSettled(state.tabId, state.url, state.since);
   };
 
   /** The state a cancelled item settled into: `blocked`, or `escaped` when the browser says otherwise. */
@@ -925,6 +923,9 @@ export const createDownloadHold = ({
       url,
     };
 
+    // Remember the file as decided before the async cancel below: the browser can announce the very same
+    // download while the cancel is still in flight, and that announcement is this item's own event.
+    noteSettled(state.tabId, state.url, state.since);
     tracked.set(item.id, state);
 
     if (armed === undefined) {

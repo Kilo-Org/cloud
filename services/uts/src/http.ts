@@ -48,6 +48,7 @@ import {
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SIGNUP_JA4_PATH,
@@ -122,6 +123,8 @@ import {
 import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
 import { feedPublisher } from './revocation/publish';
+import { GITHUB_SECRET_SCANNING_PATH, handleGithubSecretScanning } from './secret-scanning/route';
+import { secretScanningDeps } from './secret-scanning/store';
 import { ssfTransmitters } from './ssf/config';
 import {
   SSF_CONFIGURATION_PATH,
@@ -132,11 +135,17 @@ import {
 import { ssfDeps } from './ssf/store';
 import type { ScopeRegistry } from './scopes/policy';
 import { type CredentialNotices, credentialNotices } from './notices/credential';
+import { deliverClaimed } from './notices/dispatch';
 import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { mailSettingsFor } from './signin/providers/config';
+import {
+  OPENAI_BACKCHANNEL_LOGOUT_PATH,
+  handleOpenAiBackchannelLogout,
+} from './signin/providers/backchannel-logout';
+import { openAiBackchannelLogoutDeps } from './signin/providers/backchannel-logout-store';
+import { mailSettingsFor, readOpenAiBackchannelConfig } from './signin/providers/config';
 import {
   BULK_HEARTBEAT_PATH,
   BULK_READINESS_PATH,
@@ -662,6 +671,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
@@ -675,7 +685,9 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
+    pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH ||
     pathname.startsWith('/ssf/') ||
+    pathname.startsWith('/webhooks/') ||
     pathname.startsWith('/account/') ||
     pathname.startsWith('/pat/')
   );
@@ -690,7 +702,8 @@ const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
 
 const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
   methods: 'POST, OPTIONS',
-  headers: 'Content-Type, Accept, Authorization, DPoP',
+  headers:
+    'Content-Type, Accept, Authorization, DPoP, OAuth-Client-Attestation, OAuth-Client-Attestation-PoP',
 };
 
 /** OIDC Core 1.0 section 5.3.1: a browser client may read `/userinfo` by GET or POST. */
@@ -712,6 +725,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_TOKEN_PATH:
     case UTS_REVOKE_PATH:
     case UTS_INTROSPECT_PATH:
+    case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;
     case UTS_USERINFO_PATH:
@@ -881,6 +895,45 @@ async function handleMintRequest(
     }
     return answerHead(request, await managerKeySet(env, config, ctx));
   }
+  if (pathname === GITHUB_SECRET_SCANNING_PATH) {
+    const binding = identityStoreBinding(env);
+    const noticeSecrets = requestSecrets(env, config, ctx);
+    const deliverNotice =
+      binding.kind === 'unprovisioned'
+        ? null
+        : async (noticeId: string) => {
+            const email = noticeEmailTransport(
+              await mailSettingsFor(env, noticeSecrets, config),
+              platformFetch
+            );
+            if (email === null) return;
+            const deps = {
+              notices: noticesAccess(binding.connectionString, ctx),
+              transports: { push: null, email },
+              now: () => new Date(),
+            };
+            const claimed = await deps.notices(store => store.claimNotice(noticeId));
+            if (claimed !== null) await deliverClaimed(deps, claimed);
+          };
+    return await handleGithubSecretScanning(
+      request,
+      secretScanningDeps(env, ctx, config, deliverNotice)
+    );
+  }
+  if (pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH) {
+    // Served whenever OpenAI sign-in is configured (uses only the plain client ID and public JWKS,
+    // never waiting on STS runtime secrets).
+    const openAi = readOpenAiBackchannelConfig(env, config);
+    if (openAi.status === 'misconfigured') {
+      return jsonResponse({ error: 'misconfigured' }, 500);
+    }
+    if (openAi.status === 'on') {
+      return await handleOpenAiBackchannelLogout(
+        request,
+        openAiBackchannelLogoutDeps(env, ctx, config, openAi)
+      );
+    }
+  }
   if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.
     const transmitters = ssfTransmitters(env.SSF_TRANSMITTERS);
@@ -1032,14 +1085,21 @@ async function handleMintRequest(
       return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
     }
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
-    const device = (await service.deps.secretDeps()).device.status;
+    const secret = await service.deps.secretDeps();
+    const device = secret.device.status;
+    const served = {
+      webClientReady,
+      deviceServed: device === 'served',
+      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
+      parServed: secret.signIn.methods.emailHashKey !== undefined,
+    };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery
     // document is the same RFC 8414 document plus the OpenID Provider members.
     const metadata =
       pathname === UTS_OPENID_CONFIGURATION_PATH
-        ? openIdProviderMetadata(config, service, webClientReady, device === 'served')
-        : authorizationServerMetadata(config, service, webClientReady, device === 'served');
+        ? openIdProviderMetadata(config, service, served)
+        : authorizationServerMetadata(config, service, served);
     const response = jsonResponse(metadata, 200, {
       'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300',
     });

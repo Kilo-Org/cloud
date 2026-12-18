@@ -84,6 +84,43 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     ]);
   });
 
+  it('records a failure row with 403 when a superadmin is targeted', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const regular = await insertTestUser();
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+
+    const response = await POST(
+      bulkBlockRequest({
+        kilo_user_emails_or_ids: [superadmin.id, regular.id],
+        block_reason: 'attempted superadmin block',
+      })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Cannot bulk-block superadmin accounts',
+      foundIds: [regular.id],
+      forbiddenSuperadmin: true,
+    });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, superadmin.id) })
+    ).toMatchObject({ blocked_reason: null, blocked_at: null });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, regular.id) })
+    ).toMatchObject({ blocked_reason: null, blocked_at: null });
+    expect(await rowsOf(admin.id)).toEqual([
+      expect.objectContaining({
+        action: 'user.bulk_block',
+        outcome: 'failure',
+        target_type: null,
+        target_id: null,
+        metadata: { errorCode: '403' },
+      }),
+    ]);
+  });
+
   it('allows retry when another admin blocks a user between batches', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const otherAdmin = await insertTestUser({ is_admin: true });

@@ -1,4 +1,3 @@
-import { ENKRYPT_PUBLICATION_ENABLED } from '@kilocode/web-shared/lib/config.server';
 import type { ModelStats } from '@kilocode/db/schema';
 import {
   ENKRYPT_STALE_AFTER_MS,
@@ -14,7 +13,6 @@ export function publishEnkryptBenchmark(
   now = Date.now(),
   verification?: unknown
 ): EnkryptPublishedBenchmark | undefined {
-  if (!ENKRYPT_PUBLICATION_ENABLED) return undefined;
   const result = EnkryptBenchmarkSchema.safeParse(value);
   if (!result.success) return undefined;
   const ingestedAt = Date.parse(result.data.ingestedAt);

@@ -1165,6 +1165,7 @@ export const AdminActionAuditAction = z.enum([
   'alerting.ttfb_config.delete',
   'auto_free_config.set',
   'blacklist_domains.set',
+  'chatgpt.reservation.release',
   'cloud_billing_sku.create',
   'cloud_billing_sku.disable',
   'contributor_champion.sync',
@@ -1917,18 +1918,15 @@ const OrganizationSettingsSchema = z.object({
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
 
-  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
-  // from that list (the catalog models the organization has seen that are not on it, plus older
-  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
-  // tell disabled models from ones the organization has not seen yet. No access decision reads it
-  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
-  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // Enterprise organizations accepting new models inherit the catalog minus these denials.
+  // Keep retired entries so they stay disabled on return. With a pinned allow list, denials
+  // distinguish disabled models from pending additions for the forms, audit log and sync.
   model_deny_list: z.array(z.string()).optional(),
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
   // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
-  // whatever `disable_new_models` says. An empty list admits no catalog models. Unrestricted
-  // organizations omit the list; a legacy `model_deny_list` still applies when it is absent. See
+  // whatever `disable_new_models` says. An empty list admits no catalog models. When the list
+  // is absent, `model_deny_list` applies instead. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
@@ -4621,6 +4619,9 @@ function uniqueStringArray<T extends z.ZodString>(item: T, label: string) {
   });
 }
 
+/** Admin-only context for a provider rule, never part of routing or model matching. */
+const ProviderRuleNoteSchema = z.string().trim().min(1).max(1000).optional();
+
 /**
  * Matches a model ID that contains at least one `includes` substring and no
  * `excludes` substring.
@@ -4632,6 +4633,7 @@ export const PreferredProviderOrderRuleSchema = z
     providers: uniqueStringArray(PreferredProviderSlugSchema, 'provider')
       .min(1)
       .max(PREFERRED_PROVIDER_ORDER_MAX_PROVIDERS),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {
@@ -4677,6 +4679,7 @@ export const ByokOnlyProviderRuleSchema = z
       'provider'
     ).min(1),
     includePaidEnterprise: z.boolean(),
+    note: ProviderRuleNoteSchema,
   })
   .superRefine(({ includes, excludes }, ctx) => {
     for (const [index, exclude] of (excludes ?? []).entries()) {

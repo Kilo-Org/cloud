@@ -5,7 +5,11 @@ import type {
   SnapshotLaunchDiagnosticContext,
 } from '../sandbox-control/snapshots.js';
 import { billingFailureFromAdmission } from '../billing-failure.js';
-import { getBillingContext } from '@kilocode/container-usage';
+import {
+  BILLING_HEARTBEAT_CALLBACK,
+  getBillingContext,
+  type BillingContext,
+} from '@kilocode/container-usage';
 import { withTimeout } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { markRetryable } from '../utils/retryable-registry.js';
@@ -14,7 +18,21 @@ import type { SandboxBillingAdmissionResult } from '../container-usage-context.j
 import { billingHeartbeatSeconds } from '../container-usage.js';
 import { resolveControlPlaneTimers } from '../shared/control-plane-timers.js';
 import { logger } from '../logger.js';
-import type { BillingStopDetails } from '../metered-billing-lifecycle.js';
+import {
+  clearTerminalDeniedBillingState,
+  type BillingStopDetails,
+} from '../metered-billing-lifecycle.js';
+
+const BILLING_TERMINAL_STOP_CALLBACK = 'billingTerminalStop';
+const BILLING_TERMINAL_STOP_RETRY_SECONDS = 5;
+const BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS = 60;
+const TERMINAL_STOP_INTENT_KEY = 'containers:terminal-billing-stop:v1';
+
+type TerminalStopIntent = {
+  allocationRef: string;
+  attempts: number;
+  deniedGeneration?: string;
+};
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
 import { CONTROL_PROCESS_MATCH } from '../sandbox-control/container-paths.js';
 import { CONTROL_WRAPPER_LOG_READ_PATHS } from '../sandbox-control/control-wrapper-log.js';
@@ -39,6 +57,7 @@ import {
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
+  BILLING_SCHEDULES_STORAGE_KEY,
   ContainersBilling,
   ContainersBillingScheduler,
   resolveContainersBillingIdentity,
@@ -303,8 +322,8 @@ export class SandboxContainers extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const container = this.ctx.container;
-    if (container?.running) {
-      void this.ctx.blockConcurrencyWhile(async () => {
+    void this.ctx.blockConcurrencyWhile(async () => {
+      if (container?.running) {
         try {
           await container.setInactivityTimeout(
             resolveControlPlaneTimers(this.env as { CONTROL_PLANE_TIMER_DIVISOR?: string }).sandbox
@@ -313,8 +332,16 @@ export class SandboxContainers extends DurableObject<Env> {
         } catch {
           // A rejected blockConcurrencyWhile callback resets the object.
         }
-      });
-    }
+      }
+      try {
+        const intent = await this.readTerminalStopIntent();
+        if (intent !== undefined) {
+          await this.ensureTerminalStopRetryScheduled(intent);
+        }
+      } catch {
+        // A later alarm or request re-arms the persisted terminal stop intent.
+      }
+    });
   }
 
   async [readSentryIdentity]() {
@@ -1821,11 +1848,17 @@ export class SandboxContainers extends DurableObject<Env> {
       logger.warn('Native billing stop has no allocation');
       return;
     }
+    if (budget?.terminalAdmissionDenial === true) {
+      await this.stopTerminalAdmissionContainer(record.allocationRef, budget);
+      return;
+    }
     const context = await getBillingContext(this.ctx.storage);
     if (!context) {
-      logger
-        .withFields({ allocationRef: record.allocationRef })
-        .warn('Native billing stop has no billing context');
+      // A terminal admission denial clears the billing generation before it
+      // releases the physical container. Stop that container directly.
+      if ((await this.stop(record.allocationRef)) === 'retryable') {
+        throw new Error('Native billing stop remained retryable');
+      }
       return;
     }
     const request = {
@@ -1851,6 +1884,235 @@ export class SandboxContainers extends DurableObject<Env> {
             .warn('Native billing stop notification failed');
         })
     );
+  }
+
+  /**
+   * A terminal admission denial must confirm the physical stop. Persist the
+   * allocation-scoped stop intent before attempting destroy, notify the
+   * workspace control plane when the billing context still exists, then stop
+   * the exact allocation directly and keep a durable retry until the stop is
+   * terminal. The retry never opens another billing generation.
+   */
+  private async stopTerminalAdmissionContainer(
+    allocationRef: string,
+    budget: BillingStopDetails
+  ): Promise<void> {
+    const deniedGeneration = budget.deniedGeneration;
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef,
+      attempts: 1,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
+    } satisfies TerminalStopIntent);
+    let retryScheduled = false;
+    try {
+      await this.scheduleTerminalStopRetry(allocationRef, 1);
+      retryScheduled = true;
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry schedule failed');
+    }
+    let context: BillingContext | undefined;
+    try {
+      context = await getBillingContext(this.ctx.storage);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission billing context read failed');
+    }
+    if (!(await this.clearDeniedBillingState(deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
+    if (context !== undefined) {
+      const request = {
+        allocationRef,
+        billingFailure: billingFailureFromAdmission(context.subject, {
+          code:
+            budget.code === 'INSUFFICIENT_CREDITS' ? 'insufficient_credits' : 'meter_unavailable',
+          remainingMicrodollars: budget.remainingMicrodollars,
+          minimumRequiredMicrodollars: budget.minimumRequiredMicrodollars,
+        }),
+      };
+      this.ctx.waitUntil(
+        Promise.resolve()
+          .then(() =>
+            getSandboxControlStub(this.env, context.instanceId).requestBillingStop(request)
+          )
+          .catch(error => {
+            logger
+              .withFields({
+                allocationRef,
+                errorName: error instanceof Error ? error.name : 'UnknownError',
+              })
+              .warn('Native terminal billing stop notification failed');
+          })
+      );
+    }
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Native terminal billing stop failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      this.deleteSchedules(BILLING_TERMINAL_STOP_CALLBACK);
+      return;
+    }
+    if (!retryScheduled) {
+      try {
+        await this.scheduleTerminalStopRetry(allocationRef, 2);
+      } catch {
+        // The persisted intent re-arms on the next instance start.
+      }
+    }
+    throw new Error('Native terminal billing stop remained retryable');
+  }
+
+  private async readTerminalStopIntent(): Promise<TerminalStopIntent | undefined> {
+    const stored = await this.ctx.storage.get<unknown>(TERMINAL_STOP_INTENT_KEY);
+    if (typeof stored !== 'object' || stored === null) return undefined;
+    const allocationRef =
+      'allocationRef' in stored && typeof stored.allocationRef === 'string'
+        ? stored.allocationRef
+        : null;
+    if (allocationRef === null || allocationRef.length === 0) return undefined;
+    const attempts =
+      'attempts' in stored &&
+      typeof stored.attempts === 'number' &&
+      Number.isSafeInteger(stored.attempts) &&
+      stored.attempts > 0
+        ? stored.attempts
+        : 1;
+    const deniedGeneration =
+      'deniedGeneration' in stored &&
+      typeof stored.deniedGeneration === 'string' &&
+      stored.deniedGeneration.length > 0
+        ? stored.deniedGeneration
+        : undefined;
+    return {
+      allocationRef,
+      attempts,
+      ...(deniedGeneration === undefined ? {} : { deniedGeneration }),
+    };
+  }
+
+  private async clearTerminalStopIntent(): Promise<void> {
+    await this.ctx.storage.delete(TERMINAL_STOP_INTENT_KEY);
+  }
+
+  /**
+   * Clear the denied generation before its physical stop settles, so recovery
+   * never settles a shadow-denied context through the meter. A newer admitted
+   * generation is left intact.
+   */
+  private async clearDeniedBillingState(deniedGeneration?: string): Promise<boolean> {
+    const current = await getBillingContext(this.ctx.storage);
+    if (
+      deniedGeneration !== undefined &&
+      current !== undefined &&
+      current.generation !== deniedGeneration
+    ) {
+      return false;
+    }
+    await clearTerminalDeniedBillingState(this.ctx.storage);
+    this.deleteSchedules(BILLING_HEARTBEAT_CALLBACK);
+    return true;
+  }
+
+  private async scheduleTerminalStopRetry(allocationRef: string, attempts: number): Promise<void> {
+    const delaySeconds = Math.min(
+      BILLING_TERMINAL_STOP_RETRY_SECONDS * 2 ** Math.min(attempts - 1, 4),
+      BILLING_TERMINAL_STOP_MAX_RETRY_SECONDS
+    );
+    await this.billingScheduler().schedule(delaySeconds, BILLING_TERMINAL_STOP_CALLBACK, {
+      allocationRef,
+      attempts,
+    });
+  }
+
+  /**
+   * Re-arm a persisted terminal stop only when no retry for this allocation is
+   * already scheduled. A cold start must preserve an existing due deadline so
+   * its alarm can run instead of being moved into the future.
+   */
+  private async ensureTerminalStopRetryScheduled(intent: TerminalStopIntent): Promise<void> {
+    const schedules = await this.ctx.storage.get<
+      Record<string, { dueAtMs: number; payload?: unknown }>
+    >(BILLING_SCHEDULES_STORAGE_KEY);
+    const existing = schedules?.[BILLING_TERMINAL_STOP_CALLBACK];
+    const payload = existing?.payload;
+    const existingRef =
+      typeof payload === 'object' &&
+      payload !== null &&
+      'allocationRef' in payload &&
+      typeof payload.allocationRef === 'string'
+        ? payload.allocationRef
+        : undefined;
+    if (existing !== undefined && existingRef === intent.allocationRef) {
+      let earliestDueAtMs = existing.dueAtMs;
+      for (const entry of Object.values(schedules ?? {})) {
+        if (entry.dueAtMs < earliestDueAtMs) earliestDueAtMs = entry.dueAtMs;
+      }
+      const alarm = await this.ctx.storage.getAlarm();
+      if (alarm === null || alarm > earliestDueAtMs) {
+        await this.ctx.storage.setAlarm(earliestDueAtMs);
+      }
+      return;
+    }
+    await this.scheduleTerminalStopRetry(intent.allocationRef, intent.attempts);
+  }
+
+  async billingTerminalStop(_payload?: unknown): Promise<void> {
+    const intent = await this.readTerminalStopIntent();
+    if (intent === undefined) return;
+    if (!(await this.clearDeniedBillingState(intent.deniedGeneration))) {
+      await this.clearTerminalStopIntent();
+      return;
+    }
+    let stopResult: 'terminal' | 'retryable';
+    try {
+      stopResult = await this.stop(intent.allocationRef);
+    } catch (error) {
+      logger
+        .withFields({
+          allocationRef: intent.allocationRef,
+          attempts: intent.attempts,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        })
+        .warn('Terminal admission stop retry failed');
+      stopResult = 'retryable';
+    }
+    if (stopResult === 'terminal') {
+      await this.clearTerminalStopIntent();
+      return;
+    }
+    const attempts = intent.attempts + 1;
+    await this.ctx.storage.put(TERMINAL_STOP_INTENT_KEY, {
+      allocationRef: intent.allocationRef,
+      attempts,
+      ...(intent.deniedGeneration === undefined
+        ? {}
+        : { deniedGeneration: intent.deniedGeneration }),
+    } satisfies TerminalStopIntent);
+    logger
+      .withFields({ allocationRef: intent.allocationRef, attempts })
+      .warn('Terminal admission stop retry remains pending');
+    await this.scheduleTerminalStopRetry(intent.allocationRef, attempts);
   }
 
   private async destroyBillingContainer(): Promise<void> {

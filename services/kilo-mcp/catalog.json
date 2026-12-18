@@ -18103,15 +18103,65 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "allocation": {
+          "type": "string",
+          "enum": [
+            "isolated-standard",
+            "cloudflare-single",
+            "cloudflare-shared",
+            "cloudflare-containers-standard-3",
+            "cloudflare-containers-standard-4",
+            "vercel-small",
+            "vercel-large",
+            "aws-ec2-4g",
+            "aws-ec2-8g",
+            "aws-ec2-8g-4vcpu",
+            "aws-ec2-16g"
+          ]
         }
       }
     },
     "tags": [
       "computebilling",
       "codereviewrate",
-      "organizationid"
+      "organizationid",
+      "allocation"
     ],
-    "searchBlob": "computeBilling.codeReviewRate Check whether code review compute billing is enabled for a user or organization, and get the hourly USD rate charged for code review sandbox containers if it is. computebilling codereviewrate organizationid organizationId"
+    "searchBlob": "computeBilling.codeReviewRate Check whether code review compute billing is enabled for a user or organization, and get the hourly USD rate charged for code review sandbox containers if it is. computebilling codereviewrate organizationid allocation organizationId allocation"
+  },
+  "computeBilling.containerPolicy": {
+    "path": "computeBilling.containerPolicy",
+    "kind": "query",
+    "summary": "Check whether managed compute is charged, included or available without a charge for the signed-in user or an accessible organization.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "instance": {
+          "type": "string",
+          "enum": [
+            "standard-3",
+            "standard-4"
+          ]
+        }
+      },
+      "required": [
+        "instance"
+      ]
+    },
+    "tags": [
+      "computebilling",
+      "containerpolicy",
+      "organizationid",
+      "instance"
+    ],
+    "searchBlob": "computeBilling.containerPolicy Check whether managed compute is charged, included or available without a charge for the signed-in user or an accessible organization. computebilling containerpolicy organizationid instance organizationId instance"
   },
   "computeBilling.personalBillingMode": {
     "path": "computeBilling.personalBillingMode",

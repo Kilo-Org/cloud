@@ -5,7 +5,11 @@ import { TRPCError } from '@trpc/server';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
 import { CHECKS_MAX_PAGES, CHECKS_PAGE_SIZE } from '@/lib/github-pr-review/dtos';
-import { INBOX_SEARCH_QUERY, prLedgerResourceKey } from './github-pr-review-router';
+import {
+  INBOX_SEARCH_QUERY,
+  githubPrReviewRouter,
+  prLedgerResourceKey,
+} from './github-pr-review-router';
 import { FILE_READ_MAX_BYTES, FILE_READ_TOO_LARGE_MESSAGE } from '@/lib/github-pr-review/dtos';
 
 const getGitHubUserAccessToken = jest.fn();
@@ -845,6 +849,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     handlers: {
       threads?: (vars: Record<string, unknown>) => unknown;
       conversation?: (vars: Record<string, unknown>) => unknown;
+      threadComments?: (vars: Record<string, unknown>) => unknown;
     }
   ) {
     octokit.request.mockImplementation(
@@ -857,6 +862,17 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
           return {
             data: {
               data: { repository: { pullRequest: { comments: payload } } },
+            },
+          };
+        }
+        if (body.query.includes('query PrReviewThreadComments(')) {
+          const payload = handlers.threadComments?.(body.variables) ?? {
+            nodes: [],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          };
+          return {
+            data: {
+              data: { node: { comments: payload } },
             },
           };
         }
@@ -992,6 +1008,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
       1, 2, 3, 4, 5,
     ]);
     expect(result.truncated).toBe(true);
+    expect(result).not.toHaveProperty('threadCommentsTruncated');
   });
 
   it('marks the result truncated when the cap exhausted the conversation comments', async () => {
@@ -1027,6 +1044,7 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
 
     expect(conversationCalls).toBe(5);
     expect(result.truncated).toBe(true);
+    expect(result).not.toHaveProperty('threadCommentsTruncated');
   });
 
   it('keeps no truncated key when the conversation completes under the cap', async () => {
@@ -1046,6 +1064,64 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     });
 
     expect(result.conversation).toHaveLength(1);
+    expect('truncated' in result).toBe(false);
+    expect('threadCommentsTruncated' in result).toBe(false);
+  });
+
+  it('marks threadCommentsTruncated without truncating the conversation when a review thread hits the comment page cap', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    let threadCommentCalls = 0;
+    mockGraphqlByOperation(buildOctokit('t1'), {
+      threads: () => ({
+        nodes: [
+          {
+            id: 'PRRT_1',
+            isResolved: false,
+            isOutdated: false,
+            subjectType: 'LINE',
+            path: 'src/foo.ts',
+            line: 1,
+            startLine: null,
+            originalLine: 1,
+            originalStartLine: null,
+            diffSide: 'RIGHT',
+            comments: {
+              nodes: [conversationNode({ databaseId: 10, id: 'PRRC_10', body: 'page-0' })],
+              pageInfo: { hasNextPage: true, endCursor: 'cursor-0' },
+            },
+          },
+        ],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+      threadComments: () => {
+        threadCommentCalls += 1;
+        const databaseId = 10 + threadCommentCalls;
+        return {
+          nodes: [
+            conversationNode({
+              databaseId,
+              id: `PRRC_${databaseId}`,
+              body: `page-${threadCommentCalls}`,
+            }),
+          ],
+          // Always report another page so the walk hits REVIEW_THREAD_COMMENTS_MAX_PAGES.
+          pageInfo: { hasNextPage: true, endCursor: `cursor-${threadCommentCalls}` },
+        };
+      },
+    });
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    // Initial page + 4 follow-up pages = REVIEW_THREAD_COMMENTS_MAX_PAGES (5).
+    expect(threadCommentCalls).toBe(4);
+    expect(result.threads[0]?.comments).toHaveLength(5);
+    expect(result.threadCommentsTruncated).toBe(true);
+    // Thread-comment truncation must not claim the issue-comment conversation was cut.
     expect('truncated' in result).toBe(false);
   });
 
@@ -1120,6 +1196,146 @@ describe('githubPrReviewRouter.listReviewThreads conversation comments', () => {
     });
 
     expect(result).toEqual({ threads: [], conversation: [], nextCursor: null });
+  });
+});
+
+describe('githubPrReviewRouter.listReviewThreads review thread comment pagination', () => {
+  function threadNode(
+    id: string,
+    databaseId: number,
+    hasNextPage: boolean,
+    endCursor: string | null
+  ) {
+    return {
+      id,
+      isResolved: false,
+      isOutdated: false,
+      subjectType: 'LINE',
+      path: 'src/foo.ts',
+      line: 4,
+      startLine: null,
+      originalLine: 4,
+      originalStartLine: null,
+      diffSide: 'RIGHT',
+      comments: {
+        pageInfo: { hasNextPage, endCursor },
+        nodes: [
+          {
+            databaseId,
+            id: `PRRC_${databaseId}`,
+            body: `comment ${databaseId}`,
+            diffHunk: '@@ -1 +1 @@',
+            createdAt: '2024-01-01T00:00:00Z',
+            author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+            reactionGroups: [
+              { content: 'THUMBS_UP', viewerHasReacted: false, reactors: { totalCount: 1 } },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  function followupComment(databaseId: number) {
+    return {
+      databaseId,
+      id: `PRRC_${databaseId}`,
+      body: `comment ${databaseId}`,
+      createdAt: '2024-01-01T00:00:00Z',
+      author: { login: 'octocat', avatarUrl: 'https://x/y.png' },
+      reactionGroups: [
+        { content: 'THUMBS_UP', viewerHasReacted: false, reactors: { totalCount: 1 } },
+      ],
+    };
+  }
+
+  it('batches overflow thread follow-ups and requests no follow-up for complete threads', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const octokit = buildOctokit('t1');
+    const nodes = [
+      threadNode('PRRT_complete', 1, false, null),
+      ...Array.from({ length: 12 }, (_, index) =>
+        threadNode(`PRRT_${index}`, 10 + index, true, `cursor_${index}`)
+      ),
+    ];
+
+    octokit.request.mockImplementation(
+      async (_path: string, body: { query: string; variables: Record<string, unknown> }) => {
+        if (body.query.includes('query PrReviewConversationComments')) {
+          return {
+            data: {
+              data: {
+                repository: {
+                  pullRequest: {
+                    comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+                  },
+                },
+              },
+            },
+          };
+        }
+        if (body.query.includes('query PrReviewThreads')) {
+          return {
+            data: {
+              data: {
+                repository: {
+                  pullRequest: {
+                    reviewThreads: {
+                      nodes,
+                      pageInfo: { hasNextPage: false, endCursor: null },
+                    },
+                  },
+                },
+              },
+            },
+          };
+        }
+        if (body.query.includes('PrReviewThreadCommentsBatch')) {
+          const data: Record<string, unknown> = {};
+          for (const key of Object.keys(body.variables)) {
+            if (!key.startsWith('id')) continue;
+            const aliasIndex = key.slice(2);
+            const threadIndex = Number(String(body.variables[key]).replace('PRRT_', ''));
+            data[`t${aliasIndex}`] = {
+              comments: {
+                nodes: [followupComment(1000 + threadIndex)],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            };
+          }
+          return { data: { data } };
+        }
+        throw new Error(`unexpected GraphQL operation: ${body.query.slice(0, 80)}`);
+      }
+    );
+
+    const result = await caller.listReviewThreads({
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+    });
+
+    const threadRequests = octokit.request.mock.calls.filter((call: unknown[]) =>
+      (call[1] as { query: string }).query.includes('query PrReviewThreads')
+    );
+    expect(threadRequests).toHaveLength(1);
+    expect((threadRequests[0] as [string, { query: string }])[1].query).toContain(
+      'comments(first: 100)'
+    );
+
+    const batchRequests = octokit.request.mock.calls.filter((call: unknown[]) =>
+      (call[1] as { query: string }).query.includes('PrReviewThreadCommentsBatch')
+    );
+    // 12 overflow threads -> 2 batched requests (10 + 2), not one per thread.
+    expect(batchRequests).toHaveLength(2);
+
+    expect(result.threads).toHaveLength(13);
+    expect(result.threads[0]?.comments).toHaveLength(1);
+    expect(result.threads[1]?.comments.map((c: { commentId: number }) => c.commentId)).toEqual([
+      10, 1000,
+    ]);
+    expect(result.threads[1]?.diffHunk).toBe('@@ -1 +1 @@');
   });
 });
 
@@ -3333,5 +3549,121 @@ describe('githubPrReviewRouter.getFileLines', () => {
       message: 'Requested path is not a file',
     });
     expect(octokit.repos.getContent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('githubPrReviewRouter personal tenant scope', () => {
+  const scopeForbidden = {
+    code: 'FORBIDDEN',
+    message: 'Organization does not match the credential',
+  };
+
+  const procedureInputs: Record<string, unknown> = {
+    getPullRequest: { owner: 'octocat', repo: 'hello', number: 1 },
+    listChecks: { owner: 'octocat', repo: 'hello', ref: 'main' },
+    listFiles: { owner: 'octocat', repo: 'hello', number: 1 },
+    getFileLines: {
+      owner: 'octocat',
+      repo: 'hello',
+      ref: 'main',
+      path: 'src/app.ts',
+      startLine: 1,
+      endLine: 2,
+    },
+    listReviewThreads: { owner: 'octocat', repo: 'hello', number: 1 },
+    listInbox: {},
+    createReviewComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      body: 'hi',
+      path: 'src/app.ts',
+      line: 1,
+      side: 'RIGHT',
+      commitSha: 'a'.repeat(40),
+    },
+    replyToComment: { owner: 'octocat', repo: 'hello', number: 1, commentId: 1, body: 'hi' },
+    addIssueComment: { owner: 'octocat', repo: 'hello', number: 1, body: 'hi' },
+    updateComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      commentId: 1,
+      kind: 'review',
+      body: 'hi',
+    },
+    deleteComment: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      commentId: 1,
+      kind: 'review',
+    },
+    submitReview: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      event: 'COMMENT',
+      commitSha: 'a'.repeat(40),
+    },
+    resolveThread: { threadId: 'PRRT_1' },
+    unresolveThread: { threadId: 'PRRT_1' },
+    addReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
+    removeReaction: { commentNodeId: 'IC_1', content: 'THUMBS_UP' },
+    mergePullRequest: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      method: 'squash',
+      deleteBranch: false,
+      expectedHeadSha: 'a'.repeat(40),
+    },
+    updateBranch: {
+      owner: 'octocat',
+      repo: 'hello',
+      number: 1,
+      expectedHeadSha: 'a'.repeat(40),
+    },
+    enableAutoMerge: { prNodeId: 'PR_1' },
+    disableAutoMerge: { prNodeId: 'PR_1' },
+  };
+
+  const procedureNames = Object.keys(procedureInputs);
+
+  it('covers every procedure the router exposes', () => {
+    const routerProcedureNames = Object.keys(githubPrReviewRouter._def.procedures).sort();
+    expect([...procedureNames].sort()).toEqual(routerProcedureNames);
+  });
+
+  it.each([
+    { label: 'legacy HS256 organization claim', claims: { signedOrganizationId: 'org-1' } },
+    { label: 'UTS organization claim', claims: { utsSignedOrganizationId: 'org-1' } },
+  ])(
+    'rejects every procedure carrying a $label before token, terms, or ledger side effects',
+    async ({ claims }) => {
+      for (const name of procedureNames) {
+        const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
+        await expect(caller[name](procedureInputs[name])).rejects.toMatchObject(scopeForbidden);
+      }
+      expect(getGitHubUserAccessToken).not.toHaveBeenCalled();
+      expect(mockTermsLookup).not.toHaveBeenCalled();
+      expect(mockAdmitOperation).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    { label: 'personal caller without organization claim', claims: {} },
+    { label: 'personal-only UTS caller', claims: { utsPersonalScopeOnly: true as const } },
+  ])('lets every procedure through the scope gate for a $label', async ({ claims }) => {
+    getGitHubUserAccessToken.mockRejectedValue(
+      new TRPCError({ code: 'UNAUTHORIZED', message: 'no-token-sentinel' })
+    );
+    for (const name of procedureNames) {
+      const caller = createCaller({ user: { id: 'user-1' } as User, ...claims });
+      await expect(caller[name](procedureInputs[name])).rejects.toMatchObject({
+        message: 'no-token-sentinel',
+      });
+    }
+    expect(getGitHubUserAccessToken).toHaveBeenCalledTimes(procedureNames.length);
   });
 });

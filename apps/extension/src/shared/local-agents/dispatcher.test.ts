@@ -280,7 +280,7 @@ describe('local agent dispatcher', () => {
     expect(fake.listTools).toHaveBeenCalledWith();
   });
 
-  it('validates a session request with one registry read', async () => {
+  it('validates a session request without rereading a warm registry', async () => {
     const counted = countRegistryReads(createMemoryStorage());
     const registry = createLocalAgentControllerRegistry({
       createHandle: () => crypto.randomUUID(),
@@ -301,6 +301,6 @@ describe('local agent dispatcher', () => {
       name: 'browser_snapshot',
       sessionHandle,
     });
-    expect(counted.reads() - before).toBe(1);
+    expect(counted.reads() - before).toBe(0);
   });
 });

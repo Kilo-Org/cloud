@@ -101,6 +101,7 @@ import { adminPreferredProviderOrderRouter } from '@/routers/admin/preferred-pro
 import { adminByokOnlyProvidersRouter } from '@/routers/admin/byok-only-providers-router';
 import { adminCustomPricingRouter } from '@/routers/admin/custom-pricing-router';
 import { adminBlacklistDomainsRouter } from '@/routers/admin/blacklist-domains-router';
+import { adminChatGptReservationsRouter } from '@/routers/admin/chatgpt-reservations-router';
 import { adminRequestLoggingOptInsRouter } from '@/routers/admin/request-logging-opt-ins-router';
 import { adminBulkBlockRouter } from '@/routers/admin/bulk-block-router';
 import { adminKiloPassRouter } from '@/routers/admin/kilo-pass-router';
@@ -3586,6 +3587,7 @@ export const adminRouter = createTRPCRouter({
   byokOnlyProviders: adminByokOnlyProvidersRouter,
   customPricing: adminCustomPricingRouter,
   blacklistDomains: adminBlacklistDomainsRouter,
+  chatGptReservations: adminChatGptReservationsRouter,
   requestLoggingOptIns: adminRequestLoggingOptInsRouter,
   bulkBlock: adminBulkBlockRouter,
   kiloPass: adminKiloPassRouter,

@@ -21,13 +21,13 @@ import { formatComputePrice } from '@/lib/cloud-agent/compute-price';
 import { containerInstanceForSku, readComputeCharges } from '@/lib/cloud-agent/compute-billing';
 import type * as CodeReviewComputeBilling from '@/lib/code-reviews/compute-billing';
 import {
-  isCodeReviewComputeBillingEnabled,
+  readCodeReviewComputeBilling,
   readCodeReviewContainerCost,
 } from '@/lib/code-reviews/compute-billing';
 
 jest.mock('@/lib/code-reviews/compute-billing', () => ({
   ...jest.requireActual<typeof CodeReviewComputeBilling>('@/lib/code-reviews/compute-billing'),
-  isCodeReviewComputeBillingEnabled: jest.fn(),
+  readCodeReviewComputeBilling: jest.fn(),
 }));
 
 const createCaller = createCallerFactory(computeBillingRouter);
@@ -73,6 +73,7 @@ async function charge(input: {
   seconds?: number;
   day?: string;
   unlinked?: boolean;
+  uncharged?: boolean;
 }) {
   const id = crypto.randomUUID();
   const date = input.day ?? monthDay(15);
@@ -85,6 +86,7 @@ async function charge(input: {
       start_epoch_ms: Date.parse(date),
       cloud_billing_sku_id: input.skuId,
       context_fingerprint: 'a'.repeat(64),
+      billing_mode: input.uncharged ? 'shadow' : 'paid',
       subject_type: input.orgId ? 'org' : 'user',
       subject_id: input.orgId ?? input.userId!,
       actor_type: input.bot ? 'bot' : 'user',
@@ -103,6 +105,7 @@ async function charge(input: {
       received_at: date,
     });
   }
+  if (input.uncharged) return;
   await db.insert(compute_usage_charge).values({
     usage_source: 'container_usage_segment',
     usage_source_id: id,
@@ -206,6 +209,30 @@ describe('session compute charges', () => {
     const expected = { amountMicrodollars: 60_000, seconds: 600, scope: 'workspace' };
     expect(await caller.sessionCharges({ cloudAgentSessionId: root })).toMatchObject(expected);
     expect(await caller.sessionCharges({ cloudAgentSessionId: sibling })).toMatchObject(expected);
+  });
+
+  it('distinguishes uncharged usage and scopes it to the payer', async () => {
+    const { owner, outsider, skuId } = await fixture();
+    const id = await session({ userId: owner.id });
+    const read = () => createCaller({ user: owner }).sessionCharges({ cloudAgentSessionId: id });
+    await charge({ userId: outsider.id, sessionId: id, skuId, uncharged: true });
+    expect((await read()).hasUnchargedUsage).toBeFalsy();
+    await charge({ userId: owner.id, sessionId: id, skuId, uncharged: true });
+    expect(await read()).toMatchObject({
+      hasUnchargedUsage: true,
+      amountMicrodollars: 0,
+      runs: [],
+    });
+  });
+
+  it('rejects other organizations before a policy lookup', async () => {
+    const { org, outsider } = await fixture();
+    await expect(
+      createCaller({ user: outsider }).containerPolicy({
+        organizationId: org.id,
+        instance: 'standard-3',
+      })
+    ).rejects.toThrow();
   });
 
   it('returns zero without paid charges and does not combine worktree-less sessions', async () => {
@@ -358,7 +385,7 @@ describe('session compute charges', () => {
 describe('customer compute billing PostgreSQL queries', () => {
   it('prices paid code reviews from their dedicated SKU, not a chat container SKU', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await db.insert(cloud_billing_sku).values({
       id: SANDBOX_USAGE_SKUS.SandboxContainersCodeReview,
       name: 'Code review compute',
@@ -369,10 +396,13 @@ describe('customer compute billing PostgreSQL queries', () => {
       enabled: true,
       hourlyUsd: 0.18,
     });
-    expect(isCodeReviewComputeBillingEnabled).toHaveBeenLastCalledWith({
-      type: 'user',
-      id: user.id,
-    });
+    expect(readCodeReviewComputeBilling).toHaveBeenLastCalledWith(
+      {
+        type: 'user',
+        id: user.id,
+      },
+      undefined
+    );
     await db
       .delete(cloud_billing_sku)
       .where(eq(cloud_billing_sku.id, SANDBOX_USAGE_SKUS.SandboxContainersCodeReview));
@@ -380,7 +410,7 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('does not show paid pricing for shadow-mode accounts', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(false);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: false });
     await expect(createCaller({ user }).codeReviewRate({})).resolves.toEqual({
       enabled: false,
       hourlyUsd: null,
@@ -389,7 +419,7 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('does not invent a missing code review price', async () => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await expect(createCaller({ user }).codeReviewRate({})).resolves.toEqual({
       enabled: true,
       hourlyUsd: null,
@@ -401,7 +431,7 @@ describe('customer compute billing PostgreSQL queries', () => {
     { unit: 'hour', accepts_new_usage: true },
   ] as const)('does not advertise an unusable code review SKU: %o', async sku => {
     const user = await insertTestUser();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(true);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: true });
     await db.insert(cloud_billing_sku).values({
       id: SANDBOX_USAGE_SKUS.SandboxContainersCodeReview,
       name: 'Unavailable code review compute',
@@ -423,9 +453,12 @@ describe('customer compute billing PostgreSQL queries', () => {
 
   it('authorizes organization pricing and uses the organization payer', async () => {
     const { owner, outsider, org } = await fixture();
-    jest.mocked(isCodeReviewComputeBillingEnabled).mockResolvedValueOnce(false);
+    jest.mocked(readCodeReviewComputeBilling).mockResolvedValueOnce({ enabled: false });
     await createCaller({ user: owner }).codeReviewRate({ organizationId: org.id });
-    expect(isCodeReviewComputeBillingEnabled).toHaveBeenLastCalledWith({ type: 'org', id: org.id });
+    expect(readCodeReviewComputeBilling).toHaveBeenLastCalledWith(
+      { type: 'org', id: org.id },
+      undefined
+    );
     await expect(
       createCaller({ user: outsider }).codeReviewRate({ organizationId: org.id })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });

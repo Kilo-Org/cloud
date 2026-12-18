@@ -5,6 +5,7 @@ import {
   usage_daily,
   usage_daily_days,
   usage_hourly_hours,
+  usage_hourly_late_arrivals,
   usage_model,
 } from '@kilocode/db/schema';
 import { cleanupDbForTest, db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
@@ -609,6 +610,26 @@ describe('usage daily rollup', () => {
       await hourly;
 
       expect(await usageDailyDaysToBuild(db)).toEqual([day]);
+    });
+
+    test('a late write while publishing an hour stays pending after the day lock is released', async () => {
+      const day = '2026-11-10';
+      const hour = hourOf(day, 5);
+      await db.insert(usage_hourly_late_arrivals).values({ hour });
+      const blocker = holdTransaction([sql`SELECT pg_advisory_xact_lock(${dayLockKey(day)})`]);
+      await blocker.held;
+      const building = rebuildUsageHourlyHour(hour, { db });
+      try {
+        await waitForBlockedAdvisoryLock();
+        await db.insert(usage_hourly_late_arrivals).values({ hour });
+      } finally {
+        blocker.release();
+        await blocker.done;
+      }
+      expect(await building).toMatchObject({ rows: 0 });
+      expect(await db.select().from(usage_hourly_late_arrivals)).toMatchObject([
+        { claim_id: null },
+      ]);
     });
 
     test('a daily build waits for an hourly write of its day in flight, then reads it', async () => {

@@ -144,10 +144,15 @@ export async function familyOrgAuthorityIsCurrent(
     connection: string | null;
     organization: string | null;
   },
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  options?: { versionFenceChecked?: boolean }
 ): Promise<boolean> {
   if (family.orgId === null) return true;
-  if (await authorityAnswerFenced(tx, family.accountId, authority)) return false;
+  if (
+    !options?.versionFenceChecked &&
+    (await authorityAnswerFenced(tx, family.accountId, authority))
+  )
+    return false;
   if (family.amr.includes('device_grant')) {
     const requirement = selectedOrgSsoRequirement(authority);
     if (requirement === 'not_member') return false;

@@ -11,12 +11,25 @@ export async function readPersonalContainersBillingMode(
   userId: string,
   instance: CloudflareContainersInstance
 ): Promise<ContainerUsageBillingMode> {
+  return (await readContainersBilling({ type: 'user', id: userId }, instance)).billingMode;
+}
+
+export async function readContainersBilling(
+  owner: { type: 'user' | 'org'; id: string },
+  instance: CloudflareContainersInstance
+) {
   const baseUrl = getEnvVariable('CLOUD_AGENT_NEXT_API_URL');
   if (!baseUrl) throw new Error('Cloud Agent billing status is unavailable');
   const data = await readCloudAgentBillingJson(
     baseUrl,
-    `/internal/containers/billing/user/${encodeURIComponent(userId)}/${instance}`,
+    `/internal/containers/billing/${owner.type}/${encodeURIComponent(owner.id)}/${instance}`,
     STS_CLOUD_AGENT_NEXT_CONTAINER_BILLING_READ
   );
-  return z.object({ billingMode: z.enum(['shadow', 'paid']) }).parse(data).billingMode;
+  return z
+    .object({
+      billingMode: z.enum(['shadow', 'paid']),
+      policy: z.enum(['charged', 'exempt', 'shadow']).optional(),
+      admitted: z.boolean().optional(),
+    })
+    .parse(data);
 }

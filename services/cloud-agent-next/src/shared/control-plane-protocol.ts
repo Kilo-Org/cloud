@@ -136,6 +136,29 @@ export const reviewPublicationSummaryWriteSchema = z.enum([
 export type ReviewPublicationSummaryWrite = z.infer<typeof reviewPublicationSummaryWriteSchema>;
 
 /**
+ * The bounded error class of a Bitbucket summary write that exited nonzero. It
+ * comes from the trusted provider CLI's own fixed `bb: <code>` token, a shell or
+ * file marker, or an exit status of 126 or 127 (`environment_error`), never from
+ * raw command output. An unrecognized token, or output with no marker and another
+ * exit status, is `unknown`.
+ */
+export const reviewPublicationSummaryWriteErrorClassSchema = z.enum([
+  'diffstat_limit',
+  'comment_list_limit',
+  'invalid_input',
+  'summary_exists',
+  'comment_not_owned',
+  'head_or_state_refusal',
+  'provider_status',
+  'provider_unavailable',
+  'environment_error',
+  'unknown',
+]);
+export type ReviewPublicationSummaryWriteErrorClass = z.infer<
+  typeof reviewPublicationSummaryWriteErrorClassSchema
+>;
+
+/**
  * Event name the wrapper uses inside `session.events` to report one GitHub
  * code-review publication decision. The Sandbox DO logs it as a countable event
  * and does not forward it, so telemetry never becomes session content.
@@ -1771,6 +1794,15 @@ export const CONTROL_PLANE_GIT_FAILURE_BRANCHES = [
   'checkout_conflict',
   'unmatched',
 ] as const;
+/** Bounded text class of an unmatched clone or checkout refusal. */
+export const CONTROL_PLANE_GIT_FAILURE_CLASSES = [
+  'repository_not_found',
+  'tls_or_handshake',
+  'transport',
+  'local_worktree',
+  'other',
+] as const;
+export type ControlPlaneGitFailureClass = (typeof CONTROL_PLANE_GIT_FAILURE_CLASSES)[number];
 
 /**
  * The wrapper git classifier's closed decision for a failure frame. Every value
@@ -1789,6 +1821,8 @@ export const controlPlaneGitFailureSchema = z
     termination: z.enum(CONTROL_PLANE_GIT_FAILURE_TERMINATIONS),
     /** Parsed from "The requested URL returned error: NNN". */
     httpStatus: z.number().int().min(100).max(599).optional(),
+    /** Bounded text class of the unmatched output; absent from older wrappers. */
+    errorClass: z.enum(CONTROL_PLANE_GIT_FAILURE_CLASSES).optional(),
   })
   .strict();
 export type ControlPlaneGitFailure = z.infer<typeof controlPlaneGitFailureSchema>;

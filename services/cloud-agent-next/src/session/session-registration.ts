@@ -1935,7 +1935,7 @@ function canReplaySplitRegistration(error: unknown): boolean {
   const message = error.message.replace(/^remote exception: /, '');
   return (
     /^Durable Object reset because its code was updated\.?$/.test(message) ||
-    /^Internal error in Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
+    /^Internal error (?:in|while starting up) Durable Object storage caused object to be reset(?:; reference = \S+)?$/.test(
       message
     ) ||
     ('retryable' in error &&

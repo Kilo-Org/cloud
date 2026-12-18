@@ -87,7 +87,7 @@ import { ConversationHistoryButton } from './conversation-history-button';
 import { useGatewayModels } from './use-gateway-models';
 import { loadRemoteMcpStore } from '@/src/shared/remote-mcp-storage';
 import { buildRemoteMcpToolDefinitions } from '@/src/shared/remote-mcp-tools';
-import { connectAndPersistRemoteMcpServer } from './remote-mcp-client';
+import { refreshRemoteMcpServersOnMount } from './remote-mcp-client';
 import { executeRemoteMcpToolCall } from './agent-remote-mcp-tool-runtime';
 import { useAgentMemories } from './use-agent-memories';
 import { useAgentWorkflows } from './use-agent-workflows';
@@ -538,6 +538,7 @@ export const AgentChatPanel = ({
 
   useEffect(() => {
     let cancelled = false;
+    const abort = new AbortController();
 
     void (async (): Promise<void> => {
       const loaded = await loadRemoteMcpStore(storage);
@@ -547,26 +548,28 @@ export const AgentChatPanel = ({
       // Cached connected tools stay usable while the background refresh runs.
       store.set(remoteMcpStoreAtom, loaded);
 
-      // Refresh enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
-      // Sequential by necessity: each connect can write OAuth tokens, so we must reload before merging the next server's results.
-      for (const server of loaded.servers.filter(candidate => candidate.enabled)) {
-        // eslint-disable-next-line no-await-in-loop
-        const nextServers = await connectAndPersistRemoteMcpServer({
-          fetch: globalThis.fetch,
-          server,
-          storageArea: storage,
-        });
-        if (cancelled) {
-          return;
-        }
-        if (nextServers !== undefined) {
-          store.set(remoteMcpStoreAtom, { servers: nextServers });
-        }
+      // Refresh stale enabled servers with the PLAIN global fetch (never the gateway-authed fetch — that would leak the Kilo token to a third party).
+      const nextServers = await refreshRemoteMcpServersOnMount({
+        fetch: globalThis.fetch,
+        onProgress: update => {
+          if (cancelled) {
+            return;
+          }
+          store.set(remoteMcpStoreAtom, update(store.get(remoteMcpStoreAtom)));
+        },
+        servers: loaded.servers,
+        signal: abort.signal,
+        storageArea: storage,
+      });
+      if (cancelled || nextServers === undefined) {
+        return;
       }
+      store.set(remoteMcpStoreAtom, { servers: nextServers });
     })();
 
     return () => {
       cancelled = true;
+      abort.abort();
     };
   }, [store]);
 

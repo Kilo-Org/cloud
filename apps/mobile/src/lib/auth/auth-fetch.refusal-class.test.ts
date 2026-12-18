@@ -18,6 +18,7 @@ vi.mock('@/lib/config', () => ({
 vi.mock('@/lib/auth/admission', () => ({
   clearAttestKeyOnRefusal: vi.fn(),
   getAdmission: vi.fn(),
+  persistAttestKey: vi.fn(),
 }));
 
 vi.mock('react-native', () => ({

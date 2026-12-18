@@ -3,13 +3,26 @@ import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/i
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sql, type SQL } from 'drizzle-orm';
+import { TRPCError } from '@trpc/server';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { KNOWN_PLATFORMS } from '@kilocode/app-shared/platforms';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  callerRoleFields,
+  selectCallerRoleRows,
+} from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
   assertSignedOrganizationScope,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
-import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 
 const PAGE_SIZE = 10;
 const RECENT_DAYS_LIMIT = 200;
@@ -70,6 +83,7 @@ function buildScopeFragments(
     userId: string;
     createdOnPlatform?: string | string[];
     organizationId?: string | null;
+    accessibleOrganizationIds?: readonly string[];
     includeSubSessions?: boolean;
     gitUrl?: string | string[];
   }
@@ -124,10 +138,20 @@ function buildScopeFragments(
       fragments.push(sql`${table.organization_id} = ${opts.organizationId}`);
     }
   } else {
-    // Unfiltered lists span every organization the user has owned sessions in.
-    // Keep only personal rows and rows whose organization still grants the
-    // caller access, so former-org metadata disappears after removal/deletion.
-    fragments.push(activeOrganizationAccessSql(table.organization_id, opts.userId));
+    // Unfiltered lists span personal rows and only the live organizations whose
+    // SSO policy admits this credential's provenance. Callers resolve that set
+    // from live direct/inherited memberships before building the scope.
+    const organizationIds = opts.accessibleOrganizationIds ?? [];
+    if (organizationIds.length === 0) {
+      fragments.push(sql`${table.organization_id} IS NULL`);
+    } else {
+      fragments.push(
+        sql`(${table.organization_id} IS NULL OR ${table.organization_id} IN (${sql.join(
+          organizationIds.map(id => sql`${id}`),
+          sql`, `
+        )}))`
+      );
+    }
   }
 
   if (!opts.includeSubSessions) {
@@ -202,11 +226,57 @@ type UnifiedScopeContext = Parameters<typeof ensureOrganizationAccess>[0] & {
   utsPersonalScopeOnly?: true;
 };
 
+function ssoProofFromContext(ctx: UnifiedScopeContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts' && ctx.utsInteractiveSso !== undefined) {
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+/**
+ * Live organizations an unfiltered query may read beyond personal rows: the
+ * caller's direct and inherited memberships whose effective SSO policy admits
+ * the credential's verified provenance. Fails closed when policy lookup fails.
+ */
+async function resolveAccessibleOrganizationIds(ctx: UnifiedScopeContext): Promise<string[]> {
+  const rows = await selectCallerRoleRows(ctx.user.id, () => sql`true`, callerRoleFields);
+  const candidateIds = [...new Set(rows.map(row => row.organizationId.toLowerCase()))];
+  if (candidateIds.length === 0) {
+    return [];
+  }
+
+  let policies: Map<string, EffectiveOrganizationSsoPolicy>;
+  try {
+    policies = await resolveEffectiveOrganizationSsoPolicies(candidateIds);
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+
+  const proof = ssoProofFromContext(ctx);
+  return candidateIds.filter(organizationId => {
+    const policy = policies.get(organizationId);
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+}
+
 /**
  * The tenant a unified list may read: a personal-only delegated grant sees
  * personal rows only, a signed organization credential sees its organization,
  * and a named organization needs live access. Unscoped ordinary callers keep
- * the membership-filtered union in `buildScopeFragments`.
+ * the SSO-filtered union in `buildScopeFragments`.
  */
 async function resolveUnifiedScope(
   ctx: UnifiedScopeContext,
@@ -235,11 +305,14 @@ export const unifiedSessionsRouter = createTRPCRouter({
     const { cursor, limit, createdOnPlatform, orderBy, includeSubSessions, gitUrl, updatedSince } =
       input;
     const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
+    const accessibleOrganizationIds =
+      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
     const scopeOpts = {
       userId: ctx.user.id,
       createdOnPlatform,
       organizationId,
+      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
       includeSubSessions,
       gitUrl,
     };
@@ -309,10 +382,13 @@ export const unifiedSessionsRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       const { updatedSince } = input;
       const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
+      const accessibleOrganizationIds =
+        organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
       const scopeOpts = {
         userId: ctx.user.id,
         organizationId,
+        ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
         includeSubSessions: false,
       };
 
@@ -356,11 +432,14 @@ export const unifiedSessionsRouter = createTRPCRouter({
   search: baseProcedure.input(SearchInputSchema).query(async ({ ctx, input }) => {
     const { search_string, limit, offset, createdOnPlatform, includeSubSessions, gitUrl } = input;
     const organizationId = await resolveUnifiedScope(ctx, input.organizationId);
+    const accessibleOrganizationIds =
+      organizationId === undefined ? await resolveAccessibleOrganizationIds(ctx) : undefined;
 
     const scopeOpts = {
       userId: ctx.user.id,
       createdOnPlatform,
       organizationId,
+      ...(accessibleOrganizationIds !== undefined && { accessibleOrganizationIds }),
       includeSubSessions,
       gitUrl,
     };

@@ -373,7 +373,10 @@ function createdMetadata(doStub: ReturnType<typeof makeDoStub>): SessionMetadata
 
 function makeEnv(doStub: ReturnType<typeof makeDoStub>): Env {
   return {
-    CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+    CONTAINER_USAGE_METER: {
+      getBillingMode: vi.fn().mockResolvedValue('shadow'),
+      getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false }),
+    },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => ({ toString: () => name })),
       get: vi.fn(() => doStub),
@@ -899,6 +902,85 @@ describe('explicit sandbox session creation', () => {
     expect(register).toHaveBeenCalledTimes(2);
     expect(register.mock.calls[1]?.[0]).toBe(register.mock.calls[0]?.[0]);
     expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Internal error while starting up Durable Object storage caused object to be reset',
+    'Internal error while starting up Durable Object storage caused object to be reset; reference = example-reference',
+  ])('replays a registration the Durable Object startup reset: %s', async message => {
+    const register = vi
+      .fn()
+      .mockRejectedValueOnce(new Error(message))
+      .mockResolvedValueOnce({ success: true });
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).resolves.toMatchObject({
+      cloudAgentSessionId: WORKSPACE_SESSION_ID,
+    });
+
+    expect(register).toHaveBeenCalledTimes(2);
+    expect(register.mock.calls[1]?.[0]).toBe(register.mock.calls[0]?.[0]);
+    expect(deleteCliSessionMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps repeated startup storage resets inside one 500 ms replay budget', async () => {
+    const reset = new Error(
+      'Internal error while starting up Durable Object storage caused object to be reset; reference = example-reference'
+    );
+    const firstStarted = Promise.withResolvers<void>();
+    const register = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        firstStarted.resolve();
+        throw reset;
+      })
+      .mockRejectedValue(reset);
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+    const outcome = registerNewSession(makeRequest(), ctx).catch((error: unknown) => error);
+    let settled = false;
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    try {
+      await firstStarted.promise;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(register.mock.calls.length).toBeGreaterThan(1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await expect(outcome).resolves.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+      });
+      const callsAtDeadline = register.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(register.mock.calls.length).toBe(callsAtDeadline);
+      expect(deleteCliSessionMock).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'Internal error while starting up Durable Object storage',
+    'Internal error while starting up Durable Object storage caused object to be reset. Application note',
+    'Durable Object exceeded its CPU time limit and was reset.',
+    "Durable Object's isolate exceeded its memory limit and was reset.",
+  ])('does not replay an ineligible registration failure: %s', async message => {
+    const register = vi.fn().mockRejectedValue(new Error(message));
+    const doStub = makeDoStub({ registerSessionFromMetadata: register });
+    const ctx = modernContext(makeContext(doStub));
+
+    await expect(registerNewSession(makeRequest(), ctx)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_SESSION_REGISTRATION_MESSAGE,
+    });
+
+    expect(register).toHaveBeenCalledOnce();
   });
 
   it('replays a code-update reset that recurs during the replay', async () => {
@@ -3035,7 +3117,7 @@ describe('explicit sandbox session creation', () => {
     const doStub = makeDoStub();
     const ctx = selectedContext(doStub);
     ctx.env.SANDBOX_SELECTION_IDS = '';
-    ctx.env.CONTAINER_USAGE_METER.getBillingMode = vi
+    ctx.env.CONTAINER_USAGE_METER.getBillingPolicy = vi
       .fn()
       .mockRejectedValue(new Error('unavailable'));
     const request = makeRequest({
@@ -8719,12 +8801,12 @@ describe('code-review compute allocation', () => {
       generateSessionIdMock.mockReturnValue(WORKSPACE_SESSION_ID);
       const doStub = makeDoStub();
       const ctx = trustedContext(doStub);
-      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+      const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
       Object.assign(ctx.env, {
         SANDBOX_SELECTION_IDS: '',
         BYOC_AWS_IDS: '',
         CONTAINER_USAGE_METER: {
-          getBillingMode,
+          getBillingPolicy,
         },
       });
       getPgDbMock.mockReturnValue(
@@ -8750,7 +8832,7 @@ describe('code-review compute allocation', () => {
         )
       ).resolves.toMatchObject({ cloudAgentSessionId: WORKSPACE_SESSION_ID });
 
-      expect(getBillingMode).not.toHaveBeenCalled();
+      expect(getBillingPolicy).toHaveBeenCalled();
       expect(logging.entries).toContainEqual({
         level: 'warn',
         message: 'Code review compute allocation is unavailable; using the default',
@@ -8841,7 +8923,10 @@ describe('code-review compute allocation', () => {
     const doStub = makeDoStub();
     const ctx = trustedContext(doStub);
     Object.assign(ctx.env, {
-      CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('paid') },
+      CONTAINER_USAGE_METER: {
+        getBillingMode: vi.fn().mockResolvedValue('paid'),
+        getBillingPolicy: vi.fn().mockResolvedValue({ policy: 'charged', admitted: true }),
+      },
     });
     getPgDbMock.mockReturnValue(
       makeDb([[{ id: 'member' }], [], [{ email: 'test@example.com' }], [{ id: 'member' }]])

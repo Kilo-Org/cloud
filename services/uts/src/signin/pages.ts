@@ -97,6 +97,9 @@ function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: 
     // No referrer leaves for another origin. `no-referrer` would also make a browser send
     // `Origin: null` with the pages' own form posts, which `isSameOriginPost` then refuses.
     'Referrer-Policy': 'same-origin',
+    // A page of another origin that opened this one keeps no handle to it, and this page none to
+    // its opener: no client opens the issuer in a popup, so nothing relies on `window.opener`.
+    'Cross-Origin-Opener-Policy': 'same-origin',
   };
 }
 
@@ -948,8 +951,8 @@ export function passkeysPage(
 <form method="post" id="passkey-register-form">
 <div class="stack" data-passkey>
 <div class="field">
-<label for="passkey-name">Passkey name</label>
-<input id="passkey-name" name="name" maxlength="100" autocomplete="off" required>
+<label for="passkey-name">Passkey name (optional)</label>
+<input id="passkey-name" name="name" maxlength="100" autocomplete="off">
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>
@@ -1723,12 +1726,19 @@ export type ConsentView = {
 };
 
 function consentBoxes(lines: ConsentView['lines'], checkedScopes?: ReadonlySet<string>): string {
-  return lines
+  if (lines.length === 0) return '';
+  const plural = lines.length > 1;
+  const boxes = lines
     .map(
       (line, index) =>
         `<label class="consent-option" for="consent-${index}"><input type="checkbox" id="consent-${index}" name="consent" value="${escapeHtml(line.scope)}"${checkedScopes?.has(line.scope) === true ? ' checked' : ''} required><span>${escapeHtml(line.text)}</span></label>`
     )
     .join('\n');
+  return `<fieldset class="consent-permissions" aria-describedby="consent-permissions-hint">
+<legend>${plural ? 'Requested permissions' : 'Requested permission'}</legend>
+<p class="hint" id="consent-permissions-hint">${plural ? 'Every listed permission must be checked to allow access, or select Deny.' : 'The listed permission must be checked to allow access, or select Deny.'}</p>
+${boxes}
+</fieldset>`;
 }
 
 /**

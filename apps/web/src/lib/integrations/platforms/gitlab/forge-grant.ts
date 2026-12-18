@@ -7,6 +7,8 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   agent_configs,
+  kilocode_users,
+  organizations,
   platform_access_token_credentials,
   platform_integrations,
   platform_oauth_credentials,
@@ -864,14 +866,28 @@ export async function gitLabForgeBearer(
         eq(agent_configs.is_enabled, true)
       )
     )
+    .leftJoin(organizations, eq(platform_integrations.owned_by_organization_id, organizations.id))
+    .leftJoin(kilocode_users, eq(platform_integrations.owned_by_user_id, kilocode_users.id))
     .where(
       and(
         eq(platform_integrations.id, integrationId),
         eq(platform_integrations.platform, 'gitlab'),
         eq(platform_integrations.integration_status, 'active'),
+        isNull(platform_integrations.suspended_at),
         organizationId === null
-          ? eq(platform_integrations.owned_by_user_id, actor.userId)
-          : eq(platform_integrations.owned_by_organization_id, organizationId)
+          ? and(
+              eq(platform_integrations.owned_by_user_id, actor.userId),
+              isNull(platform_integrations.owned_by_organization_id),
+              eq(kilocode_users.id, actor.userId),
+              isNull(kilocode_users.blocked_at),
+              isNull(kilocode_users.blocked_reason)
+            )
+          : and(
+              eq(platform_integrations.owned_by_organization_id, organizationId),
+              isNull(platform_integrations.owned_by_user_id),
+              eq(organizations.id, organizationId),
+              isNull(organizations.deleted_at)
+            )
       )
     );
   if (!integration) return { kind: 'refused' } as const;

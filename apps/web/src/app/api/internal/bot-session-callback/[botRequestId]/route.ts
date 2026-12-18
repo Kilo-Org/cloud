@@ -32,7 +32,9 @@ import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
 import { getBotPlatform } from '@/lib/bot/platforms';
 import {
+  canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
+  isBotUserAccountAvailable,
   PlatformIntegrationNotFoundError,
   PlatformIntegrationUnavailableError,
 } from '@/lib/bot/platform-helpers';
@@ -185,6 +187,13 @@ async function startBotThreadTyping(params: {
   });
 }
 
+class BotCallbackAccessRevokedError extends Error {
+  constructor() {
+    super('Bot callback requester no longer has access');
+    this.name = 'BotCallbackAccessRevokedError';
+  }
+}
+
 async function continueBotAgentAfterCallback(params: {
   botRequestId: string;
   requestRow: Awaited<ReturnType<typeof getBotRequest>>;
@@ -197,6 +206,13 @@ async function continueBotAgentAfterCallback(params: {
 
   if (!user) {
     throw new Error(`Bot callback could not find user ${params.requestRow.created_by}`);
+  }
+
+  if (
+    !isBotUserAccountAvailable(user) ||
+    !(await canKiloUserAccessPlatformIntegration(params.platformIntegration, user.id, user))
+  ) {
+    throw new BotCallbackAccessRevokedError();
   }
 
   const platform = await getBotPlatform(params.thread.adapter);
@@ -631,14 +647,37 @@ ${cloudAgentResultsForPrompt}`;
     botRequestId,
   });
 
-  const continuation = await continueBotAgentAfterCallback({
-    botRequestId,
-    requestRow,
-    platformIntegration,
-    thread,
-    continuationPrompt,
-    completedStepCount,
-  });
+  let continuation: Awaited<ReturnType<typeof continueBotAgentAfterCallback>>;
+  try {
+    continuation = await continueBotAgentAfterCallback({
+      botRequestId,
+      requestRow,
+      platformIntegration,
+      thread,
+      continuationPrompt,
+      completedStepCount,
+    });
+  } catch (error) {
+    if (!(error instanceof BotCallbackAccessRevokedError)) {
+      throw error;
+    }
+    const errorMessage =
+      'Your Kilo account can no longer continue this request. Mention Kilo again to reconnect your account.';
+    const updated = await failBotRequest({
+      botRequestId,
+      expectedCloudAgentSessionId,
+      errorMessage,
+      responseTimeMs: Date.now() - startedAt,
+    });
+    logCallback('Failed bot request because requester access was revoked', {
+      botRequestId,
+      updated: Boolean(updated),
+    });
+    if (updated) {
+      await postBotThreadMessage({ thread, markdown: errorMessage, platformIntegration });
+    }
+    return Boolean(updated);
+  }
 
   logCallback('Completed callback continued ToolLoopAgent', {
     botRequestId,

@@ -735,33 +735,38 @@ export const organizationMcpGuardrailsRouter = createTRPCRouter({
       await requireGuardrailsOrganization(input.organizationId);
       const events = organization_mcp_connect_events;
       const lastSeen = sql`max(${events.created_at})`;
-      const rows = await db
+      const aggregated = db
         .select({
           userId: events.kilo_user_id,
-          name: kilocode_users.google_user_name,
-          email: kilocode_users.google_user_email,
           client: events.client,
           decision: events.decision,
-          connects: count(),
-          lastSeenAt: sql<string | Date>`${lastSeen}`.mapWith(toIsoString),
+          connects: count().as('connects'),
+          lastSeenAt: sql<string | Date>`${lastSeen}`.as('lastSeenAt'),
         })
         .from(events)
-        .leftJoin(kilocode_users, eq(kilocode_users.id, events.kilo_user_id))
         .where(
           and(
             connectionFilters(input.organizationId, input),
             eq(events.identity_key, input.identityKey)
           )
         )
-        .groupBy(
-          events.kilo_user_id,
-          kilocode_users.google_user_name,
-          kilocode_users.google_user_email,
-          events.client,
-          events.decision
-        )
+        .groupBy(events.kilo_user_id, events.client, events.decision)
         .orderBy(desc(lastSeen), asc(events.kilo_user_id))
-        .limit(CONNECTION_USERS_LIMIT);
+        .limit(CONNECTION_USERS_LIMIT)
+        .as('connection_user_groups');
+      const rows = await db
+        .select({
+          userId: aggregated.userId,
+          name: kilocode_users.google_user_name,
+          email: kilocode_users.google_user_email,
+          client: aggregated.client,
+          decision: aggregated.decision,
+          connects: sql<number>`${aggregated.connects}`.mapWith(Number),
+          lastSeenAt: sql<string | Date>`${aggregated.lastSeenAt}`.mapWith(toIsoString),
+        })
+        .from(aggregated)
+        .leftJoin(kilocode_users, eq(kilocode_users.id, aggregated.userId))
+        .orderBy(desc(sql`${aggregated.lastSeenAt}`), asc(aggregated.userId));
       return { users: rows };
     }),
 

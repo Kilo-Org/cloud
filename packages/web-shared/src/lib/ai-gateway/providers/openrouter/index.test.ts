@@ -448,6 +448,72 @@ describe('auto models', () => {
     ]);
   });
 
+  it.each([
+    { source: 'model', provider: 'missing', prompt: '0.000002', completion: '0.000008' },
+    {
+      source: 'preferred endpoint',
+      provider: 'novita',
+      prompt: '0.000003',
+      completion: '0.000009',
+    },
+  ])(
+    'keeps auxiliary rates when using Vercel $source pricing',
+    async ({ provider, prompt, completion }) => {
+      const auxiliary = {
+        image: '0.000004',
+        request: '0.001',
+        web_search: '0.014',
+        internal_reasoning: '0.000006',
+        input_cache_write: '0.0000005',
+      };
+      const model = buildModel({
+        pricing: {
+          ...auxiliary,
+          prompt: '0.000001',
+          completion: '0.000005',
+          input_cache_read: '0.0000001',
+        },
+      });
+      global.fetch = jest.fn(async () =>
+        createMockResponse({ jsonData: cataloguePayload([model]) })
+      ) as typeof fetch;
+      jest.mocked(getPreferredProviderOrderConfig).mockResolvedValueOnce({
+        rules: [{ includes: [model.id], providers: [provider] }],
+      });
+      jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          id: model.id,
+          name: model.name,
+          endpoints: [{ tag: 'other', pricing: model.pricing }],
+        },
+      });
+      jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+        [model.id]: {
+          id: model.id,
+          name: model.name,
+          type: 'language',
+          pricing: { input: '0.000002', output: '0.000008', input_cache_read: '0' },
+          endpoints: [
+            {
+              provider_name: 'novita',
+              pricing: { prompt: '0.000003', completion: '0.000009', input_cache_read: '0' },
+            },
+          ],
+        },
+      });
+
+      const response = OpenRouterModelsResponseSchema.parse(
+        await getEnhancedOpenRouterModels({ countryCode: null })
+      );
+      expect(response.data.find(entry => entry.id === model.id)?.pricing).toEqual({
+        ...auxiliary,
+        prompt,
+        completion,
+        input_cache_read: '0',
+      });
+    }
+  );
+
   it('publishes normalized endpoint identities and preserves the public schema field', async () => {
     jest.mocked(getProviderSlugsForModels).mockClear();
     jest
@@ -650,6 +716,7 @@ describe('Vercel-only models', () => {
       [vercelOnlyModel.id]: {
         id: vercelOnlyModel.id,
         name: 'Vercel Only',
+        type: 'language',
         endpoints: [
           { provider_name: 'deepinfra', pricing: { prompt: '0.000009', completion: '0.000009' } },
           {
@@ -782,7 +849,7 @@ describe('alias pricing', () => {
     expect(model(target.id)).toBeUndefined();
     expect(model(alias.id)).toMatchObject({
       alias_target: target.id,
-      pricing: firstRoutePricing,
+      pricing: alias.pricing,
     });
   });
 
@@ -792,7 +859,7 @@ describe('alias pricing', () => {
     const model = await getCatalog();
 
     expect(model(target.id)).toBeUndefined();
-    expect(model(alias.id)?.pricing).toEqual(firstRoutePricing);
+    expect(model(alias.id)?.pricing).toEqual(alias.pricing);
   });
 });
 

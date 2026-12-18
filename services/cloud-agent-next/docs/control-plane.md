@@ -1587,10 +1587,17 @@ the legacy profile restrictions.
   after the review completed) also carry `reviewPublicationSummaryWrite`, one fixed value:
   `not_attempted` when no `bb comments create` or `bb comments update` command named the trusted pull
   request, otherwise the last matching attempt's exit class (`attempted_exit_zero`,
-  `attempted_exit_nonzero`, or `attempted_no_exit` when the tool reported no exit status). The Sandbox
-  DO logs it as `summaryWrite` with the cloud session id on the Bitbucket row and strips it before
-  forwarding, so it never becomes session content. It never carries command text, a path, a comment
-  body or provider output, and it changes no recovery decision or review status. A newer
+  `attempted_exit_nonzero`, or `attempted_no_exit` when the tool reported no exit status). An
+  `attempted_exit_nonzero` warning also carries `reviewPublicationSummaryWriteErrorClass`, one fixed
+  class derived from the trusted CLI's own `bb: <code>` line, a shell or file marker, or an exit
+  status of 126 or 127 (`environment_error`); `unknown` is for an unrecognized code, or output with
+  no marker and another exit status. The classes are `diffstat_limit`, `comment_list_limit`,
+  `invalid_input`, `summary_exists`, `comment_not_owned`, `head_or_state_refusal`, `provider_status`,
+  `provider_unavailable`, `environment_error`, and `unknown`. The Sandbox DO logs `summaryWrite` with
+  the cloud session id on the Bitbucket row, logs `summaryWriteErrorClass` only for a valid
+  `attempted_exit_nonzero` Bitbucket row, and strips both values before forwarding, so they never
+  become session content. They never carry command text, a raw CLI code, a path, a comment body or
+  provider output, and they change no recovery decision or review status. A newer
   accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
   fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as

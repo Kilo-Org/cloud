@@ -1,0 +1,277 @@
+/* eslint-disable capitalized-comments, id-length, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, jest/no-conditional-expect, jest/no-conditional-in-test, max-lines, no-unused-expressions, sort-keys, vitest/prefer-import-in-mock, vitest/prefer-called-times -- test fixture constraints */
+/* eslint-disable import/first */
+// @vitest-environment jsdom
+
+import { createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { ConversationHistoryButton } from './conversation-history-button';
+import type { StoredAgentConversation } from './agent-conversation-storage';
+import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
+
+const { useVirtualizerMock } = vi.hoisted(() => ({
+  useVirtualizerMock: vi.fn(),
+}));
+
+vi.mock('@tanstack/react-virtual', () => ({
+  useVirtualizer: useVirtualizerMock,
+}));
+
+const historyFormatter = new Intl.DateTimeFormat([], {
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  month: 'short',
+});
+
+const makeConversation = (
+  id: string,
+  updatedAt: string,
+  title = `Conversation ${id}`
+): StoredAgentConversation => ({
+  events: [],
+  id,
+  title,
+  updatedAt,
+});
+
+const makeStore = (
+  conversations: StoredAgentConversation[],
+  openConversationIds: string[]
+): StoredAgentConversationStore => ({
+  activeConversationId: conversations[0]?.id ?? '',
+  conversations,
+  openConversationIds,
+});
+
+const renderHistoryButton = ({
+  activeConversationId,
+  conversations,
+  conversationStore,
+  onDeleteConversation = vi.fn(),
+  onOpenConversation = vi.fn(),
+}: {
+  readonly activeConversationId?: string;
+  readonly conversations: StoredAgentConversation[];
+  readonly conversationStore: StoredAgentConversationStore;
+  readonly onDeleteConversation?: (conversationId: string) => void;
+  readonly onOpenConversation?: (conversationId: string) => void;
+}) =>
+  render(
+    createElement(ConversationHistoryButton, {
+      activeConversationId: activeConversationId ?? conversationStore.activeConversationId,
+      conversations,
+      conversationStore,
+      onDeleteConversation,
+      onOpenConversation,
+    })
+  );
+
+const getRow = (container: HTMLElement, index: number): HTMLElement => {
+  const row = container.querySelector<HTMLElement>(`[data-history-index="${index}"]`);
+  if (row === null) {
+    throw new Error(`row ${index} not found`);
+  }
+  return row;
+};
+
+const rowShowsOpenBadge = (row: HTMLElement): boolean =>
+  [...row.querySelectorAll('span')].some(span => span.textContent === 'Open');
+
+describe('conversation history button', () => {
+  beforeEach(() => {
+    useVirtualizerMock.mockReset();
+    useVirtualizerMock.mockImplementation((options: { readonly count: number }) => ({
+      getTotalSize: () => options.count * 105,
+      getVirtualItems: () =>
+        Array.from({ length: options.count }, (_, index) => ({
+          index,
+          key: index,
+          size: 105,
+          start: index * 105,
+        })),
+      measureElement: () => null,
+    }));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('does no virtualizer or timestamp work while closed across streaming prop updates', () => {
+    const formatSpy = vi.spyOn(
+      Intl.DateTimeFormat.prototype as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    const conversations = [
+      makeConversation('conversation-1', '2025-01-02T15:04:00.000Z'),
+      makeConversation('conversation-2', 'not-a-date'),
+    ];
+    const store = makeStore(conversations, ['conversation-1']);
+    const { container, rerender } = renderHistoryButton({
+      conversations,
+      conversationStore: store,
+    });
+
+    expect({
+      dialog: screen.queryByRole('dialog') !== null,
+      formatCalls: formatSpy.mock.calls.length,
+      virtualizerCalls: useVirtualizerMock.mock.calls.length,
+    }).toStrictEqual({ dialog: false, formatCalls: 0, virtualizerCalls: 0 });
+
+    const streamingConversations = [
+      makeConversation('conversation-1', '2025-01-02T15:05:00.000Z'),
+      ...conversations.slice(1),
+    ];
+    const streamingStore = makeStore(streamingConversations, ['conversation-1']);
+
+    rerender(
+      createElement(ConversationHistoryButton, {
+        activeConversationId: 'conversation-1',
+        conversations: streamingConversations,
+        conversationStore: streamingStore,
+        onDeleteConversation: vi.fn(),
+        onOpenConversation: vi.fn(),
+      })
+    );
+
+    rerender(
+      createElement(ConversationHistoryButton, {
+        activeConversationId: 'conversation-1',
+        conversations: streamingConversations,
+        conversationStore: streamingStore,
+        onDeleteConversation: vi.fn(),
+        onOpenConversation: vi.fn(),
+      })
+    );
+
+    expect({
+      dialog: container.querySelector('[role="dialog"]') !== null,
+      formatCalls: formatSpy.mock.calls.length,
+      virtualizerCalls: useVirtualizerMock.mock.calls.length,
+    }).toStrictEqual({ dialog: false, formatCalls: 0, virtualizerCalls: 0 });
+  });
+
+  it('renders open badges, formatted timestamps, and invalid-date output when open', () => {
+    const validUpdatedAt = '2025-01-02T15:04:00.000Z';
+    const formattedUpdatedAt = historyFormatter.format(new Date(validUpdatedAt));
+    const formatSpy = vi.spyOn(
+      Intl.DateTimeFormat.prototype as { readonly format: unknown },
+      'format',
+      'get'
+    );
+    const conversations = [
+      makeConversation('conversation-1', validUpdatedAt, 'First'),
+      makeConversation('conversation-2', 'not-a-date', 'Second'),
+      makeConversation('conversation-3', validUpdatedAt, 'Third'),
+    ];
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-1',
+      conversations: conversations.slice(0, 1),
+      openConversationIds: ['conversation-1', 'stale-conversation', 'conversation-3'],
+    };
+    const { container } = renderHistoryButton({ conversations, conversationStore: store });
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+
+    const firstRow = getRow(container, 0);
+    const secondRow = getRow(container, 1);
+    const thirdRow = getRow(container, 2);
+
+    expect({
+      dialog: screen.getByRole('dialog') !== null,
+      firstHasBadge: rowShowsOpenBadge(firstRow),
+      firstTimestamp: firstRow.textContent?.includes(formattedUpdatedAt) ?? false,
+      formatCalls: formatSpy.mock.calls.length,
+      secondHasBadge: rowShowsOpenBadge(secondRow),
+      secondTimestamp: secondRow.querySelector('p.font-mono')?.textContent ?? null,
+      thirdHasBadge: rowShowsOpenBadge(thirdRow),
+      thirdTimestamp: thirdRow.textContent?.includes(formattedUpdatedAt) ?? false,
+      virtualizerCalls: useVirtualizerMock.mock.calls.length > 0,
+    }).toStrictEqual({
+      dialog: true,
+      firstHasBadge: true,
+      firstTimestamp: true,
+      formatCalls: 2,
+      secondHasBadge: false,
+      secondTimestamp: '',
+      thirdHasBadge: false,
+      thirdTimestamp: true,
+      virtualizerCalls: true,
+    });
+  });
+
+  it('reads the store arrays a bounded number of times for many rendered rows', () => {
+    const conversations = Array.from({ length: 8 }, (_, index) =>
+      makeConversation(`conversation-${index}`, '2025-01-02T15:04:00.000Z')
+    );
+    const storeReads = { conversations: 0, openConversationIds: 0 };
+    const store: StoredAgentConversationStore = {
+      activeConversationId: 'conversation-0',
+      get conversations() {
+        storeReads.conversations += 1;
+        return conversations;
+      },
+      get openConversationIds() {
+        storeReads.openConversationIds += 1;
+        return conversations.map(conversation => conversation.id);
+      },
+    };
+    const { container } = renderHistoryButton({ conversations, conversationStore: store });
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+
+    expect(container.querySelectorAll('[data-history-index]')).toHaveLength(8);
+    expect(storeReads.conversations).toBeLessThanOrEqual(2);
+    expect(storeReads.openConversationIds).toBeLessThanOrEqual(2);
+  });
+
+  it('resets pagination on reopen and dismisses with Escape', () => {
+    const conversations = Array.from({ length: 150 }, (_, index) =>
+      makeConversation(`conversation-${index}`, '2025-01-02T15:04:00.000Z')
+    );
+    const store = makeStore(
+      conversations,
+      conversations.map(conversation => conversation.id)
+    );
+    const { container } = renderHistoryButton({ conversations, conversationStore: store });
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(container.querySelectorAll('[data-history-index]')).toHaveLength(100);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 100 more conversations' }));
+    expect(container.querySelectorAll('[data-history-index]')).toHaveLength(150);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    expect(container.querySelectorAll('[data-history-index]')).toHaveLength(100);
+  });
+
+  it('preserves Open and Delete callbacks', () => {
+    const conversations = [makeConversation('conversation-1', '2025-01-02T15:04:00.000Z', 'Solo')];
+    const store = makeStore(conversations, ['conversation-1']);
+    const onOpenConversation = vi.fn();
+    const onDeleteConversation = vi.fn();
+    renderHistoryButton({
+      conversations,
+      conversationStore: store,
+      onDeleteConversation,
+      onOpenConversation,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open Solo' }));
+
+    expect(onOpenConversation).toHaveBeenCalledWith('conversation-1');
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete Solo' }));
+
+    expect(onDeleteConversation).toHaveBeenCalledWith('conversation-1');
+    expect(screen.getByRole('dialog')).toBeDefined();
+  });
+});

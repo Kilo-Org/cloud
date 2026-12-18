@@ -495,8 +495,7 @@ describe('RFC 8414 discovery of the ID-JAG grant', () => {
         endpoints: { issuer: UTS_ISSUER, jwksUri: `${UTS_ISSUER}/.well-known/jwks.json` },
       } as never,
       { kind: 'ready', deps: { scopes: () => null, workloadOidc } as never },
-      false,
-      false
+      { webClientReady: false, deviceServed: false, parServed: false }
     );
 
   it('lists the JWT bearer grant wherever the trust-policy store is wired', () => {

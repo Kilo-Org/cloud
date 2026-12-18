@@ -20,6 +20,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { parseBouncerCreditEventBody } from '@kilocode/web-shared/lib/bouncer/credit-event-schema';
+import { BOUNCER_ADMISSION_WAIT } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
   claimBouncerCreditEventByEventId,
@@ -57,6 +58,8 @@ export type BouncerCreditEventOutboxDispatchSummary = {
 
 type OutboxDispatchOutcome = 'delivered' | 'retried' | 'failed';
 
+type OutboxDispatchSource = 'immediate' | 'cron';
+
 /**
  * Claims and delivers the row for `eventId` right after a webhook enqueued it, so bouncer's payer
  * standing includes this failure before the same webhook asks for a charge verdict. Resolves true
@@ -77,7 +80,7 @@ export async function deliverBouncerCreditEventNow(eventId: string): Promise<boo
   }
   if (!row) return false;
   try {
-    return (await dispatchCreditEvent(row)) === 'delivered';
+    return (await dispatchCreditEvent(row, 'immediate')) === 'delivered';
   } catch (error) {
     // The row stays claimed and the stale-claim window hands it back to the drainer.
     logError('Immediate bouncer credit-event delivery failed; the cron drainer retries it', {
@@ -103,7 +106,7 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
   // Reclaim `sending` claims left behind by crashed drainers.
   const reclaimed = await reclaimStaleBouncerCreditEvents(db, limit);
   for (const row of reclaimed) {
-    logWarning('Reclaimed stale bouncer credit-event outbox claim', outboxLogFields(row));
+    logWarning('Reclaimed stale bouncer credit-event outbox claim', outboxLogFields(row, 'cron'));
   }
 
   // Claim due `pending` rows in bounded batches and deliver each.
@@ -119,10 +122,10 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
     remaining -= claimed.length;
     for (const row of claimed) {
       if (Date.now() - startedAt >= budgetMs) {
-        logWarning('Bouncer credit-event outbox pass hit its budget', outboxLogFields(row));
+        logWarning('Bouncer credit-event outbox pass hit its budget', outboxLogFields(row, 'cron'));
         break;
       }
-      counts[await dispatchCreditEvent(row)] += 1;
+      counts[await dispatchCreditEvent(row, 'cron')] += 1;
     }
   }
 
@@ -137,12 +140,16 @@ export async function dispatchQueuedBouncerCreditEvents(params?: {
  * claim.
  */
 async function dispatchCreditEvent(
-  row: BouncerCreditEventOutboxRow
+  row: BouncerCreditEventOutboxRow,
+  source: OutboxDispatchSource
 ): Promise<OutboxDispatchOutcome> {
   const claimedAt = row.claimed_at;
   if (!claimedAt) {
     // Unreachable through `claimDueBouncerCreditEvents`, which always stamps the claim.
-    logError('Bouncer credit-event outbox row claimed without a claim token', outboxLogFields(row));
+    logError(
+      'Bouncer credit-event outbox row claimed without a claim token',
+      outboxLogFields(row, source)
+    );
     return 'failed';
   }
 
@@ -156,7 +163,10 @@ async function dispatchCreditEvent(
     .where(eq(kilocode_users.id, row.user_id))
     .limit(1);
   if (owner && isGoneOrDeletingBlockedReason(owner.blockedReason)) {
-    logWarning('Dropping bouncer credit event for a soft-deleted user', outboxLogFields(row));
+    logWarning(
+      'Dropping bouncer credit event for a soft-deleted user',
+      outboxLogFields(row, source)
+    );
     await deleteBouncerCreditEvent(db, { id: row.id, claimedAt });
     return 'failed';
   }
@@ -164,7 +174,10 @@ async function dispatchCreditEvent(
   // Persisted JSON is untrusted at this boundary; fail a malformed row visibly, never silently.
   const body = parseBouncerCreditEventBody(row.payload);
   if (!body) {
-    logError('Bouncer credit-event outbox row has an invalid payload', outboxLogFields(row));
+    logError(
+      'Bouncer credit-event outbox row has an invalid payload',
+      outboxLogFields(row, source)
+    );
     const failed = await markBouncerCreditEventFailed(db, {
       id: row.id,
       claimedAt,
@@ -173,7 +186,10 @@ async function dispatchCreditEvent(
     return failed ? 'failed' : 'retried';
   }
 
-  const result = await deliverCreditEventWireBody(body);
+  const result =
+    source === 'immediate'
+      ? await deliverCreditEventWireBody(body, undefined, BOUNCER_ADMISSION_WAIT)
+      : await deliverCreditEventWireBody(body);
 
   if (result.delivered) {
     const delivered = await markBouncerCreditEventDelivered(db, { id: row.id, claimedAt });
@@ -181,36 +197,39 @@ async function dispatchCreditEvent(
       // The claim was reclaimed and re-claimed mid-flight; the newer claim owns the row now.
       logWarning(
         'Bouncer credit-event delivery mark skipped: claim already transitioned',
-        outboxLogFields(row)
+        outboxLogFields(row, source)
       );
       return 'delivered';
     }
-    logInfo('Delivered bouncer credit event', outboxLogFields(delivered));
+    logInfo('Delivered bouncer credit event', outboxLogFields(delivered, source));
     return 'delivered';
   }
 
   const error = result.status === null ? result.error : `${result.error} (status ${result.status})`;
   if (result.permanent) {
     logError('Bouncer credit-event delivery permanently failed', {
-      ...outboxLogFields(row),
+      ...outboxLogFields(row, source),
       error,
     });
     const failed = await markBouncerCreditEventFailed(db, { id: row.id, claimedAt, error });
     return failed ? 'failed' : 'retried';
   }
 
-  logError('Bouncer credit-event delivery failed', { ...outboxLogFields(row), error });
+  logError('Bouncer credit-event delivery failed', { ...outboxLogFields(row, source), error });
   const retry = await markBouncerCreditEventRetry(db, { id: row.id, claimedAt, error });
   return retry?.outcome === 'failed' ? 'failed' : 'retried';
 }
 
-function outboxLogFields(row: BouncerCreditEventOutboxRow): Record<string, unknown> {
+function outboxLogFields(
+  row: BouncerCreditEventOutboxRow,
+  source: OutboxDispatchSource
+): Record<string, unknown> {
   return {
     outbox_id: row.id,
     event_id: row.event_id,
     event_type: row.event_type,
     status: row.status,
     attempts: row.attempts,
-    dispatch_source: 'cron',
+    dispatch_source: source,
   };
 }

@@ -16,6 +16,7 @@ import {
   revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
+  workosRelinkAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -76,6 +77,7 @@ import {
   user_affiliate_events,
   user_admin_notes,
   user_auth_provider,
+  user_avatars,
   platform_bot_grants,
   kilo_pass_store_events,
   kilo_pass_store_purchases,
@@ -256,6 +258,12 @@ import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  isBlockedOpenAiIdentity,
+  prepareOpenAiIdentityHasher,
+  type PreparedOpenAiIdentityHasher,
+  reserveBlockedOpenAiIdentities,
+} from './blocked-openai-identities';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -527,8 +535,11 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
+  const userEditedAvatar = existingUser.avatar_edited_at !== null;
   const imageUrlChanged =
-    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+    !userEditedAvatar &&
+    validatedImageUrl !== null &&
+    existingUser.google_user_image_url !== validatedImageUrl;
   const userEditedName = existingUser.display_name_edited_at !== null;
   const backfilledName =
     args.provider === 'workos' && args.hosted_domain !== null
@@ -549,22 +560,25 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
             [existingUser.google_user_email, args.google_user_email],
             args.display_name
           );
-  if (hostedDomainChanged || imageUrlChanged) {
+  if (hostedDomainChanged) {
     await db
       .update(kilocode_users)
-      .set({
-        ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-      })
+      .set({ hosted_domain: args.hosted_domain })
       .where(eq(kilocode_users.id, existingUser.id));
-    if (hostedDomainChanged) {
-      //This really should only affect legacy users.
-      console.log(
-        `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
-      );
-      existingUser.hosted_domain = args.hosted_domain;
-    }
-    if (imageUrlChanged) {
+    //This really should only affect legacy users.
+    console.log(
+      `Updated hosted_domain for user ${existingUser.id}: ${existingUser.hosted_domain} -> ${args.hosted_domain}`
+    );
+    existingUser.hosted_domain = args.hosted_domain;
+  }
+  if (imageUrlChanged) {
+    // Guard unlocked writes against racing with a concurrent user.uploadAvatar edit.
+    const [updatedImage] = await db
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning({ id: kilocode_users.id });
+    if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
     }
   }
@@ -789,11 +803,12 @@ export type WorkosSettlementOptions = {
   /** Stored on the method row this settlement writes. */
   proof?: UtsAuthMethodProof;
   /**
-   * Retires the replaced methods as standalone authority effects. A caller that delivers the full
-   * mirror snapshot next leaves retirement to that snapshot, so UTS adds the replacement before it
-   * removes anything and never quarantines the account for a missing method.
+   * The WorkOS connection the sign-in authenticated through: the UTS resolve route takes it from
+   * the provider proof, an interactive SSO callback from the connection it verified. Null when no
+   * connection was proven (a SCIM directory takeover); UTS then cannot keep the WorkOS method and
+   * quarantines the account.
    */
-  retireRemovedMethods: boolean;
+  workosConnectionId: string | null;
 };
 
 /**
@@ -811,8 +826,9 @@ export async function settleWorkosMethod(
   tx: DrizzleTransaction,
   user: User,
   args: CreateOrUpdateUserArgs,
-  { proof, retireRemovedMethods }: WorkosSettlementOptions
+  { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
   const removed = await tx
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, user.id))
@@ -861,19 +877,33 @@ export async function settleWorkosMethod(
     })
     .returning({ created_at: user_auth_provider.created_at });
   const hostedDomainChanged = user.hosted_domain !== args.hosted_domain;
+  const imageUrlChanged =
+    user.avatar_edited_at === null &&
+    validatedImageUrl !== null &&
+    user.google_user_image_url !== validatedImageUrl;
   const [updatedUser] = await tx
     .update(kilocode_users)
     .set({
       web_session_pepper: randomUUID(),
       ...(claimsUnprovenAccount ? { api_token_pepper: randomUUID() } : {}),
       ...(hostedDomainChanged ? { hosted_domain: args.hosted_domain } : {}),
-      ...(validatedImageUrl !== null ? { google_user_image_url: validatedImageUrl } : {}),
       ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
     })
     .where(eq(kilocode_users.id, user.id))
     .returning();
   if (!updatedUser || !linked) {
     throw new Error('Failed to rotate web sessions for WorkOS user');
+  }
+  let syncedUser = updatedUser;
+  if (imageUrlChanged) {
+    const [avatarUpdated] = await tx
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, user.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning();
+    if (avatarUpdated) {
+      syncedUser = avatarUpdated;
+    }
   }
   const actor = 'system:workos-relink';
   let revokedDeviceSessionIds: string[] = [];
@@ -882,8 +912,10 @@ export async function settleWorkosMethod(
       stepUp: 'workos_claim',
       deviceSession: 'workos_claim',
     });
-    // A caller that delivers the full mirror snapshot next lets that snapshot retire the keys.
-    await deleteUserPasskeys(tx, user.id, retireRemovedMethods ? actor : undefined);
+    // The relink carries the passkey removal as `delete_passkeys`, so no standalone removal is
+    // queued ahead of the method the relink keeps.
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- workos-relink
+    await deleteUserPasskeys(tx, user.id, { kind: 'covered', by: 'workos-relink' });
   }
   // Delegated credentials prove the removed methods, not the WorkOS claim:
   // a personal ChatGPT connection (the removed OpenAI method's grant) and
@@ -909,10 +941,11 @@ export async function settleWorkosMethod(
         .where(eq(kilocode_users.id, user.id));
     }
   }
-  // The claim's full UTS revocation is queued ahead of the browser-session end: effects drain in
-  // source-version order, and the pending end keeps the next mirror snapshot back until both
-  // settled, so a delayed revocation never ends the sessions the replacement method issues.
-  // Without the authority switch, the revocation still retires the account's read-proxy tokens.
+  // The claim's full UTS revocation and session end are queued ahead of the relink: effects drain
+  // in source-version order, and the pending effects keep the next mirror snapshot back until
+  // both settled, so a delayed revocation never ends the sessions the replacement method issues.
+  // The relink carries the account's whole method set, so no standalone removal is queued.
+  // Without the authority switch, the events still retire the account's read-proxy tokens.
   await enqueueUserAuthority(
     tx,
     updatedUser.id,
@@ -920,18 +953,19 @@ export async function settleWorkosMethod(
       ? [{ kind: 'revoke', body: { actor, reason: 'account_reset' } } as const]
       : []),
     { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
-    ...(retireRemovedMethods
-      ? removed
-          .filter(
-            row =>
-              row.provider !== args.provider || row.provider_account_id !== args.provider_account_id
-          )
-          .map(row => providerRemovalEvent(row, actor))
-      : [])
+    workosRelinkAuthorityEvent(
+      {
+        providerSubject: args.provider_account_id,
+        verifiedEmail: user.google_user_email,
+        workosConnectionId,
+        deletePasskeys: claimsUnprovenAccount,
+      },
+      actor
+    )
   );
   return {
     outcome: 'settled',
-    user: updatedUser,
+    user: syncedUser,
     linkedAt: linked.created_at,
     // The other sign-in methods the link removed, each named once in a stable order. A stale
     // WorkOS row it replaces is the same method.
@@ -1171,7 +1205,9 @@ export async function createOrUpdateUser(
             )
               return { outcome: 'refused' } as const;
           }
-          return settleWorkosMethod(tx, locked, args, { retireRemovedMethods: true });
+          return settleWorkosMethod(tx, locked, args, {
+            workosConnectionId: args.connection_id ?? null,
+          });
         });
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
         if (settled.outcome === 'refused') return failureResult('BLOCKED');
@@ -1321,6 +1357,15 @@ export async function createOrUpdateUser(
     args.provider === 'claude';
   if (!emailReservationExempt && args.email_verified === false) {
     return failureResult('EMAIL-REQUIRED');
+  }
+
+  // Refuse before signup admission and Stripe; recheck under the write lock below.
+  let openAiHmac: string | undefined;
+  if (args.provider === 'openai') {
+    const hashIdentity = await prepareOpenAiIdentityHasher();
+    if (hashIdentity instanceof Error) return failureResult('SIGNUP-UNAVAILABLE');
+    openAiHmac = hashIdentity(args.provider_account_id);
+    if (await isBlockedOpenAiIdentity(openAiHmac, 'signup')) return failureResult('BLOCKED');
   }
 
   const normalizedEmail = normalizeEmail(args.google_user_email);
@@ -1530,6 +1575,9 @@ export async function createOrUpdateUser(
       if (fence === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
       if (fence === 'active') return failureResult('SYSTEM_ERROR');
 
+      if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'signup', tx)))
+        return failureResult('BLOCKED');
+
       const [inserted] = await tx
         .insert(kilocode_users)
         .values({ ...newUser, created_at: sql`now()` })
@@ -1717,10 +1765,12 @@ export async function linkAccountToExistingUser(
     existingUser.hosted_domain !== authProviderData.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(authProviderData.google_user_image_url);
   const imageUrlChanged =
-    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+    existingUser.avatar_edited_at === null &&
+    validatedImageUrl !== null &&
+    existingUser.google_user_image_url !== validatedImageUrl;
+  const userEditedName = existingUser.display_name_edited_at !== null;
   const backfilledName =
-    existingUser.display_name_edited_at !== null &&
-    isSearchableDisplayName(existingUser.google_user_name)
+    userEditedName && isSearchableDisplayName(existingUser.google_user_name)
       ? null
       : backfillSearchableDisplayName(
           existingUser.google_user_name,
@@ -1728,23 +1778,43 @@ export async function linkAccountToExistingUser(
           [existingUser.google_user_email, authProviderData.google_user_email],
           authProviderData.display_name
         );
-  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
+  if (hostedDomainChanged) {
     await db
       .update(kilocode_users)
-      .set({
-        ...(hostedDomainChanged ? { hosted_domain: authProviderData.hosted_domain } : {}),
-        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
-        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
-      })
+      .set({ hosted_domain: authProviderData.hosted_domain })
       .where(eq(kilocode_users.id, existingUser.id));
-    if (hostedDomainChanged) {
-      existingUser.hosted_domain = authProviderData.hosted_domain;
+    existingUser.hosted_domain = authProviderData.hosted_domain;
+  }
+  if (backfilledName !== null) {
+    // Guard unlocked writes against racing with a concurrent user.updateProfile edit.
+    const nameWhere =
+      existingUser.display_name_edited_at !== null
+        ? and(
+            eq(kilocode_users.id, existingUser.id),
+            eq(kilocode_users.display_name_edited_at, existingUser.display_name_edited_at),
+            eq(kilocode_users.google_user_name, existingUser.google_user_name)
+          )
+        : and(
+            eq(kilocode_users.id, existingUser.id),
+            isNull(kilocode_users.display_name_edited_at)
+          );
+    const [updatedName] = await db
+      .update(kilocode_users)
+      .set({ google_user_name: backfilledName })
+      .where(nameWhere)
+      .returning({ google_user_name: kilocode_users.google_user_name });
+    if (updatedName) {
+      existingUser.google_user_name = updatedName.google_user_name;
     }
-    if (imageUrlChanged) {
+  }
+  if (imageUrlChanged) {
+    const [updatedImage] = await db
+      .update(kilocode_users)
+      .set({ google_user_image_url: validatedImageUrl })
+      .where(and(eq(kilocode_users.id, existingUser.id), isNull(kilocode_users.avatar_edited_at)))
+      .returning({ id: kilocode_users.id });
+    if (updatedImage) {
       existingUser.google_user_image_url = validatedImageUrl;
-    }
-    if (backfilledName !== null) {
-      existingUser.google_user_name = backfilledName;
     }
   }
 
@@ -1992,7 +2062,8 @@ export type AnonymizeCloudUserDataResult = { deletedDeviceSessionIds: string[] }
 export async function anonymizeCloudUserData(
   tx: DrizzleTransaction,
   userId: string,
-  captureAuthority = true
+  captureAuthority = true,
+  hashOpenAiIdentity: PreparedOpenAiIdentityHasher | null = null
 ): Promise<AnonymizeCloudUserDataResult> {
   const deletedDeviceSessionIds: string[] = [];
   await lockAccountErasure(tx);
@@ -2048,6 +2119,9 @@ export async function anonymizeCloudUserData(
       `User ${userId} still has an active KiloClaw instance. Destroy the instance before deleting the account.`
     );
   }
+
+  // Direct soft deletion skips the queue's access-disable step.
+  await reserveBlockedOpenAiIdentities(tx, user, hashOpenAiIdentity);
 
   // Pre-0090 users can have NULL normalized_email but a real google_user_email.
   // Fall back to google_user_email so the tombstone hash still gets recorded
@@ -2111,6 +2185,7 @@ export async function anonymizeCloudUserData(
       email_domain: null,
       google_user_name: 'Deleted User',
       display_name_edited_at: null,
+      avatar_edited_at: null,
       google_user_image_url: '',
       hosted_domain: null,
       linkedin_url: null,
@@ -2170,8 +2245,10 @@ export async function anonymizeCloudUserData(
     .where(eq(blacklisted_domains_settings.updated_by, userId));
 
   // ── 2. Hard-delete PII tables ────────────────────────────────────────
+  await tx.delete(user_avatars).where(eq(user_avatars.user_id, userId));
   // Auth audit rows hash whichever address a sign-in named, including a linked
   // provider's, so keep those addresses for the audit scrub below.
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted
   const providerEmails = await tx
     .delete(user_auth_provider)
     .where(eq(user_auth_provider.kilo_user_id, userId))
@@ -2281,7 +2358,8 @@ export async function anonymizeCloudUserData(
   // Passkey credentials are PII: the credential id, public key and user-facing
   // label identify the user's device. Consumed sign-in tickets are removed too:
   // their `kilo_user_id` still names the deleted account.
-  await deleteUserPasskeys(tx, userId);
+  // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted
+  await deleteUserPasskeys(tx, userId, { kind: 'covered', by: 'account-deleted' });
   await deleteUserBrowserAuthorities(tx, userId);
   // Step-up challenges and proofs are PII and session-bound; a deleted account
   // must not leave either behind.
@@ -3148,6 +3226,7 @@ export async function softDeleteUser(userId: string) {
       'Hold-enrolled authority deletion requires active copy transport'
     );
   }
+  const hashOpenAiIdentity = await prepareOpenAiIdentityHasher();
   let erasedDeviceSessionIds: string[] = [];
   if (holdRequired) {
     const effects = [
@@ -3172,8 +3251,9 @@ export async function softDeleteUser(userId: string) {
         return { mutation: ['direct-account-deletion', current.id, current.email], effects };
       },
       async apply(tx) {
-        erasedDeviceSessionIds = (await anonymizeCloudUserData(tx, userId, false))
-          .deletedDeviceSessionIds;
+        // oxlint-disable-next-line drizzle/credential-delete-owner -- revoke account_deleted, the held effect
+        const erased = await anonymizeCloudUserData(tx, userId, false, hashOpenAiIdentity);
+        erasedDeviceSessionIds = erased.deletedDeviceSessionIds;
         return { value: undefined, effects };
       },
     });
@@ -3184,7 +3264,7 @@ export async function softDeleteUser(userId: string) {
   await deleteUserClaudeProfiles(userId);
   erasedDeviceSessionIds =
     (await withWebAuthorityWriter(async tx => {
-      const erased = await anonymizeCloudUserData(tx, userId);
+      const erased = await anonymizeCloudUserData(tx, userId, true, hashOpenAiIdentity);
       return erased.deletedDeviceSessionIds;
     })) ?? erasedDeviceSessionIds;
   await releaseErasedDeviceSessions(userId, erasedDeviceSessionIds);
@@ -3534,6 +3614,12 @@ export async function linkAuthProviderToUser(
   // Precompute the deletion HMAC and any caller preparation (e.g., KMS sealing
   // key) outside the locked writer so network calls never hold DB row locks.
   const precomputedHmac = await precomputeDeletionEmailHmac(authProviderData.email);
+  let openAiHmac: string | undefined;
+  if (authProviderData.provider === 'openai') {
+    const hashIdentity = await prepareOpenAiIdentityHasher();
+    if (hashIdentity instanceof Error) return failureResult('SIGNUP-UNAVAILABLE');
+    openAiHmac = hashIdentity(authProviderData.provider_account_id);
+  }
   if (txHooks?.beforeTx) await txHooks.beforeTx();
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
@@ -3557,6 +3643,9 @@ export async function linkAuthProviderToUser(
     if (fence === 'unavailable') return 'unavailable' as const;
     if (fence === 'active') return null;
     if (txHooks?.assertAuthorized && !(await txHooks.assertAuthorized(tx))) return null;
+    // Auto-link authorization can lock the SSO domain. Take the identity lock second, as signup does.
+    if (openAiHmac && (await isBlockedOpenAiIdentity(openAiHmac, 'link', tx)))
+      return 'ACCOUNT-ALREADY-LINKED' as const;
     const rows = await insert(tx);
     if (rows.length > 0 && webAuthorityEnabled()) await advanceUserAuthorityVersion(tx, kiloUserId);
     if (rows.length > 0 && txHooks?.afterLinkInTx) await txHooks.afterLinkInTx(tx);
@@ -3567,6 +3656,7 @@ export async function linkAuthProviderToUser(
     : await db.transaction(linkLocked);
   if (linkedRows === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
   if (linkedRows === null) return failureResult('LINKING-FAILED');
+  if (linkedRows === 'ACCOUNT-ALREADY-LINKED') return failureResult(linkedRows);
   const [newAuthProvider] = linkedRows;
 
   if (!newAuthProvider) {
@@ -3810,6 +3900,7 @@ export async function unlinkAuthProviderFromUser(
         .set({ discord_server_membership_verified_at: null })
         .where(eq(kilocode_users.id, kiloUserId));
     }
+    // oxlint-disable-next-line drizzle/credential-delete-owner -- credential-removal identity
     const removed = await executor
       .delete(user_auth_provider)
       .where(

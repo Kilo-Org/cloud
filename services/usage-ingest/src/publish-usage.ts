@@ -25,14 +25,9 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_QUEUE'
   | 'USAGE_INGEST_ENKRYPT_QUEUE'
   | 'USAGE_WRITER_URL'
-  | 'USAGE_INGEST_PARALLELISM'
-  | 'USAGE_INGEST_HEDGE_MODE'
-  | 'USAGE_INGEST_HEDGE_DELAY_MS'
-  | 'USAGE_INGEST_HEDGE_PERCENT'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
   | 'INTERNAL_AUTH_COUNTER'
   | 'STS'
-  | 'STS_CANARY_ENABLED'
   | 'STS_URL'
   | 'STS_ENVIRONMENT'
   | 'WEB_STS_CANARY_URL'
@@ -42,10 +37,6 @@ export type Env = Omit<
     USAGE_INGEST_HEDGE_QUEUE?: Queue<UsageQueueMessage>;
     /** Enkrypt usage and Exa fallback usage; the name predates Exa joining it. */
     USAGE_INGEST_ENKRYPT_QUEUE: Queue<EnkryptUsageQueueMessage | ExaUsageQueueMessage>;
-    USAGE_INGEST_PARALLELISM?: string;
-    USAGE_INGEST_HEDGE_MODE?: string;
-    USAGE_INGEST_HEDGE_DELAY_MS?: string;
-    USAGE_INGEST_HEDGE_PERCENT?: string;
     USAGE_WRITER_URL?: string;
     USAGE_WRITER_PROTECTION_BYPASS?: string;
   };
@@ -53,10 +44,7 @@ export type Env = Omit<
 // Queues allow 128,000 bytes including internal metadata; leave 8,000 bytes of headroom.
 export const MAX_USAGE_BYTES = 120_000;
 
-export const DEFAULT_HEDGE_DELAY_MS = 1000;
-export const MIN_HEDGE_DELAY_MS = 250;
-export const MAX_HEDGE_DELAY_MS = 10_000;
-const DEFAULT_HEDGE_PERCENT = 100;
+const HEDGE_DELAY_MS = 1000;
 
 function errorResponse(error: string, status: number): Response {
   return Response.json({ error }, { status });
@@ -123,14 +111,7 @@ async function handlePublishUsage(
   // them could reject a record that fit before the padding.
   const usage = toUsageRecordWireBody(result.data);
 
-  if (
-    hedgeMode(env.USAGE_INGEST_HEDGE_MODE) === 'on' &&
-    hedgeEligible(usage.core.id, hedgePercent(env.USAGE_INGEST_HEDGE_PERCENT))
-  ) {
-    return publishWithHedge(usage, env, entryAtMs, auth, ctx);
-  }
-  const send = startSend(usage, env, entryAtMs, auth, ctx);
-  return send instanceof Response ? send : finishSend(send, usage.core.id);
+  return publishWithHedge(usage, env, entryAtMs, auth, ctx);
 }
 
 type StartedSend = {
@@ -219,31 +200,6 @@ async function finishSend(send: StartedSend, usageId: string): Promise<Response>
   if (await send.accepted) return new Response(null, { status: 202 });
   logEnqueueUnavailable(usageId, send.sendStartedAt);
   return errorResponse('Queue unavailable', 503);
-}
-
-export function hedgeMode(value: string | undefined): 'on' | 'off' {
-  return value === 'on' ? 'on' : 'off';
-}
-
-export function hedgeDelayMs(value: string | undefined): number {
-  if (value === undefined || !/^\d+$/.test(value)) return DEFAULT_HEDGE_DELAY_MS;
-  return Math.min(MAX_HEDGE_DELAY_MS, Math.max(MIN_HEDGE_DELAY_MS, Number(value)));
-}
-
-export function hedgePercent(value: string | undefined): number {
-  if (value === undefined || !/^\d{1,3}$/.test(value)) return DEFAULT_HEDGE_PERCENT;
-  const percent = Number(value);
-  return percent <= 100 ? percent : DEFAULT_HEDGE_PERCENT;
-}
-
-/**
- * Selects by the usage ID's last hex digit so hedged (treatment) and unhedged (control) events
- * inside the same stall can be told apart in gateway logs from the usage ID alone.
- */
-export function hedgeEligible(usageId: string, percent: number): boolean {
-  const lastCharacter = usageId.at(-1);
-  if (lastCharacter === undefined || !/^[0-9a-f]$/i.test(lastCharacter)) return false;
-  return Number.parseInt(lastCharacter, 16) < Math.round((percent * 16) / 100);
 }
 
 type SendOutcome = 'accepted' | 'unavailable' | 'not_configured' | 'unregistered';
@@ -367,7 +323,7 @@ async function publishWithHedge(
   const usageId = usage.core.id;
   const send = startSend(usage, env, entryAtMs, auth, ctx);
   if (send instanceof Response) return send;
-  const delayMs = hedgeDelayMs(env.USAGE_INGEST_HEDGE_DELAY_MS);
+  const delayMs = HEDGE_DELAY_MS;
   const main = settleSend(send.pending, send.sendStartedAt);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hedgeDue = new Promise<'hedge_due'>(resolve => {

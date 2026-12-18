@@ -83,7 +83,10 @@ describe('installation-token egress routing in the adapter', () => {
 
     const mintOptions = mockCreateAppAuth.mock.calls[0]?.[0] as { request?: unknown };
     expect(mintOptions.request).toBeUndefined();
-    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
   });
 
   it('sends both the installation mint and its reads through the egress when enrolled', async () => {
@@ -94,10 +97,14 @@ describe('installation-token egress routing in the adapter', () => {
     expect(mockEgressForInstallation).toHaveBeenCalledWith('42');
     const mintOptions = mockCreateAppAuth.mock.calls[0]?.[0] as { request?: unknown };
     expect(mintOptions.request).toBe(mockRequest);
-    expect(mockConstructed).toHaveBeenCalledWith({ request: { fetch: egress } });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      request: { fetch: egress },
+      log: expect.any(Object),
+    });
     expect(mockConstructed).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
   });
 
@@ -107,13 +114,17 @@ describe('installation-token egress routing in the adapter', () => {
     expect(mockConstructed).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
   });
 
   it('keeps a token-based read direct without an egress client', async () => {
     await fetchGitHubRepositorySize({ token: 'installation-token', owner: 'o', repo: 'r' });
 
-    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
   });
 });
 
@@ -128,6 +139,7 @@ describe('App-JWT installation read egress routing in the adapter', () => {
     expect(mockConstructed).toHaveBeenCalledWith({
       auth: 'installation-token',
       request: { fetch: egress },
+      log: expect.any(Object),
     });
     expect(mockGetInstallation).toHaveBeenCalledWith({ installation_id: 42 });
   });
@@ -136,7 +148,10 @@ describe('App-JWT installation read egress routing in the adapter', () => {
     await fetchGitHubInstallationDetails('42');
 
     expect(mockEgressForInstallation).toHaveBeenCalledWith('42');
-    expect(mockConstructed).toHaveBeenCalledWith({ auth: 'installation-token' });
+    expect(mockConstructed).toHaveBeenCalledWith({
+      auth: 'installation-token',
+      log: expect.any(Object),
+    });
     expect(mockGetInstallation).toHaveBeenCalledWith({ installation_id: 42 });
   });
 });

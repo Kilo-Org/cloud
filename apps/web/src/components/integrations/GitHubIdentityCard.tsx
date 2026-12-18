@@ -39,11 +39,6 @@ type StoredSigningKey = {
   updatedAt: string | null;
 };
 
-/**
- * The optional personal commit-signing key. It renders only behind the rollout
- * flag, which PR 1 leaves off: no user should be invited to store a key before
- * Cloud Agent can use it.
- */
 function CommitSigningKeyCard({
   authorizationId,
   signingKeyVersion,
@@ -106,8 +101,8 @@ function CommitSigningKeyCard({
       !(await confirm({
         title: 'Replace your signing key?',
         description:
-          'Kilo generates a new key inside AWS KMS. Active sandboxes lose signing immediately. GitHub shows commits as Verified only after you add the new public key as a Signing Key on your account.',
-        confirmLabel: 'Generate new key',
+          'Active sandboxes lose signing access immediately. Kilo creates a new key in AWS KMS. Add the new public key to GitHub as a Signing Key.',
+        confirmLabel: 'Replace key',
         destructive: true,
       }))
     )
@@ -142,83 +137,85 @@ function CommitSigningKeyCard({
   }
 
   return (
-    <div className="space-y-3 rounded-md border p-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="flex items-center gap-2 text-sm font-medium">
+    <section className="space-y-3 border-t pt-4 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="flex items-center gap-2 font-medium">
           <KeyRound className="size-4" />
-          Commit signing key (optional)
-        </p>
-        <Badge variant={signingKey ? 'default' : 'secondary'}>
+          Commit signing key
+        </h3>
+        <Badge variant="secondary">
           {signingKey
             ? signingKeySource === 'uploaded'
               ? 'Uploaded key'
               : 'Kilo-managed key'
-            : 'No key'}
+            : 'Optional'}
         </Badge>
       </div>
-      <p className="text-muted-foreground text-sm">
-        Kilo generates a non-exportable signing key inside AWS KMS and can sign commits that
-        eligible Cloud Agent sessions make with your GitHub identity. GitHub shows a commit as
-        Verified only after you add the matching public key as a Signing Key on your GitHub account.
-      </p>
-      {signingKey && signingKeySource === 'uploaded' && (
-        <p className="text-muted-foreground text-sm">
-          This is a previously uploaded private key. Generate a new key to move to a Kilo-managed
-          KMS key, then replace the public key on GitHub.
-        </p>
-      )}
       {signingKey ? (
-        // Session replay must not record the account-derived committer address
-        // or the key, but the user still sees and copies both.
-        <div className="ph-no-capture space-y-2 text-sm" data-ph-no-capture>
-          <div className="flex flex-wrap items-start gap-2">
-            <code className="min-w-0 flex-1 break-all font-mono text-xs">
-              {signingKey.publicKey}
-            </code>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => void copyPublicKey()}
-            >
-              {copied === 'copied' ? 'Copied' : 'Copy'}
-            </Button>
-          </div>
-          {copied === 'failed' && (
-            <p className="text-destructive text-xs">
-              Copy failed. Select the key text and copy it.
-            </p>
-          )}
-          {commitEmail && (
+        // Exclude the public key and committer address from session replay.
+        <div className="ph-no-capture space-y-3" data-ph-no-capture>
+          <div className="space-y-2">
+            <div className="bg-muted flex items-center gap-3 rounded-md border p-2">
+              <code className="min-w-0 flex-1 select-all font-mono text-xs break-all">
+                {signingKey.publicKey}
+              </code>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void copyPublicKey()}>
+                {copied === 'copied' ? 'Copied' : 'Copy key'}
+              </Button>
+            </div>
+            {copied === 'failed' && (
+              <p role="alert" className="text-destructive text-xs">
+                Copy failed. Select the key text and copy it.
+              </p>
+            )}
             <p>
-              Committer email: <span className="font-mono text-xs">{commitEmail}</span>
+              For <strong>Verified</strong> commits,{' '}
+              <a
+                className="text-link hover:text-link-hover underline"
+                href="https://github.com/settings/ssh/new"
+                target="_blank"
+                rel="noreferrer"
+              >
+                add this public key to GitHub
+              </a>{' '}
+              as a <strong>Signing Key</strong>.
             </p>
-          )}
-          {signingKey.updatedAt && (
-            <p className="text-muted-foreground">
-              Updated {new Date(signingKey.updatedAt).toLocaleString()}
-            </p>
-          )}
-          <p className="text-muted-foreground">
-            <a
-              className="underline"
-              href="https://github.com/settings/ssh/new"
-              target="_blank"
-              rel="noreferrer"
-            >
-              Add this public key on GitHub
-            </a>{' '}
-            with Key type <strong>Signing Key</strong> so commits show as Verified.
-          </p>
+          </div>
+          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
+            <dt className="text-muted-foreground">Private key</dt>
+            <dd>
+              {signingKeySource === 'uploaded'
+                ? 'Kilo encrypts your uploaded key and decrypts it to sign.'
+                : 'AWS KMS · Non-exportable'}
+            </dd>
+            {commitEmail && (
+              <>
+                <dt className="text-muted-foreground">Committer email</dt>
+                <dd className="font-mono wrap-anywhere">{commitEmail}</dd>
+              </>
+            )}
+            {signingKey.updatedAt && (
+              <>
+                <dt className="text-muted-foreground">Updated</dt>
+                <dd>
+                  <time dateTime={signingKey.updatedAt}>
+                    {new Date(signingKey.updatedAt).toLocaleString()}
+                  </time>
+                </dd>
+              </>
+            )}
+          </dl>
         </div>
       ) : (
-        <p className="text-muted-foreground text-sm">
-          {featureEnabled
-            ? 'No signing key is stored. Generate a Kilo-managed signing key in AWS KMS.'
-            : 'Commit signing is not enabled for this account.'}
+        <p className="text-muted-foreground">
+          Sign commits with your GitHub identity in eligible Cloud Agent sessions. AWS KMS creates
+          the private key and prevents export.
         </p>
       )}
+      <p className="text-muted-foreground">
+        <strong className="text-foreground font-medium">Any process in a live sandbox</strong> can
+        ask Kilo to sign commits as you for any repository the sandbox can reach.
+      </p>
       {featureEnabled && !connected && (
         <p className="text-muted-foreground text-sm">
           Connect your GitHub identity to generate or replace the signing key. You can still remove
@@ -237,16 +234,21 @@ function CommitSigningKeyCard({
       )}
       <div className="flex flex-wrap gap-3">
         {featureEnabled && connected && !reconnectRequired && (
-          <Button variant="default" disabled={busy} onClick={() => void generateKey()}>
+          <Button
+            variant={signingKey ? 'outline' : 'default'}
+            size="sm"
+            disabled={busy}
+            onClick={() => void generateKey()}
+          >
             {generate.isPending
               ? 'Generating…'
               : signingKey
-                ? 'Generate new key'
+                ? 'Replace key'
                 : 'Generate signing key'}
           </Button>
         )}
         {signingKey && (
-          <Button variant="outline" disabled={busy} onClick={() => void removeKey()}>
+          <Button variant="ghost" size="sm" disabled={busy} onClick={() => void removeKey()}>
             {remove.isPending ? 'Removing…' : 'Remove key'}
           </Button>
         )}
@@ -256,14 +258,7 @@ function CommitSigningKeyCard({
           {error}
         </p>
       )}
-      <p className="text-muted-foreground text-xs">
-        {signingKey && signingKeySource === 'uploaded'
-          ? 'Kilo stores the uploaded private key encrypted and decrypts it to sign. '
-          : 'AWS KMS generates and retains the private key for KMS signing keys. '}
-        While a sandbox is live, any process inside it can ask Kilo to sign a commit as this
-        identity for any repository it can reach.
-      </p>
-    </div>
+    </section>
   );
 }
 

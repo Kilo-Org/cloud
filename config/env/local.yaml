@@ -91,14 +91,6 @@ vars:
           kind: url
           service: cloudflare-security-auto-analysis
 
-  LOCAL_WEB_SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START:
-    description: Earliest timestamp from which Security Agent Audit Report activity coverage is reliable.
-    dev: '2026-06-17T00:00:00.000Z'
-    targets:
-      - target: local:web
-        as: SECURITY_AGENT_AUDIT_RELIABLE_COVERAGE_START
-        only: [dev]
-
   LOCAL_WEB_KILOCLAW_API_URL:
     description: Local KiloClaw Worker API URL for Next.js dev server.
     dev: http://localhost:8795
@@ -307,30 +299,6 @@ vars:
     targets:
       - target: local:web
         as: STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID
-        only: [dev]
-
-  LOCAL_WEB_BENCHMARK_CATALOG_BEARER_ACCEPT:
-    description: Local benchmark catalog bearer acceptance mode for AI Gateway.
-    dev: legacy-and-uts
-    targets:
-      - target: local:web
-        as: BENCHMARK_CATALOG_BEARER_ACCEPT
-        only: [dev]
-
-  LOCAL_WEB_KILO_GATEWAY_BEARER_ACCEPT:
-    description: Local split inference bearer acceptance mode for AI Gateway.
-    dev: legacy-and-uts-additive
-    targets:
-      - target: local:web
-        as: KILO_GATEWAY_BEARER_ACCEPT
-        only: [dev]
-
-  LOCAL_WEB_KILO_API_BEARER_ACCEPT:
-    description: Local Kilo API bearer acceptance mode for Next.js dev server.
-    dev: legacy-and-uts-additive
-    targets:
-      - target: local:web
-        as: KILO_API_BEARER_ACCEPT
         only: [dev]
 
   LOCAL_WEB_SANDBOX_V1_ENABLED_IDS:

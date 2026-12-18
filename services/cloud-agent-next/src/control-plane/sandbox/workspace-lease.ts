@@ -4,7 +4,10 @@ import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import { FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS } from '../../shared/control-plane-timers.js';
-import type { admitWorkspaceCompute } from '../../v1/admission.js';
+import type {
+  admitWorkspaceCompute,
+  RecordedWorkspaceBillingAdmission,
+} from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {
@@ -20,12 +23,23 @@ const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
 const COMPUTE_ADMISSION_RETRY_MS = 5_000;
 const COMPUTE_ADMISSION_RETRY_WINDOW_MS = 20_000;
 const WORKSPACE_PROVIDER_LEASE_KEY = 'workspace_provider_lease';
+const WORKSPACE_BILLING_ADMISSION_KEY = 'workspace_billing_admission';
 
 type WorkspaceProviderLease = {
   allocationId: string;
   expiresAt?: number;
   retryUntil?: number;
 };
+
+/** The fresh meter admission recorded for one workspace allocation's admitted interval. */
+export type WorkspaceBillingAdmission = RecordedWorkspaceBillingAdmission & {
+  allocationId: string;
+};
+
+type BillingGenerationRead =
+  | { kind: 'generation'; generation: string }
+  | { kind: 'none' }
+  | { kind: 'unavailable' };
 
 /**
  * The v1 workspace lease: when compute admission is next checked, the provider lease last
@@ -64,6 +78,24 @@ export function createWorkspaceLeaseState(
     },
     write(lease: WorkspaceProviderLease): void {
       kv.put<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY, lease);
+    },
+    /** The admitted billing interval recorded for this allocation, if any. */
+    readBillingAdmission(allocationId: string | null): WorkspaceBillingAdmission | undefined {
+      if (allocationId === null) return undefined;
+      const stored = kv.get<WorkspaceBillingAdmission>(WORKSPACE_BILLING_ADMISSION_KEY);
+      if (
+        stored?.allocationId !== allocationId ||
+        stored.admitted !== true ||
+        typeof stored.billingGeneration !== 'string' ||
+        stored.billingGeneration.length === 0
+      ) {
+        return undefined;
+      }
+      return stored;
+    },
+    /** Records a fresh admission; a new allocation id replaces the previous record. */
+    recordBillingAdmission(admission: WorkspaceBillingAdmission): void {
+      kv.put<WorkspaceBillingAdmission>(WORKSPACE_BILLING_ADMISSION_KEY, admission);
     },
     /**
      * Returns the check in flight for `allocationId`, asking it to renew as well if `renew`, or
@@ -150,6 +182,94 @@ export type LeaseOwners = StopOwners & {
   provider: { adapter(): ProviderAdapter; leaseMs(): number };
 };
 
+export type WorkspaceAdmissionResult = Awaited<ReturnType<typeof admitWorkspaceCompute>>;
+
+type WorkspaceAdmissionReadOwners = Pick<LeaseOwners, 'lease'> & {
+  provider: { adapter(): ProviderAdapter };
+};
+
+type WorkspaceAdmissionOwners = Pick<LeaseOwners, 'lease'> & {
+  allocation: { read(): Promise<AllocationState> };
+  provider: { adapter(): ProviderAdapter };
+};
+
+async function readCurrentBillingGeneration(owners: {
+  provider: { adapter(): ProviderAdapter };
+}): Promise<BillingGenerationRead> {
+  try {
+    const projection = await owners.provider.adapter().getBillingProjection?.();
+    const generation = projection?.admittedGeneration;
+    return generation === undefined || generation.length === 0
+      ? { kind: 'none' }
+      : { kind: 'generation', generation };
+  } catch {
+    return { kind: 'unavailable' };
+  }
+}
+
+async function evaluateWorkspaceComputeAdmission(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: WorkspaceAdmissionReadOwners,
+  allocationId?: string | null
+): Promise<{
+  result: WorkspaceAdmissionResult;
+  currentBillingGeneration?: BillingGenerationRead;
+}> {
+  const workspace = readWorkspaceSpec(db);
+  if (workspace === null || !isSandboxV1Workspace(workspace)) return { result: { ok: true } };
+  const recordedAdmission = owners.lease.readBillingAdmission(allocationId ?? null);
+  const factoryWorkspace = workspace.spec.factoryGrantId === undefined ? undefined : workspace.spec;
+  let currentBillingGeneration: BillingGenerationRead | undefined;
+  const loadRecordedAdmission = async () => {
+    if (recordedAdmission === undefined) return undefined;
+    currentBillingGeneration = await readCurrentBillingGeneration(owners);
+    if (currentBillingGeneration.kind === 'unavailable') {
+      logControlDiagnostic(
+        'sandbox_v1_billing_generation_unavailable',
+        { sandboxId: platform.sandboxId, allocationId: allocationId ?? null, phase: 'renewal' },
+        'warn'
+      );
+      return 'unavailable' as const;
+    }
+    if (
+      currentBillingGeneration.kind !== 'generation' ||
+      currentBillingGeneration.generation !== recordedAdmission.billingGeneration
+    ) {
+      // A replacement billing generation is a fresh interval and needs fresh admission.
+      return undefined;
+    }
+    return {
+      admitted: recordedAdmission.admitted,
+      ...(recordedAdmission.policy === undefined ? {} : { policy: recordedAdmission.policy }),
+      billingGeneration: recordedAdmission.billingGeneration,
+    };
+  };
+  const recorded = factoryWorkspace === undefined ? await loadRecordedAdmission() : undefined;
+  if (recorded === 'unavailable') {
+    return { result: { ok: false, reason: 'billing_generation_unavailable', retryable: true } };
+  }
+  const result = await owners.lease.admit({
+    env: platform.env(),
+    owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
+    providerBinding: workspace.spec.providerBinding,
+    allocation: workspace.spec.allocation,
+    ...(recorded === undefined ? {} : { recordedAdmission: recorded }),
+    ...(factoryWorkspace === undefined ? {} : { factoryWorkspace, loadRecordedAdmission }),
+  });
+  if (!result.ok) {
+    logControlDiagnostic(
+      'sandbox_v1_compute_refused',
+      { sandboxId: platform.sandboxId, reason: result.reason },
+      'warn'
+    );
+  }
+  return {
+    result,
+    ...(currentBillingGeneration === undefined ? {} : { currentBillingGeneration }),
+  };
+}
+
 /**
  * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
  * and payer and re-proves the rollout, the live account and the entitlement immediately before
@@ -159,25 +279,53 @@ export type LeaseOwners = StopOwners & {
 export async function workspaceComputeAdmission(
   platform: Platform,
   db: LeaseDatabase,
-  owners: Pick<LeaseOwners, 'lease'>
-) {
-  const workspace = readWorkspaceSpec(db);
-  if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
-  const result = await owners.lease.admit({
-    env: platform.env(),
-    owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
-    providerBinding: workspace.spec.providerBinding,
-    allocation: workspace.spec.allocation,
-    ...(workspace.spec.factoryGrantId === undefined ? {} : { factoryWorkspace: workspace.spec }),
-  });
-  if (!result.ok) {
+  owners: WorkspaceAdmissionOwners,
+  allocationId?: string | null
+): Promise<WorkspaceAdmissionResult> {
+  const evaluated = await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId);
+  const { result } = evaluated;
+  if (
+    !result.ok ||
+    result.freshAdmission === undefined ||
+    allocationId === null ||
+    allocationId === undefined
+  ) {
+    return result;
+  }
+  const currentBillingGeneration =
+    evaluated.currentBillingGeneration ?? (await readCurrentBillingGeneration(owners));
+  if (currentBillingGeneration.kind === 'generation') {
+    const current = await owners.allocation.read();
+    if (current.allocationId === allocationId) {
+      owners.lease.recordBillingAdmission({
+        allocationId,
+        admitted: true,
+        policy: result.freshAdmission.policy,
+        billingGeneration: currentBillingGeneration.generation,
+      });
+    }
+  } else if (currentBillingGeneration.kind === 'unavailable') {
     logControlDiagnostic(
-      'sandbox_v1_compute_refused',
-      { sandboxId: platform.sandboxId, reason: result.reason },
+      'sandbox_v1_billing_generation_unavailable',
+      { sandboxId: platform.sandboxId, allocationId, phase: 'record' },
       'warn'
     );
+    return { ok: false, reason: 'billing_generation_unavailable', retryable: true };
   }
   return result;
+}
+
+/**
+ * The passive preview check: evaluates the same placement admission but never records a fresh
+ * billing admission, so a retryable read stays read-only.
+ */
+export async function previewWorkspaceComputeAdmission(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: WorkspaceAdmissionReadOwners,
+  allocationId?: string | null
+): Promise<WorkspaceAdmissionResult> {
+  return (await evaluateWorkspaceComputeAdmission(platform, db, owners, allocationId)).result;
 }
 
 /**
@@ -246,7 +394,7 @@ async function checkWorkspaceLease(
     lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
   const factory = readWorkspaceSpec(db)?.spec.factoryGrantId !== undefined;
   const admission = await withTimeout(
-    workspaceComputeAdmission(platform, db, owners),
+    workspaceComputeAdmission(platform, db, owners, allocationId),
     factory ? FACTORY_DELIVERY_ADMISSION_TIMEOUT_MS : COMPUTE_ADMISSION_TIMEOUT_MS,
     'Compute admission timed out'
   ).catch(() => {

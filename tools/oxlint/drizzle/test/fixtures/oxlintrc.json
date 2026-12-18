@@ -1,0 +1,7 @@
+{
+  "jsPlugins": [{ "name": "drizzle", "specifier": "../../../../../oxlint-plugin-drizzle.js" }],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "drizzle/credential-delete-owner": "error"
+  }
+}

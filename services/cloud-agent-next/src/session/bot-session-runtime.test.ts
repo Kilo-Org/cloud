@@ -116,7 +116,10 @@ const env = {
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
   SESSION_INGEST: { createSessionForCloudAgent: async () => undefined },
-  CONTAINER_USAGE_METER: { getBillingMode: async () => 'shadow' },
+  CONTAINER_USAGE_METER: {
+    getBillingMode: async () => 'shadow',
+    getBillingPolicy: async () => ({ policy: 'shadow', admitted: false }),
+  },
   HYPERDRIVE: { connectionString: 'postgres://127.0.0.1:5432/fixture' },
 } as unknown as Env;
 const app = new Hono<HonoContext>();

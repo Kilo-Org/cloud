@@ -12,6 +12,7 @@ type UserProfileCardProps = {
   name: string;
   email: string;
   imageUrl: string | null;
+  hasCustomAvatar?: boolean;
   linkedinUrl: string | null;
   githubUrl: string | null;
   githubOAuthDisplayName: string | null;
@@ -28,6 +29,7 @@ export function UserProfileCard({
   name,
   email,
   imageUrl,
+  hasCustomAvatar = false,
   linkedinUrl,
   githubUrl,
   githubOAuthDisplayName,
@@ -89,6 +91,9 @@ export function UserProfileCard({
         open={editDialogOpen}
         onOpenChange={setEditDialogOpen}
         displayName={name}
+        email={email}
+        imageUrl={imageUrl}
+        hasCustomAvatar={hasCustomAvatar}
         linkedinUrl={linkedinUrl}
         githubUrl={githubUrl}
         githubLinkedViaOAuth={Boolean(githubOAuthDisplayName)}

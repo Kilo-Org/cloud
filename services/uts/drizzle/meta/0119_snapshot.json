@@ -1,6 +1,6 @@
 {
-  "id": "542d5472-4f12-44ec-8f31-745ca04a0051",
-  "prevId": "eeceb28b-baf8-40fa-9396-743c4fa94f24",
+  "id": "6dd99004-d8f5-4590-b70e-fbabe4e22304",
+  "prevId": "bb709fab-5924-40ee-a83d-b2bb7e0894f5",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -1003,6 +1003,99 @@
       },
       "isRLSEnabled": false
     },
+    "uts.backchannel_logout_tokens": {
+      "name": "backchannel_logout_tokens",
+      "schema": "uts",
+      "columns": {
+        "issuer": {
+          "name": "issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "client_id": {
+          "name": "client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "jti": {
+          "name": "jti",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "feed_entries": {
+          "name": "feed_entries",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "backchannel_logout_tokens_expires_idx": {
+          "name": "backchannel_logout_tokens_expires_idx",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "backchannel_logout_tokens_pkey": {
+          "name": "backchannel_logout_tokens_pkey",
+          "columns": [
+            "issuer",
+            "client_id",
+            "jti"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "backchannel_logout_tokens_issuer_check": {
+          "name": "backchannel_logout_tokens_issuer_check",
+          "value": "((length(issuer) >= 1) AND (length(issuer) <= 2048))"
+        },
+        "backchannel_logout_tokens_client_id_check": {
+          "name": "backchannel_logout_tokens_client_id_check",
+          "value": "((length(client_id) >= 1) AND (length(client_id) <= 512))"
+        },
+        "backchannel_logout_tokens_jti_check": {
+          "name": "backchannel_logout_tokens_jti_check",
+          "value": "((length(jti) >= 1) AND (length(jti) <= 512))"
+        },
+        "backchannel_logout_tokens_feed_entries_check": {
+          "name": "backchannel_logout_tokens_feed_entries_check",
+          "value": "(jsonb_typeof(feed_entries) = 'array'::text)"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "uts.bot_runtime_delegations": {
       "name": "bot_runtime_delegations",
       "schema": "uts",
@@ -1380,6 +1473,24 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "provider_issuer": {
+          "name": "provider_issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_client_id": {
+          "name": "provider_client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_sid": {
+          "name": "provider_sid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -1395,6 +1506,34 @@
           ],
           "isUnique": false,
           "where": "(status = 'active'::uts.session_status)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "browser_sessions_provider_sid_idx": {
+          "name": "browser_sessions_provider_sid_idx",
+          "columns": [
+            {
+              "expression": "provider_issuer",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_client_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_sid",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -1497,6 +1636,10 @@
         "browser_sessions_sso_shape": {
           "name": "browser_sessions_sso_shape",
           "value": "(((sso_connection_id IS NULL) OR ('sso'::uts.auth_method = ANY (amr))) AND ((sso_organization_id IS NULL) OR (sso_connection_id IS NOT NULL)))"
+        },
+        "browser_sessions_provider_sid_shape": {
+          "name": "browser_sessions_provider_sid_shape",
+          "value": "((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))"
         }
       },
       "isRLSEnabled": false
@@ -2326,6 +2469,24 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "provider_issuer": {
+          "name": "provider_issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_client_id": {
+          "name": "provider_client_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_sid": {
+          "name": "provider_sid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -2341,6 +2502,34 @@
           ],
           "isUnique": false,
           "where": "(status = 'active'::uts.session_status)",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "device_sessions_provider_sid_idx": {
+          "name": "device_sessions_provider_sid_idx",
+          "columns": [
+            {
+              "expression": "provider_issuer",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_client_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "provider_sid",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -2389,6 +2578,10 @@
         "device_sessions_status_shape": {
           "name": "device_sessions_status_shape",
           "value": "(((status = 'active'::uts.session_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.session_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))"
+        },
+        "device_sessions_provider_sid_shape": {
+          "name": "device_sessions_provider_sid_shape",
+          "value": "((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))"
         }
       },
       "isRLSEnabled": false
@@ -6990,6 +7183,18 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
+        },
+        "provider_issuer": {
+          "name": "provider_issuer",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "provider_sid": {
+          "name": "provider_sid",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -7056,6 +7261,10 @@
         "sign_in_pending_signups_vercel_ja4": {
           "name": "sign_in_pending_signups_vercel_ja4",
           "value": "((vercel_ja4 IS NULL) OR (vercel_ja4 ~ '^[a-z0-9_]{1,128}$'::text))"
+        },
+        "sign_in_pending_signups_provider_sid_shape": {
+          "name": "sign_in_pending_signups_provider_sid_shape",
+          "value": "((num_nonnulls(provider_issuer, provider_sid) = ANY (ARRAY[0, 2])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))"
         }
       },
       "isRLSEnabled": false
@@ -7672,6 +7881,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "false"
+        },
+        "request_digest": {
+          "name": "request_digest",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -7732,6 +7947,10 @@
         "subject_operations_retention": {
           "name": "subject_operations_retention",
           "value": "(expires_at = (created_at + '7 days'::interval))"
+        },
+        "subject_operations_request_digest_check": {
+          "name": "subject_operations_request_digest_check",
+          "value": "((request_digest IS NULL) OR (octet_length(request_digest) = 32))"
         }
       },
       "isRLSEnabled": false
@@ -9344,12 +9563,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "factory_binding": {
-          "name": "factory_binding",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -10012,7 +10225,8 @@
         "sessions_revoked",
         "suspicious_sign_in",
         "sign_in_code_stopped",
-        "bot_key_flagged"
+        "bot_key_flagged",
+        "credential_leaked"
       ]
     },
     "uts.revocation_kind": {
@@ -10128,7 +10342,8 @@
         "membership_sync",
         "sso_organization_sync",
         "credential_removal_sync",
-        "credential_reset_sync"
+        "credential_reset_sync",
+        "workos_relink_sync"
       ]
     },
     "uts.ticket_purpose": {

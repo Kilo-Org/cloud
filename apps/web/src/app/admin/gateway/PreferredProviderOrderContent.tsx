@@ -12,11 +12,11 @@ import { Input } from '@/components/ui/input';
 import {
   PreferredProviderOrderConfigSchema,
   type PreferredProviderOrderConfig,
+  type PreferredProviderOrderRule,
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
   findPreferredProviderOrderRuleIndex,
-  resolvePreferredProviderOrder,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import { ProviderOrderRoutingDiagram } from '@/app/admin/gateway/ProviderOrderRoutingDiagram';
 import { deepStrict } from '@/lib/zod/deep-strict';
@@ -42,13 +42,16 @@ function parseConfig(json: string): { config: PreferredProviderOrderConfig } | {
   return { config: result.data };
 }
 
-function PreviewResult({ providers }: { providers: string[] }) {
-  if (providers.length === 0) {
+function PreviewResult({ rule }: { rule: PreferredProviderOrderRule | undefined }) {
+  if (!rule) {
     return <>No preferred provider order; the gateway leaves provider selection to upstream.</>;
   }
   return (
     <>
-      Preferred order: <code>{providers.join(' → ')}</code>
+      Preferred order: <code>{rule.providers.join(' → ')}</code>
+      {rule.note && (
+        <span className="block whitespace-pre-wrap wrap-anywhere">Note: {rule.note}</span>
+      )}
     </>
   );
 }
@@ -57,6 +60,10 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
   const [model, setModel] = useState('');
   const trimmed = model.trim();
   const parsed = useMemo(() => parseConfig(json), [json]);
+  const matchedRuleIndex =
+    trimmed && 'config' in parsed
+      ? findPreferredProviderOrderRuleIndex(parsed.config, trimmed)
+      : null;
 
   return (
     <Card>
@@ -86,21 +93,16 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
             placeholder="anthropic/claude-sonnet-4.5"
             className="max-w-md font-mono"
           />
-          {trimmed && 'config' in parsed && (
+          {matchedRuleIndex !== null && 'config' in parsed && (
             <p className="text-muted-foreground text-sm" aria-live="polite">
-              <PreviewResult providers={resolvePreferredProviderOrder(parsed.config, trimmed)} />
+              <PreviewResult rule={parsed.config.rules[matchedRuleIndex]} />
             </p>
           )}
         </div>
         {'error' in parsed ? (
           <p className="text-muted-foreground text-sm">Fix the JSON to see the routing.</p>
         ) : (
-          <ProviderOrderRoutingDiagram
-            config={parsed.config}
-            matchedRuleIndex={
-              trimmed ? findPreferredProviderOrderRuleIndex(parsed.config, trimmed) : null
-            }
-          />
+          <ProviderOrderRoutingDiagram config={parsed.config} matchedRuleIndex={matchedRuleIndex} />
         )}
       </CardContent>
     </Card>
@@ -171,7 +173,8 @@ export function PreferredProviderOrderContent() {
             send one. A rule matches when the model ID contains any <code>includes</code> substring
             and no <code>excludes</code> substring; the first match wins. Its first provider also
             sets the catalog price. Use OpenRouter provider slugs, optionally with an endpoint
-            variant such as <code>minimax/fp8</code>. Changes apply within about a minute.
+            variant such as <code>minimax/fp8</code>. Add an optional <code>note</code> to explain
+            why a rule exists. Changes apply within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

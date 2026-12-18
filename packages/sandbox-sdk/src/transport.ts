@@ -86,6 +86,17 @@ export type Operation = {
   dispose(): void;
 };
 
+function delay(signal: AbortSignal, ms: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return abortable(
+    signal,
+    () =>
+      new Promise<void>(resolve => {
+        timer = setTimeout(resolve, Math.min(ms, 2_147_483_647));
+      })
+  ).finally(() => clearTimeout(timer));
+}
+
 export function operation(options: RequestOptions = {}, defaultTimeoutMs = 120_000): Operation {
   const timeout = options.timeoutMs ?? defaultTimeoutMs;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2_147_483_647) {
@@ -108,19 +119,28 @@ export function operation(options: RequestOptions = {}, defaultTimeoutMs = 120_0
   return {
     signal: active,
     run: action => abortable(active, action),
-    sleep(ms) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      return abortable(
-        active,
-        () =>
-          new Promise<void>(resolve => {
-            timer = setTimeout(resolve, Math.min(ms, 2_147_483_647));
-          })
-      ).finally(() => clearTimeout(timer));
-    },
+    sleep: ms => delay(active, ms),
     dispose() {
       clearTimeout(deadline);
       caller?.removeEventListener('abort', cancel);
+    },
+  };
+}
+
+/** Creates a branch that is aborted with the parent or independently through `dispose()`. */
+export function childOperation(parent: Operation): Operation {
+  const controller = new AbortController();
+  const cancel = () => controller.abort(parent.signal.reason);
+  if (parent.signal.aborted) cancel();
+  else parent.signal.addEventListener('abort', cancel, { once: true });
+  const active = controller.signal;
+  return {
+    signal: active,
+    run: action => abortable(active, action),
+    sleep: ms => delay(active, ms),
+    dispose() {
+      parent.signal.removeEventListener('abort', cancel);
+      controller.abort();
     },
   };
 }

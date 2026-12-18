@@ -1,4 +1,4 @@
-/* eslint-disable vitest/max-expects, vitest/prefer-called-times -- the masking contract checks the encoded result, every snapped rect, bitmap lifecycle, and PNG re-encode together, and a single bitmap close reads clearer as once. */
+/* eslint-disable vitest/max-expects, vitest/prefer-called-times, max-lines, max-classes-per-file -- the masking contract checks the encoded result, every snapped rect, bitmap lifecycle, and PNG re-encode together, and the bitmap/FileReader fakes model browser globals. */
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MASK_FAILED_ERROR, maskScreenshotDataUrl } from './browser-screenshot-masking';
 
@@ -71,6 +71,55 @@ const createHarness = (options: CanvasHarnessOptions = {}) => {
     fillRect,
     getContext,
   };
+};
+
+type FileReaderMode = 'abort' | 'error' | 'invalid' | 'load';
+
+const stubFileReader = (mode: FileReaderMode = 'load') => {
+  const instances: { readAsDataURL: ReturnType<typeof vi.fn> }[] = [];
+
+  class FakeFileReader {
+    readonly listeners = new Map<string, (() => void)[]>();
+    error: Error | null = null;
+    result: string | null = null;
+
+    addEventListener = vi.fn((type: string, listener: () => void) => {
+      const handlers = this.listeners.get(type) ?? [];
+      handlers.push(listener);
+      this.listeners.set(type, handlers);
+    });
+
+    emit(type: string) {
+      for (const listener of this.listeners.get(type) ?? []) {
+        listener();
+      }
+    }
+
+    readAsDataURL = vi.fn((blob: Blob) => {
+      queueMicrotask(() => {
+        if (mode === 'error') {
+          this.error = new Error('read failed');
+          this.emit('error');
+          return;
+        }
+        if (mode === 'abort') {
+          this.emit('abort');
+          return;
+        }
+        this.result =
+          mode === 'invalid' ? 'data:image/jpeg;base64,AAAA' : `data:${blob.type};base64,bWFza2Vk`;
+        this.emit('load');
+      });
+    });
+
+    constructor() {
+      instances.push({ readAsDataURL: this.readAsDataURL });
+    }
+  }
+
+  vi.stubGlobal('FileReader', FakeFileReader);
+
+  return { instances };
 };
 
 describe('masked screenshot data URLs', () => {
@@ -200,6 +249,130 @@ describe('masked screenshot data URLs', () => {
     expect(result).not.toHaveProperty('dataUrl');
     expect(harness.bitmap.close).toHaveBeenCalledOnce();
     expect(harness.fillRect).not.toHaveBeenCalled();
+  });
+
+  it('encodes the PNG blob directly through FileReader without copying bytes or btoa', async () => {
+    const harness = createHarness({
+      convertToBlob: () => Promise.resolve(new Blob([MASKED_BYTES], { type: 'image/png' })),
+    });
+    const { instances } = stubFileReader();
+    const arrayBuffer = vi.spyOn(Blob.prototype, 'arrayBuffer');
+    const fromCodePoint = vi.spyOn(String, 'fromCodePoint');
+    const btoaSpy = vi.fn();
+    vi.stubGlobal('btoa', btoaSpy);
+    onTestFinished(() => {
+      arrayBuffer.mockRestore();
+      fromCodePoint.mockRestore();
+    });
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+    expect(instances).toHaveLength(1);
+    expect(instances[0]?.readAsDataURL).toHaveBeenCalledOnce();
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(fromCodePoint).not.toHaveBeenCalled();
+    expect(btoaSpy).not.toHaveBeenCalled();
+    expect(harness.bitmap.close).toHaveBeenCalledOnce();
+  });
+
+  it('normalizes a non-PNG blob MIME type before reading it as a data URL', async () => {
+    createHarness({
+      convertToBlob: () =>
+        Promise.resolve(new Blob([MASKED_BYTES], { type: 'application/octet-stream' })),
+    });
+    const { instances } = stubFileReader();
+    const slice = vi.spyOn(Blob.prototype, 'slice');
+    onTestFinished(() => {
+      slice.mockRestore();
+    });
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: MASKED_DATA_URL, ok: true });
+    expect(slice).toHaveBeenCalledWith(0, MASKED_BYTES.length, 'image/png');
+    expect(instances[0]?.readAsDataURL).toHaveBeenCalledOnce();
+  });
+
+  it('returns an empty PNG data URL for a zero-byte blob without reading it', async () => {
+    createHarness({
+      convertToBlob: () => Promise.resolve(new Blob([], { type: 'image/png' })),
+    });
+    const { instances } = stubFileReader();
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({ dataUrl: 'data:image/png;base64,', ok: true });
+    expect(instances).toHaveLength(0);
+  });
+
+  it.each(['error', 'abort', 'invalid'] as const)(
+    'closes the bitmap and fails closed when FileReader reports %s',
+    async mode => {
+      const harness = createHarness({
+        convertToBlob: () => Promise.resolve(new Blob([MASKED_BYTES], { type: 'image/png' })),
+      });
+      stubFileReader(mode);
+
+      const result = await maskScreenshotDataUrl({
+        boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
+        dataUrl: DATA_URL,
+        mediaType: 'image/png',
+        scale: 1,
+      });
+
+      expect(result).toStrictEqual({ error: MASK_FAILED_ERROR, ok: false });
+      expect(result).not.toHaveProperty('dataUrl');
+      expect(harness.bitmap.close).toHaveBeenCalledOnce();
+    }
+  );
+
+  it.each([
+    ['all byte values', Uint8Array.from({ length: 256 }, (_value, index) => index)],
+    ['zero bytes', new Uint8Array([0])],
+    ['one remainder byte', new Uint8Array([255])],
+    ['two remainder bytes', new Uint8Array([255, 254])],
+    ['full triple', new Uint8Array([0, 128, 255])],
+    ['four bytes', new Uint8Array([18, 52, 86, 120])],
+  ])('encodes %s byte-exactly when FileReader is unavailable', async (_label, bytes) => {
+    const fromCodePoint = vi.spyOn(String, 'fromCodePoint');
+    const btoaSpy = vi.fn();
+    vi.stubGlobal('btoa', btoaSpy);
+    onTestFinished(() => {
+      fromCodePoint.mockRestore();
+    });
+    createHarness({
+      convertToBlob: () => Promise.resolve(new Blob([bytes], { type: 'image/png' })),
+    });
+
+    const result = await maskScreenshotDataUrl({
+      boxes: [{ height: 2, left: 1, top: 1, width: 2 }],
+      dataUrl: DATA_URL,
+      mediaType: 'image/png',
+      scale: 1,
+    });
+
+    expect(result).toStrictEqual({
+      dataUrl: `data:image/png;base64,${Buffer.from(bytes).toString('base64')}`,
+      ok: true,
+    });
+    expect(fromCodePoint).not.toHaveBeenCalled();
+    expect(btoaSpy).not.toHaveBeenCalled();
   });
 
   it('closes the bitmap and fails closed when PNG encoding fails', async () => {

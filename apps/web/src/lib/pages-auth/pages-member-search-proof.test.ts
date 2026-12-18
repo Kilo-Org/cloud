@@ -3,6 +3,7 @@ import { createPagesAuthCode } from './pages-auth-code';
 import {
   createPagesMemberSearchProof,
   isPagesMemberSearchProofFor,
+  verifyPagesMemberSearchProof,
 } from './pages-member-search-proof';
 
 const NOW = new Date('2026-03-01T12:00:00.000Z');
@@ -41,6 +42,74 @@ describe('pages-member-search-proof', () => {
     const code = await createPagesAuthCode({ ...subject, state: 'A'.repeat(43) });
 
     expect(await isPagesMemberSearchProofFor(code, subject)).toBe(false);
+  });
+
+  test('a proof carries browser SSO provenance', async () => {
+    const browserSso = {
+      ssoOrganizationId: 'org-source',
+      workosOrganizationId: 'workos-org',
+    };
+    const proof = await createPagesMemberSearchProof({ ...subject, browserSso });
+
+    expect(await verifyPagesMemberSearchProof(proof, subject)).toEqual({
+      ...subject,
+      browserSso,
+    });
+  });
+
+  test('a proof carries the interactive SSO amr fallback', async () => {
+    const proof = await createPagesMemberSearchProof({
+      ...subject,
+      browserSso: { amr: ['sso'] },
+    });
+
+    expect(await verifyPagesMemberSearchProof(proof, subject)).toEqual({
+      ...subject,
+      browserSso: { amr: ['sso'] },
+    });
+  });
+
+  test('a proof minted without provenance answers with an empty browserSso', async () => {
+    const proof = await createPagesMemberSearchProof(subject);
+
+    expect(await verifyPagesMemberSearchProof(proof, subject)).toEqual({
+      ...subject,
+      browserSso: {},
+    });
+  });
+
+  test('a proof minted before provenance existed answers with an empty browserSso', async () => {
+    const legacy = await createSignedToken({
+      purpose: 'pages-member-search',
+      ...subject,
+    });
+
+    expect(await verifyPagesMemberSearchProof(legacy, subject)).toEqual({
+      ...subject,
+      browserSso: {},
+    });
+  });
+
+  test.each([
+    { browserSso: null },
+    { browserSso: 'none' },
+    { browserSso: { ssoOrganizationId: '' } },
+    { browserSso: { ssoOrganizationId: 7 } },
+    { browserSso: { workosOrganizationId: '' } },
+    { browserSso: { workosOrganizationId: 7 } },
+    { browserSso: { amr: 'sso' } },
+    { browserSso: { amr: [] } },
+    { browserSso: { amr: [''] } },
+    { browserSso: { amr: [7] } },
+  ])('a signed proof with an unusable browserSso is refused: %j', async payload => {
+    const proof = await createSignedToken({
+      purpose: 'pages-member-search',
+      ...subject,
+      ...payload,
+    });
+
+    expect(await verifyPagesMemberSearchProof(proof, subject)).toBeNull();
+    expect(await isPagesMemberSearchProofFor(proof, subject)).toBe(false);
   });
 
   test('a token for another purpose, or a tampered proof, is not a proof', async () => {

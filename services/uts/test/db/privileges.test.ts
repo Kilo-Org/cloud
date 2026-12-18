@@ -47,6 +47,7 @@ const APP_SELECT_TABLES = [
   'revocations',
   'revocation_feed_meta',
   'dpop_proofs',
+  'backchannel_logout_tokens',
   'personal_access_tokens',
   'org_bot_keys',
   'gate_passes',
@@ -132,6 +133,9 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'country',
       'city',
       'sso_organization_id',
+      'provider_issuer',
+      'provider_client_id',
+      'provider_sid',
     ],
     UPDATE: ['last_seen_at'],
   },
@@ -216,6 +220,7 @@ const OAUTH_GUARDED_DELETES = [
   'third_party_refresh_tokens',
   'third_party_rotated_tokens',
   'dpop_proofs',
+  'backchannel_logout_tokens',
 ];
 
 const READER_VIEWS = [
@@ -240,6 +245,7 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   revocations: 'kind',
   revocation_feed_meta: 'rev',
   dpop_proofs: 'jti',
+  backchannel_logout_tokens: 'jti',
   gate_passes: 'account_id',
   personal_access_tokens: 'account_id',
   device_codes: 'device_code_hash',
@@ -1196,6 +1202,8 @@ describe('relation privileges', () => {
           'cookie_hash',
           'expires_at',
           'vercel_ja4',
+          'provider_issuer',
+          'provider_sid',
         ],
         sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
@@ -1288,8 +1296,14 @@ describe('relation privileges', () => {
         'handle_amr',
         'sso_connection_id',
         'sso_organization_id',
+        'provider_issuer',
+        'provider_client_id',
+        'provider_sid',
       ].map(column => app(`uts.browser_sessions(${column})`, 'INSERT')),
       ...['jkt', 'jti', 'expires_at'].map(column => app(`uts.dpop_proofs(${column})`, 'INSERT')),
+      ...['issuer', 'client_id', 'jti', 'expires_at', 'feed_entries'].map(column =>
+        app(`uts.backchannel_logout_tokens(${column})`, 'INSERT')
+      ),
       ...['status', 'revoked_at', 'revoke_reason'].map(column =>
         app(`uts.device_sessions(${column})`, 'UPDATE')
       ),
@@ -1415,6 +1429,7 @@ describe('relation privileges', () => {
         'source_version',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'SELECT')),
       ...[
         'operation_id',
@@ -1425,6 +1440,7 @@ describe('relation privileges', () => {
         'expires_at',
         'credential_target_ref',
         'credential_recovery_required',
+        'request_digest',
       ].map(column => app(`uts.subject_operations(${column})`, 'INSERT')),
       ...['intent_id', 'subject', 'state', 'batch_digest', 'applied_count'].map(column =>
         app(`uts.authority_holds(${column})`, 'SELECT')
@@ -1690,6 +1706,7 @@ describe('functions', () => {
       { routine: 'is_audit_event', grantee: 'uts_import' },
       { routine: 'is_current_credential_reset', grantee: 'uts_app' },
       { routine: 'is_current_web_invalidation_receipt', grantee: 'uts_app' },
+      { routine: 'is_current_workos_relink', grantee: 'uts_app' },
       { routine: 'is_resource_set', grantee: 'uts_app' },
       { routine: 'is_resource_set', grantee: 'uts_import' },
       { routine: 'is_scope', grantee: 'uts_app' },
@@ -1820,6 +1837,7 @@ describe('functions', () => {
       'uts.is_audit_event(jsonb)',
       'uts.is_current_credential_reset(text,text)',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
+      'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',

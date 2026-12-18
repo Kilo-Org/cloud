@@ -9,6 +9,8 @@ import {
   UTS_SIGNIN_CHOICE_PARAM,
   UTS_SIGNIN_MODE_PARAM,
   UTS_SIGNIN_MODE_SIGNUP,
+  acrOfAmr,
+  acrSatisfies,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
@@ -51,6 +53,21 @@ export async function requestSession(
   // session's idle deadline.
   const renew = isSameOriginPost(request);
   return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
+}
+
+/**
+ * RFC 9470 step-up (`PendingAuthorization.stepUp`): the session is below the requested level and
+ * signed in at or before the request's stamp, so it signs in again on the sign-in page, which
+ * offers a passkey. A session that signed in after the stamp goes on: `/authorize` itself answers
+ * `unmet_authentication_requirements` when it still misses the level.
+ */
+function needsStepUp(pending: PendingAuthorization, session: BrowserSession): boolean {
+  const stepUp = pending.stepUp;
+  return (
+    stepUp !== undefined &&
+    !acrSatisfies(acrOfAmr(session.amr), stepUp.acr) &&
+    session.authTime.getTime() <= stepUp.afterMs
+  );
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
@@ -228,12 +245,16 @@ async function cliOrgHandoff(
     if (preflight.kind === 'invalid_sso') return { status: 'refused', error: 'server_error' };
     if (resumed && (preflight.kind !== 'eligible' || !preflight.hasSelectedProof)) return refused;
     const requested = `${url.pathname}${url.search}`;
-    if (pending.oidc?.promptNone === true && preflight.kind === 'anonymous') {
-      return { status: 'refused', error: 'login_required' };
-    }
-    if (preflight.kind === 'anonymous') {
-      const returnTo = returnPathOf(requested);
-      if (returnTo !== requested)
+    if (preflight.kind === 'anonymous' || needsStepUp(pending, preflight.session)) {
+      if (pending.oidc?.promptNone === true) return { status: 'refused', error: 'login_required' };
+      // A resumed SSO continuation is bound to the session token it was minted for, which the new
+      // sign-in replaces, so the page returns to the request without it and the request starts the
+      // organization's check again under the new session.
+      const target = new URL(url);
+      target.searchParams.delete(CLI_ORG_SSO_CONTINUATION);
+      const signInRequested = `${target.pathname}${target.search}`;
+      const returnTo = returnPathOf(signInRequested);
+      if (returnTo !== signInRequested)
         return tooLongSignInRequest(appSignInHref(deps.config.environment));
       return {
         status: 'interaction',
@@ -446,7 +467,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const oidcFresh =
       session !== null &&
       (oidcFreshAfter === undefined || session.authTime.getTime() > oidcFreshAfter);
-    if (promptNone && (!sessionIsFresh || !oidcFresh)) {
+    const stepUpDue = session !== null && needsStepUp(pending, session);
+    if (promptNone && (!sessionIsFresh || !oidcFresh || stepUpDue)) {
       return { status: 'refused', error: 'login_required' };
     }
     const sso = deps.methods.settings.sso;
@@ -498,10 +520,12 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       namedPostRejected ||
       (pending.ssoConnectionId !== undefined && choice === null);
     // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
-    // return path is built, so an invalid or repeated value never reaches it.
+    // return path is built, so an invalid or repeated value never reaches it. An OIDC
+    // `prompt=create` asks for the same page and keeps asking from its own return path.
     const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
-    const signUpMode = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
-    if (!signUpMode) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+    const requestedSignUp = modes.length === 1 && modes[0] === UTS_SIGNIN_MODE_SIGNUP;
+    if (!requestedSignUp) url.searchParams.delete(UTS_SIGNIN_MODE_PARAM);
+    const signUpMode = requestedSignUp || pending.oidc?.promptCreate === true;
     const reuse =
       ordinaryOnly || ((cardPost || forceConfirm) && choice !== null)
         ? false
@@ -550,6 +574,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       session === null ||
       !sessionIsFresh ||
       !oidcFresh ||
+      stepUpDue ||
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {

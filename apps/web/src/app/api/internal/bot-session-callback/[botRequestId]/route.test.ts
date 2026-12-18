@@ -1,5 +1,7 @@
 import { createHmac } from 'crypto';
 import { NextRequest } from 'next/server';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { LEGACY_BOT_CALLBACK_TOKEN_CUTOFF_MS } from '@/lib/bot/callback-token';
 
@@ -21,14 +23,13 @@ function legacyBotCallbackToken(botRequestId: string, secret = BOT_CALLBACK_SECR
 const afterCallbacks: Array<() => Promise<void> | void> = [];
 const mockMarkTerminal = jest.fn<Promise<boolean>, [unknown]>(async () => true);
 const mockUpdateValues: Array<Record<string, unknown>> = [];
+const mockUpdateWhereConditions: unknown[] = [];
 const mockBotInitialize = jest.fn();
 const mockGetPlatformIntegration = jest.fn();
 const mockStartProcessingIndicator = jest.fn();
 let platformIntegrationId: string | null = '00000000-0000-4000-8000-000000000002';
 let requestUserMessage = 'Fix the flaky test';
 let requestCreatedAt: string | Date = '2026-09-07T00:00:00.000Z';
-
-class MockPlatformIntegrationUnavailableError extends Error {}
 
 jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
@@ -63,7 +64,12 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     update: () => ({
       set: (values: Record<string, unknown>) => {
         mockUpdateValues.push(values);
-        return { where: () => ({ returning: async () => [{ id: 'request-1' }] }) };
+        return {
+          where: (condition: unknown) => {
+            mockUpdateWhereConditions.push(condition);
+            return { returning: async () => [{ id: 'request-1' }] };
+          },
+        };
       },
     }),
   },
@@ -81,11 +87,17 @@ jest.mock('@/lib/bot/request-logging', () => ({
   recordBotRequestCloudAgentSessionResultErrorStrict: jest.fn(),
   recordBotRequestCloudAgentSessionResultStrict: jest.fn(),
 }));
-jest.mock('@/lib/bot/platform-helpers', () => ({
-  PlatformIntegrationUnavailableError: MockPlatformIntegrationUnavailableError,
-  PlatformIntegrationNotFoundError: class PlatformIntegrationNotFoundError extends Error {},
-  getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
-}));
+jest.mock('@/lib/bot/platform-helpers', () => {
+  class PlatformIntegrationUnavailableError extends Error {}
+  class PlatformIntegrationNotFoundError extends Error {}
+  return {
+    PlatformIntegrationUnavailableError,
+    PlatformIntegrationNotFoundError,
+    getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
+    isBotUserAccountAvailable: jest.fn(() => true),
+    canKiloUserAccessPlatformIntegration: jest.fn(async () => true),
+  };
+});
 jest.mock('@/lib/bot', () => {
   const bot = {
     initialize: (...args: unknown[]) => mockBotInitialize(...args),
@@ -113,6 +125,11 @@ import {
 import { recordBotRequestCloudAgentSessionResultStrict } from '@/lib/bot/request-logging';
 import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
+import {
+  PlatformIntegrationUnavailableError,
+  canKiloUserAccessPlatformIntegration,
+  isBotUserAccountAvailable,
+} from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
 import type { PlatformBot } from '@/lib/bot';
@@ -121,6 +138,7 @@ import { MAX_ITERATIONS } from '@/lib/bot/constants';
 beforeEach(() => {
   afterCallbacks.length = 0;
   mockUpdateValues.length = 0;
+  mockUpdateWhereConditions.length = 0;
   mockMarkTerminal.mockClear();
   mockMarkTerminal.mockImplementation(async () => true);
   jest.mocked(getBotRequestCloudAgentSession).mockResolvedValue({
@@ -131,7 +149,7 @@ beforeEach(() => {
   platformIntegrationId = '00000000-0000-4000-8000-000000000002';
   requestCreatedAt = '2026-09-07T00:00:00.000Z';
   mockGetPlatformIntegration.mockRejectedValue(
-    new MockPlatformIntegrationUnavailableError('disconnected')
+    new PlatformIntegrationUnavailableError('disconnected')
   );
   mockStartProcessingIndicator.mockResolvedValue(async () => {});
 });
@@ -374,6 +392,44 @@ describe('completed callback continuation', () => {
       'session-1 completed, but its final summary is unavailable'
     );
     expect(JSON.stringify(markdown)).not.toContain('PRIVATE RAW ACTIVITY');
+  });
+
+  test.each([
+    [
+      'the requester account is unavailable',
+      () => jest.mocked(isBotUserAccountAvailable).mockReturnValueOnce(false),
+    ],
+    [
+      'integration access is revoked',
+      () => jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false),
+    ],
+  ])('fails callback cleanly when %s', async (_label, revoke) => {
+    addSession();
+    revoke();
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    expect(mockUpdateValues).toContainEqual(
+      expect.objectContaining({
+        status: 'error',
+        error_message: expect.not.stringMatching(/blocked|disabled/i),
+      })
+    );
+    expect(mockPost).toHaveBeenCalledWith({
+      markdown: expect.not.stringMatching(/blocked|disabled/i),
+    });
+  });
+
+  test('scopes revoked-access failure to the callback session for legacy callbacks', async () => {
+    jest.mocked(canKiloUserAccessPlatformIntegration).mockResolvedValueOnce(false);
+
+    await deliver({ lastAssistantMessageText: 'genuine final summary' });
+
+    expect(runBotAgent).not.toHaveBeenCalled();
+    const condition = mockUpdateWhereConditions.at(-1) as SQL | undefined;
+    expect(condition).toBeDefined();
+    expect(new PgDialect().sqlToQuery(condition as SQL).params).toContain('session-1');
   });
 
   test('preserves the genuine final response path', async () => {

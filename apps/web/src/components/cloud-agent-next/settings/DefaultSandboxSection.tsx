@@ -72,6 +72,7 @@ export function DefaultSandboxSection({
         </p>
       </div>
       <SandboxSelect
+        organizationId={organizationId}
         className="sm:max-w-sm"
         value={value}
         choices={getEligibleAllocationChoices(capabilities)}

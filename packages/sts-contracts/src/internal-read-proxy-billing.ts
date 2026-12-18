@@ -127,8 +127,13 @@ export type InternalReadProxyBillingAxiomIngestRequest = z.infer<
 const BillingOkBase = {
   status: z.literal('ok'),
   durationMs: z.number().int().nonnegative(),
-  rowCount: z.number().int().nonnegative().max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+  rowCount: z.number().int().nonnegative(),
   truncated: z.boolean(),
+};
+
+const RowCappedBillingOkBase = {
+  ...BillingOkBase,
+  rowCount: BillingOkBase.rowCount.max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
 };
 
 export const BillingCloudflareRowSchema = z.strictObject({
@@ -193,7 +198,7 @@ function refineBillingRowCount(
 export const InternalReadProxyBillingCloudflareUsageResultSchema = z
   .discriminatedUnion('status', [
     z.strictObject({
-      ...BillingOkBase,
+      ...RowCappedBillingOkBase,
       kind: InternalReadProxyBillingCloudflareKindSchema,
       effectiveStartDate: IsoDateSchema.optional(),
       effectiveEndDate: IsoDateSchema.optional(),
@@ -210,7 +215,7 @@ export const InternalReadProxyBillingVercelChargesResultSchema = z
   .discriminatedUnion('status', [
     z.strictObject({
       ...BillingOkBase,
-      rows: z.array(BillingVercelChargeRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
+      rows: z.array(BillingVercelChargeRowSchema),
     }),
     InternalReadProxyServiceErrorSchema,
   ])
@@ -222,7 +227,7 @@ export type InternalReadProxyBillingVercelChargesResult = z.infer<
 export const InternalReadProxyBillingAwsCostResultSchema = z
   .discriminatedUnion('status', [
     z.strictObject({
-      ...BillingOkBase,
+      ...RowCappedBillingOkBase,
       rows: z.array(BillingAwsCostRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
     }),
     InternalReadProxyServiceErrorSchema,
@@ -235,7 +240,7 @@ export type InternalReadProxyBillingAwsCostResult = z.infer<
 export const InternalReadProxyBillingAxiomIngestResultSchema = z
   .discriminatedUnion('status', [
     z.strictObject({
-      ...BillingOkBase,
+      ...RowCappedBillingOkBase,
       rows: z.array(BillingAxiomIngestRowSchema).max(INTERNAL_READ_PROXY_BILLING_MAX_ROWS),
     }),
     InternalReadProxyServiceErrorSchema,

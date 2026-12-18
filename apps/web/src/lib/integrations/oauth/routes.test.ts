@@ -9,6 +9,7 @@ import { handlePlatformOAuthConnect } from '@/lib/integrations/oauth/routes';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/routers/organizations/utils'),
   ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@/lib/integrations/dolthub-service', () => ({
@@ -82,5 +83,57 @@ describe('DoltHub OAuth connect route owner authorization', () => {
 
     expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
     expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
+  });
+
+  test('refuses an organization-scoped bearer token targeting another organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: 'other-organization-id',
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+      'dolthub'
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockedGetDoltHubOAuthUrl).not.toHaveBeenCalled();
+  });
+
+  test('admits an organization-scoped bearer token targeting its own organization case-insensitively', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      signedOrganizationId: ORGANIZATION_ID.toLowerCase(),
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID.toUpperCase()}`),
+      'dolthub'
+    );
+
+    expect(response.headers.get('location')).toContain(AUTHORIZE_URL);
+    expect(mockedEnsureMemberOrganizationAccess).toHaveBeenCalled();
+  });
+
+  test('refuses a personal-scope-only bearer token targeting an organization', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+      utsPersonalScopeOnly: true,
+    } as never);
+
+    const response = await handlePlatformOAuthConnect(
+      connectRequest(`?organizationId=${ORGANIZATION_ID}`),
+      'dolthub'
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'org_mismatch' });
+    expect(mockedEnsureMemberOrganizationAccess).not.toHaveBeenCalled();
   });
 });

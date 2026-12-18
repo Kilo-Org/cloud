@@ -120,9 +120,7 @@ import {
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import {
   autoFreeStickyKey,
-  forgetAutoFreeStickyModel,
   readAutoFreeStickyModel,
-  rememberAutoFreeStickyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
@@ -430,6 +428,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage', () => (
 const mockRedisValues = new Map<string, string>();
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const client = {
+    eval: jest.fn(),
     get: jest.fn(async () => null),
     mget: jest.fn(async (keys: string[]) => keys.map(key => mockRedisValues.get(key) ?? null)),
     set: jest.fn(async (key: string, value: unknown, options?: { nx?: true }) => {
@@ -527,8 +526,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
     '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
-  rememberAutoFreeStickyModel: jest.fn(),
-  forgetAutoFreeStickyModel: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
@@ -604,7 +601,6 @@ const mockedIsConfiguredUnavailableModel = jest.mocked(isConfiguredUnavailableMo
 const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
 const mockedReadAutoFreeStickyModel = jest.mocked(readAutoFreeStickyModel);
-const mockedRememberAutoFreeStickyModel = jest.mocked(rememberAutoFreeStickyModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
 const mockedSupportsCatalogMode = jest.mocked(supportsCatalogMode);
 const mockedCreateDirectByokReferenceResolver = jest.mocked(createDirectByokReferenceResolver);
@@ -5797,6 +5793,23 @@ describe('kilo-auto/efficient classifier billing', () => {
       key: autoFreeStickyKey('task-1'),
       model: 'vendor/model:free',
     };
+    const { redisClient } = jest.requireMock<{
+      redisClient: { eval: jest.Mock; set: jest.Mock };
+    }>('@kilocode/web-shared/lib/redis');
+
+    async function expectPinUpdate(expected: 'refresh' | 'forget' | 'keep') {
+      for (const [task] of jest.mocked(after).mock.calls) {
+        if (typeof task === 'function') await task();
+      }
+      const writes = redisClient.set.mock.calls.filter(([key]) => key === stickiness.key);
+      const deletes = redisClient.eval.mock.calls.filter(([, keys]) => keys[0] === stickiness.key);
+      expect(writes).toEqual(
+        expected === 'refresh' ? [[stickiness.key, stickiness.model, { ex: 3600 }]] : []
+      );
+      expect(deletes).toEqual(
+        expected === 'forget' ? [[expect.any(String), [stickiness.key], [stickiness.model]]] : []
+      );
+    }
 
     beforeEach(() => {
       mockedApplyResolvedAutoModel.mockImplementation(async (_opts, request) => {
@@ -5813,9 +5826,42 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.status).toBe(200);
-      expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
+      await expectPinUpdate('refresh');
     });
+
+    it.each([
+      { frame: { error: { code: 502 } }, evict: true },
+      { frame: { choices: [{ finish_reason: 'error', error: { code: 500 } }] }, evict: true },
+      { frame: { error: { code: 429 } }, evict: false },
+    ])(
+      'handles $frame after the client receives 200 headers without refreshing the pin',
+      async ({ frame, evict }) => {
+        const actual = jest.requireActual<typeof RewriteModelResponseModule>(
+          '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse'
+        );
+        mockedRewriteModelResponse.mockImplementationOnce(actual.rewriteModelResponse);
+        const stream = new TransformStream<Uint8Array, Uint8Array>();
+        const writer = stream.writable.getWriter();
+        mockedUpstreamRequest.mockResolvedValue({
+          type: 'success',
+          response: new Response(stream.readable, {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+        });
+
+        const response = await handleLlmProxyRequest(
+          makeRequest({ ...makeBody('kilo-auto/free'), stream: true })
+        );
+        expect(response.status).toBe(200);
+        const reader = response.body?.getReader();
+        await writer.write(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+        await writer.close();
+        expect((await reader?.read())?.value).toContain('"error"');
+        expect((await reader?.read())?.done).toBe(true);
+        expect(redisClient.eval).not.toHaveBeenCalled();
+        await expectPinUpdate(evict ? 'forget' : 'keep');
+      }
+    );
 
     it.each([400, 500])('drops the pin on an upstream %i', async status => {
       mockedUpstreamRequest.mockResolvedValue({
@@ -5826,8 +5872,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.ok).toBe(false);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      await expectPinUpdate('forget');
     });
 
     it('drops the pin when the gateway no longer lists the selected model', async () => {
@@ -5837,8 +5882,7 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       expect(response.status).toBe(404);
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      await expectPinUpdate('forget');
     });
 
     it.each([
@@ -5856,8 +5900,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.status).toBe(clientStatus);
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      await expectPinUpdate('forget');
     });
 
     it('drops the pin instead of refreshing it when reading a 200 response fails with a 503', async () => {
@@ -5878,8 +5921,7 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.status).toBe(503);
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      await expectPinUpdate('forget');
     });
 
     it('drops the pin and propagates the original error when response rewriting throws', async () => {
@@ -5890,8 +5932,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         error
       );
 
-      expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+      await expectPinUpdate('forget');
     });
 
     it.each([422, 503])(
@@ -5905,8 +5946,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
         expect(response.status).toBe(status);
-        expect(forgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
-        expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+        await expectPinUpdate('forget');
       }
     );
 
@@ -5926,8 +5966,7 @@ describe('kilo-auto/efficient classifier billing', () => {
         const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
         expect(response.status).toBe(429);
-        expect(forgetAutoFreeStickyModel).not.toHaveBeenCalled();
-        expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+        await expectPinUpdate('keep');
       }
     );
 

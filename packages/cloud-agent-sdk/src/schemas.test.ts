@@ -3,6 +3,7 @@ import {
   autocommitCompletedDataSchema,
   cloudAgentEventSchema,
   cloudSessionMessagesPageSchema,
+  cloudSessionMessagesPageWireSchema,
   cloudSessionMetadataSchema,
   cloudWorktreeChangesReadyDataSchema,
   cloudWorkspaceArtifactsChangedDataSchema,
@@ -299,6 +300,169 @@ describe('cloudSessionMessagesPageSchema', () => {
     expect(parsed?.sourceVersion).toBe('v2');
     expect(parsed?.preparationAttempts).toEqual([attempt]);
     expect(parsed?.queuedMessages).toEqual([queued]);
+  });
+
+  it('rejects non-object inputs and unknown sources without parsing the page', () => {
+    for (const value of [undefined, 'page', 1, true, []]) {
+      expect(cloudSessionMessagesPageWireSchema.safeParse(value).success).toBe(false);
+      expect(cloudSessionMessagesPageSchema.safeParse(value).success).toBe(false);
+    }
+
+    let messagesRead = 0;
+    const unknownSource = { ...page, source: { version: 'v3' } };
+    Object.defineProperty(unknownSource, 'messages', {
+      get() {
+        messagesRead++;
+        return [];
+      },
+    });
+    expect(cloudSessionMessagesPageSchema.safeParse(unknownSource).success).toBe(false);
+    expect(messagesRead).toBe(0);
+
+    for (const source of [null, 'v2', [], {}, { version: 'v2' }]) {
+      expect(cloudSessionMessagesPageSchema.safeParse({ ...page, source }).success).toBe(false);
+    }
+  });
+
+  it('dispatches v2 pages without probing v1 row fields or re-parsing the page', () => {
+    let v1RowFieldReads = 0;
+    const row: Record<string, unknown> = {
+      message: { id: 'msg_1', type: 'user', time: { created: 1 }, text: 'hi' },
+    };
+    Object.defineProperty(row, 'info', {
+      get() {
+        v1RowFieldReads++;
+        return undefined;
+      },
+    });
+    Object.defineProperty(row, 'parts', {
+      get() {
+        v1RowFieldReads++;
+        return [];
+      },
+    });
+    const rows = [row];
+    let messageRowReads = 0;
+    const messages = new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) messageRowReads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const encode = jest.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const parsed = cloudSessionMessagesPageSchema.parse({
+        kind: 'success',
+        source: {
+          version: 'v2',
+          session: {
+            id: sessionId,
+            location: { directory: '/workspace/app' },
+            time: { created: 1, updated: 2 },
+          },
+        },
+        info: { id: sessionId },
+        messages,
+        nextCursor: null,
+        omittedItemCount: 0,
+        updateCursor: 1,
+        totalCostMicrodollars: 0,
+        preparationAttempts: [
+          {
+            id: 'attempt-1',
+            triggerMessageId: 'msg_1',
+            status: 'running',
+            startedAt: 1,
+            revision: 1,
+            steps: [
+              {
+                id: 'step-1',
+                key: 'workspace_setup',
+                kind: 'phase',
+                label: 'Workspace setup',
+                status: 'running',
+                startedAt: 1,
+                revision: 1,
+                outputTail: 'tail',
+              },
+            ],
+          },
+        ],
+      });
+      expect(parsed?.sourceVersion).toBe('v2');
+      expect(v1RowFieldReads).toBe(0);
+      expect(messageRowReads).toBe(rows.length);
+      expect(encode).toHaveBeenCalledTimes(1);
+    } finally {
+      encode.mockRestore();
+    }
+  });
+
+  it('dispatches v1 pages without probing v2 row fields or re-parsing the page', () => {
+    let v2RowFieldReads = 0;
+    const row: Record<string, unknown> = {
+      info: stubUserMessage({ id: 'msg_1', sessionID: sessionId }),
+      parts: [],
+    };
+    Object.defineProperty(row, 'message', {
+      get() {
+        v2RowFieldReads++;
+        return undefined;
+      },
+    });
+    Object.defineProperty(row, 'parentID', {
+      get() {
+        v2RowFieldReads++;
+        return undefined;
+      },
+    });
+    const rows = [row];
+    let messageRowReads = 0;
+    const messages = new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) messageRowReads++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const encode = jest.spyOn(TextEncoder.prototype, 'encode');
+    try {
+      const parsed = cloudSessionMessagesPageSchema.parse({
+        kind: 'success',
+        info: { id: sessionId },
+        messages,
+        nextCursor: null,
+        omittedItemCount: 0,
+        updateCursor: 1,
+        totalCostMicrodollars: 0,
+        preparationAttempts: [
+          {
+            id: 'attempt-1',
+            triggerMessageId: 'msg_1',
+            status: 'running',
+            startedAt: 1,
+            revision: 1,
+            steps: [
+              {
+                id: 'step-1',
+                key: 'workspace_setup',
+                kind: 'phase',
+                label: 'Workspace setup',
+                status: 'running',
+                startedAt: 1,
+                revision: 1,
+                outputTail: 'tail',
+              },
+            ],
+          },
+        ],
+      });
+      expect(parsed?.sourceVersion).toBe('v1');
+      expect(v2RowFieldReads).toBe(0);
+      expect(messageRowReads).toBe(rows.length);
+      expect(encode).toHaveBeenCalledTimes(1);
+    } finally {
+      encode.mockRestore();
+    }
   });
 
   it('adapts known slim native fields and accounts for malformed or cross-session rows', () => {

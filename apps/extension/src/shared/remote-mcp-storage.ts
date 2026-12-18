@@ -6,6 +6,7 @@ import type {
   RemoteMcpCachedTool,
   RemoteMcpOAuthState,
   RemoteMcpServer,
+  RemoteMcpStatus,
   RemoteMcpStore,
 } from './remote-mcp';
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
@@ -13,6 +14,17 @@ import { createSerialAsyncChain } from './serial-async-chain';
 
 export const REMOTE_MCP_STORAGE_KEY = 'local:kiloRemoteMcpServers';
 export const REMOTE_MCP_TOOLS_STORAGE_KEY = 'local:kiloRemoteMcpTools';
+
+/*
+ * Cached tool schemas are untrusted server output persisted to chrome.storage.local.
+ * Keep the count above the 128-tool turn warning in buildRemoteMcpToolDefinitions so a
+ * runaway server still surfaces its warning, while bounding schema size and storage use.
+ */
+export const MAX_CACHED_TOOLS_PER_SERVER = 256;
+export const MAX_CACHED_TOOL_DESCRIPTION_CHARS = 2048;
+export const MAX_CACHED_TOOL_SCHEMA_BYTES = 16 * 1024;
+export const MAX_CACHED_TOOLS_BYTES_PER_SERVER = 256 * 1024;
+export const MAX_CACHED_TOOLS_TOTAL_BYTES = 1024 * 1024;
 
 type MaybePromise<Value> = Promise<Value> | Value;
 
@@ -117,9 +129,14 @@ const storeSchema = z.object({ servers: z.array(z.unknown()) }).strip();
 const toolsStoreSchema = z.object({ tools: z.record(z.string(), z.unknown()) }).strip();
 
 const storeUpdateChain = createSerialAsyncChain();
+let storeMutationVersion = 0;
+
+/* Monotonic counter for persisted remote MCP store mutations; cache readers compare it before and after loading. */
+export const remoteMcpStoreMutationVersion = (): number => storeMutationVersion;
 const normalizedStores = new WeakMap<object, RemoteMcpStore>();
 const normalizedServers = new WeakMap<object, RemoteMcpServer>();
 const normalizedToolLists = new WeakMap<object, readonly RemoteMcpCachedTool[]>();
+const normalizedToolListBytes = new WeakMap<object, number>();
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- storage and caller inputs arrive untyped before normalization
@@ -135,10 +152,105 @@ const markNormalizedServer = (server: RemoteMcpServer): RemoteMcpServer => {
   return server;
 };
 
+const utf8ByteLength = (value: string): number => {
+  let bytes = 0;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.codePointAt(index) ?? 0;
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x8_00) {
+      bytes += 2;
+    } else if (code < 0x1_00_00) {
+      bytes += 3;
+    } else {
+      bytes += 4;
+      index += 1;
+    }
+  }
+  return bytes;
+};
+
+const jsonByteLength = (value: unknown): number => {
+  const json = JSON.stringify(value);
+  return json === undefined ? 0 : utf8ByteLength(json);
+};
+
+const cachedToolSchemaBytes = (tool: RemoteMcpCachedTool): number =>
+  jsonByteLength(tool.inputSchema);
+
+const cachedToolByteSize = (tool: RemoteMcpCachedTool): number =>
+  cachedToolSchemaBytes(tool) + utf8ByteLength(tool.description ?? '') + utf8ByteLength(tool.name);
+
+const cachedToolsByteSize = (tools: readonly RemoteMcpCachedTool[]): number => {
+  let total = 0;
+  for (const tool of tools) {
+    total += cachedToolByteSize(tool);
+  }
+  return total;
+};
+
+const boundCachedTool = (
+  tool: RemoteMcpCachedTool
+): { readonly bytes: number; readonly tool: RemoteMcpCachedTool } | undefined => {
+  const description =
+    tool.description !== undefined && tool.description.length > MAX_CACHED_TOOL_DESCRIPTION_CHARS
+      ? tool.description.slice(0, MAX_CACHED_TOOL_DESCRIPTION_CHARS)
+      : tool.description;
+  const bounded = description === tool.description ? tool : { ...tool, description };
+  if (cachedToolSchemaBytes(bounded) > MAX_CACHED_TOOL_SCHEMA_BYTES) {
+    return undefined;
+  }
+  const bytes = cachedToolByteSize(bounded);
+  if (bytes > MAX_CACHED_TOOLS_BYTES_PER_SERVER) {
+    return undefined;
+  }
+  return { bytes, tool: bounded };
+};
+
+export const boundCachedTools = (
+  tools: readonly RemoteMcpCachedTool[],
+  maxBytes: number = MAX_CACHED_TOOLS_BYTES_PER_SERVER
+): readonly RemoteMcpCachedTool[] => {
+  if (tools.length === 0) {
+    return tools;
+  }
+  const knownBytes = normalizedToolListBytes.get(tools);
+  if (knownBytes !== undefined && knownBytes <= maxBytes) {
+    return tools;
+  }
+  const limit = Math.min(tools.length, MAX_CACHED_TOOLS_PER_SERVER);
+  const bounded: RemoteMcpCachedTool[] = [];
+  let bytes = 0;
+  let changed = tools.length > limit;
+  for (let index = 0; index < limit; index += 1) {
+    const entry = tools[index];
+    if (entry === undefined) {
+      changed = true;
+    } else {
+      const result = boundCachedTool(entry);
+      if (result === undefined) {
+        changed = true;
+      } else if (bytes + result.bytes > maxBytes) {
+        changed = true;
+        break;
+      } else {
+        bytes += result.bytes;
+        if (result.tool !== entry) {
+          changed = true;
+        }
+        bounded.push(result.tool);
+      }
+    }
+  }
+  return changed ? bounded : tools;
+};
+
 const markNormalizedToolList = (
-  tools: readonly RemoteMcpCachedTool[]
+  tools: readonly RemoteMcpCachedTool[],
+  bytes: number = cachedToolsByteSize(tools)
 ): readonly RemoteMcpCachedTool[] => {
   normalizedToolLists.set(tools, tools);
+  normalizedToolListBytes.set(tools, bytes);
   return tools;
 };
 
@@ -174,28 +286,54 @@ const toRemoteMcpCachedTool = (tool: z.infer<typeof cachedToolSchema>): RemoteMc
   ...(tool.description === undefined ? {} : { description: tool.description }),
 });
 
-const normalizeCachedToolsInput = (tools: unknown): readonly RemoteMcpCachedTool[] | undefined => {
+interface NormalizedCachedTools {
+  readonly bytes: number;
+  readonly tools: readonly RemoteMcpCachedTool[];
+}
+
+const normalizeCachedToolsInput = (
+  tools: unknown,
+  maxBytes: number = MAX_CACHED_TOOLS_BYTES_PER_SERVER
+): NormalizedCachedTools | undefined => {
   if (isObject(tools)) {
-    const normalized = normalizedToolLists.get(tools);
-    if (normalized !== undefined) {
-      return normalized;
+    const cached = normalizedToolLists.get(tools);
+    if (cached !== undefined) {
+      const cachedBytes = normalizedToolListBytes.get(cached) ?? cachedToolsByteSize(cached);
+      if (cachedBytes <= maxBytes) {
+        return { bytes: cachedBytes, tools: cached };
+      }
+      const trimmed = boundCachedTools(cached, maxBytes);
+      const trimmedBytes = cachedToolsByteSize(trimmed);
+      return { bytes: trimmedBytes, tools: markNormalizedToolList(trimmed, trimmedBytes) };
     }
   }
   if (!Array.isArray(tools)) {
     return undefined;
   }
+  if (maxBytes <= 0) {
+    return { bytes: 0, tools: markNormalizedToolList([], 0) };
+  }
   const entries: readonly unknown[] = tools;
   const normalized: RemoteMcpCachedTool[] = [];
-  for (const entry of entries) {
-    const parsed = cachedToolSchema.safeParse(entry);
+  let bytes = 0;
+  const limit = Math.min(entries.length, MAX_CACHED_TOOLS_PER_SERVER);
+  for (let index = 0; index < limit; index += 1) {
+    const parsed = cachedToolSchema.safeParse(entries[index]);
     if (parsed.success) {
-      normalized.push(toRemoteMcpCachedTool(parsed.data));
+      const bounded = boundCachedTool(toRemoteMcpCachedTool(parsed.data));
+      if (bounded !== undefined) {
+        if (bytes + bounded.bytes > maxBytes) {
+          break;
+        }
+        bytes += bounded.bytes;
+        normalized.push(bounded.tool);
+      }
     }
   }
-  return markNormalizedToolList(normalized);
+  return { bytes, tools: markNormalizedToolList(normalized, bytes) };
 };
 
-const emptyCachedTools = (): readonly RemoteMcpCachedTool[] => markNormalizedToolList([]);
+const emptyCachedTools = (): readonly RemoteMcpCachedTool[] => markNormalizedToolList([], 0);
 
 const normalizeStoredUrl = (url: string): string | undefined => {
   try {
@@ -237,16 +375,24 @@ const normalizeLegacyStore = (value: unknown): RemoteMcpStore => {
 
   const urls = new Set<string>();
   const ids = new Set<string>();
+  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
   const servers = parsedStore.data.servers.flatMap(rawServer => {
+    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
     if (isObject(rawServer)) {
       const normalizedServer = normalizedServers.get(rawServer);
       if (normalizedServer !== undefined) {
         if (urls.has(normalizedServer.url) || ids.has(normalizedServer.id)) {
           return [];
         }
-        urls.add(normalizedServer.url);
-        ids.add(normalizedServer.id);
-        return [normalizedServer];
+        const cachedTools = boundCachedTools(normalizedServer.cachedTools, budget);
+        remainingBytes = Math.max(0, remainingBytes - cachedToolsByteSize(cachedTools));
+        const server =
+          cachedTools === normalizedServer.cachedTools
+            ? normalizedServer
+            : markNormalizedServer({ ...normalizedServer, cachedTools });
+        urls.add(server.url);
+        ids.add(server.id);
+        return [server];
       }
     }
 
@@ -262,14 +408,15 @@ const normalizeLegacyStore = (value: unknown): RemoteMcpStore => {
 
     const cachedTools =
       parsedServer.data.cachedTools === undefined
-        ? emptyCachedTools()
-        : normalizeCachedToolsInput(parsedServer.data.cachedTools);
+        ? { bytes: 0, tools: emptyCachedTools() }
+        : normalizeCachedToolsInput(parsedServer.data.cachedTools, budget);
     if (cachedTools === undefined) {
       return [];
     }
+    remainingBytes = Math.max(0, remainingBytes - cachedTools.bytes);
     urls.add(record.url);
     ids.add(record.id);
-    return [markNormalizedServer({ ...record, cachedTools })];
+    return [markNormalizedServer({ ...record, cachedTools: cachedTools.tools })];
   });
 
   return markNormalizedStore({ servers });
@@ -295,6 +442,7 @@ const normalizeSplitStore = (serverValue: unknown, toolsValue: unknown): RemoteM
   const rawTools = parseSplitTools(toolsValue);
   const urls = new Set<string>();
   const ids = new Set<string>();
+  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
   const servers = parsedStore.data.servers.flatMap(rawServer => {
     const parsedServer = serverRecordSchema.safeParse(rawServer);
     if (!parsedServer.success) {
@@ -306,16 +454,18 @@ const normalizeSplitStore = (serverValue: unknown, toolsValue: unknown): RemoteM
       return [];
     }
 
+    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
     const cachedTools = Object.hasOwn(rawTools, record.id)
-      ? normalizeCachedToolsInput(rawTools[record.id])
-      : emptyCachedTools();
+      ? normalizeCachedToolsInput(rawTools[record.id], budget)
+      : { bytes: 0, tools: emptyCachedTools() };
     if (cachedTools === undefined) {
       return [];
     }
+    remainingBytes = Math.max(0, remainingBytes - cachedTools.bytes);
 
     urls.add(record.url);
     ids.add(record.id);
-    return [markNormalizedServer({ ...record, cachedTools })];
+    return [markNormalizedServer({ ...record, cachedTools: cachedTools.tools })];
   });
 
   return markNormalizedStore({ servers });
@@ -361,6 +511,44 @@ const normalizeOAuthStore = (value: unknown): NormalizedOAuthStore => {
   return { servers };
 };
 
+export interface RemoteMcpServerIdentity {
+  readonly auth: RemoteMcpAuth;
+  readonly id: string;
+  readonly url: string;
+}
+
+/*
+ * Metadata-only filter for the raw server store. It inspects URL and auth without parsing
+ * cached tool schemas and returns unmodified raw records, so legacy inline cachedTools are
+ * preserved verbatim whenever a record is kept.
+ */
+export const withoutRemoteMcpServerIf = (
+  value: unknown,
+  serverId: string,
+  shouldRemove: (identity: Omit<RemoteMcpServerIdentity, 'id'>) => boolean
+) => {
+  if (!isObject(value)) {
+    return value;
+  }
+  const parsedStore = storeSchema.safeParse(value);
+  if (!parsedStore.success) {
+    return value;
+  }
+  const matchesRemovedServer = (rawServer: unknown): boolean => {
+    if (!isObject(rawServer) || rawServer['id'] !== serverId) {
+      return false;
+    }
+    const parsedServer = legacyServerSchema.safeParse(rawServer);
+    if (!parsedServer.success) {
+      return false;
+    }
+    const record = toRemoteMcpServerRecord(parsedServer.data);
+    return record !== undefined && shouldRemove({ auth: record.auth, url: record.url });
+  };
+  const servers = parsedStore.data.servers.filter(rawServer => !matchesRemovedServer(rawServer));
+  return servers.length === parsedStore.data.servers.length ? value : { ...value, servers };
+};
+
 const toStoredServerStore = (store: RemoteMcpStore): StoredRemoteMcpServerStore => ({
   servers: store.servers.map(server => {
     const { cachedTools: _cachedTools, ...record } = server;
@@ -368,9 +556,17 @@ const toStoredServerStore = (store: RemoteMcpStore): StoredRemoteMcpServerStore 
   }),
 });
 
-const toToolsStore = (store: RemoteMcpStore): RemoteMcpToolsStore => ({
-  tools: Object.fromEntries(store.servers.map(server => [server.id, server.cachedTools])),
-});
+const toToolsStore = (store: RemoteMcpStore): RemoteMcpToolsStore => {
+  let remainingBytes = MAX_CACHED_TOOLS_TOTAL_BYTES;
+  const tools: Record<string, readonly RemoteMcpCachedTool[]> = {};
+  for (const server of store.servers) {
+    const budget = Math.max(0, Math.min(MAX_CACHED_TOOLS_BYTES_PER_SERVER, remainingBytes));
+    const bounded = boundCachedTools(server.cachedTools, budget);
+    remainingBytes = Math.max(0, remainingBytes - cachedToolsByteSize(bounded));
+    tools[server.id] = bounded;
+  }
+  return { tools };
+};
 
 const restoreToolsEntry = async (
   storageArea: RemoteMcpStorageArea,
@@ -459,6 +655,7 @@ export const saveRemoteMcpStore = (
       await restoreToolsEntry(storageArea, toolsKey, previousToolsValue).catch(() => {});
       throw error;
     }
+    storeMutationVersion += 1;
   });
 };
 
@@ -569,6 +766,7 @@ export const updateRemoteMcpStore = <Result>(
       } else {
         await storageArea.setItem(serverKey, toStoredServerStore(normalizedNext));
       }
+      storeMutationVersion += 1;
     }
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
@@ -581,7 +779,7 @@ export const updateRemoteMcpOAuthState = (
   storageArea: RemoteMcpStorageArea,
   serverId: string,
   patch?: Partial<RemoteMcpOAuthState>
-): Promise<RemoteMcpStoreUpdateOutcome<undefined>> => {
+): Promise<RemoteMcpStoreUpdateOutcome<RemoteMcpOAuthState | undefined>> => {
   const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
   const toolsKey = scopedStoreKey(REMOTE_MCP_TOOLS_STORAGE_KEY);
   const generation = accountScopeGeneration();
@@ -654,6 +852,61 @@ export const updateRemoteMcpOAuthState = (
       }
       throw error;
     }
+    storeMutationVersion += 1;
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
+    const persistedOAuth =
+      updatedServer.auth.type === 'oauth' ? updatedServer.auth.oauth : undefined;
+    return { result: persistedOAuth, status: 'applied' };
+  });
+};
+
+export interface RemoteMcpServerStatusPatch {
+  readonly lastError?: string | undefined;
+  readonly status?: RemoteMcpStatus;
+}
+
+/*
+ * Status-only update: reads and writes only the server key, never the cached tools key,
+ * and preserves legacy inline cachedTools verbatim. A patch that changes nothing skips
+ * the write entirely.
+ */
+export const updateRemoteMcpServerStatus = (
+  storageArea: RemoteMcpStorageArea,
+  serverId: string,
+  patch: RemoteMcpServerStatusPatch
+): Promise<RemoteMcpStoreUpdateOutcome<undefined>> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return storeUpdateChain.enqueue(async () => {
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
+    const raw = await storageArea.getItem(key);
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
+    const store = normalizeOAuthStore(raw);
+    const current = store.servers.find(server => server.id === serverId);
+    if (current === undefined) {
+      return { result: undefined, status: 'applied' };
+    }
+    const nextStatus = patch.status ?? current.status;
+    const nextLastError = 'lastError' in patch ? patch.lastError : current.lastError;
+    if (nextStatus === current.status && nextLastError === current.lastError) {
+      return { result: undefined, status: 'applied' };
+    }
+    const { cachedTools, lastError: _previousError, ...record } = current;
+    const updatedServer: OAuthServerRecord = {
+      ...record,
+      status: nextStatus,
+      ...(nextLastError === undefined ? {} : { lastError: nextLastError }),
+      ...(cachedTools === undefined ? {} : { cachedTools }),
+    };
+    const servers = store.servers.map(server => (server === current ? updatedServer : server));
+    await storageArea.setItem(key, { servers });
+    storeMutationVersion += 1;
     if (accountScopeGeneration() !== generation) {
       return { status: 'superseded' };
     }
@@ -734,7 +987,7 @@ export const upsertRemoteMcpServer = (
   const draftCachedTools = draft.cachedTools ?? existing?.cachedTools ?? [];
   const cachedTools = connectionChanged
     ? emptyCachedTools()
-    : (normalizeCachedToolsInput(draftCachedTools) ?? emptyCachedTools());
+    : (normalizeCachedToolsInput(draftCachedTools)?.tools ?? emptyCachedTools());
   const parsedServer = serverRecordSchema.parse({
     allowInSafeMode: draft.allowInSafeMode,
     auth,

@@ -1,4 +1,23 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { QueryClient } from '@tanstack/react-query';
+
+export const SIDE_PANEL_DEFAULT_STALE_TIME_MS = 30_000;
+
+/**
+ * Shared sidepanel QueryClient: keeps loaded catalogs and preferences fresh
+ * across view transitions without refetching on every observer mount, while
+ * still bounding cache freshness. Explicit invalidation, manual refetch,
+ * polling, key changes and sign-out cleanup are unaffected by staleTime.
+ */
+export const createSidePanelQueryClient = (): QueryClient =>
+  new QueryClient({
+    defaultOptions: {
+      queries: {
+        refetchOnWindowFocus: false,
+        retry: false,
+        staleTime: SIDE_PANEL_DEFAULT_STALE_TIME_MS,
+      },
+    },
+  });
 
 export const getAuthValidationQueryKey = (token: string): readonly string[] => [
   'side-panel',

@@ -55,9 +55,11 @@ import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupRemovedMemberInstances,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   removeUserFromOrganization,
+  type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
@@ -1190,14 +1192,14 @@ async function applyDirectoryUserChanges(
   input: DirectoryUserUpsert
 ): Promise<void> {
   const displayName = [input.firstName, input.lastName].filter(Boolean).join(' ').trim();
-  const changes: Partial<typeof kilocode_users.$inferInsert> = {};
+  const nextDisplayName =
+    bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name
+      ? displayName
+      : null;
+  const mailboxChanges: Partial<typeof kilocode_users.$inferInsert> = {};
   let movedMailbox = false;
   let held = false;
   let proof: DirectoryMailboxProof | undefined;
-
-  if (bound.displayNameEditedAt === null && displayName !== '' && displayName !== bound.name) {
-    changes.google_user_name = displayName;
-  }
 
   // Case-insensitive: the stored spelling is authoritative, so a change that
   // only differs in case is not a move to a different mailbox.
@@ -1206,13 +1208,13 @@ async function applyDirectoryUserChanges(
     proof = await assertDirectoryOwnsEmailDomain(input.directoryId, input.email, held);
 
     movedMailbox = true;
-    changes.google_user_email = input.email;
-    changes.normalized_email = normalizeEmail(input.email);
-    changes.email_domain = extractEmailDomain(input.email);
-    changes.web_session_pepper = randomUUID();
+    mailboxChanges.google_user_email = input.email;
+    mailboxChanges.normalized_email = normalizeEmail(input.email);
+    mailboxChanges.email_domain = extractEmailDomain(input.email);
+    mailboxChanges.web_session_pepper = randomUUID();
   }
 
-  if (Object.keys(changes).length === 0) return;
+  if (!movedMailbox && nextDisplayName === null) return;
 
   const effect = movedMailbox
     ? primaryEmailAuthorityEvent(input.email, 'system:scim-mailbox-move')
@@ -1224,10 +1226,30 @@ async function applyDirectoryUserChanges(
           body: { actor: 'system:scim-mailbox-move', reason: 'scim_mailbox_move' },
         } as const)
       : undefined;
-  const apply = async (tx: DrizzleTransaction, capture = true) => {
+  const apply = async (
+    tx: DrizzleTransaction,
+    capture = true,
+    targetDisplayName: string | null = nextDisplayName
+  ) => {
+    if (!movedMailbox) {
+      if (targetDisplayName === null) return false;
+      const updated = await tx
+        .update(kilocode_users)
+        .set({ google_user_name: targetDisplayName })
+        .where(and(eq(kilocode_users.id, bound.id), isNull(kilocode_users.display_name_edited_at)));
+      return updated.rowCount === 1;
+    }
+
     const updated = await tx
       .update(kilocode_users)
-      .set(changes)
+      .set({
+        ...mailboxChanges,
+        ...(targetDisplayName !== null
+          ? {
+              google_user_name: sql<string>`case when ${kilocode_users.display_name_edited_at} is null then ${targetDisplayName} else ${kilocode_users.google_user_name} end`,
+            }
+          : {}),
+      })
       .where(eq(kilocode_users.id, bound.id));
 
     if (effect && updated.rowCount === 1) {
@@ -1257,6 +1279,7 @@ async function applyDirectoryUserChanges(
   }
 
   const effects = endSessions ? [endSessions, effect] : [effect];
+  let heldDisplayName: string | null = null;
   const result = await runHeldWebAuthorityMutation({
     subject: bound.id,
     async plan(tx) {
@@ -1287,11 +1310,20 @@ async function applyDirectoryUserChanges(
       // was accepted cannot authorize this move.
       await assertDirectoryMailboxProof(tx, proof, owner, bound.id, input.email);
       const [current] = await tx
-        .select({ email: kilocode_users.google_user_email })
+        .select({
+          email: kilocode_users.google_user_email,
+          name: kilocode_users.google_user_name,
+          displayNameEditedAt: kilocode_users.display_name_edited_at,
+        })
         .from(kilocode_users)
         .where(and(eq(kilocode_users.id, bound.id), eq(kilocode_users.external_id, externalId)))
         .for('update');
       if (!current || current.email !== bound.email) throw new WebAuthorityHoldUnavailable();
+      const plannedDisplayName =
+        current.displayNameEditedAt === null && displayName !== '' && displayName !== current.name
+          ? displayName
+          : null;
+      heldDisplayName = plannedDisplayName;
       return {
         mutation: [
           'scim-mailbox-move',
@@ -1308,7 +1340,7 @@ async function applyDirectoryUserChanges(
       };
     },
     async apply(tx) {
-      const changed = await apply(tx, false);
+      const changed = await apply(tx, false, heldDisplayName);
       return { value: changed, effects: changed ? effects : [] };
     },
   });
@@ -1894,6 +1926,10 @@ export async function revokeAllDirectoryMemberships(
     held = false
   ) => {
     const revoked: string[] = [];
+    const removedInstances: Array<{
+      organizationId: string;
+      destroyedInstances: readonly RemovedMemberInstance[];
+    }> = [];
     const effects: UserAuthorityEvent[] = [];
 
     for (const organizationId of [...groups, ...parents]) {
@@ -1904,16 +1940,19 @@ export async function revokeAllDirectoryMemberships(
         txn,
         held
       );
-      if (removal.rowCount > 0) revoked.push(organizationId);
+      if (removal.rowCount > 0) {
+        revoked.push(organizationId);
+        removedInstances.push({ organizationId, destroyedInstances: removal.destroyedInstances });
+      }
       effects.push(...removal.effects);
     }
 
-    return { revoked, effects };
+    return { revoked, removedInstances, effects };
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
   // effect per membership the plan names, in the order `revoke` deletes them.
   let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
-  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
+  const revocation = (await requiresWebAuthorityHold(user.id))
     ? ((await runHeldWebAuthorityMutation({
         subject: user.id,
         async plan(tx) {
@@ -1947,17 +1986,22 @@ export async function revokeAllDirectoryMemberships(
         },
         async apply(tx) {
           if (!heldPlan) throw new WebAuthorityHoldUnavailable();
-          const { revoked, effects } = await revoke(tx, heldPlan, true);
-          return { value: revoked, effects };
+          const { revoked, removedInstances, effects } = await revoke(tx, heldPlan, true);
+          return { value: { revoked, removedInstances }, effects };
         },
-      })) ?? [])
-    : (await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx)))).revoked;
+      })) ?? { revoked: [], removedInstances: [] })
+    : await withWebAuthorityWriter(async tx => {
+        const { revoked, removedInstances } = await revoke(tx, await lockAndRead(tx));
+        return { revoked, removedInstances };
+      });
+  const revokedOrganizationIds = revocation.revoked;
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
   // above because a `txn` was passed.
-  for (const organizationId of revokedOrganizationIds) {
+  for (const { organizationId, destroyedInstances } of revocation.removedInstances) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
   }
   if (revokedOrganizationIds.length > 0) {
     await runAfterResponse(async () => {

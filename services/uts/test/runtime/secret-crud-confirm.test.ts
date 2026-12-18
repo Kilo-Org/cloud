@@ -333,7 +333,13 @@ describe('secret-crud confirmation', () => {
       createChallenge: async () => ({
         outcome: 'created',
         registration: null,
-        passkeys: [{ credentialId: new Uint8Array([1, 2, 3]), transports: ['internal'] }],
+        passkeys: [
+          {
+            credentialId: new Uint8Array([1, 2, 3]),
+            transports: ['internal'],
+            backupEligible: true,
+          },
+        ],
       }),
     });
     deps.secretCrudChallenge = async () => CANONICAL;
@@ -360,6 +366,93 @@ describe('secret-crud confirmation', () => {
       target: '/workloads/web/APP_SECRET',
     });
   });
+
+  it.each([
+    { rule: false, filter: {} },
+    { rule: true, filter: { deviceBoundOnly: true } },
+  ])(
+    'start asks the store for device-bound passkeys only under the hardware rule ($rule)',
+    async ({ rule, filter }) => {
+      const accountId = `oauth/${crypto.randomUUID()}`;
+      const { deps, calls } = fakeSignIn({
+        readSession: async () => ({ ...session(), accountId }),
+        createSecretCrudConfirmation: async () => ({ outcome: 'created' }),
+        createChallenge: async () => ({ outcome: 'hardware_passkey_required' }),
+      });
+      deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: accountId });
+      if (rule) deps.config = { ...deps.config, stepUpRequireHardwarePasskey: true };
+      const response = await handleSecretCrudConfirmStart(
+        new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+          method: 'POST',
+          headers: {
+            Cookie: `__Host-uts_session=${COOKIE}`,
+            Origin: ORIGIN,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+        }),
+        deps
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+      expect(calls.find(call => call.method === 'createChallenge')?.input).toEqual([
+        {
+          ceremony: 'step_up',
+          challengeHash: expect.any(Uint8Array),
+          rpId: deps.config.relyingParty.rpId,
+          sessionTokenHash: expect.any(Uint8Array),
+          newUserHandle: null,
+          ...filter,
+        },
+      ]);
+    }
+  );
+
+  it.each([
+    // Under the rule a synced passkey is refused before its signature is checked.
+    { rule: true, backupEligible: true, error: 'hardware_passkey_required' },
+    // A device-bound passkey, or any passkey with the rule off, reaches the signature check.
+    { rule: true, backupEligible: false, error: 'passkey_refused' },
+    { rule: false, backupEligible: true, error: 'passkey_refused' },
+  ])(
+    'finish under the hardware rule $rule answers $error for backup eligibility $backupEligible',
+    async ({ rule, backupEligible, error }) => {
+      const { deps, calls } = fakeSignIn({
+        readSecretCrudConfirmation: async () => ({
+          outcome: 'ok',
+          confirmation: {
+            id: crypto.randomUUID(),
+            action: 'secret_crud_approve',
+            requestId: REQUEST_ID,
+            nonce: NONCE,
+          },
+        }),
+        readAssertion: async () => ({
+          outcome: 'ok',
+          passkeyId: crypto.randomUUID(),
+          accountId: 'oauth/runtime-user',
+          publicKey: new Uint8Array([1, 2, 3]),
+          signCount: 0n,
+          userHandle: new Uint8Array(32),
+          transports: [],
+          backupEligible,
+        }),
+        recordPasskeyFailure: async () => undefined,
+      });
+      if (rule) deps.config = { ...deps.config, stepUpRequireHardwarePasskey: true };
+      const response = await handleSecretCrudConfirmFinish(finishRequest(), deps);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error });
+      expect(calls.map(call => call.method)).toEqual([
+        'readSecretCrudConfirmation',
+        'readAssertion',
+        'recordPasskeyFailure',
+      ]);
+      expect(calls[2]?.input[3]).toBe(
+        error === 'hardware_passkey_required' ? 'hardware passkey required' : 'assertion invalid'
+      );
+    }
+  );
 
   it('start refuses a session that is not the challenge approver', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });

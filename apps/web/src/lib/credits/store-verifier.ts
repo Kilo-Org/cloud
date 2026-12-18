@@ -203,6 +203,43 @@ export async function verifyAppleCreditPurchase(
   return mapAppleCreditTransaction(await decodeAppleCreditTransaction(signedTransactionJws));
 }
 
+const TERMINAL_GOOGLE_PLAY_HTTP_STATUSES: ReadonlySet<number> = new Set([400, 404, 410]);
+
+/**
+ * Only a Play API response is evidence that Play itself rejected the receipt.
+ * Auth helpers can throw errors with a top-level numeric `status` of their own
+ * (for example a Vercel WIF failure), and those must stay retryable instead of
+ * being read as a purchase rejection.
+ */
+function googlePlayErrorHttpStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const response = Reflect.get(error, 'response');
+  if (typeof response !== 'object' || response === null) return undefined;
+  const status = Reflect.get(response, 'status');
+  return typeof status === 'number' ? status : undefined;
+}
+
+/**
+ * Play rejects a receipt it can never accept with 400, 404, or 410. The
+ * message is fixed so neither the purchase token nor the provider's error text
+ * reaches the error. Auth, configuration, rate-limit, server, and network
+ * failures propagate unchanged so the caller can retry them.
+ */
+async function fetchGooglePlayProductPurchase(
+  productId: string,
+  purchaseToken: string
+): Promise<androidpublisher_v3.Schema$ProductPurchase> {
+  try {
+    return await getGooglePlayProductPurchase(productId, purchaseToken);
+  } catch (error) {
+    const status = googlePlayErrorHttpStatus(error);
+    if (status !== undefined && TERMINAL_GOOGLE_PLAY_HTTP_STATUSES.has(status)) {
+      throw new StoreVerificationError(`Google Play rejected the purchase (HTTP ${status})`);
+    }
+    throw error;
+  }
+}
+
 function googlePlayPurchaseTimeIso(apiData: androidpublisher_v3.Schema$ProductPurchase): string {
   const purchaseTimeMs = Number(apiData.purchaseTimeMillis);
   if (!Number.isFinite(purchaseTimeMs) || purchaseTimeMs <= 0) {
@@ -215,7 +252,12 @@ export async function verifyGooglePlayCreditPurchase(params: {
   productId: string;
   purchaseToken: string;
 }): Promise<ValidatedStoreCreditPurchase> {
-  const apiData = await getGooglePlayProductPurchase(params.productId, params.purchaseToken);
+  const requestedProduct = getStoreCreditProductByGoogleProductId(params.productId);
+  if (!requestedProduct) {
+    throw new StoreVerificationError('Google Play purchase product is not a credit pack');
+  }
+
+  const apiData = await fetchGooglePlayProductPurchase(params.productId, params.purchaseToken);
 
   // The Android Publisher API returns no `productId` for a one-time product
   // purchase: the token endpoint already names the product, and the API answers
@@ -225,10 +267,7 @@ export async function verifyGooglePlayCreditPurchase(params: {
   if (responseProductId !== params.productId) {
     throw new StoreVerificationError('Google Play purchase product is not a credit pack');
   }
-  const product = getStoreCreditProductByGoogleProductId(responseProductId);
-  if (!product) {
-    throw new StoreVerificationError('Google Play purchase product is not a credit pack');
-  }
+  const product = requestedProduct;
   // ProductPurchase.purchaseState: 0 purchased, 1 canceled, 2 pending.
   //
   // A pending purchase (2) is not a defect in the receipt: Play has accepted the

@@ -223,6 +223,7 @@ describe('audit outbox relay against the identity store', () => {
       const kinds = await maintainRows(store, 'oauth_rows');
       expect(kinds.map(row => row.kind).sort()).toEqual([
         'authorization_codes',
+        'backchannel_logout_tokens',
         'blocked_client_families',
         'dpop_proofs',
         'revocations',

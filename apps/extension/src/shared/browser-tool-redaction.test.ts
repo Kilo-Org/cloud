@@ -1,6 +1,6 @@
 /* eslint-disable max-lines -- one suite per replacement rule; the expected strings keep the input key order */
 /* eslint-disable sort-keys -- the expected string preserves the input JSON key order */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   redactSensitiveBase64Body,
   redactSensitiveBody,
@@ -9,6 +9,19 @@ import {
 } from './browser-tool-redaction';
 
 const encode = (text: string): string => btoa(text);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const parseJsonObject = (text: string): Record<string, unknown> => {
+  const parsed: unknown = JSON.parse(text);
+
+  if (isRecord(parsed)) {
+    return parsed;
+  }
+
+  throw new Error('expected a JSON object');
+};
 
 describe('header redaction', () => {
   it('replaces the values of listed header names', () => {
@@ -75,6 +88,25 @@ describe('body redaction', () => {
           password: '[REDACTED]',
           api_key: '[REDACTED]',
           nested: { session: '[REDACTED]', note: 'kept' },
+        },
+        null,
+        2
+      )
+    );
+  });
+
+  it('redacts nested JSON objects across arbitrary depth', () => {
+    expect(
+      redactSensitiveBody(
+        '{"outer":{"inner":{"token":"t-1","label":"kept"},"list":[{"secret":"s-1"}]}}'
+      )
+    ).toBe(
+      JSON.stringify(
+        {
+          outer: {
+            inner: { token: '[REDACTED]', label: 'kept' },
+            list: [{ secret: '[REDACTED]' }],
+          },
         },
         null,
         2
@@ -481,6 +513,69 @@ describe('body redaction', () => {
 
   it('returns undefined for free-text bodies', () => {
     expect(redactSensitiveBody('plain text body')).toBeUndefined();
+  });
+
+  it('redacts a deeply nested JSON body without recursive traversal', () => {
+    let body = '{"password":"p"}';
+    for (let depth = 0; depth < 400; depth += 1) {
+      body = `{"wrap":${body}}`;
+    }
+
+    const result = redactSensitiveBody(body);
+
+    expect(result).toContain('"password": "[REDACTED]"');
+    expect(result).not.toContain('"password": "p"');
+  });
+
+  it('keeps an own __proto__ property redacted without prototype pollution', () => {
+    const result = redactSensitiveBody('{"__proto__":{"password":"p","keep":"k"},"safe":"ok"}');
+
+    expect(result).toBe(
+      JSON.stringify(
+        JSON.parse('{"__proto__":{"password":"[REDACTED]","keep":"k"},"safe":"ok"}'),
+        null,
+        2
+      )
+    );
+
+    const parsed = parseJsonObject(result!);
+
+    expect(Object.hasOwn(parsed, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
+    expect(Object.hasOwn(Object.prototype, 'password')).toBe(false);
+  });
+
+  it('enumerates each visited JSON container exactly once and skips sensitive subtrees', () => {
+    const keys = vi.spyOn(Object, 'keys');
+    const entries = vi.spyOn(Object, 'entries');
+    const values = vi.spyOn(Object, 'values');
+    const arrayMap = vi.spyOn(Array.prototype, 'map');
+    const body =
+      '{"token":{"deep":{"nested":"x"}},"keep":{"value":1},"list":[{"item":2},[{"leaf":3}]],"secrets":[{"password":"p"}]}';
+
+    try {
+      expect(redactSensitiveBody(body)).toBe(
+        JSON.stringify(
+          {
+            token: '[REDACTED]',
+            keep: { value: 1 },
+            list: [{ item: 2 }, [{ leaf: 3 }]],
+            secrets: '[REDACTED]',
+          },
+          null,
+          2
+        )
+      );
+      expect(keys).toHaveBeenCalledTimes(4);
+      expect(entries).not.toHaveBeenCalled();
+      expect(values).not.toHaveBeenCalled();
+      expect(arrayMap).not.toHaveBeenCalled();
+    } finally {
+      keys.mockRestore();
+      entries.mockRestore();
+      values.mockRestore();
+      arrayMap.mockRestore();
+    }
   });
 });
 

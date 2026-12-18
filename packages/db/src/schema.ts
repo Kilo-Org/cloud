@@ -659,6 +659,12 @@ export const kilocode_users = pgTable(
      * interactive WorkOS SSO sign-ins may keep `google_user_name` synced with IdP renames.
      */
     display_name_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
+
+    /**
+     * Set when the user uploads a custom avatar via profile settings. Null means
+     * OAuth/SSO sign-ins may sync `google_user_image_url` from the identity provider.
+     */
+    avatar_edited_at: timestamp({ withTimezone: true, mode: 'string' }),
   },
   table => [
     unique('UQ_b1afacbcf43f2c7c4cb9f7e7faa').on(table.google_user_email),
@@ -725,6 +731,28 @@ export const kilocode_users = pgTable(
 );
 
 export type User = typeof kilocode_users.$inferSelect;
+
+/**
+ * Self-serve custom profile avatars uploaded on `/profile`, served publicly at
+ * `/api/avatars/[id]`. Each user keeps at most one active row; uploading replaces
+ * prior rows and account erasure removes them.
+ */
+export const user_avatars = pgTable(
+  'user_avatars',
+  {
+    id: uuid().defaultRandom().primaryKey(),
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    content_type: text().notNull(),
+    data_base64: text().notNull(),
+    size_bytes: integer().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [uniqueIndex('UQ_user_avatars_user_id').on(table.user_id)]
+);
+
+export type UserAvatar = typeof user_avatars.$inferSelect;
 
 /**
  * One row per web sign-out confirmation that rotated `web_session_pepper`. The receipt makes a
@@ -1761,6 +1789,14 @@ export const deleted_user_email_tombstones = pgTable('deleted_user_email_tombsto
 });
 
 export type DeletedUserEmailTombstone = typeof deleted_user_email_tombstones.$inferSelect;
+
+// Survives erasure of a previously blocked account. No user reference, email or raw subject.
+export const blocked_openai_identities = pgTable('blocked_openai_identities', {
+  provider_account_hmac: text().primaryKey(),
+  // A fresh reference on each reservation keeps old log entries from releasing a later block.
+  reservation_id: uuid().defaultRandom().notNull().unique(),
+  created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+});
 
 export const impact_attribution_touches = pgTable(
   'impact_attribution_touches',
@@ -3159,6 +3195,17 @@ export const usage_hourly_hours = pgTable('usage_hourly_hours', {
   rows: integer().notNull(),
   built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
 });
+
+// Independent inserts keep billing transactions from contending on a shared hour.
+// A successful build deletes only the signals it claimed before scanning.
+export const usage_hourly_late_arrivals = pgTable(
+  'usage_hourly_late_arrivals',
+  {
+    hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    claim_id: uuid(),
+  },
+  table => [index('IDX_usage_hourly_late_arrivals_hour').on(table.hour)]
+);
 
 // Auto-routing usage with task labels, which have their own grain and rebuild lifecycle.
 export const auto_routing_usage_hourly = pgTable(
@@ -5474,6 +5521,12 @@ export const platform_integrations = pgTable(
       .on(table.github_installation_id)
       .concurrently()
       .where(isNotNull(table.github_installation_id)),
+    index('IDX_platform_integrations_gitlab_webhook_secret')
+      .on(sql`("metadata"->>'webhook_secret')`, table.id)
+      .concurrently()
+      .where(
+        sql`${table.platform} = 'gitlab' AND ${table.metadata}->>'webhook_secret' IS NOT NULL`
+      ),
     index('IDX_platform_integrations_owned_by_org_platform').on(
       table.owned_by_organization_id,
       table.platform
@@ -8145,6 +8198,16 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
+    // Supports the live-roster reads (`readLiveRoster`) and organization claim
+    // invalidation (`clearLiveRosterOrganizationClaims`). Both filter claimed
+    // rows (`live_roster_claim_incarnation IS NOT NULL`) by owner and tenant,
+    // and the roster read also requires an unexpired lease, so the partial
+    // index keeps unclaimed session history out and skips expired claims in
+    // the B-tree. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_live_roster_active')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(sql`${table.live_roster_claim_incarnation} is not null`)
+      .concurrently(),
   ]
 );
 
@@ -10233,6 +10296,10 @@ export const security_audit_log = pgTable(
     index('IDX_security_audit_log_user_occurred')
       .on(table.owned_by_user_id, table.occurred_at, table.id)
       .where(sql`${table.owned_by_user_id} IS NOT NULL AND ${table.occurred_at} IS NOT NULL`),
+    index('IDX_security_audit_log_finding_occurred')
+      .on(table.finding_id, sql`COALESCE(${table.occurred_at}, ${table.created_at})`)
+      .where(sql`${table.finding_id} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 
@@ -13346,6 +13413,9 @@ export const container_usage_interval = pgTable(
   },
   table => [
     index('IDX_container_usage_interval_sweep').on(table.status, table.last_seen_at),
+    index('IDX_container_usage_interval_instance_started')
+      .on(table.instance_id, table.started_at.desc().nullsFirst())
+      .concurrently(),
     index('IDX_container_usage_interval_session')
       .on(table.session_id)
       .concurrently()

@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
+import type { ParsedConversationEvent } from './agent-conversation-schemas';
 import { accountScopeGeneration, scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
@@ -72,13 +73,11 @@ const toMigratedBrowserArguments = (
   }
 };
 
-const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
-  const parsed = conversationEventsSchema.safeParse(value);
-  if (!parsed.success) {
-    return undefined;
-  }
+const normalizeParsedConversationEvents = (
+  parsedEvents: readonly ParsedConversationEvent[]
+): AgentConversationEvent[] => {
   const events: AgentConversationEvent[] = [];
-  for (const event of parsed.data) {
+  for (const event of parsedEvents) {
     switch (event.type) {
       case 'message': {
         events.push({
@@ -245,6 +244,14 @@ const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] |
   return events;
 };
 
+const normalizeConversationEvents = (value: unknown): AgentConversationEvent[] | undefined => {
+  const parsed = conversationEventsSchema.safeParse(value);
+  if (!parsed.success) {
+    return undefined;
+  }
+  return normalizeParsedConversationEvents(parsed.data);
+};
+
 export const normalizeStoredConversationStore = (
   value: unknown
 ): StoredAgentConversationStore | undefined => {
@@ -256,7 +263,7 @@ export const normalizeStoredConversationStore = (
     store: {
       activeConversationId: parsed.data.activeConversationId,
       conversations: parsed.data.conversations.map(conversation => ({
-        events: normalizeConversationEvents(conversation.events) ?? [],
+        events: normalizeParsedConversationEvents(conversation.events),
         id: conversation.id,
         ...(conversation.mode === undefined ? {} : { mode: conversation.mode }),
         ...(conversation.model === undefined ? {} : { model: conversation.model }),
@@ -276,13 +283,19 @@ export const normalizeStoredConversationStore = (
 
 export const toPersistedConversationStore = (
   store: StoredAgentConversationStore
-): StoredAgentConversationStore => ({
-  ...store,
-  conversations: store.conversations.map(conversation => ({
-    ...conversation,
-    events: toPersistedConversationEvents(conversation.events),
-  })),
-});
+): StoredAgentConversationStore => {
+  let conversations: StoredAgentConversationStore['conversations'] | undefined = undefined;
+
+  for (const [index, conversation] of store.conversations.entries()) {
+    const events = toPersistedConversationEvents(conversation.events);
+    if (events !== conversation.events) {
+      conversations ??= [...store.conversations];
+      conversations[index] = { ...conversation, events };
+    }
+  }
+
+  return conversations === undefined ? store : { ...store, conversations };
+};
 
 interface LoadedConversationStore {
   readonly store: StoredAgentConversationStore;
@@ -325,7 +338,7 @@ const loadStoredConversationStore = async (
 interface PendingConversationWrite {
   readonly generation: number;
   readonly legacyKey: `local:${string}`;
-  readonly snapshot: StoredAgentConversationStore;
+  readonly store: StoredAgentConversationStore;
   readonly storeKey: `local:${string}`;
 }
 
@@ -342,7 +355,7 @@ const persistConversationWrite = async (
     return;
   }
   try {
-    await storage.setItem(write.storeKey, write.snapshot);
+    await storage.setItem(write.storeKey, toPersistedConversationStore(write.store));
   } catch {
     // A rejected write must not escape; the next store update retries the latest snapshot.
     return;
@@ -415,7 +428,7 @@ export const useStoredAgentConversations = (
     const request: PendingConversationWrite = {
       generation: accountScopeGeneration(),
       legacyKey: legacyConversationStoreKey(),
-      snapshot: toPersistedConversationStore(store),
+      store,
       storeKey: conversationStoreKey(),
     };
     const state = writeStateRef.current;

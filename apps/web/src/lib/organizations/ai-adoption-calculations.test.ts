@@ -6,6 +6,7 @@ import {
   calculateDepthScore,
   calculateCoverageScore,
   calculateUserScore,
+  calculateUserScores,
   calculateWeeklyTrends,
   generateDailyTimeseries,
   AI_ADOPTION_THRESHOLDS,
@@ -581,6 +582,89 @@ describe('AI Adoption Calculations', () => {
         depth: null,
         coverage: null,
       });
+    });
+
+    it('only computes metrics for members with activity on an active day', () => {
+      const twoMembers: MemberInfo[] = [
+        { userId: 'user1', email: 'user1@example.com' },
+        { userId: 'inactive', email: 'inactive@example.com' },
+      ];
+      const { timeseries, userMetricsByDate } = generateDailyTimeseries(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        twoMembers,
+        activityData
+      );
+
+      expect(userMetricsByDate.get('2026-12-01')?.has('user1')).toBe(true);
+      expect(userMetricsByDate.get('2026-12-01')?.has('inactive')).toBe(false);
+      expect(calculateUserScore('inactive', userMetricsByDate).total).toBe(0);
+
+      const activeOnly = generateDailyTimeseries(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        [twoMembers[0]],
+        activityData
+      );
+      expect(timeseries).toEqual(activeOnly.timeseries);
+    });
+
+    it('keeps the 7-day coverage lookback and agent-type coverage across the start date', () => {
+      const startDate = '2026-12-07T00:00:00.000Z';
+      const activity: DailyActivityData = {
+        agentInteractions: new Map([
+          ['2026-12-01', new Map([['user1', 10]])],
+          ['2026-12-07', new Map([['user1', 10]])],
+        ]),
+        cloudAgentSessions: new Map([['2026-12-07', new Map([['user1', 2]])]]),
+        codeReviews: new Map([['2026-12-07', new Map([['user1', 3]])]]),
+      };
+
+      const { userMetricsByDate } = generateDailyTimeseries(
+        startDate,
+        '2026-12-08T00:00:00.000Z',
+        members,
+        activity
+      );
+
+      const expected = calculateUserMetricsForDate(
+        members[0],
+        '2026-12-07',
+        new Date(startDate),
+        activity
+      );
+      const metrics = userMetricsByDate.get('2026-12-07')?.get('user1');
+      expect(metrics).toEqual(expected);
+      expect(metrics?.weeklyAIUsagePercent).toBeCloseTo((2 / 7) * 100, 5);
+      expect(metrics?.twoAgentAdoptionPercent).toBe(100);
+      expect(metrics?.threeAgentAdoptionPercent).toBe(100);
+    });
+
+    it('computes per-user scores in one pass with the same results as calculateUserScore', () => {
+      const twoMembers: MemberInfo[] = [
+        { userId: 'user1', email: 'user1@example.com' },
+        { userId: 'user2', email: 'user2@example.com' },
+      ];
+      const multiUserActivity: DailyActivityData = {
+        agentInteractions: new Map([
+          ['2026-12-01', new Map([['user1', 10]])],
+          ['2026-12-03', new Map([['user1', 5]])],
+          ['2026-12-02', new Map([['user2', 3]])],
+        ]),
+        cloudAgentSessions: new Map([['2026-12-03', new Map([['user1', 1]])]]),
+        codeReviews: new Map(),
+      };
+      const { userMetricsByDate } = generateDailyTimeseries(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        twoMembers,
+        multiUserActivity
+      );
+      const userIds = twoMembers.map(member => member.userId);
+
+      expect(calculateUserScores(userIds, userMetricsByDate)).toEqual(
+        userIds.map(userId => calculateUserScore(userId, userMetricsByDate))
+      );
     });
   });
 });

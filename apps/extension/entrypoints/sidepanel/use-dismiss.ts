@@ -211,7 +211,7 @@ export const useModalDialog = ({
     }
 
     const handleTab = (event: KeyboardEvent): void => {
-      if (event.key !== 'Tab') {
+      if (event.key !== 'Tab' || event.defaultPrevented) {
         return;
       }
 

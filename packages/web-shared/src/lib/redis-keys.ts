@@ -108,3 +108,7 @@ export const adminSessionViewAuditRedisKey = (input: {
   sessionId: string;
 }) =>
   redisKey(`admin:session-view-audit:v1:${input.adminUserId}:${input.action}:${input.sessionId}`);
+
+/** Per-user fixed-window counter for self-serve profile avatar uploads. */
+export const avatarUploadRateLimitRedisKey = (userId: string, bucket: number) =>
+  redisKey(`user:avatar-upload:v1:${userId}:${bucket}`);

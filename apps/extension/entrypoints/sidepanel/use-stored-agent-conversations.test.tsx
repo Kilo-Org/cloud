@@ -236,4 +236,49 @@ describe('useStoredAgentConversations persistence', () => {
       expect.objectContaining({ activeConversationId: 'newer' })
     );
   });
+
+  it('coalesces intermediate streaming updates while a write is in flight', async () => {
+    let resolveFirstWrite: (() => void) | undefined;
+    let setCalls = 0;
+    mockGetItem.mockResolvedValue(undefined);
+    mockSetItem.mockImplementation(() => {
+      setCalls += 1;
+      if (setCalls === 1) {
+        return new Promise<void>(resolve => {
+          resolveFirstWrite = resolve;
+        });
+      }
+      return Promise.resolve();
+    });
+    mockRemoveItem.mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(1);
+    });
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-1' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'intermediate-2' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      hook![1](previous => ({ ...previous, activeConversationId: 'latest' }));
+    });
+    expect(mockSetItem).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveFirstWrite?.();
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockSetItem).toHaveBeenLastCalledWith(
+      conversationKey,
+      expect.objectContaining({ activeConversationId: 'latest' })
+    );
+  });
 });

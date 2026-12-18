@@ -29,7 +29,7 @@ function request(body: object, force200 = false) {
 }
 
 describe('POST /admin/api/users/add-credit', () => {
-  it('preserves disabled-policy paid grants without caller promotional expiry overrides', async () => {
+  it('applies paid credit terms without caller promotional expiry overrides', async () => {
     const admin = await insertTestUser({ is_admin: true, can_manage_credits: true });
     const recipient = await insertTestUser();
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
@@ -50,9 +50,9 @@ describe('POST /admin/api/users/add-credit', () => {
     expect(credit).toMatchObject({
       is_free: false,
       credit_source: 'admin',
-      paid_credit_policy: 'legacy',
-      expiry_date: null,
+      paid_credit_policy: 'one_year',
     });
+    expect(credit?.expiry_date).toEqual(expect.any(String));
   });
 
   async function fundedRecipient() {

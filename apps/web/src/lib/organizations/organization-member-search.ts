@@ -78,7 +78,10 @@ function nameHasWordStartingWith(query: string): SQL | undefined {
  * Deliberately stricter than `organizationMemberProcedure`: a Kilo admin, or an
  * owner of a parent organization, gets no search through elevation.
  */
-async function isDirectMember(userId: string, organizationId: string): Promise<boolean> {
+export async function isDirectOrganizationMember(
+  userId: string,
+  organizationId: string
+): Promise<boolean> {
   const [row] = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
@@ -112,7 +115,7 @@ export async function findOrganizationMembers(
   organizationId: string,
   lookup: OrganizationMemberLookup
 ): Promise<OrganizationMemberMatch[] | null> {
-  if (!(await isDirectMember(searcherId, organizationId))) return null;
+  if (!(await isDirectOrganizationMember(searcherId, organizationId))) return null;
 
   const matches =
     'query' in lookup

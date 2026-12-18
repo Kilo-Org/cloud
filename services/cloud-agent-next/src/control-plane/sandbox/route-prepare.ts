@@ -847,7 +847,7 @@ export async function runDeliver(
   const workspace = readWorkspaceSpec(db);
   const factory = workspace?.spec.factoryGrantId !== undefined;
   if (isSandboxV1Workspace(workspace)) {
-    const check = workspaceComputeAdmission(platform, db, owners);
+    const check = workspaceComputeAdmission(platform, db, owners, state.allocationId);
     const admission = factory
       ? await withTimeout(
           check,

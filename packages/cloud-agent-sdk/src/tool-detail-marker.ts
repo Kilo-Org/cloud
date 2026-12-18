@@ -27,15 +27,19 @@ export type ToolDetailMarker = z.infer<typeof toolDetailMarkerSchema>;
 /** Returns the preview marker of a tool part, or `undefined` for complete data. */
 export function readToolDetailMarker(part: unknown): ToolDetailMarker | undefined {
   if (typeof part !== 'object' || part === null) return undefined;
-  const parsed = toolDetailMarkerSchema.safeParse(Reflect.get(part, TOOL_DETAIL_MARKER_FIELD));
+  const marker = Reflect.get(part, TOOL_DETAIL_MARKER_FIELD);
+  // Only a non-null plain object can carry a marker; skipping the schema for
+  // every absent or primitive marker avoids a failing parse per part update.
+  if (typeof marker !== 'object' || marker === null || Array.isArray(marker)) return undefined;
+  const parsed = toolDetailMarkerSchema.safeParse(marker);
   return parsed.success ? parsed.data : undefined;
 }
 
-function settledToolIdentity(part: Part): string | undefined {
+function settledToolState(part: Part) {
   if (part.type !== 'tool') return undefined;
   const state = toolStateOf(part);
   if (state === null || state.status !== 'completed') return undefined;
-  return JSON.stringify([part.callID, state.time?.start, state.time?.end]);
+  return state;
 }
 
 /**
@@ -44,8 +48,16 @@ function settledToolIdentity(part: Part): string | undefined {
  * for the same call; a different or newer call, or any complete update, does.
  */
 export function isPreviewOfStoredTool(existing: Part, incoming: Part): boolean {
+  if (incoming.type !== 'tool' || existing.type !== 'tool') return false;
   if (readToolDetailMarker(incoming) === undefined || readToolDetailMarker(existing) !== undefined)
     return false;
-  const identity = settledToolIdentity(incoming);
-  return identity !== undefined && identity === settledToolIdentity(existing);
+  const incomingState = settledToolState(incoming);
+  if (incomingState === undefined) return false;
+  const existingState = settledToolState(existing);
+  return (
+    existingState !== undefined &&
+    incoming.callID === existing.callID &&
+    incomingState.time?.start === existingState.time?.start &&
+    incomingState.time?.end === existingState.time?.end
+  );
 }

@@ -7,10 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
 import { resolveRequestPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import {
-  forgetAutoFreeStickyModel,
-  rememberAutoFreeStickyModel,
-} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { createAutoFreePinLifecycle } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -716,23 +713,18 @@ export async function handleLlmProxyRequest(
   if (terminalStatus !== null) {
     recordTerminalNoChargeReceipt(usageContext, terminalStatus, logMicrodollarUsage, after);
   }
-  const stickiness =
-    modelResolution.kind === 'routed' ? modelResolution.autoFreeStickiness : undefined;
-  const finishAttempt = (response: NextResponseType<unknown>) => {
-    // Leave the pin and its expiry alone so the client can retry a 429 on the same model.
-    if (!stickiness || response.status === 429) return response;
-    const upstream = attempt.type === 'success' ? attempt.response : undefined;
-    if (response.status >= 400 || (upstream && upstream.status >= 400 && upstream.status !== 429)) {
-      forgetAutoFreeStickyModel(stickiness);
-    } else if (upstream?.ok && response.ok) {
-      rememberAutoFreeStickyModel(stickiness);
-    }
+  const pin =
+    modelResolution.kind === 'routed' && modelResolution.autoFreeStickiness
+      ? createAutoFreePinLifecycle(modelResolution.autoFreeStickiness, request.signal)
+      : undefined;
+  if (attempt.type !== 'success') {
+    const response =
+      attempt.type === 'unknown-gateway-model'
+        ? unknownModelResponse(effectiveModelIdLowerCased)
+        : attempt.response;
+    pin?.onResponse(response);
     return response;
-  };
-  if (attempt.type === 'unknown-gateway-model') {
-    return finishAttempt(unknownModelResponse(effectiveModelIdLowerCased));
   }
-  if (attempt.type === 'error') return finishAttempt(attempt.response);
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.
@@ -742,6 +734,7 @@ export async function handleLlmProxyRequest(
     : null;
 
   const response = await respondToUpstream({
+    streamObserver: pin?.streamObserver,
     upstream: attempt,
     request: sentRequest,
     model: effectiveModelIdLowerCased,
@@ -756,8 +749,9 @@ export async function handleLlmProxyRequest(
     logging: { ...requestLogging, request: sentRequest },
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
   }).catch((error: unknown) => {
-    if (stickiness) forgetAutoFreeStickyModel(stickiness);
+    pin?.onFailure();
     throw error;
   });
-  return finishAttempt(response);
+  pin?.onResponse(response, attempt.response);
+  return response;
 }

@@ -77,11 +77,11 @@ export function RoutingContent() {
         <CardHeader>
           <CardTitle>Vercel Routing</CardTitle>
           <CardDescription>
-            Non-BYOK chat traffic for models in the Vercel AI Gateway catalog goes to Vercel;
-            otherwise it goes to OpenRouter. Requests with a spend ceiling and provider preferences
-            Vercel cannot satisfy always use OpenRouter. Opt-out models use OpenRouter only when
-            OpenRouter can serve them: models only Vercel serves stay on Vercel, and so do requests
-            whose provider preferences allow only providers that serve the model on Vercel alone.
+            Chat requests paid with Kilo credits use Vercel by default. OpenRouter is required for
+            requests with a spend ceiling and for models or providers Vercel cannot serve. Kilo also
+            prefers OpenRouter for opt-out models, <code>input_audio</code> in Chat Completions and
+            Responses, and <code>video_url</code> in Chat Completions. This preference applies only
+            when the organization allows OpenRouter and it can serve the model and provider.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

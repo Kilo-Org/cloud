@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, hkdfSync, randomUUID } from 'crypto';
 import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
@@ -141,10 +141,13 @@ const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> =
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
     name: 'turnstile_jwt',
-    value: jwt.sign({ guid: randomUUID(), ip: '203.0.113.7' }, getEnvVariable('NEXTAUTH_SECRET'), {
-      algorithm: 'HS256',
-      expiresIn: '5m',
-    }),
+    value: jwt.sign(
+      { guid: randomUUID(), ip: '203.0.113.7' },
+      Buffer.from(
+        hkdfSync('sha256', getEnvVariable('NEXTAUTH_SECRET'), '', 'kilo:turnstile-jwt:v1', 32)
+      ),
+      { algorithm: 'HS256', keyid: 'hkdf-v1', expiresIn: '5m' }
+    ),
   });
 }
 

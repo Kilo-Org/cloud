@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- Shared tool panel and per-state mappers for both conversation renderers */
 import { Loader2 } from 'lucide-react';
 import type { JSX, ReactNode } from 'react';
-import { isValidElement } from 'react';
+import { isValidElement, memo } from 'react';
 import type { Components } from 'react-markdown';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -328,10 +328,10 @@ const getToolExchangeResultText = (
 
 const ToolExchangeEvent = ({
   item,
-  tabLabels,
+  tabLabel,
 }: {
   item: Extract<GroupedConversationItem, { readonly type: 'tool-exchange' }>;
-  tabLabels?: ReadonlyMap<number, string> | undefined;
+  tabLabel?: string | undefined;
 }): JSX.Element => {
   const { result, toolCall } = item;
 
@@ -364,11 +364,6 @@ const ToolExchangeEvent = ({
 
   const screenshotDataUrl =
     result?.ok === true ? getViewportScreenshotDataUrl(toolCall.name, result.value) : undefined;
-  const tabLabel =
-    'tabId' in toolCall &&
-    (browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow')
-      ? tabLabels?.get(toolCall.tabId)
-      : undefined;
 
   return (
     <ToolExchangePanel
@@ -442,6 +437,25 @@ export const retryStartEvents = (
   return userIndex === -1 ? events.slice(0, errorIndex) : events.slice(0, userIndex + 1);
 };
 
+/*
+ * Events are immutable, so a superseded copy can be cached per original event
+ * and stays stable across streaming renders. The WeakMap releases entries once
+ * the original event is discarded.
+ */
+const supersededErrorCache = new WeakMap<ConversationErrorEvent, ConversationErrorEvent>();
+
+const stripErrorRetry = (event: ConversationErrorEvent): ConversationErrorEvent => {
+  const cached = supersededErrorCache.get(event);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { retry: _retry, ...superseded } = event;
+  supersededErrorCache.set(event, superseded);
+  return superseded;
+};
+
 /** Drops the retry affordance from every error a later user message moved past. */
 export const withRetryOnlyOnLatestError = (
   events: readonly AgentConversationEvent[]
@@ -451,13 +465,56 @@ export const withRetryOnlyOnLatestError = (
   );
 
   return events.map((event, index) => {
-    if (event.type !== 'error' || index > lastUserIndex) {
+    if (event.type !== 'error' || index > lastUserIndex || event.retry === undefined) {
       return event;
     }
 
-    const { retry: _retry, ...superseded } = event;
-    return superseded;
+    return stripErrorRetry(event);
   });
+};
+
+/**
+ * O(1) structural identity for grouped items. `groupConversationEvents`
+ * allocates fresh wrapper objects on every chunk around unchanged events, so
+ * referential wrapper equality would defeat row memoization.
+ */
+export const isSameConversationItem = (
+  previous: GroupedConversationItem,
+  next: GroupedConversationItem
+): boolean => {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous.type === 'tool-exchange') {
+    return (
+      next.type === 'tool-exchange' &&
+      previous.toolCall === next.toolCall &&
+      previous.result === next.result
+    );
+  }
+
+  return next.type === 'event' && previous.event === next.event;
+};
+
+/** The single tab title a tool exchange displays, if any. */
+export const getConversationItemTabLabel = (
+  item: GroupedConversationItem,
+  tabLabels?: ReadonlyMap<number, string>
+): string | undefined => {
+  if (item.type !== 'tool-exchange') {
+    return undefined;
+  }
+
+  const { toolCall } = item;
+
+  if ('source' in toolCall || 'webMcpOrigin' in toolCall || !('tabId' in toolCall)) {
+    return undefined;
+  }
+
+  return browserToolTitleByKiloName.has(toolCall.name) || toolCall.name === 'run_workflow'
+    ? tabLabels?.get(toolCall.tabId)
+    : undefined;
 };
 
 const ErrorEvent = ({
@@ -476,21 +533,29 @@ const ErrorEvent = ({
   />
 );
 
-export const AgentConversationItemView = ({
+const AgentConversationItemViewImpl = ({
   item,
   onRetryError,
   streamingMessageId,
+  tabLabel,
   tabLabels,
 }: {
   item: GroupedConversationItem;
   /** Retries the failed turn or compaction the error event describes. */
   onRetryError?: ((event: ConversationErrorEvent) => void) | undefined;
   streamingMessageId?: string | undefined;
+  /** Resolved display label for the single tab this row acted on. */
+  tabLabel?: string | undefined;
   /** Display label per tab id, for the tab a tool call acted on. */
   tabLabels?: ReadonlyMap<number, string> | undefined;
 }): JSX.Element => {
   if (item.type === 'tool-exchange') {
-    return <ToolExchangeEvent item={item} tabLabels={tabLabels} />;
+    return (
+      <ToolExchangeEvent
+        item={item}
+        tabLabel={tabLabel ?? getConversationItemTabLabel(item, tabLabels)}
+      />
+    );
   }
 
   const { event } = item;
@@ -524,3 +589,13 @@ export const AgentConversationItemView = ({
 
   return <StandaloneToolEvent event={event} />;
 };
+
+export const AgentConversationItemView = memo(
+  AgentConversationItemViewImpl,
+  (previous, next) =>
+    previous.onRetryError === next.onRetryError &&
+    previous.streamingMessageId === next.streamingMessageId &&
+    previous.tabLabel === next.tabLabel &&
+    previous.tabLabels === next.tabLabels &&
+    isSameConversationItem(previous.item, next.item)
+);

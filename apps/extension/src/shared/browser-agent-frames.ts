@@ -1226,7 +1226,7 @@ export interface AgentSnapshotView extends AgentSnapshotCapture {
  * the refs here keeps a ref from a readable frame resolvable by the next call.
  */
 export const captureAgentSnapshotView = async (
-  session: Pick<BrowserToolPageSession, 'send' | 'registerRefs'>,
+  session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send' | 'registerRefs'>,
   scope: AgentReadScope,
   options: {
     readonly depth?: number | undefined;
@@ -1253,9 +1253,9 @@ export const captureAgentSnapshotView = async (
   const sensitiveValues = new Set<string>();
   const frameProbes = await Promise.all(
     capture.readableFrameIds.map(frameId => {
-      const channel = frameChannel(session, capture.childSessions ?? new Map(), frameId);
+      const sessionId = capture.childSessions?.get(frameId);
 
-      return readFrameAgentProbes({ send: channel.send }, frameId, candidates);
+      return readFrameAgentProbes(session, frameId, candidates, sessionId);
     })
   );
 
@@ -1363,7 +1363,7 @@ export const readAgentScreenshotGeometry = async (
  */
 // eslint-disable-next-line max-params -- the frame tree, the read grants and the offset are separate boundary inputs
 export const readSensitiveFieldBoxes = async (
-  session: Pick<BrowserToolPageSession, 'send'>,
+  session: Pick<BrowserToolPageSession, 'probeWorlds' | 'send'>,
   frames: readonly BrowserAgentFrame[],
   readableOrigins: readonly string[],
   options: {
@@ -1390,12 +1390,14 @@ export const readSensitiveFieldBoxes = async (
     ));
   const offset = options.offset ?? { x: 0, y: 0 };
   const boxes: ScreenshotBox[] = [];
+  const probes = await Promise.all(
+    readable.map(frame =>
+      readFrameSensitiveBoxes(session, frame.id, options.childSessions?.get(frame.id))
+    )
+  );
 
-  for (const frame of readable) {
-    const channel = frameChannel(session, options.childSessions ?? new Map(), frame.id);
-    // eslint-disable-next-line no-await-in-loop -- one probe per frame, in document order
-    const probe = await readFrameSensitiveBoxes({ send: channel.send }, frame.id);
-
+  for (const [index, frame] of readable.entries()) {
+    const probe = probes[index] ?? { boxes: [], scrollX: 0, scrollY: 0 };
     const chain = frameChain(frames, frame.id);
 
     if (chain === undefined) {

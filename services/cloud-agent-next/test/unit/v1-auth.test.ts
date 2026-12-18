@@ -119,7 +119,15 @@ let changesSession: ChangesSessionStub;
 const env = {
   ENVIRONMENT: 'development',
   SANDBOX_V1_ENABLED_IDS: USER,
-  CONTAINER_USAGE_METER: { getBillingMode: mocks.billing },
+  CONTAINER_USAGE_METER: {
+    getBillingMode: mocks.billing,
+    getBillingPolicy: async () => {
+      const mode = await mocks.billing();
+      return mode === 'paid'
+        ? { policy: 'charged', admitted: true }
+        : { policy: 'shadow', admitted: false };
+    },
+  },
   HYPERDRIVE: { connectionString: 'postgres://fixture' },
   UTS_FEED: fixture.feed,
   STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
@@ -1212,7 +1220,7 @@ it('rechecks the live grant before renewing physical compute even without a chat
       repositories: [{ fullName: factory.repository }],
     } as WorkspaceSpecPayload,
   };
-  await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  await expect(admitWorkspaceCompute(options)).resolves.toMatchObject({ ok: true });
   mocks.pepper.mockRejectedValueOnce(new Error('Account lookup offline'));
   verify.mockRejectedValueOnce(new Error('Offline'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
@@ -1237,6 +1245,41 @@ it('rechecks the live grant before renewing physical compute even without a chat
   expect(verify).toHaveBeenCalledTimes(4);
 });
 
+it('checks the Factory grant even when the billing generation cannot be read', async () => {
+  const verify = liveGrant();
+  const owner = { userId: USER, orgId: ORG_ID };
+  const loadRecordedAdmission = vi.fn(async () => 'unavailable' as const);
+  const options = {
+    env,
+    owner,
+    providerBinding: BINDING,
+    allocation: 'cloudflare-containers-standard-3',
+    factoryWorkspace: {
+      factoryGrantId: grantId,
+      mode: 'repository',
+      owner,
+      payer: { type: 'org', id: ORG_ID },
+      environmentId: null,
+      environment: null,
+      profileId: null,
+      repositories: [{ fullName: factory.repository }],
+    } as WorkspaceSpecPayload,
+    loadRecordedAdmission,
+  };
+  verify.mockResolvedValueOnce(new Response(null, { status: 403 }));
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'workflow_not_authorized',
+  });
+  expect(loadRecordedAdmission).not.toHaveBeenCalled();
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: false,
+    reason: 'billing_generation_unavailable',
+    retryable: true,
+  });
+  expect(loadRecordedAdmission).toHaveBeenCalledOnce();
+});
+
 it('rechecks a downgrade, preserves the managed allowlist, and treats billing failure as retryable', async () => {
   const options = {
     env,
@@ -1244,7 +1287,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
     providerBinding: BINDING,
     allocation: 'cloudflare-containers-standard-3',
   };
-  await expect(admitWorkspaceCompute(options)).resolves.toEqual({ ok: true });
+  await expect(admitWorkspaceCompute(options)).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'charged', admitted: true },
+  });
   mocks.billing.mockResolvedValue('shadow');
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,
@@ -1255,7 +1301,10 @@ it('rechecks a downgrade, preserves the managed allowlist, and treats billing fa
       ...options,
       env: { ...env, SANDBOX_V1_MANAGED_COMPUTE_IDS: USER },
     })
-  ).resolves.toEqual({ ok: true });
+  ).resolves.toEqual({
+    ok: true,
+    freshAdmission: { policy: 'shadow', admitted: true },
+  });
   mocks.billing.mockRejectedValue(new Error('Billing unavailable'));
   await expect(admitWorkspaceCompute(options)).resolves.toEqual({
     ok: false,

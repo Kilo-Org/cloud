@@ -24,15 +24,18 @@ vi.mock('@kilocode/cloud-agent-profile', async importOriginal => ({
 const db = {} as WorkerDb;
 const owner = { userId: 'oauth/user', orgId: 'org-id' };
 
+const shadowPolicy = { policy: 'shadow' as const, admitted: false };
+const chargedPolicy = { policy: 'charged' as const, admitted: true };
+
 // Selection is enabled.
 const selectionEnv = Object.assign({} as Env, {
-  CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+  CONTAINER_USAGE_METER: { getBillingPolicy: vi.fn().mockResolvedValue(shadowPolicy) },
   SANDBOX_SELECTION_IDS: 'org-id',
 });
 const env = selectionEnv as Env;
 const withoutVercelEnv = { SANDBOX_SELECTION_IDS: 'org-id' } as Env;
 const disabledEnv = {
-  CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
+  CONTAINER_USAGE_METER: { getBillingPolicy: vi.fn().mockResolvedValue(shadowPolicy) },
 } as unknown as Env;
 
 const v1 = {
@@ -170,16 +173,16 @@ describe('resolveSavedSandboxAllocation', () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn().mockResolvedValue('paid');
+    const getBillingPolicy = vi.fn().mockResolvedValue(chargedPolicy);
 
     await expect(
       resolve({
         env: {
-          CONTAINER_USAGE_METER: { getBillingMode },
+          CONTAINER_USAGE_METER: { getBillingPolicy },
         } as unknown as Env,
       })
     ).resolves.toBe('cloudflare-containers-standard-4');
-    expect(getBillingMode).toHaveBeenCalledWith({
+    expect(getBillingPolicy).toHaveBeenCalledWith({
       service: 'cloud-agent-next-sandbox-containers-standard4',
       subject: { type: 'org', id: owner.orgId },
     });
@@ -190,12 +193,12 @@ describe('resolveSavedSandboxAllocation', () => {
       repositoryAllocation: 'cloudflare-containers-standard-3',
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn(async ({ service }: { service: string }) =>
-      service === 'cloud-agent-next-sandbox-containers-standard4' ? 'paid' : 'shadow'
+    const getBillingPolicy = vi.fn(async ({ service }: { service: string }) =>
+      service === 'cloud-agent-next-sandbox-containers-standard4' ? chargedPolicy : shadowPolicy
     );
 
     await expect(
-      resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+      resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
     ).resolves.toBe('cloudflare-containers-standard-4');
   });
 
@@ -224,12 +227,12 @@ describe('resolveSavedSandboxAllocation', () => {
     'does not check billing when no selectable saved setting exists: %j',
     async candidates => {
       getSandboxAllocationCandidatesMock.mockResolvedValue(candidates);
-      const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+      const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
 
       await expect(
-        resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+        resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
       ).resolves.toBeUndefined();
-      expect(getBillingMode).not.toHaveBeenCalled();
+      expect(getBillingPolicy).not.toHaveBeenCalled();
     }
   );
 
@@ -239,19 +242,19 @@ describe('resolveSavedSandboxAllocation', () => {
     });
 
     await expect(resolve({ env: disabledEnv })).resolves.toBeUndefined();
-    expect(disabledEnv.CONTAINER_USAGE_METER.getBillingMode).toHaveBeenCalledTimes(2);
+    expect(disabledEnv.CONTAINER_USAGE_METER.getBillingPolicy).toHaveBeenCalledTimes(2);
   });
 
   it('reports a billing failure instead of dropping a selectable saved size', async () => {
     getSandboxAllocationCandidatesMock.mockResolvedValue({
       contextAllocation: 'cloudflare-containers-standard-4',
     });
-    const getBillingMode = vi.fn().mockRejectedValue(new Error('unavailable'));
+    const getBillingPolicy = vi.fn().mockRejectedValue(new Error('unavailable'));
 
     await expect(
-      resolve({ env: { CONTAINER_USAGE_METER: { getBillingMode } } as unknown as Env })
+      resolve({ env: { CONTAINER_USAGE_METER: { getBillingPolicy } } as unknown as Env })
     ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
-    expect(getBillingMode).toHaveBeenCalledTimes(4);
+    expect(getBillingPolicy).toHaveBeenCalledTimes(4);
   });
 
   it('reads only the context setting for a Bitbucket repository', async () => {

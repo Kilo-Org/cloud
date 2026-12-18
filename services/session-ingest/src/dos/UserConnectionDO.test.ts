@@ -90,10 +90,13 @@ vi.mock('../services/session-access', () => ({
 
 import {
   ALARM_ATTENTION_RESET_BATCH_LIMIT,
+  ALARM_PENDING_COMMAND_PAGE_LIMIT,
   ALARM_READY_PUSH_BATCH_LIMIT,
   CLI_ABSENCE_ATTENTION_RESET_MS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
+  PENDING_COMMAND_PAGE_SIZE,
+  PENDING_COMMAND_RETRY_BACKOFF_MS,
   UserConnectionDO,
 } from './UserConnectionDO';
 import {
@@ -130,6 +133,23 @@ function createMockWs(tags: string[] = [], attachment?: unknown): MockWS {
   return ws;
 }
 
+type FakeListOptions = {
+  prefix?: string;
+  startAfter?: string;
+  limit?: number;
+};
+
+function listStoreEntries<T>(store: Map<string, unknown>, opts?: FakeListOptions): Map<string, T> {
+  const prefix = opts?.prefix ?? '';
+  const keys = [...store.keys()]
+    .filter(
+      key => key.startsWith(prefix) && (opts?.startAfter === undefined || key > opts.startAfter)
+    )
+    .sort();
+  const limited = opts?.limit === undefined ? keys : keys.slice(0, opts.limit);
+  return new Map(limited.map(key => [key, store.get(key) as T]));
+}
+
 /** In-memory Map-backed KV fake for ctx.storage (put/get/delete/list/alarm). */
 function makeStorageFake() {
   const store = new Map<string, unknown>();
@@ -142,8 +162,7 @@ function makeStorageFake() {
         store.set(key, value);
       },
       delete: (key: string) => store.delete(key),
-      list: (opts?: { prefix?: string }) =>
-        new Map([...store].filter(([key]) => key.startsWith(opts?.prefix ?? ''))),
+      list: <T = unknown>(opts?: FakeListOptions): Map<string, T> => listStoreEntries(store, opts),
     },
     deleteAlarm: vi.fn(async () => {
       alarmTime = null;
@@ -166,15 +185,8 @@ function makeStorageFake() {
     delete: vi.fn(async (key: string) => {
       store.delete(key);
     }),
-    list: vi.fn(async <T = unknown>(opts?: { prefix?: string }): Promise<Map<string, T>> => {
-      const result = new Map<string, T>();
-      const prefix = opts?.prefix ?? '';
-      for (const [key, value] of store) {
-        if (key.startsWith(prefix)) {
-          result.set(key, value as T);
-        }
-      }
-      return result;
+    list: vi.fn(async <T = unknown>(opts?: FakeListOptions): Promise<Map<string, T>> => {
+      return listStoreEntries<T>(store, opts);
     }),
     // The glanceable deferral reads the current alarm before re-arming it, so
     // the fake must model the alarm rather than return `undefined`.
@@ -626,6 +638,166 @@ describe('UTS CLI relay authorization', () => {
     } finally {
       warn.mockRestore();
       verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('delivers a same-session burst larger than one relay batch', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const web = addWebSocket(mockCtx, 'viewer', ['personal']);
+    try {
+      const frames = Array.from({ length: 65 }, (_, index) =>
+        doInstance.webSocketMessage(
+          cli as never,
+          JSON.stringify({
+            type: 'event',
+            sessionId: 'personal',
+            event: 'message.updated',
+            data: { index },
+          })
+        )
+      );
+      await Promise.all(frames);
+
+      expect(web.close).not.toHaveBeenCalled();
+      const delivered = allSent(web).filter(message => message.type === 'event');
+      expect(delivered).toHaveLength(65);
+      expect(
+        new Set(delivered.map(message => (message.data as { index: number }).index)).size
+      ).toBe(65);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('reads no personal lineage for an event with no subscribed viewer', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return { rows: [] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    try {
+      await doInstance.webSocketMessage(
+        cli as never,
+        JSON.stringify({
+          type: 'event',
+          sessionId: 'personal',
+          event: 'message.updated',
+          data: {},
+        })
+      );
+
+      expect(reads).toBe(0);
+    } finally {
+      verify.mockRestore();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
+  it('shares one personal lineage read across concurrent outbound subscription notices', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const lineage = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          return lineage.promise;
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      const subscribing = [firstViewer, secondViewer].map(viewer =>
+        doInstance.webSocketMessage(
+          viewer as never,
+          JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+        )
+      );
+      await vi.waitFor(() => expect(reads).toBe(1));
+      lineage.resolve({ rows: [personalRow] });
+      await Promise.all(subscribing);
+      await flushAsync();
+
+      expect(reads).toBe(1);
+      expect(
+        allSent(cli).filter(
+          message => message.type === 'subscribe' && message.sessionId === 'personal'
+        )
+      ).toHaveLength(2);
+    } finally {
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
       vi.mocked(getWorkerDb).mockReset();
     }
   });
@@ -10437,6 +10609,450 @@ describe('UserConnectionDO', () => {
 
       const cliCommands = allSent(cliWs).filter(m => m.type === 'command');
       expect(cliCommands).toHaveLength(0);
+    });
+
+    it('keeps the cleanup alarm at the earliest durable deadline through heartbeats and drains a large done set in bounded pages', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { mockCtx, ctx } = setup();
+      const baseDeadline = now + 35_000;
+      const completedCount = 130;
+      for (let i = 0; i < completedCount; i++) {
+        const correlationId = i === 0 ? 'mut-retry' : `done-${i}`;
+        await ctx.storage.put(`pendingCommand/${correlationId}`, {
+          sessionId: 'ses-big',
+          originalId: `original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-big',
+          expiresAt: baseDeadline + i * 1_000,
+          webConnectionId: 'web-big',
+          state: 'done' as const,
+          result: i === 0 ? { stored: true } : { padding: 'x'.repeat(2_048) },
+        });
+      }
+
+      const pendingListCalls: Array<{ limit?: number; size: number }> = [];
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const result = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      }) as typeof ctx.storage.list;
+      const originalKvList = ctx.storage.kv.list;
+      ctx.storage.kv.list = <T = unknown>(opts?: FakeListOptions): Map<string, T> => {
+        const result = originalKvList<T>(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      };
+
+      const doInstance = new UserConnectionDO(ctx as never, {} as Env);
+      const cliWs = addCliSocket(mockCtx, 'cli-big');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+
+      vi.mocked(Date.now).mockReturnValue(now + 10_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      vi.mocked(Date.now).mockReturnValue(now + 20_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      vi.mocked(Date.now).mockReturnValue(now + 30_000);
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-big')]);
+      await flushAsync();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(baseDeadline);
+
+      const webWs = addWebSocket(mockCtx, 'web-big');
+      await sendCommand(doInstance, webWs, {
+        id: 'retry-request',
+        command: 'send_message',
+        sessionId: 'ses-big',
+        connectionId: 'cli-big',
+        mutationId: 'mut-retry',
+      });
+      const retryResponses = allSent(webWs).filter(
+        message => message.type === 'response' && message.id === 'retry-request'
+      );
+      expect(retryResponses).toHaveLength(1);
+      expect(retryResponses[0].result).toEqual({ stored: true });
+      expect(ctx.storage.store.has('pendingCommand/mut-retry')).toBe(true);
+
+      vi.mocked(Date.now).mockReturnValue(baseDeadline + 1);
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/mut-retry')).toBe(false);
+      expect(ctx.storage.store.has('pendingCommand/done-1')).toBe(true);
+
+      vi.mocked(Date.now).mockReturnValue(baseDeadline + completedCount * 1_000 + 1);
+      await doInstance.alarm();
+      await flushAsync();
+      expect(
+        [...ctx.storage.store.keys()].filter(key => key.startsWith('pendingCommand/'))
+      ).toEqual([]);
+
+      expect(pendingListCalls.length).toBeGreaterThan(0);
+      for (const call of pendingListCalls) {
+        expect(call.limit).toBeDefined();
+        expect(call.limit).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+        expect(call.size).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+      }
+    });
+
+    it('counts the durable pending cap and clears a session in bounded pages', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, mockCtx, ctx } = setup();
+      for (let i = 0; i < 30; i++) {
+        await ctx.storage.put(`pendingCommand/clear-${i}`, {
+          sessionId: 'ses-clear',
+          originalId: `clear-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-clear',
+          expiresAt: now + 35_000,
+          webConnectionId: 'web-clear',
+          state: 'done' as const,
+        });
+      }
+      for (let i = 0; i < 130; i++) {
+        await ctx.storage.put(`pendingCommand/keep-${i}`, {
+          sessionId: 'ses-keep',
+          originalId: `keep-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-keep',
+          expiresAt: now + 35_000,
+          webConnectionId: 'web-keep',
+          state: 'done' as const,
+        });
+      }
+
+      const pendingListCalls: Array<{ limit?: number; size: number }> = [];
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const result = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      }) as typeof ctx.storage.list;
+      const originalKvList = ctx.storage.kv.list;
+      ctx.storage.kv.list = <T = unknown>(opts?: FakeListOptions): Map<string, T> => {
+        const result = originalKvList<T>(opts);
+        if (opts?.prefix === 'pendingCommand/') {
+          pendingListCalls.push({ limit: opts.limit, size: result.size });
+        }
+        return result;
+      };
+
+      await doInstance.clearSession('ses-clear');
+      await flushAsync();
+      const remainingKeys = [...ctx.storage.store.keys()].filter(key =>
+        key.startsWith('pendingCommand/')
+      );
+      expect(remainingKeys).toHaveLength(130);
+      expect(remainingKeys.every(key => key.startsWith('pendingCommand/keep-'))).toBe(true);
+
+      const cliWs = addCliSocket(mockCtx, 'cli-keep');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses-keep')]);
+      await flushAsync();
+      const webWs = addWebSocket(mockCtx, 'web-keep');
+      await sendCommand(doInstance, webWs, {
+        id: 'over-cap',
+        command: 'send_message',
+        sessionId: 'ses-keep',
+        connectionId: 'cli-keep',
+        mutationId: 'fresh-mutation',
+      });
+      const responses = allSent(webWs).filter(
+        message => message.type === 'response' && message.id === 'over-cap'
+      );
+      expect(responses).toHaveLength(1);
+      expect((responses[0].error as Record<string, unknown>)?.code).toBe('PENDING_COMMAND_LIMIT');
+
+      expect(pendingListCalls.length).toBeGreaterThan(0);
+      for (const call of pendingListCalls) {
+        expect(call.limit).toBeDefined();
+        expect(call.limit).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+        expect(call.size).toBeLessThanOrEqual(PENDING_COMMAND_PAGE_SIZE);
+      }
+    });
+
+    it('awaits durable cleanup in the alarm before choosing the next deadline across pages', async () => {
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const expiredDeadline = now + 10_000;
+      const nextDeadline = now + 60_000;
+      for (let i = 0; i < PENDING_COMMAND_PAGE_SIZE; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(2, '0')}`, {
+          sessionId: 'ses-sweep',
+          originalId: `a-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-sweep',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-sweep',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-expired', {
+        sessionId: 'ses-sweep',
+        originalId: 'z-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-sweep',
+        expiresAt: expiredDeadline,
+        webConnectionId: 'web-sweep',
+        state: 'done' as const,
+        result: { padding: 'x'.repeat(1_024) },
+      });
+
+      // Warm the object so the mirrors are built before the delayed cleanup.
+      await doInstance.alarm();
+      await expect(ctx.storage.getAlarm()).resolves.toBe(expiredDeadline);
+
+      clock.mockReturnValue(expiredDeadline);
+      ctx.storage.setAlarm.mockClear();
+
+      const secondPageGate = Promise.withResolvers<void>();
+      let delayedPage = false;
+      const originalList = ctx.storage.list;
+      ctx.storage.list = vi.fn(async (opts?: FakeListOptions) => {
+        const page = await originalList(opts);
+        if (opts?.prefix === 'pendingCommand/' && opts.startAfter !== undefined && !delayedPage) {
+          delayedPage = true;
+          await secondPageGate.promise;
+        }
+        return page;
+      }) as typeof ctx.storage.list;
+
+      let alarmSettled = false;
+      const alarmPromise = doInstance.alarm().then(() => {
+        alarmSettled = true;
+      });
+      await flushAsync();
+      expect(alarmSettled).toBe(false);
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(true);
+
+      secondPageGate.resolve();
+      await alarmPromise;
+
+      expect(ctx.storage.store.has('pendingCommand/z-expired')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('retries a failed timeout terminal write without sending the timeout twice', async () => {
+      const now = 1_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-timeout');
+      const webWs = addWebSocket(mockCtx, 'web-timeout');
+      sendHeartbeat(doInstance, cliWs, [makeSession('s1')]);
+      cliWs.send.mockClear();
+      await sendCommand(doInstance, webWs, {
+        id: 'timeout-cmd',
+        command: 'send_message',
+        sessionId: 's1',
+      });
+      const correlationId = getCorrelationId(cliWs);
+      webWs.send.mockClear();
+
+      const originalPut = ctx.storage.put;
+      let failNextPut = true;
+      ctx.storage.put = vi.fn(async (...args: unknown[]) => {
+        if (failNextPut) {
+          failNextPut = false;
+          throw new Error('storage write failed');
+        }
+        return (originalPut as any)(...args);
+      });
+
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.mocked(Date.now).mockReturnValue(now + 35_001);
+      await doInstance.alarm();
+      await flushAsync();
+
+      const timeoutResponses = () =>
+        allSent(webWs).filter(m => m.type === 'response' && m.id === 'timeout-cmd');
+      expect(timeoutResponses()).toHaveLength(1);
+      expect(error).toHaveBeenCalledWith(
+        'Failed to persist expirePendingCommands terminal outcome',
+        {
+          event: 'durable_pending_command_timeout_write_failed',
+          errorClass: 'Error',
+        }
+      );
+      const pendingEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((pendingEntry as Record<string, unknown>).state).toBe('pending');
+
+      await doInstance.alarm();
+      await flushAsync();
+      const doneEntry = await ctx.storage.get(`pendingCommand/${correlationId}`);
+      expect((doneEntry as Record<string, unknown>).state).toBe('done');
+      expect(timeoutResponses()).toHaveLength(1);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has(`pendingCommand/${correlationId}`)).toBe(false);
+      error.mockRestore();
+    });
+
+    it('backs off an overdue durable entry whose cleanup fails instead of arming at now', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      await ctx.storage.put('pendingCommand/stuck-delete', {
+        sessionId: 'ses-stuck',
+        originalId: 'stuck-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-stuck',
+        expiresAt: now - 1,
+        webConnectionId: 'web-stuck',
+        state: 'done' as const,
+      });
+      ctx.storage.delete.mockRejectedValueOnce(new Error('delete failed'));
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(ctx.storage.store.has('pendingCommand/stuck-delete')).toBe(true);
+      await expect(ctx.storage.getAlarm()).resolves.toBe(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now + PENDING_COMMAND_RETRY_BACKOFF_MS);
+      error.mockRestore();
+    });
+
+    it('prunes stale durable pending mirror entries after a full scan', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+      internal.durablePendingCommandExpiresAt.set('gone-row', now - 1);
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(internal.durablePendingCommandExpiresAt.has('gone-row')).toBe(false);
+      expect(ctx.storage.setAlarm).not.toHaveBeenCalled();
+    });
+
+    it('stops durable cleanup after one alarm page budget and resumes on the next tick', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-budget',
+          originalId: `budget-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-budget',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-budget',
+          state: 'done' as const,
+        });
+      }
+      await ctx.storage.put('pendingCommand/z-due', {
+        sessionId: 'ses-budget',
+        originalId: 'z-due-original',
+        command: 'send_message',
+        targetConnectionId: 'cli-budget',
+        expiresAt: now,
+        webConnectionId: 'web-budget',
+        state: 'done' as const,
+      });
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(true);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(now);
+
+      await doInstance.alarm();
+      await flushAsync();
+      expect(ctx.storage.store.has('pendingCommand/z-due')).toBe(false);
+      expect(ctx.storage.setAlarm).toHaveBeenLastCalledWith(nextDeadline);
+    });
+
+    it('re-reads reconciliation keys in page-sized batches when rows land behind the sweep cursor', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      const nextDeadline = now + 60_000;
+      const futureCount = ALARM_PENDING_COMMAND_PAGE_LIMIT * PENDING_COMMAND_PAGE_SIZE;
+      for (let i = 0; i < futureCount; i++) {
+        await ctx.storage.put(`pendingCommand/a-${String(i).padStart(3, '0')}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `reconcile-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+      }
+      const internal = doInstance as unknown as {
+        durablePendingCommandExpiresAt: Map<string, number>;
+      };
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      const behindCount = PENDING_COMMAND_PAGE_SIZE + 5;
+      for (let i = 0; i < behindCount; i++) {
+        const correlationId = `0-extra-${String(i).padStart(2, '0')}`;
+        await ctx.storage.put(`pendingCommand/${correlationId}`, {
+          sessionId: 'ses-reconcile',
+          originalId: `extra-original-${i}`,
+          command: 'send_message',
+          targetConnectionId: 'cli-reconcile',
+          expiresAt: nextDeadline,
+          webConnectionId: 'web-reconcile',
+          state: 'done' as const,
+        });
+        internal.durablePendingCommandExpiresAt.set(correlationId, nextDeadline);
+      }
+
+      const pendingGetBatches: number[] = [];
+      const originalGet = ctx.storage.get;
+      ctx.storage.get = vi.fn(async (key: string | string[]) => {
+        if (Array.isArray(key)) pendingGetBatches.push(key.length);
+        return (originalGet as any)(key);
+      }) as typeof ctx.storage.get;
+
+      await doInstance.alarm();
+      await flushAsync();
+
+      expect(pendingGetBatches.length).toBeGreaterThan(1);
+      expect(pendingGetBatches.every(count => count <= PENDING_COMMAND_PAGE_SIZE)).toBe(true);
+      expect(pendingGetBatches.reduce((sum, count) => sum + count, 0)).toBe(behindCount);
+    });
+
+    it('logs a stable event when the durable pending mirror rebuild fails', async () => {
+      const now = 1_700_000_000_000;
+      vi.spyOn(Date, 'now').mockReturnValue(now);
+      const { doInstance, ctx } = setup();
+      ctx.storage.list.mockImplementation(async (opts?: FakeListOptions) => {
+        if (opts?.prefix === 'pendingCommand/') throw new Error('pending read failed');
+        return new Map();
+      });
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const internal = doInstance as unknown as {
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('pending read failed');
+      expect(error).toHaveBeenCalledWith('Failed to rebuild durable pending command mirror', {
+        event: 'durable_pending_command_mirror_rebuild_failed',
+        errorClass: 'Error',
+      });
+      error.mockRestore();
     });
 
     it('persists the exact CLI string error in the durable entry, not CLI_COMMAND_ERROR', async () => {

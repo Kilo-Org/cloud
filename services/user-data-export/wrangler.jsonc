@@ -41,9 +41,6 @@
     // The deployment's environment, which fixes the UTS issuer and the key one
     // `env` claim may carry (src/index.ts).
     "WORKER_ENV": "production",
-    // The bearer families the user routes accept. `legacy-and-uts` keeps every
-    // legacy assertion admitted and adds UTS access tokens for the dispatch and
-    // download routes (src/uts-route.ts). The feed binding below verifies them.
     // Inbound dispatch/download require an STS service token
     // (`user-data-export:internal.dispatch` and `.download`). `Authorization` always carries the
     // independent export owner assertion.

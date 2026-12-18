@@ -106,9 +106,11 @@ export async function POST(request: Request): Promise<Response> {
     if (unbound && cloudAgentSessionId !== workspace) return outcome(403);
 
     let linkOrTrigger: Promise<boolean>;
-    let workerTrigger: Promise<Awaited<ReturnType<typeof getWorkerTrigger>> | null> =
-      Promise.resolve(null);
-    let expectedExecutionUserId: string | null = null;
+    let workerTrigger: {
+      organizationId: string;
+      triggerId: string;
+      expectedExecutionUserId: string | null;
+    } | null = null;
     if ('rootGrantId' in source) {
       if (
         (phase === 'credit' && !security) ||
@@ -173,19 +175,20 @@ export async function POST(request: Request): Promise<Response> {
         (source.scope === 'cloud-agent-next:webhook.creator.execute' ||
           source.scope === 'cloud-agent-next:webhook.org-bot.execute')
       ) {
-        workerTrigger = getWorkerTrigger(undefined, source.organizationId, triggerId);
-        expectedExecutionUserId =
-          source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null;
+        workerTrigger = {
+          organizationId: source.organizationId,
+          triggerId,
+          expectedExecutionUserId:
+            source.scope === 'cloud-agent-next:webhook.creator.execute' ? source.subject : null,
+        };
       }
     }
 
-    const [payerResult, membershipResult, linkOrTriggerResult, workerTriggerResult] =
-      await Promise.allSettled([
-        findUserById(source.subject),
-        hasActiveOrganizationMembership(source),
-        linkOrTrigger,
-        workerTrigger,
-      ] as const);
+    const [payerResult, membershipResult, linkOrTriggerResult] = await Promise.allSettled([
+      findUserById(source.subject),
+      hasActiveOrganizationMembership(source),
+      linkOrTrigger,
+    ] as const);
     const payer = unwrapSettled(payerResult);
     if (!payer || payer.blocked_at !== null || payer.blocked_reason !== null) return outcome(403);
     if (source.scope === 'cloud-agent-next:webhook.org-bot.execute') {
@@ -195,33 +198,37 @@ export async function POST(request: Request): Promise<Response> {
     }
     if (!unwrapSettled(membershipResult)) return outcome(403);
     if (!unwrapSettled(linkOrTriggerResult)) return outcome(403);
-    const worker = unwrapSettled(workerTriggerResult);
-    if (worker !== null) {
+    if (workerTrigger !== null) {
+      const worker = await getWorkerTrigger(
+        undefined,
+        workerTrigger.organizationId,
+        workerTrigger.triggerId
+      );
       if (worker.found === 'error') return outcome(503);
       if (!worker.found || !worker.config.isActive) return outcome(403);
-      if ((worker.config.executionUserId ?? null) !== expectedExecutionUserId) return outcome(403);
+      if ((worker.config.executionUserId ?? null) !== workerTrigger.expectedExecutionUserId)
+        return outcome(403);
     }
 
     if (issuerCall || phase === 'health' || (phase === 'prepare' && modelId === undefined))
       return outcome(204);
     const organizationId = source.organizationId;
     if (modelId !== undefined) {
-      const [modelAvailableResult, eligibilityResult] = await Promise.allSettled([
-        isGatewayModelAvailable({
+      if (
+        !(await isGatewayModelAvailable({
           fromDb: db,
           modelId,
           countryCode: null,
           payer: { kiloUserId: source.subject, organizationId },
-        }),
-        computeCloudAgentNextBalanceCheckEligibility({
-          fromDb: db,
-          user: payer,
-          modelId,
-          organizationId: organizationId ?? undefined,
-        }),
-      ] as const);
-      if (!unwrapSettled(modelAvailableResult)) return outcome(403);
-      const eligibility = unwrapSettled(eligibilityResult);
+        }))
+      )
+        return outcome(403);
+      const eligibility = await computeCloudAgentNextBalanceCheckEligibility({
+        fromDb: db,
+        user: payer,
+        modelId,
+        organizationId: organizationId ?? undefined,
+      });
       if (eligibility.reconnectRequired) return outcome(403);
       if (eligibility.isFree || eligibility.hasUserByokAvailable) return outcome(204);
     }

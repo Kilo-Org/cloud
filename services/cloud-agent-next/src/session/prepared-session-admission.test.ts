@@ -124,4 +124,49 @@ describe('retained prepared admission on the control plane', () => {
       undefined
     );
   });
+
+  it('reuses prefetched metadata without fetching for replay and admission', async () => {
+    getMessageResult.mockResolvedValue({ type: 'message-not-found' });
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: storedMetadata,
+      })
+    ).resolves.toBeUndefined();
+
+    const ack = await admitPreparedInitialMessage(input, {
+      ...ctx,
+      prefetchedMetadata: storedMetadata,
+    });
+    expect(ack.messageId).toBe('msg_prepared_1');
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('treats null prefetched metadata as a missing session without fetching', async () => {
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, { ...ctx, prefetchedMetadata: null })
+    ).resolves.toBeUndefined();
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: null })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'Session not found' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity', async () => {
+    const mismatched = {
+      ...storedMetadata,
+      identity: { ...storedMetadata.identity, userId: 'usr_2' },
+    } as SessionMetadata;
+
+    await expect(
+      replayPreparedInitialMessageIfAlreadyAdmitted(input, {
+        ...ctx,
+        prefetchedMetadata: mismatched,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      admitPreparedInitialMessage(input, { ...ctx, prefetchedMetadata: mismatched })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
 });

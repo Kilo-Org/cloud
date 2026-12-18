@@ -1,7 +1,9 @@
+import { TRPCError } from '@trpc/server';
 import type { QueueAckResponse } from '../router/schemas.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { SessionId } from '../types/ids.js';
+import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 import {
   buildControlPlaneMessagePayload,
@@ -29,14 +31,34 @@ type PreparedAdmissionContext = {
   botId?: string;
   executionCtx?: SecretsExecutionContext;
   replayBudget: DOReplayBudget;
+  /** Already-fetched session metadata, or null when the session is known to be missing. */
+  prefetchedMetadata?: SessionMetadata | null;
 };
+
+async function resolvePreparedMetadata(
+  input: PreparedInitialAdmissionInput,
+  ctx: PreparedAdmissionContext
+): Promise<SessionMetadata | null> {
+  const prefetched = ctx.prefetchedMetadata;
+  if (prefetched !== undefined) {
+    if (
+      prefetched !== null &&
+      (prefetched.identity.userId !== ctx.userId ||
+        prefetched.identity.sessionId !== input.cloudAgentSessionId)
+    ) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+    }
+    return prefetched;
+  }
+  return fetchSessionMetadata(ctx.env, ctx.userId, input.cloudAgentSessionId, ctx.replayBudget);
+}
 
 export async function replayPreparedInitialMessageIfAlreadyAdmitted(
   input: PreparedInitialAdmissionInput,
   ctx: PreparedAdmissionContext
 ): Promise<QueueAckResponse | undefined> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
+  const metadata = await resolvePreparedMetadata(input, ctx);
   const messageId = metadata?.initialMessage?.id;
   if (!messageId) return undefined;
   const result = await readSessionDO(
@@ -65,7 +87,7 @@ export async function admitPreparedInitialMessage(
   ctx: PreparedAdmissionContext
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
+  const metadata = await resolvePreparedMetadata(input, ctx);
   if (!metadata) {
     throwAdmissionError({ success: false, code: 'NOT_FOUND', error: 'Session not found' });
   }

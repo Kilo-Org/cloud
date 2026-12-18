@@ -1,20 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { preflightAndQueuePromptMessageMock, requireCurrentSessionAccessMock } = vi.hoisted(() => ({
+const {
+  preflightAndQueuePromptMessageMock,
+  preflightRuntimeAuthorizationRecoveryMock,
+  replayPreparedInitialMessageIfAlreadyAdmittedMock,
+  admitPreparedInitialMessageMock,
+  preflightPreparedInitialPromptModelMock,
+  requireCurrentSessionAccessMock,
+  fetchSessionMetadataMock,
+} = vi.hoisted(() => ({
   preflightAndQueuePromptMessageMock: vi.fn(),
+  preflightRuntimeAuthorizationRecoveryMock: vi.fn(),
+  replayPreparedInitialMessageIfAlreadyAdmittedMock: vi.fn(),
+  admitPreparedInitialMessageMock: vi.fn(),
+  preflightPreparedInitialPromptModelMock: vi.fn(),
   requireCurrentSessionAccessMock: vi.fn(),
+  fetchSessionMetadataMock: vi.fn(),
 }));
 
 vi.mock('../../session/queue-message.js', () => ({
   preflightAndQueuePromptMessage: preflightAndQueuePromptMessageMock,
-  preflightRuntimeAuthorizationRecovery: vi.fn(),
+  preflightRuntimeAuthorizationRecovery: preflightRuntimeAuthorizationRecoveryMock,
 }));
 vi.mock('../../session/prepared-session-admission.js', () => ({
-  admitPreparedInitialMessage: vi.fn(),
-  replayPreparedInitialMessageIfAlreadyAdmitted: vi.fn(),
+  admitPreparedInitialMessage: admitPreparedInitialMessageMock,
+  replayPreparedInitialMessageIfAlreadyAdmitted: replayPreparedInitialMessageIfAlreadyAdmittedMock,
 }));
 vi.mock('../../session/model-preflight.js', () => ({
-  preflightPreparedInitialPromptModel: vi.fn(),
+  preflightPreparedInitialPromptModel: preflightPreparedInitialPromptModelMock,
+}));
+vi.mock('../../session/metadata.js', () => ({
+  fetchSessionMetadata: fetchSessionMetadataMock,
 }));
 vi.mock('../../session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
@@ -22,6 +38,7 @@ vi.mock('../../session-access.js', () => ({
 
 import { router } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
+import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { createSessionExecutionV2Handlers } from './session-execution.js';
 
 const cloudAgentSessionId = 'workspace_12345678-1234-4234-8234-123456789012';
@@ -35,6 +52,11 @@ const context = {
   authToken: 'token',
 } as TRPCContext;
 
+const storedMetadata = {
+  identity: { userId: 'user-1', sessionId: cloudAgentSessionId },
+  initialMessage: { id: messageId },
+} as unknown as SessionMetadata;
+
 beforeEach(() => {
   preflightAndQueuePromptMessageMock.mockReset().mockResolvedValue({
     cloudAgentSessionId,
@@ -43,9 +65,57 @@ beforeEach(() => {
     messageId,
     delivery: 'queued',
   });
+  preflightRuntimeAuthorizationRecoveryMock.mockReset().mockResolvedValue(undefined);
+  replayPreparedInitialMessageIfAlreadyAdmittedMock.mockReset().mockResolvedValue(undefined);
+  admitPreparedInitialMessageMock.mockReset().mockResolvedValue({
+    cloudAgentSessionId,
+    status: 'started',
+    streamUrl: `/stream?cloudAgentSessionId=${cloudAgentSessionId}`,
+    messageId,
+    delivery: 'queued',
+  });
+  preflightPreparedInitialPromptModelMock.mockReset().mockResolvedValue(undefined);
+  fetchSessionMetadataMock.mockReset().mockResolvedValue(storedMetadata);
   requireCurrentSessionAccessMock.mockReset().mockResolvedValue({
     kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
     organizationId: null,
+  });
+});
+
+describe('initiateFromKilocodeSessionV2 metadata reuse', () => {
+  it('fetches session metadata once and threads it through prepared initiation helpers', async () => {
+    const caller = appRouter.createCaller(context);
+
+    await expect(
+      caller.initiateFromKilocodeSessionV2({ cloudAgentSessionId })
+    ).resolves.toMatchObject({ messageId, executionId: messageId });
+
+    expect(fetchSessionMetadataMock).toHaveBeenCalledTimes(1);
+    expect(fetchSessionMetadataMock).toHaveBeenCalledWith(
+      context.env,
+      'user-1',
+      cloudAgentSessionId,
+      expect.objectContaining({ replay: expect.any(Function) })
+    );
+    const sharedAdmissionContext = expect.objectContaining({
+      userId: 'user-1',
+      prefetchedMetadata: storedMetadata,
+    });
+    expect(replayPreparedInitialMessageIfAlreadyAdmittedMock).toHaveBeenCalledWith(
+      { cloudAgentSessionId },
+      sharedAdmissionContext
+    );
+    expect(preflightRuntimeAuthorizationRecoveryMock).toHaveBeenCalledWith(
+      cloudAgentSessionId,
+      sharedAdmissionContext
+    );
+    expect(preflightPreparedInitialPromptModelMock).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: storedMetadata })
+    );
+    expect(admitPreparedInitialMessageMock).toHaveBeenCalledWith(
+      { cloudAgentSessionId },
+      sharedAdmissionContext
+    );
   });
 });
 

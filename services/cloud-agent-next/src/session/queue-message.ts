@@ -141,8 +141,22 @@ export type QueueMessageContext = {
   botModelAuthorized?: boolean;
   utsWrite?: true | 'personal-runtime-control';
   /** Already-fetched session metadata for this chat, reused by preflight and admission. */
-  prefetchedMetadata?: SessionMetadata;
+  prefetchedMetadata?: SessionMetadata | null;
 };
+
+function assertPrefetchedMetadataIdentity(
+  prefetched: SessionMetadata | null | undefined,
+  userId: string,
+  cloudAgentSessionId: string
+): void {
+  if (prefetched == null) return;
+  if (
+    prefetched.identity.userId !== userId ||
+    prefetched.identity.sessionId !== cloudAgentSessionId
+  ) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+  }
+}
 
 /**
  * Checks this chat's own runtime authorization and recovers it when it has
@@ -153,6 +167,7 @@ export async function preflightRuntimeAuthorizationRecovery(
   cloudAgentSessionId: string,
   ctx: QueueMessageContext
 ): Promise<void> {
+  assertPrefetchedMetadataIdentity(ctx.prefetchedMetadata, ctx.userId, cloudAgentSessionId);
   const { workspaceSessionId, decodedClaims } = await preflightChatRuntimeAuthorization(
     cloudAgentSessionId,
     ctx
@@ -217,7 +232,10 @@ async function preflightChatRuntimeAuthorization(
   }
   if (!state.id) return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
   const expectedOldId = state.id;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
+  const metadata =
+    ctx.prefetchedMetadata !== undefined
+      ? ctx.prefetchedMetadata
+      : await fetchSessionMetadata(ctx.env, ctx.userId, cloudAgentSessionId);
   if (!metadata || metadata.identity.userId !== ctx.userId) {
     return { workspaceSessionId: state.workspaceSessionId, decodedClaims: claims };
   }
@@ -314,13 +332,7 @@ export async function preflightAndAdmitPromptMessage<T>(
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
 ): Promise<T> {
   const prefetched = ctx.prefetchedMetadata;
-  if (
-    prefetched !== undefined &&
-    (prefetched.identity.userId !== ctx.userId ||
-      prefetched.identity.sessionId !== input.cloudAgentSessionId)
-  ) {
-    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
-  }
+  assertPrefetchedMetadataIdentity(prefetched, ctx.userId, input.cloudAgentSessionId);
   await preflightSessionRuntime({
     env: ctx.env,
     ctx: ctx.executionCtx,
@@ -366,8 +378,9 @@ async function queueControlPlaneMessage(
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
   const metadata =
-    ctx.prefetchedMetadata ??
-    (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget));
+    ctx.prefetchedMetadata !== undefined
+      ? ctx.prefetchedMetadata
+      : await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

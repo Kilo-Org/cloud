@@ -635,4 +635,38 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
 
     expect(getSession).not.toHaveBeenCalled();
   });
+
+  it('reuses prefetched metadata instead of refetching when recovering expired authorization', async () => {
+    const prefetchedMetadata = {
+      ...metadata,
+      identity: { ...metadata.identity, sessionId: 'workspace_a' },
+    } as SessionMetadata;
+
+    await preflightRuntimeAuthorizationRecovery('workspace_a', {
+      env: authEnv({ state: 'expired', id: 'authorization-1' }),
+      userId: 'user_abc',
+      authToken: currentAuthToken,
+      prefetchedMetadata,
+    });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalled();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity before reading runtime authorization', async () => {
+    const env = authEnv({ state: 'active' });
+    const getSession = vi.spyOn(env.SANDBOX_SESSION, 'get');
+
+    await expect(
+      preflightRuntimeAuthorizationRecovery('workspace_existing', {
+        env,
+        userId: 'user_abc',
+        authToken: currentAuthToken,
+        prefetchedMetadata: metadata,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(getSession).not.toHaveBeenCalled();
+  });
 });

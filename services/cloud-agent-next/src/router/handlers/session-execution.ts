@@ -117,7 +117,11 @@ export function createSessionExecutionV2Handlers() {
               : expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
+          const replayBudget = createDOReplayBudget(signal);
           const botMetadata = await authorizeBotExecution(ctx, sessionId, 'initiate');
+          const prefetchedMetadata =
+            botMetadata ??
+            (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, replayBudget));
           const admissionInput = { cloudAgentSessionId: input.cloudAgentSessionId };
           const admissionContext = {
             env: ctx.env,
@@ -125,12 +129,13 @@ export function createSessionExecutionV2Handlers() {
             userId: ctx.userId,
             botId: ctx.botId,
             authToken: ctx.authToken,
-            replayBudget: createDOReplayBudget(signal),
+            replayBudget,
+            prefetchedMetadata,
             ...(ctx.utsWriteBearer !== undefined && { utsWrite: true }),
           } satisfies QueueMessageContext;
           let discordRunStreamReference: string | undefined;
           if (input.discordRunStream && grant) {
-            const initialMessageId = botMetadata?.initialMessage?.id;
+            const initialMessageId = prefetchedMetadata?.initialMessage?.id;
             if (!initialMessageId) throw botGrantDenied();
             discordRunStreamReference = await getSandboxSessionStub(
               ctx.env,
@@ -154,6 +159,7 @@ export function createSessionExecutionV2Handlers() {
               cloudAgentSessionId: input.cloudAgentSessionId,
               procedure: 'initiateFromKilocodeSessionV2',
               replayBudget: admissionContext.replayBudget,
+              metadata: prefetchedMetadata,
             });
           }
 

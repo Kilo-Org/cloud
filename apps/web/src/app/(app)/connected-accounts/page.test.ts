@@ -217,6 +217,36 @@ describe('AccountsPage', () => {
     expect(hydratedQueryData(page, ['user', 'getAuthProviders'])).toBeUndefined();
   });
 
+  it('returns a partial hydration when a prefetch stalls past the deadline', async () => {
+    mockUtsConnectedAppsUrl.mockReturnValue(null);
+    mockGetAuthProviders.mockReturnValue(new Promise(() => {}));
+    const AccountsPage = await loadPage();
+
+    jest.useFakeTimers();
+    try {
+      let page: Awaited<ReturnType<typeof AccountsPage>> | undefined;
+      void AccountsPage().then(result => {
+        page = result;
+      });
+      // Let auth and the card-reference read settle so the prefetch timer starts.
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(1_500);
+      await Promise.resolve();
+
+      if (page === undefined) {
+        throw new Error('expected the page to render at the prefetch deadline');
+      }
+      expect(collectElements(page).some(element => element.type === mockLoginMethodsWrapper)).toBe(
+        true
+      );
+      expect(hydratedQueryData(page, ['user', 'getPasskeys'])).toEqual(PASSKEYS);
+      expect(hydratedQueryData(page, ['user', 'getAuthProviders'])).toBeUndefined();
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('sends a request with no session through the sign-in redirect', async () => {
     mockGetUserFromAuth.mockResolvedValue({ user: null });
     mockGetUserFromAuthOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));

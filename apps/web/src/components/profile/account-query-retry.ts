@@ -28,13 +28,21 @@ function errorData(error: unknown): ErrorData | null {
   return typeof data === 'object' && data !== null ? (data as ErrorData) : null;
 }
 
-function responseStatus(error: unknown): number | null {
+type ErrorResponse = {
+  status?: unknown;
+  headers?: { get?: (name: string) => unknown } | null;
+};
+
+function errorResponse(error: unknown): ErrorResponse | null {
   if (typeof error !== 'object' || error === null || !('meta' in error)) return null;
   const meta = (error as { meta?: unknown }).meta;
   if (typeof meta !== 'object' || meta === null || !('response' in meta)) return null;
   const response = (meta as { response?: unknown }).response;
-  if (typeof response !== 'object' || response === null || !('status' in response)) return null;
-  const status = (response as { status?: unknown }).status;
+  return typeof response === 'object' && response !== null ? (response as ErrorResponse) : null;
+}
+
+function responseStatus(error: unknown): number | null {
+  const status = errorResponse(error)?.status;
   return typeof status === 'number' && Number.isFinite(status) ? status : null;
 }
 
@@ -42,9 +50,22 @@ function isTransientHttpStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+/** Whole seconds of the response's `Retry-After` header, or null when it names none. */
+function responseRetryAfterSeconds(error: unknown): number | null {
+  const headers = errorResponse(error)?.headers;
+  if (headers === undefined || headers === null || typeof headers.get !== 'function') return null;
+  const raw = headers.get('retry-after');
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const seconds = Number(trimmed);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
 function retryAfterSeconds(error: unknown): number | null {
   const value = errorData(error)?.retryAfterSeconds;
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value;
+  return responseRetryAfterSeconds(error);
 }
 
 /**
@@ -76,8 +97,9 @@ export function retryTransientAccountQuery(failureCount: number, error: unknown)
 
 /**
  * React Query `retryDelay`: bounded exponential backoff that also waits at
- * least a server-provided `retryAfterSeconds`, capped at five seconds so a
- * transient failure never stalls the page for long.
+ * least a server-provided `retryAfterSeconds`, read from the server error or
+ * the HTTP `Retry-After` header, capped at five seconds so a transient failure
+ * never stalls the page for long.
  */
 export function accountQueryRetryDelay(failureCount: number, error: unknown): number {
   const backoff = Math.min(BASE_RETRY_DELAY_MS * 2 ** failureCount, MAX_RETRY_DELAY_MS);

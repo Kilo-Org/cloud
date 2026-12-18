@@ -134,6 +134,28 @@ function httpErrorWithoutData(status: number): TRPCClientError<any> {
   } as never);
 }
 
+function trpcErrorWithRetryAfterHeader(
+  code: string,
+  httpStatus: number,
+  retryAfter: string
+): TRPCClientError<any> {
+  return new TRPCClientError('request failed', {
+    result: {
+      error: {
+        message: 'request failed',
+        code: -32000,
+        data: { code, httpStatus },
+      },
+    },
+    meta: {
+      response: new Response(null, {
+        status: httpStatus,
+        headers: { 'retry-after': retryAfter },
+      }),
+    },
+  } as never);
+}
+
 let LoginMethodsWrapper!: typeof LoginMethodsWrapperComponent;
 
 const isServerAtImport = environmentManager.isServer();
@@ -347,6 +369,18 @@ describe('LoginMethodsWrapper', () => {
     expect(
       options.retryDelay(0, trpcError('TOO_MANY_REQUESTS', 429, { retryAfterSeconds: 30 }))
     ).toBe(5_000);
+    expect(
+      options.retryDelay(0, trpcErrorWithRetryAfterHeader('SERVICE_UNAVAILABLE', 503, '2'))
+    ).toBe(2_000);
+    expect(
+      options.retryDelay(0, trpcErrorWithRetryAfterHeader('SERVICE_UNAVAILABLE', 503, '7'))
+    ).toBe(5_000);
+    expect(
+      options.retryDelay(0, trpcErrorWithRetryAfterHeader('SERVICE_UNAVAILABLE', 503, 'later'))
+    ).toBe(1_000);
+    expect(
+      options.retryDelay(0, trpcErrorWithRetryAfterHeader('TOO_MANY_REQUESTS', 429, '0'))
+    ).toBe(1_000);
   });
 
   it('recovers from two consecutive 503 failures without surfacing CardLoadFailure', async () => {

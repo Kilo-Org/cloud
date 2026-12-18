@@ -1,4 +1,4 @@
-/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
+/* eslint-disable import/first, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, no-non-null-assertion, promise/avoid-new, react/globals, require-await, unicorn/no-useless-undefined, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-called-with, vitest/prefer-import-in-mock -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -22,6 +22,17 @@ const mockSetItem = storageMocks.setItem;
 
 const conversationKey = 'local:kiloAgentConversations';
 const legacyKey = 'local:kiloAgentConversation';
+const storedConversationStore = {
+  activeConversationId: 'stored',
+  conversations: [
+    {
+      events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
+      id: 'stored',
+      title: 'Stored',
+    },
+  ],
+  openConversationIds: ['stored'],
+};
 
 let hook: ReturnType<typeof useStoredAgentConversations> | undefined;
 
@@ -131,19 +142,8 @@ describe('useStoredAgentConversations persistence', () => {
   });
 
   it('skips reading the legacy key when a persisted conversation store exists', async () => {
-    const storedStore = {
-      activeConversationId: 'stored',
-      conversations: [
-        {
-          events: [{ id: 'event-1', role: 'user', text: 'hi', type: 'message' }],
-          id: 'stored',
-          title: 'Stored',
-        },
-      ],
-      openConversationIds: ['stored'],
-    };
     mockGetItem.mockImplementation((key: string) =>
-      Promise.resolve(key === conversationKey ? storedStore : undefined)
+      Promise.resolve(key === conversationKey ? storedConversationStore : undefined)
     );
     mockSetItem.mockResolvedValue(undefined);
     mockRemoveItem.mockResolvedValue(undefined);
@@ -152,10 +152,45 @@ describe('useStoredAgentConversations persistence', () => {
     await waitFor(() => {
       expect(hook?.[2]).toBe(true);
     });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+    });
     expect(mockGetItem).toHaveBeenCalledTimes(1);
     expect(mockGetItem).toHaveBeenCalledWith(conversationKey);
     expect(mockGetItem).not.toHaveBeenCalledWith(legacyKey);
-    expect(mockRemoveItem).not.toHaveBeenCalled();
+    expect(mockRemoveItem).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await waitFor(() => {
+      expect(mockSetItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockRemoveItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries lingering legacy cleanup for a persisted store when removal fails', async () => {
+    mockGetItem.mockImplementation((key: string) =>
+      Promise.resolve(key === conversationKey ? storedConversationStore : undefined)
+    );
+    mockSetItem.mockResolvedValue(undefined);
+    mockRemoveItem.mockRejectedValueOnce(new Error('remove failed')).mockResolvedValue(undefined);
+
+    renderHook();
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledWith(legacyKey);
+    });
+    await new Promise(resolve => {
+      setTimeout(resolve, 0);
+    });
+
+    await act(async () => {
+      hook![1](previous => ({ ...previous }));
+    });
+    await waitFor(() => {
+      expect(mockRemoveItem).toHaveBeenCalledTimes(2);
+    });
+    expect(mockGetItem).not.toHaveBeenCalledWith(legacyKey);
   });
 
   it('never removes a legacy key that did not exist', async () => {

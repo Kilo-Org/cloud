@@ -139,7 +139,12 @@ import { noticesAccess } from './notices/store';
 import { type UtsSecrets, requestSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import type { SignInMailer } from './signin/email/mailer';
-import { mailSettingsFor } from './signin/providers/config';
+import {
+  OPENAI_BACKCHANNEL_LOGOUT_PATH,
+  handleOpenAiBackchannelLogout,
+} from './signin/providers/backchannel-logout';
+import { openAiBackchannelLogoutDeps } from './signin/providers/backchannel-logout-store';
+import { mailSettingsFor, readOpenAiBackchannelConfig } from './signin/providers/config';
 import {
   BULK_HEARTBEAT_PATH,
   BULK_READINESS_PATH,
@@ -682,6 +687,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_SECRET_CRUD_CONFIRM_FINISH_PATH ||
     pathname.startsWith('/.well-known/') ||
     pathname.startsWith('/internal/') ||
+    pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH ||
     pathname.startsWith('/ssf/') ||
     pathname.startsWith('/webhooks/') ||
     pathname.startsWith('/account/') ||
@@ -915,6 +921,20 @@ async function handleMintRequest(
       request,
       secretScanningDeps(env, ctx, config, deliverNotice)
     );
+  }
+  if (pathname === OPENAI_BACKCHANNEL_LOGOUT_PATH) {
+    // Served whenever OpenAI sign-in is configured (uses only the plain client ID and public JWKS,
+    // never waiting on STS runtime secrets).
+    const openAi = readOpenAiBackchannelConfig(env, config);
+    if (openAi.status === 'misconfigured') {
+      return jsonResponse({ error: 'misconfigured' }, 500);
+    }
+    if (openAi.status === 'on') {
+      return await handleOpenAiBackchannelLogout(
+        request,
+        openAiBackchannelLogoutDeps(env, ctx, config, openAi)
+      );
+    }
   }
   if (pathname === SSF_EVENTS_PATH || pathname === SSF_CONFIGURATION_PATH) {
     // The SSF receiver (src/ssf/) is served only once `SSF_TRANSMITTERS` names a transmitter.

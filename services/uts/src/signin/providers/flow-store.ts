@@ -550,9 +550,16 @@ export async function completeFlow(
     return { outcome: 'linked', returnTo };
   }
 
+  const providerSession =
+    identity.issuer !== undefined &&
+    identity.sid !== undefined &&
+    identity.profile?.clientId !== undefined &&
+    identity.profile.clientId.length > 0
+      ? { issuer: identity.issuer, clientId: identity.profile.clientId, sid: identity.sid }
+      : undefined;
   const result = await signInWithMethod(
     tx,
-    input,
+    providerSession === undefined ? input : { ...input, providerSession },
     {
       provider,
       subject: identity.subject,

@@ -63,22 +63,37 @@ const DeviceAuthoritySchema = z.object({
   amr: z.array(z.string()).min(1),
 });
 
+type GatePassOrigin = {
+  ssoOrganizationId: string | null;
+  providerIssuer: string | null;
+  providerClientId: string | null;
+  providerSid: string | null;
+};
+
+const EMPTY_GATE_PASS_ORIGIN: GatePassOrigin = {
+  ssoOrganizationId: null,
+  providerIssuer: null,
+  providerClientId: null,
+  providerSid: null,
+};
+
 /**
- * The WorkOS organization the browser session behind the approving gate pass proved through SSO,
- * or null. The device session the exchange writes inherits it, so the issued token and every
- * refresh can carry `sso_org`.
+ * The WorkOS organization and upstream OIDC session binding the browser session behind the
+ * approving gate pass proved. The device session the exchange writes inherits both.
  */
-async function gatePassSsoOrganization(
-  tx: UtsDb,
-  gatePassId: string | null
-): Promise<string | null> {
-  if (gatePassId === null) return null;
+async function gatePassOrigin(tx: UtsDb, gatePassId: string | null): Promise<GatePassOrigin> {
+  if (gatePassId === null) return EMPTY_GATE_PASS_ORIGIN;
   const [row] = await tx
-    .select({ ssoOrganizationId: browserSessions.ssoOrganizationId })
+    .select({
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
+      providerIssuer: browserSessions.providerIssuer,
+      providerClientId: browserSessions.providerClientId,
+      providerSid: browserSessions.providerSid,
+    })
     .from(gatePasses)
     .innerJoin(browserSessions, eq(browserSessions.id, gatePasses.browserSessionId))
     .where(eq(gatePasses.id, gatePassId));
-  return row?.ssoOrganizationId ?? null;
+  return row ?? EMPTY_GATE_PASS_ORIGIN;
 }
 
 /**
@@ -323,7 +338,8 @@ export async function exchangeDeviceCode(
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
-  const ssoOrganizationId = await gatePassSsoOrganization(tx, stored.gatePassId);
+  const origin = await gatePassOrigin(tx, stored.gatePassId);
+  const ssoOrganizationId = origin.ssoOrganizationId;
   if (!(await grantIssuanceAllowed(tx, accountId, clientId))) {
     return { outcome: 'grant_limit', feedEntries: [] };
   }
@@ -339,10 +355,10 @@ export async function exchangeDeviceCode(
   } = await tx.execute<{ id: string }>(sql`
       insert into ${s} (${col(s.accountId)}, ${col(s.clientClass)}, ${col(s.deviceLabel)}, ${col(s.platform)},
         ${col(s.authTime)}, ${col(s.amr)}, ${col(s.clientIp)}, ${col(s.asn)}, ${col(s.country)}, ${col(s.city)},
-        ${col(s.ssoOrganizationId)})
+        ${col(s.ssoOrganizationId)}, ${col(s.providerIssuer)}, ${col(s.providerClientId)}, ${col(s.providerSid)})
       values (${accountId}, ${clientClass}, ${device.label}, ${device.platform}, ${authTime}, ${sql.param(amr)}::uts.auth_method[],
         ${device.clientIp}, ${device.asn}, ${device.country}, ${device.city},
-        ${ssoOrganizationId}) returning ${s.id}
+        ${ssoOrganizationId}, ${origin.providerIssuer}, ${origin.providerClientId}, ${origin.providerSid}) returning ${s.id}
     `);
   const lifetimes = FIRST_PARTY_REFRESH_LIFETIMES[clientClass];
   const idle = sql`make_interval(days => ${lifetimes.idleDays})`;

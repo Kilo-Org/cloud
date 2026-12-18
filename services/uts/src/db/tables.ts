@@ -424,11 +424,18 @@ export const deviceSessions = uts.table(
      * form as `browser_sessions.sso_organization_id`. Null for a sign-in without SSO.
      */
     ssoOrganizationId: text('sso_organization_id'),
+    /** Upstream OIDC session binding inherited from the originating browser session (Back-Channel Logout). */
+    providerIssuer: text('provider_issuer'),
+    providerClientId: text('provider_client_id'),
+    providerSid: text('provider_sid'),
   },
   table => [
     index('device_sessions_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.session_status)`),
+    index('device_sessions_provider_sid_idx')
+      .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
+      .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
     foreignKey({
       columns: [table.accountId],
       foreignColumns: [accounts.id],
@@ -451,6 +458,10 @@ export const deviceSessions = uts.table(
     check(
       'device_sessions_status_shape',
       sql`(((status = 'active'::uts.session_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.session_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))`
+    ),
+    check(
+      'device_sessions_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -1959,6 +1970,8 @@ export const signInPendingSignups = uts.table(
     expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true, mode: 'string' }),
     vercelJa4: text('vercel_ja4'),
+    providerIssuer: text('provider_issuer'),
+    providerSid: text('provider_sid'),
   },
   table => [
     unique('sign_in_pending_signups_admission_key').on(table.admissionId),
@@ -1991,6 +2004,10 @@ export const signInPendingSignups = uts.table(
     check(
       'sign_in_pending_signups_vercel_ja4',
       sql`((vercel_ja4 IS NULL) OR (vercel_ja4 ~ '^[a-z0-9_]{1,128}$'::text))`
+    ),
+    check(
+      'sign_in_pending_signups_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_sid) = ANY (ARRAY[0, 2])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -2033,11 +2050,18 @@ export const browserSessions = uts.table(
     selectedSsoActivation: uuid('selected_sso_activation'),
     /** The step-up purpose the handle's ceremony proved; no authority on its own. */
     handleStepUpPurpose: text('handle_step_up_purpose'),
+    /** Upstream OIDC session binding from the verified sign-in ID token (Back-Channel Logout). */
+    providerIssuer: text('provider_issuer'),
+    providerClientId: text('provider_client_id'),
+    providerSid: text('provider_sid'),
   },
   table => [
     index('browser_sessions_account_idx')
       .using('btree', table.accountId)
       .where(sql`(status = 'active'::uts.session_status)`),
+    index('browser_sessions_provider_sid_idx')
+      .using('btree', table.providerIssuer, table.providerClientId, table.providerSid)
+      .where(sql`((status = 'active'::uts.session_status) AND (provider_sid IS NOT NULL))`),
     index('browser_sessions_cleanup_idx').using(
       'btree',
       sql`GREATEST(LEAST(idle_expires_at, expires_at, COALESCE(revoked_at, 'infinity'::timestamp with time zone)), COALESCE(cleanup_kept_at, '-infinity'::timestamp with time zone))`
@@ -2084,6 +2108,10 @@ export const browserSessions = uts.table(
     check(
       'browser_sessions_sso_shape',
       sql`(((sso_connection_id IS NULL) OR ('sso'::uts.auth_method = ANY (amr))) AND ((sso_organization_id IS NULL) OR (sso_connection_id IS NOT NULL)))`
+    ),
+    check(
+      'browser_sessions_provider_sid_shape',
+      sql`((num_nonnulls(provider_issuer, provider_client_id, provider_sid) = ANY (ARRAY[0, 3])) AND ((provider_issuer IS NULL) OR ((length(provider_issuer) >= 1) AND (length(provider_issuer) <= 2048))) AND ((provider_client_id IS NULL) OR ((length(provider_client_id) >= 1) AND (length(provider_client_id) <= 512))) AND ((provider_sid IS NULL) OR ((length(provider_sid) >= 1) AND (length(provider_sid) <= 512))))`
     ),
   ]
 );
@@ -3057,6 +3085,50 @@ export const dpopProofs = uts.table(
     index('dpop_proofs_expires_idx').using('btree', table.expiresAt),
     primaryKey({ columns: [table.jkt, table.jti], name: 'dpop_proofs_pkey' }),
     check('dpop_proofs_jti_check', sql`((length(jti) >= 16) AND (length(jti) <= 128))`),
+  ]
+);
+
+/**
+ * Processed upstream OIDC Back-Channel Logout Token receipts (`jti` replay protection + feed replay).
+ * Write-once by `uts_app` (`INSERT` only, no `UPDATE`) and retained until `expires_at` (`exp + 5s`).
+ */
+export const backchannelLogoutTokens = uts.table(
+  'backchannel_logout_tokens',
+  {
+    issuer: text().notNull(),
+    clientId: text('client_id').notNull(),
+    jti: text().notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    feedEntries: jsonb('feed_entries')
+      .$type<FeedEntry[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .notNull()
+      .defaultNow(),
+  },
+  table => [
+    primaryKey({
+      columns: [table.issuer, table.clientId, table.jti],
+      name: 'backchannel_logout_tokens_pkey',
+    }),
+    index('backchannel_logout_tokens_expires_idx').using('btree', table.expiresAt),
+    check(
+      'backchannel_logout_tokens_issuer_check',
+      sql`((length(issuer) >= 1) AND (length(issuer) <= 2048))`
+    ),
+    check(
+      'backchannel_logout_tokens_client_id_check',
+      sql`((length(client_id) >= 1) AND (length(client_id) <= 512))`
+    ),
+    check(
+      'backchannel_logout_tokens_jti_check',
+      sql`((length(jti) >= 1) AND (length(jti) <= 512))`
+    ),
+    check(
+      'backchannel_logout_tokens_feed_entries_check',
+      sql`(jsonb_typeof(feed_entries) = 'array'::text)`
+    ),
   ]
 );
 

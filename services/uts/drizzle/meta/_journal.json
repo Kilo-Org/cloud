@@ -834,6 +834,27 @@
       "when": 1797559867998,
       "tag": "0118_workos_relink_connection_rollover",
       "breakpoints": true
+    },
+    {
+      "idx": 119,
+      "version": "7",
+      "when": 1797593940915,
+      "tag": "0119_backchannel_logout",
+      "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "7",
+      "when": 1797593955115,
+      "tag": "0120_backchannel_logout_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 121,
+      "version": "7",
+      "when": 1797593956546,
+      "tag": "0121_backchannel_logout_access",
+      "breakpoints": true
     }
   ]
 }

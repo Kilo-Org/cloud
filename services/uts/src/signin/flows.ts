@@ -1463,6 +1463,9 @@ export async function finishFlow(
                 name: profile.name ?? null,
                 imageUrl: profile.imageUrl ?? null,
                 ...(vercelJa4 === undefined ? {} : { vercelJa4 }),
+                ...(proved.issuer !== undefined && proved.sid !== undefined
+                  ? { providerIssuer: proved.issuer, providerSid: proved.sid }
+                  : {}),
               })
             );
             return withCleared(signUpRedirect(pending));

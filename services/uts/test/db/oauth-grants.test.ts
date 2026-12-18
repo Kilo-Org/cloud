@@ -2787,6 +2787,7 @@ describe('OAuth row maintenance', () => {
     const first = await counts();
     expect(Object.keys(first).sort()).toEqual([
       'authorization_codes',
+      'backchannel_logout_tokens',
       'blocked_client_families',
       'dpop_proofs',
       'revocations',
@@ -2800,6 +2801,7 @@ describe('OAuth row maintenance', () => {
     expect(first.dpop_proofs).toBeGreaterThanOrEqual(1);
     expect(await counts()).toEqual({
       authorization_codes: 0,
+      backchannel_logout_tokens: 0,
       blocked_client_families: 0,
       dpop_proofs: 0,
       revocations: 0,

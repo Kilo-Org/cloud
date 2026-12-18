@@ -14,7 +14,33 @@ import {
 } from '@kilocode/uts-contracts';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type * as dbClient from '../../src/db/client';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
+import type * as revocationStore from '../../src/revocation/store';
+
+const feedBackfill = vi.hoisted(() => ({ succeed: false }));
+
+vi.mock('../../src/db/client', async importOriginal => {
+  const actual = await importOriginal<typeof dbClient>();
+  return {
+    ...actual,
+    withIdentityStore: (async (...args: Parameters<typeof actual.withIdentityStore>) =>
+      feedBackfill.succeed
+        ? await args[2]({} as never)
+        : await actual.withIdentityStore(...args)) as typeof actual.withIdentityStore,
+  };
+});
+
+vi.mock('../../src/revocation/store', async importOriginal => {
+  const actual = await importOriginal<typeof revocationStore>();
+  return {
+    ...actual,
+    readFeedEntries: (async (...args: Parameters<typeof actual.readFeedEntries>) =>
+      feedBackfill.succeed
+        ? { status: 'read' as const, entries: [], rev: 0 }
+        : await actual.readFeedEntries(...args)) as typeof actual.readFeedEntries,
+  };
+});
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_HEAD_OBJECT_CALL_DEADLINE_MS,
@@ -543,5 +569,23 @@ describe('FeedReads call budget', () => {
     expect(capturedRetryTimeoutMs).toBeLessThan(FEED_HEAD_OBJECT_CALL_DEADLINE_MS);
     expect(elapsed).toBeGreaterThanOrEqual(FEED_HEAD_TOTAL_CALL_DEADLINE_MS - 50);
     expect(elapsed).toBeLessThan(FEED_HEAD_TOTAL_CALL_DEADLINE_MS + 350);
+  });
+});
+
+describe('feed object startup', () => {
+  it('completes the first backfill during load so a restarted object answers a head without an alarm', async () => {
+    const stub = feedStub(0);
+    expect((await stub.publicKeys(fixtureRpcAuth('feed', 'publicKeys'))).status).toBe('ok');
+    await runInDurableObject(stub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    feedBackfill.succeed = true;
+    try {
+      expect(await feedStub(0).head(undefined, fixtureRpcAuth('feed', 'head'))).toMatchObject({
+        status: 'ok',
+      });
+    } finally {
+      feedBackfill.succeed = false;
+    }
   });
 });

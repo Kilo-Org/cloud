@@ -397,13 +397,17 @@ export class UtsFeedDO extends DurableObject<Env> {
       await this.#commit(id.index, state);
       this.ctx.waitUntil(this.#logBootstrap(id.index, state));
     }
-    // The first run starts at once, so a restarted object backfills before its first head. An
-    // alarm set an hour out while the store was unbound also moves to now, so the deploy that
+    // The first backfill runs during load, before any RPC is served: a restarted object holds
+    // no ledger, and relying on a due alarm to backfill first lets an incoming head answer
+    // `unavailable` while both feed objects restart together on a deploy. An alarm set an hour
+    // out while the store was unbound also moves into the regular interval, so the deploy that
     // binds the store does not wait for it.
+    const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
-    if (alarm === null || alarm > now + feedAlarmIntervalMs(identityStoreBinding(this.env))) {
-      await this.ctx.storage.setAlarm(now);
+    if (alarm === null || alarm > now + interval) {
+      await this.ctx.storage.setAlarm(now + interval);
     }
+    await this.#backfill(Date.now());
   }
 
   async #logBootstrap(feed: number, state: SignerState): Promise<void> {

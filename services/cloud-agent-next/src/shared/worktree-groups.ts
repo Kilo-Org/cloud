@@ -4,7 +4,11 @@ import {
   MAX_WORKTREE_CHANGES_BYTES,
   MAX_WORKTREE_CHANGES_FILES,
   MAX_WORKTREE_SNAPSHOT_BYTES,
+  jsonStringUtf8ByteLength,
+  jsonUtf8ByteLength,
   worktreeFileIdentity,
+  worktreeSnapshotCaptureBaseSchema,
+  worktreeSnapshotCaptureByteLength,
   worktreeSnapshotCaptureSchema,
   type WorktreeRecovery,
   type WorktreeSnapshotCapture,
@@ -28,7 +32,7 @@ export const groupedWorktreeSnapshotSchema = z
             /** The git root of the repository, an absolute path inside the route directory. */
             directory: z.string().min(1).max(1024),
             repoFullName: z.string().min(1).max(500),
-            capture: worktreeSnapshotCaptureSchema,
+            capture: worktreeSnapshotCaptureBaseSchema,
           })
           .strict()
       )
@@ -37,14 +41,33 @@ export const groupedWorktreeSnapshotSchema = z
   })
   .strict()
   .refine(
-    grouped =>
-      new TextEncoder().encode(JSON.stringify(grouped)).byteLength <= MAX_WORKTREE_SNAPSHOT_BYTES,
+    grouped => groupedWorktreeSnapshotByteLength(grouped) !== null,
     'Worktree snapshots exceed the size limit'
   );
 
 export type GroupedWorktreeSnapshot = z.infer<typeof groupedWorktreeSnapshotSchema>;
 
-const encoded = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+function groupedWorktreeSnapshotByteLength(grouped: {
+  repositories: Array<{
+    directory: string;
+    repoFullName: string;
+    capture: WorktreeSnapshotCapture;
+  }>;
+}): number | null {
+  let repositoriesBytes = 0;
+  for (const repository of grouped.repositories) {
+    const captureBytes = worktreeSnapshotCaptureByteLength(repository.capture);
+    if (captureBytes === null) return null;
+    repositoriesBytes +=
+      41 +
+      jsonStringUtf8ByteLength(repository.directory) +
+      jsonStringUtf8ByteLength(repository.repoFullName) +
+      captureBytes;
+  }
+  const separatorBytes = grouped.repositories.length > 0 ? grouped.repositories.length - 1 : 0;
+  const total = 17 + repositoriesBytes + separatorBytes + 2;
+  return total <= MAX_WORKTREE_SNAPSHOT_BYTES ? total : null;
+}
 
 /** A repository of the route, as the control plane knows it. */
 export type RouteRepository = { directory: string; repoFullName: string; launch: boolean };
@@ -100,11 +123,11 @@ export function flattenGroupedSnapshot(
 
   const recoveryFiles: WorktreeRecovery['files'] = [];
   const recoveryPatches: Array<string | undefined> = [];
-  let recoveryBytes = encoded({ files: [] });
+  let recoveryBytes = jsonUtf8ByteLength({ files: [] });
   for (const { group, identity } of entries) {
     for (const file of group.capture.recovery?.files ?? []) {
       const saved = { path: pathBelowCwd(identity.path, file.path), status: file.status };
-      const cost = encoded(saved) + (recoveryFiles.length === 0 ? 0 : 1);
+      const cost = jsonUtf8ByteLength(saved) + (recoveryFiles.length === 0 ? 0 : 1);
       if (
         recoveryFiles.length >= MAX_WORKTREE_CHANGES_FILES ||
         recoveryBytes + cost > MAX_WORKTREE_CHANGES_BYTES
@@ -119,28 +142,30 @@ export function flattenGroupedSnapshot(
   for (const [index, file] of recoveryFiles.entries()) {
     const patch = recoveryPatches[index];
     if (patch === undefined) continue;
-    const cost = encoded({ ...file, patch }) - encoded(file);
+    const cost = 9 + jsonStringUtf8ByteLength(patch);
     if (recoveryBytes + cost > MAX_WORKTREE_CHANGES_BYTES) continue;
     file.patch = patch;
     recoveryBytes += cost;
   }
-  const recovery = entries.some(entry => entry.group.capture.recovery !== undefined)
-    ? { recovery: { files: recoveryFiles } }
-    : {};
+  const hasRecovery = entries.some(entry => entry.group.capture.recovery !== undefined);
+  const recovery = hasRecovery ? { recovery: { files: recoveryFiles } } : {};
   const summaryFiles: WorktreeSnapshotCapture['summary']['files'] = [];
   const files: WorktreeSnapshotCapture['files'] = [];
   const repositories: SavedRepositories = [];
   // The repositories are saved with the summary, so their bytes count against its limit.
-  let summaryBytes = encoded({
+  let summaryBytes = jsonUtf8ByteLength({
     ...first.capture.summary,
     files: [],
     repositories: entries.map(entry => entry.identity),
   });
-  let snapshotBytes = encoded({
-    summary: { ...comparisonSource.capture.summary, files: [], truncated: true },
-    files: [],
-    ...recovery,
-  });
+  let snapshotBytes =
+    23 +
+    jsonUtf8ByteLength({
+      ...comparisonSource.capture.summary,
+      files: [],
+      truncated: true,
+    }) +
+    (hasRecovery ? 12 + recoveryBytes : 0);
   let full = false;
   for (const { group, identity } of entries) {
     const prefix = identity.path;
@@ -157,8 +182,8 @@ export function flattenGroupedSnapshot(
       }
       const summaryFile = { ...listed, path: pathBelowCwd(prefix, listed.path) };
       const fileRecord = { ...record, path: summaryFile.path };
-      const summaryCost = encoded(summaryFile) + 1;
-      const recordCost = encoded(fileRecord);
+      const summaryCost = jsonUtf8ByteLength(summaryFile) + 1;
+      const recordCost = jsonUtf8ByteLength(fileRecord);
       if (
         summaryFiles.length >= MAX_WORKTREE_CHANGES_FILES ||
         summaryBytes + summaryCost > MAX_WORKTREE_CHANGES_BYTES ||

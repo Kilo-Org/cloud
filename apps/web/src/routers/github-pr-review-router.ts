@@ -43,6 +43,9 @@ import {
   FILES_MAX_PAGES,
   FILES_PAGE_SIZE,
   INBOX_PAGE_SIZE,
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE,
+  REVIEW_THREAD_COMMENTS_MAX_PAGES,
+  REVIEW_THREAD_COMMENTS_PAGE_SIZE,
   REVIEW_THREADS_PAGE_SIZE,
 } from '@/lib/github-pr-review/dtos';
 import { throwTrpcFromGraphQlErrors, withGitHubUserTokenRetry } from '@/lib/github-pr-review/retry';
@@ -347,7 +350,7 @@ const REVIEW_THREADS_QUERY = /* GraphQL */ `
             originalLine
             originalStartLine
             diffSide
-            comments(first: 50) {
+            comments(first: 100) {
               pageInfo {
                 hasNextPage
                 endCursor
@@ -409,6 +412,69 @@ const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY = /* GraphQL */ `
     }
   }
 `;
+
+// Overflows from several review threads are fetched in one GraphQL request by
+// aliasing `node(id: …)` for each thread. Aliases are generated for the exact
+// batch size so every declared variable is used; single-thread batches use
+// REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY instead.
+function buildThreadCommentsBatchQuery(threadCount: number): string {
+  const variableDefs: string[] = [];
+  const selections: string[] = [];
+  for (let i = 0; i < threadCount; i += 1) {
+    variableDefs.push(`$id${i}: ID!`, `$after${i}: String`);
+    selections.push(`
+      t${i}: node(id: $id${i}) {
+        ... on PullRequestReviewThread {
+          comments(first: ${REVIEW_THREAD_COMMENTS_PAGE_SIZE}, after: $after${i}) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              databaseId
+              id
+              body
+              createdAt
+              author {
+                login
+                avatarUrl
+              }
+              reactionGroups {
+                content
+                viewerHasReacted
+                reactors(first: 0) {
+                  totalCount
+                }
+              }
+            }
+          }
+        }
+      }`);
+  }
+  const selectionBlock = selections.join('\n');
+  return `query PrReviewThreadCommentsBatch(${variableDefs.join(', ')}) {${selectionBlock}\n}`;
+}
+
+// Canonical full-size batch document, validated against GitHub's GraphQL SDL.
+const REVIEW_THREAD_COMMENTS_BATCH_QUERY = buildThreadCommentsBatchQuery(
+  REVIEW_THREAD_COMMENTS_BATCH_SIZE
+);
+
+// Generated aliased documents are reused per batch size (1..BATCH_SIZE), so
+// repeated follow-up rounds never rebuild the same query string.
+const threadCommentsBatchQueries: Array<string | undefined> = [];
+
+function getThreadCommentsBatchQuery(threadCount: number): string {
+  if (threadCount === REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+    return REVIEW_THREAD_COMMENTS_BATCH_QUERY;
+  }
+  let query = threadCommentsBatchQueries[threadCount];
+  if (query === undefined) {
+    query = buildThreadCommentsBatchQuery(threadCount);
+    threadCommentsBatchQueries[threadCount] = query;
+  }
+  return query;
+}
 
 // PR conversation (issue) comments — separate from reviewThreads so this
 // connection can be paginated to completion on the first listReviewThreads
@@ -608,6 +674,7 @@ function normalizeComment(node: GraphQlCommentNode) {
 
 // Exported for unit testing the follow-up pagination loop.
 export const REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY;
+export const REVIEW_THREAD_COMMENTS_BATCH_QUERY_FOR_TEST = REVIEW_THREAD_COMMENTS_BATCH_QUERY;
 export const CONVERSATION_COMMENTS_QUERY_FOR_TEST = CONVERSATION_COMMENTS_QUERY;
 
 // All raw PR-Review GraphQL documents defined in this router, collected as a
@@ -618,6 +685,7 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
   PULL_REQUEST_FRAGMENT_QUERY,
   REVIEW_THREADS_QUERY,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+  REVIEW_THREAD_COMMENTS_BATCH_QUERY,
   CONVERSATION_COMMENTS_QUERY,
   INBOX_QUERY,
   ENABLE_AUTO_MERGE_MUTATION,
@@ -636,34 +704,186 @@ export const PR_REVIEW_GRAPHQL_DOCUMENTS = {
 export const normalizeReactions_FOR_TEST = normalizeReactions;
 export const normalizeComment_FOR_TEST = normalizeComment;
 
+async function fetchThreadCommentsPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threadId: string;
+  cursor: string;
+}): Promise<GraphQlCommentConnection | null> {
+  const { octokit, threadId, cursor } = args;
+  const response = (await octokit.request('POST /graphql', {
+    query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
+    variables: { threadId, first: REVIEW_THREAD_COMMENTS_PAGE_SIZE, after: cursor },
+  })) as {
+    data: {
+      data: { node: { comments: GraphQlCommentConnection } | null } | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  return response.data.data?.node?.comments ?? null;
+}
+
+async function fetchThreadCommentsBatchPage(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  requests: Array<{ threadId: string; cursor: string }>;
+}): Promise<Array<GraphQlCommentConnection | null>> {
+  const { octokit, requests } = args;
+  if (requests.length === 1) {
+    const singleRequest = requests[0];
+    if (singleRequest) {
+      return [
+        await fetchThreadCommentsPage({
+          octokit,
+          threadId: singleRequest.threadId,
+          cursor: singleRequest.cursor,
+        }),
+      ];
+    }
+  }
+  const variables: Record<string, unknown> = {};
+  for (let index = 0; index < requests.length; index += 1) {
+    const request = requests[index];
+    if (!request) continue;
+    variables[`id${index}`] = request.threadId;
+    variables[`after${index}`] = request.cursor;
+  }
+  const response = (await octokit.request('POST /graphql', {
+    query: getThreadCommentsBatchQuery(requests.length),
+    variables,
+  })) as {
+    data: {
+      data: Record<string, { comments: GraphQlCommentConnection } | null> | null;
+      errors?: unknown;
+    };
+  };
+  throwTrpcFromGraphQlErrors(response.data.errors as never);
+  const connections: Array<GraphQlCommentConnection | null> = new Array(requests.length);
+  for (let index = 0; index < requests.length; index += 1) {
+    connections[index] = response.data.data?.[`t${index}`]?.comments ?? null;
+  }
+  return connections;
+}
+
+type ThreadCommentsState = {
+  collected: ReturnType<typeof normalizeComment>[];
+  cursor: string | null;
+  hasNext: boolean;
+  pagesLoaded: number;
+};
+
+function initialThreadCommentsState(connection: GraphQlCommentConnection): ThreadCommentsState {
+  const cursor = connection.pageInfo.endCursor;
+  const nodes = connection.nodes ?? [];
+  const collected: ReturnType<typeof normalizeComment>[] = [];
+  for (const node of nodes) {
+    collected.push(normalizeComment(node));
+  }
+  return {
+    collected,
+    cursor,
+    hasNext: connection.pageInfo.hasNextPage && Boolean(cursor),
+    pagesLoaded: 1,
+  };
+}
+
+function advanceThreadCommentsState(
+  state: ThreadCommentsState,
+  connection: GraphQlCommentConnection | null
+): void {
+  if (!connection || !connection.nodes) {
+    state.hasNext = false;
+    state.cursor = null;
+    return;
+  }
+  for (const node of connection.nodes) {
+    state.collected.push(normalizeComment(node));
+  }
+  const nextCursor = connection.pageInfo.endCursor;
+  if (!connection.pageInfo.hasNextPage || !nextCursor || nextCursor === state.cursor) {
+    state.hasNext = false;
+    state.cursor = nextCursor;
+    return;
+  }
+  state.hasNext = true;
+  state.cursor = nextCursor;
+}
+
 export async function fetchAllThreadComments(args: {
   octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
   threadId: string;
   initialConnection: GraphQlCommentConnection;
 }): Promise<ReturnType<typeof normalizeComment>[]> {
   const { octokit, threadId, initialConnection } = args;
-  const collected: ReturnType<typeof normalizeComment>[] =
-    initialConnection.nodes.map(normalizeComment);
-  let cursor: string | null = initialConnection.pageInfo.endCursor;
-  let hasNext = initialConnection.pageInfo.hasNextPage;
-  // Follow the comment cursor until GitHub reports no next page, so DTO
-  // threads always carry the complete comment list (no silent truncation).
-  while (hasNext && cursor) {
-    const response = (await octokit.request('POST /graphql', {
-      query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY,
-      variables: { threadId, first: 50, after: cursor },
-    })) as {
-      data: {
-        data: { node: { comments: GraphQlCommentConnection } | null } | null;
-        errors?: unknown;
-      };
-    };
-    throwTrpcFromGraphQlErrors(response.data.errors as never);
-    const node = response.data.data?.node;
-    if (!node) break;
-    collected.push(...node.comments.nodes.map(normalizeComment));
-    hasNext = node.comments.pageInfo.hasNextPage;
-    cursor = node.comments.pageInfo.endCursor;
+  const state = initialThreadCommentsState(initialConnection);
+  // Follow the comment cursor until GitHub reports no next page or the
+  // REVIEW_THREAD_COMMENTS_MAX_PAGES ceiling (500 comments) is reached.
+  while (state.hasNext && state.cursor && state.pagesLoaded < REVIEW_THREAD_COMMENTS_MAX_PAGES) {
+    const connection = await fetchThreadCommentsPage({
+      octokit,
+      threadId,
+      cursor: state.cursor,
+    });
+    state.pagesLoaded += 1;
+    advanceThreadCommentsState(state, connection);
+  }
+  return state.collected;
+}
+
+export async function fetchAllThreadsComments(args: {
+  octokit: ReturnType<typeof createGitHubPrReviewOctokit>;
+  threads: Array<{ id: string; comments: GraphQlCommentConnection }>;
+}): Promise<ReturnType<typeof normalizeComment>[][]> {
+  const { octokit, threads } = args;
+  const states: ThreadCommentsState[] = [];
+  let hasFollowUp = false;
+  for (const thread of threads) {
+    const state = initialThreadCommentsState(thread.comments);
+    states.push(state);
+    if (state.hasNext && state.cursor) hasFollowUp = true;
+  }
+  const collected: ReturnType<typeof normalizeComment>[][] = [];
+  for (const state of states) {
+    collected.push(state.collected);
+  }
+  if (!hasFollowUp) return collected;
+
+  // Each outer pass advances every thread that still has a bounded follow-up
+  // page; threads are grouped into sequential batches so overflow bursts never
+  // fan out into one request per thread.
+  const overflow: Array<{ state: ThreadCommentsState; threadId: string; cursor: string }> = [];
+  for (;;) {
+    overflow.length = 0;
+    for (let index = 0; index < states.length; index += 1) {
+      const state = states[index];
+      const thread = threads[index];
+      if (
+        !state ||
+        !thread ||
+        !state.hasNext ||
+        !state.cursor ||
+        state.pagesLoaded >= REVIEW_THREAD_COMMENTS_MAX_PAGES
+      ) {
+        continue;
+      }
+      overflow.push({ state, threadId: thread.id, cursor: state.cursor });
+    }
+    if (overflow.length === 0) break;
+    for (let offset = 0; offset < overflow.length; offset += REVIEW_THREAD_COMMENTS_BATCH_SIZE) {
+      const end = Math.min(offset + REVIEW_THREAD_COMMENTS_BATCH_SIZE, overflow.length);
+      const requests = new Array<{ threadId: string; cursor: string }>(end - offset);
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        requests[index - offset] = { threadId: entry.threadId, cursor: entry.cursor };
+      }
+      const connections = await fetchThreadCommentsBatchPage({ octokit, requests });
+      for (let index = offset; index < end; index += 1) {
+        const entry = overflow[index];
+        if (!entry) continue;
+        entry.state.pagesLoaded += 1;
+        advanceThreadCommentsState(entry.state, connections[index - offset] ?? null);
+      }
+    }
   }
   return collected;
 }
@@ -1969,29 +2189,24 @@ export const githubPrReviewRouter = createTRPCRouter({
               conversationTruncated: conversation.truncated,
             });
           }
-          const threads = await Promise.all(
-            connection.nodes.map(async node => {
-              const comments = await fetchAllThreadComments({
-                octokit,
-                threadId: node.id,
-                initialConnection: node.comments,
-              });
-              return {
-                id: node.id,
-                isResolved: node.isResolved,
-                isOutdated: node.isOutdated,
-                subjectType: node.subjectType,
-                path: node.path,
-                line: node.line,
-                startLine: node.startLine,
-                originalLine: node.originalLine,
-                originalStartLine: node.originalStartLine,
-                diffSide: node.diffSide,
-                diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
-                comments,
-              };
-            })
-          );
+          const allThreadComments = await fetchAllThreadsComments({
+            octokit,
+            threads: connection.nodes,
+          });
+          const threads = connection.nodes.map((node, index) => ({
+            id: node.id,
+            isResolved: node.isResolved,
+            isOutdated: node.isOutdated,
+            subjectType: node.subjectType,
+            path: node.path,
+            line: node.line,
+            startLine: node.startLine,
+            originalLine: node.originalLine,
+            originalStartLine: node.originalStartLine,
+            diffSide: node.diffSide,
+            diffHunk: node.comments.nodes[0]?.diffHunk ?? null,
+            comments: allThreadComments[index] ?? [],
+          }));
           return buildReviewThreadsResult({
             threads: threads as never,
             conversation: conversation.comments,

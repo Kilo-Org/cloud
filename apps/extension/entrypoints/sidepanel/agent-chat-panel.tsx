@@ -78,7 +78,7 @@ import { BrowserTabTakeOverCard } from './browser-tab-takeover-card';
 import type { BrowserCaller } from '@/src/shared/browser-caller';
 import { AUTO_COMPACT_RATIO, getContextRatio } from '@/src/shared/context-usage';
 import { addSessionCost } from '@/src/shared/session-cost';
-import { getActiveTabId, useTabDebugger } from './use-tab-debugger';
+import { fetchTabDebuggerSnapshot, getActiveTabId, useTabDebugger } from './use-tab-debugger';
 import { retryStartEvents, withRetryOnlyOnLatestError } from './agent-conversation-events';
 import { ConversationList } from './conversation-list';
 import { ConversationTabs } from './conversation-tabs';
@@ -97,6 +97,7 @@ import { requestApproval } from './pending-approval';
 import { workflowRunRequestAtom } from './workflow-settings-state';
 import { activeConversationIdAtom, conversationModeAtom } from './settings-dialog-state';
 import { sanitizeTabContextText, sanitizeTabContextUrl } from '@/src/shared/tab-context-sanitize';
+import type { InspectableTab } from '@/src/shared/tab-debugger';
 import { maxAgentToolRounds } from '@/src/shared/agent-tool-round-limit';
 import { getConversationEmptyHint } from '@/src/shared/agent-conversation-tabs';
 import { getDefaultGatewayModelId } from '@/src/shared/default-gateway-model';
@@ -180,6 +181,51 @@ export const getInitialInspectableTabId = ({
     activeTab?.id ??
     inspectableTabs[0]?.id
   );
+};
+
+export interface WorkflowRunTabTarget {
+  readonly selectedTab: InspectableTab;
+  readonly selectedTabId: number;
+}
+
+export const resolveWorkflowRunTab = ({
+  activeTabId,
+  inspectableTabs,
+  selectedTabId,
+}: {
+  readonly activeTabId: number | undefined;
+  readonly inspectableTabs: readonly InspectableTab[];
+  readonly selectedTabId: number | undefined;
+}): WorkflowRunTabTarget | undefined => {
+  const runSelectedTabId =
+    selectedTabId === undefined
+      ? getInitialInspectableTabId({ activeTabId, inspectableTabs })
+      : getSelectedInspectableTabId({ inspectableTabs, selectedTabId });
+  const selectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
+
+  if (runSelectedTabId === undefined || selectedTab === undefined) {
+    return undefined;
+  }
+
+  return { selectedTab, selectedTabId: runSelectedTabId };
+};
+
+export const resolveFreshWorkflowRunTab = async ({
+  selectedTabId,
+}: {
+  readonly selectedTabId: number | undefined;
+}): Promise<WorkflowRunTabTarget | undefined> => {
+  try {
+    const snapshot = await fetchTabDebuggerSnapshot();
+
+    return resolveWorkflowRunTab({
+      activeTabId: snapshot.activeTabId,
+      inspectableTabs: snapshot.tabs,
+      selectedTabId,
+    });
+  } catch {
+    return undefined;
+  }
 };
 
 export const formatSystemEnvironment = ({
@@ -813,7 +859,7 @@ export const AgentChatPanel = ({
       return;
     }
     const runSelectedTabId = runStateEntry.selectedTabId;
-    const runSelectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
+    const runSelectedTab = inspectableTabsRef.current.find(tab => tab.id === runSelectedTabId);
     const browserCaller: BrowserCaller = {
       conversationId,
       kind: 'panel',
@@ -1078,23 +1124,35 @@ export const AgentChatPanel = ({
       // Clear the request first so a re-render cannot double-fire.
       getDefaultStore().set(workflowRunRequestAtom, undefined);
 
-      const conversation = conversationStoreRef.current.conversations.find(
+      const initialConversation = conversationStoreRef.current.conversations.find(
         candidate => candidate.id === activeConversationId
+      );
+      if (initialConversation === undefined) {
+        return;
+      }
+      const conversationId = initialConversation.id;
+
+      /*
+       * The hidden panel detaches tab tracking in Agents mode, so its cached
+       * tab list can be empty or stale. Resolve the target from a fresh
+       * snapshot before consuming the request.
+       */
+      const runTab = await resolveFreshWorkflowRunTab({
+        selectedTabId: initialConversation.selectedTabId,
+      });
+
+      if (runTab === undefined) {
+        return;
+      }
+
+      const conversation = conversationStoreRef.current.conversations.find(
+        candidate => candidate.id === conversationId
       );
       if (conversation === undefined) {
         return;
       }
-      const conversationId = conversation.id;
       const runModel = conversation.model ?? '';
-      const runSelectedTabId = getSelectedInspectableTabId({
-        inspectableTabs,
-        selectedTabId: conversation.selectedTabId,
-      });
-      const runSelectedTab = inspectableTabs.find(tab => tab.id === runSelectedTabId);
-
-      if (runSelectedTabId === undefined || runSelectedTab === undefined) {
-        return;
-      }
+      const { selectedTab: runSelectedTab, selectedTabId: runSelectedTabId } = runTab;
 
       // Preflight gates match run button disabled states — fail silently.
       const isCompactingNow = store.get(compactingConversationIdsAtom).includes(conversationId);
@@ -1230,7 +1288,6 @@ export const AgentChatPanel = ({
   }, [
     workflowRunRequest,
     activeConversationId,
-    inspectableTabs,
     isConversationStoreLoaded,
     modelOptions,
     store,

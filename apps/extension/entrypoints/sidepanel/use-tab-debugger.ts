@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- snapshot fetching, active-tab stabilization and event listeners share one hook contract */
 import { browser } from '#imports';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
@@ -53,6 +54,46 @@ const TAB_EVENTS_DEBOUNCE_MS = 100;
 
 const EMPTY_TABS: InspectableTab[] = [];
 
+export interface TabDebuggerSnapshot {
+  readonly activeTabId: number | undefined;
+  readonly tabs: InspectableTab[];
+}
+
+interface TabListQueryData extends TabDebuggerSnapshot {
+  readonly snapshotId: number;
+}
+
+// Shared across hook instances because the query cache is shared and outlives
+// A single panel mount. Snapshot ids must stay unique per fetch, even when a
+// New hook instance reads a cache entry populated by a previous mount.
+let nextSnapshotId = 0;
+
+const parseInspectableTabsResponse = (response: TabDebuggerResponse): InspectableTab[] => {
+  if (!response.ok) {
+    throw new Error(response.error);
+  }
+
+  if (response.type !== LIST_INSPECTABLE_TABS_MESSAGE) {
+    throw new Error('Extension background returned the wrong response.');
+  }
+
+  return response.tabs;
+};
+
+/**
+ * Resolves the current inspectable tabs and active tab without relying on the
+ * hook's cache. Hidden panels detach tab tracking, so callers that must act on
+ * the live browser state before consuming a request need a fresh snapshot.
+ */
+export const fetchTabDebuggerSnapshot = async (): Promise<TabDebuggerSnapshot> => {
+  const [response, activeTabId] = await Promise.all([
+    sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
+    getActiveTabId(browser.tabs),
+  ]);
+
+  return { activeTabId, tabs: parseInspectableTabsResponse(response) };
+};
+
 export const useTabDebugger = ({
   enabled = true,
 }: {
@@ -63,6 +104,12 @@ export const useTabDebugger = ({
   // Stale results (out-of-order `getActiveTabId` calls or an in-flight refetch
   // Started before an activation) cannot overwrite a newer `activeTabId`.
   const activeTabSeqRef = useRef(0);
+  // Incremented whenever tab tracking detaches so an in-flight snapshot from
+  // Before the detach is refreshed instead of committed as current.
+  const tabsGenerationRef = useRef(0);
+  const mountedRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
   const {
     data,
     error: tabsError,
@@ -70,21 +117,7 @@ export const useTabDebugger = ({
     isLoading,
   } = useQuery({
     enabled,
-    queryFn: async () => {
-      const seq = ++activeTabSeqRef.current;
-      const [response, initialActiveTabId] = await Promise.all([
-        sendTabDebuggerRequest({ type: LIST_INSPECTABLE_TABS_MESSAGE }),
-        getActiveTabId(browser.tabs),
-      ]);
-
-      if (!response.ok) {
-        throw new Error(response.error);
-      }
-
-      if (response.type !== LIST_INSPECTABLE_TABS_MESSAGE) {
-        throw new Error('Extension background returned the wrong response.');
-      }
-
+    queryFn: () => {
       const resolveStableActiveTabId = async (
         activeTabId: number | undefined,
         stableSeq: number
@@ -101,16 +134,84 @@ export const useTabDebugger = ({
           : resolveStableActiveTabId(nextActiveTabId, nextSeq);
       };
 
-      return {
-        activeTabId: await resolveStableActiveTabId(initialActiveTabId, seq),
-        tabs: response.tabs,
+      const loadSnapshot = async (generation: number): Promise<TabDebuggerSnapshot | null> => {
+        try {
+          return await fetchTabDebuggerSnapshot();
+        } catch (error) {
+          if (
+            tabsGenerationRef.current !== generation &&
+            mountedRef.current &&
+            enabledRef.current
+          ) {
+            return null;
+          }
+
+          throw error;
+        }
       };
+
+      const fetchStableSnapshot = async (
+        seq: number,
+        generation: number
+      ): Promise<TabListQueryData> => {
+        const snapshot = await loadSnapshot(generation);
+
+        if (snapshot === null) {
+          return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
+        }
+
+        if (tabsGenerationRef.current !== generation) {
+          if (mountedRef.current && enabledRef.current) {
+            return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
+          }
+
+          return {
+            activeTabId: snapshot.activeTabId,
+            snapshotId: ++nextSnapshotId,
+            tabs: snapshot.tabs,
+          };
+        }
+
+        const activeTabId = await resolveStableActiveTabId(snapshot.activeTabId, seq);
+
+        if (tabsGenerationRef.current !== generation && mountedRef.current && enabledRef.current) {
+          return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
+        }
+
+        return { activeTabId, snapshotId: ++nextSnapshotId, tabs: snapshot.tabs };
+      };
+
+      return fetchStableSnapshot(++activeTabSeqRef.current, tabsGenerationRef.current);
     },
     queryKey: getTabListQueryKey(),
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
+
+  const wasEnabledRef = useRef(enabled);
+  const staleSnapshotIdRef = useRef<number | undefined>(0);
+
+  if (!enabled) {
+    wasEnabledRef.current = false;
+  } else if (!wasEnabledRef.current) {
+    wasEnabledRef.current = true;
+    staleSnapshotIdRef.current = data?.snapshotId;
+  }
+
+  const isAwaitingFreshTabs =
+    enabled &&
+    data !== undefined &&
+    staleSnapshotIdRef.current !== undefined &&
+    data.snapshotId === staleSnapshotIdRef.current;
+
+  useEffect(() => {
+    mountedRef.current = true;
+
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
@@ -132,10 +233,7 @@ export const useTabDebugger = ({
       }
 
       const queryKey = getTabListQueryKey();
-      const state = queryClient.getQueryState<{
-        readonly activeTabId: number | undefined;
-        readonly tabs: readonly InspectableTab[];
-      }>(queryKey);
+      const state = queryClient.getQueryState<TabListQueryData>(queryKey);
 
       if (state?.status !== 'success' || state.data === undefined) {
         // The initial/refetching or errored query owns the cache entry;
@@ -148,10 +246,7 @@ export const useTabDebugger = ({
         return;
       }
 
-      queryClient.setQueryData<{
-        readonly activeTabId: number | undefined;
-        readonly tabs: readonly InspectableTab[];
-      }>(queryKey, { ...state.data, activeTabId });
+      queryClient.setQueryData<TabListQueryData>(queryKey, { ...state.data, activeTabId });
     };
 
     const flushTabs = () => {
@@ -212,6 +307,8 @@ export const useTabDebugger = ({
 
     return () => {
       cancelled = true;
+      activeTabSeqRef.current += 1;
+      tabsGenerationRef.current += 1;
 
       if (timer !== null) {
         clearTimeout(timer);
@@ -227,15 +324,16 @@ export const useTabDebugger = ({
     };
   }, [enabled, queryClient]);
 
-  const inspectableTabs = isError ? EMPTY_TABS : (data?.tabs ?? EMPTY_TABS);
-  const activeTabId = data?.activeTabId;
+  const exposeData = enabled && !isError && !isAwaitingFreshTabs;
+  const inspectableTabs = exposeData ? (data?.tabs ?? EMPTY_TABS) : EMPTY_TABS;
+  const activeTabId = exposeData ? data?.activeTabId : undefined;
   const tabDebuggerError =
     tabsError === null ? undefined : getErrorMessage(tabsError, 'Failed to load tabs.');
 
   return {
     activeTabId,
     inspectableTabs,
-    isLoadingTabs: isLoading,
+    isLoadingTabs: isLoading || (isAwaitingFreshTabs && !isError),
     tabDebuggerError,
   };
 };

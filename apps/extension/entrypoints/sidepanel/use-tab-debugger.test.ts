@@ -1,4 +1,4 @@
-/* eslint-disable id-length, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/prefer-called-once, vitest/prefer-import-in-mock -- module-state mocks mirror the extension browser event surfaces; hooks install fake timers per case; prefer-called-once conflicts with prefer-called-times */
+/* eslint-disable id-length, jest/no-hooks, jest/no-untyped-mock-factory, max-lines, vitest/max-expects, vitest/prefer-called-once, vitest/prefer-import-in-mock -- module-state mocks mirror the extension browser event surfaces; hooks install fake timers per case; prefer-called-once conflicts with prefer-called-times */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -552,6 +552,249 @@ describe('useTabDebugger hook', () => {
 
     expect(result.current.inspectableTabs).toStrictEqual([]);
     expect(result.current.tabDebuggerError).toBe('tab lookup failed');
+    unmount();
+  });
+
+  it('hides cached tabs until the re-enable refetch resolves', async () => {
+    vi.useFakeTimers();
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useTabDebugger({ enabled }),
+      { initialProps: { enabled: true }, wrapper: createWrapper() }
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.inspectableTabs).toStrictEqual([]);
+
+    const messageResolvers: ((value: unknown) => void)[] = [];
+    const queryResolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          messageResolvers.push(resolve);
+        })
+    );
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.query.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          queryResolvers.push(resolve);
+        })
+    );
+
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(messageResolvers).toHaveLength(1);
+    expect(queryResolvers).toHaveLength(1);
+    expect(result.current.inspectableTabs).toStrictEqual([]);
+    expect(result.current.isLoadingTabs).toBe(true);
+
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    await act(async () => {
+      messageResolvers[0]?.({
+        ok: true,
+        tabs: freshTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[0]?.([{ id: 2 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.isLoadingTabs).toBe(false);
+    unmount();
+  });
+
+  it('refreshes a pre-disable fetch instead of committing its stale snapshot after re-enable', async () => {
+    vi.useFakeTimers();
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useTabDebugger({ enabled }),
+      { initialProps: { enabled: true }, wrapper: createWrapper() }
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    const messageResolvers: ((value: unknown) => void)[] = [];
+    const queryResolvers: ((value: readonly { readonly id?: number }[]) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          messageResolvers.push(resolve);
+        })
+    );
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps pending lookups observable
+    fixture.query.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps pending lookups observable
+        new Promise(resolve => {
+          queryResolvers.push(resolve);
+        })
+    );
+
+    fixture.events.onCreated.emit(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(messageResolvers).toHaveLength(1);
+    expect(queryResolvers).toHaveLength(1);
+
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const staleTabs = [{ id: 99, title: 'Closed', url: 'https://closed.test' }];
+    await act(async () => {
+      messageResolvers[0]?.({
+        ok: true,
+        tabs: staleTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[0]?.([{ id: 99 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(messageResolvers).toHaveLength(2);
+    expect(queryResolvers).toHaveLength(2);
+
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    await act(async () => {
+      messageResolvers[1]?.({
+        ok: true,
+        tabs: freshTabs,
+        type: LIST_INSPECTABLE_TABS_MESSAGE,
+      });
+      queryResolvers[1]?.([{ id: 2 }]);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.activeTabId).toBe(2);
+    unmount();
+  });
+
+  it('exposes fresh tabs when a remount reuses a populated query cache', async () => {
+    vi.useFakeTimers();
+
+    const queryClient = createTestQueryClient();
+    const wrapper = createWrapper(queryClient);
+
+    const first = renderHook(() => useTabDebugger(), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(first.result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+    first.unmount();
+
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    const second = renderHook(({ enabled }: { enabled: boolean }) => useTabDebugger({ enabled }), {
+      initialProps: { enabled: false },
+      wrapper,
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    second.rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(second.result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(second.result.current.activeTabId).toBe(2);
+    expect(second.result.current.isLoadingTabs).toBe(false);
+    second.unmount();
+  });
+
+  it('retries with the current generation when a pre-disable fetch rejects after re-enable', async () => {
+    vi.useFakeTimers();
+
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useTabDebugger({ enabled }),
+      { initialProps: { enabled: true }, wrapper: createWrapper() }
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.inspectableTabs).toStrictEqual(okResponse.tabs);
+
+    fixture.sendMessage.mockClear();
+    fixture.query.mockClear();
+
+    const messageRejecters: ((reason: unknown) => void)[] = [];
+    // eslint-disable-next-line vitest/prefer-mock-return-shorthand -- deferred promise keeps the pending IPC call observable
+    fixture.sendMessage.mockImplementation(
+      () =>
+        // eslint-disable-next-line promise/avoid-new -- deferred promise keeps the pending IPC call observable
+        new Promise((_resolve, reject) => {
+          messageRejecters.push(reject);
+        })
+    );
+
+    fixture.events.onCreated.emit(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    expect(messageRejecters).toHaveLength(1);
+
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    rerender({ enabled: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const freshTabs = [{ id: 2, title: 'Fresh', url: 'https://fresh.test' }];
+    fixture.sendMessage.mockResolvedValue({
+      ok: true,
+      tabs: freshTabs,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockResolvedValue([{ id: 2 }]);
+
+    await act(async () => {
+      messageRejecters[0]?.(new Error('stale failure'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(fixture.sendMessage).toHaveBeenCalledTimes(2);
+    expect(result.current.inspectableTabs).toStrictEqual(freshTabs);
+    expect(result.current.activeTabId).toBe(2);
+    expect(result.current.tabDebuggerError).toBeUndefined();
+    expect(result.current.isLoadingTabs).toBe(false);
     unmount();
   });
 

@@ -17,21 +17,28 @@ const mockStartRegistration = jest.fn<() => Promise<unknown>>(async () => ({}));
 const mockFetch = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockQueryResult: {
   data: { passkeys: unknown[] } | undefined;
-  isLoading: boolean;
+  isPending: boolean;
   isError: boolean;
   isFetching: boolean;
   refetch: () => Promise<unknown>;
 } = {
   data: undefined,
-  isLoading: false,
+  isPending: false,
   isError: false,
   isFetching: false,
   refetch: mockRefetch,
 };
 
+const mockGetPasskeysQueryOptions = jest.fn(
+  (_input: unknown, options: Record<string, unknown> = {}) => ({
+    queryKey: ['passkeys'],
+    ...options,
+  })
+);
+
 const mockTrpc = {
   user: {
-    getPasskeys: { queryOptions: () => ({ queryKey: ['passkeys'] }) },
+    getPasskeys: { queryOptions: mockGetPasskeysQueryOptions },
     renamePasskey: {
       mutationOptions: (options: Record<string, unknown>) => ({
         ...options,
@@ -316,7 +323,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   mockQueryResult.data = undefined;
-  mockQueryResult.isLoading = false;
+  mockQueryResult.isPending = false;
   mockQueryResult.isError = false;
   mockQueryResult.isFetching = false;
   mockBrowserSupportsWebAuthn.mockReturnValue(true);
@@ -335,8 +342,22 @@ afterEach(() => {
 });
 
 describe('PasskeysCard', () => {
-  it('reserves the list height with a skeleton while loading', () => {
-    mockQueryResult.isLoading = true;
+  it('reads passkeys unbatched with the bounded transient retry policy', () => {
+    mockQueryResult.data = { passkeys: [] };
+    mounted = mountCard();
+
+    expect(mockGetPasskeysQueryOptions).toHaveBeenCalledWith(
+      undefined,
+      expect.objectContaining({
+        trpc: { context: { skipBatch: true } },
+        retry: expect.any(Function),
+        retryDelay: expect.any(Function),
+      })
+    );
+  });
+
+  it('reserves the list height with a skeleton while a pending query has not fetched yet', () => {
+    mockQueryResult.isPending = true;
     mounted = mountCard();
 
     expect(mounted.container.querySelector('[role="status"]')).not.toBeNull();

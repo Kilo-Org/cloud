@@ -23,6 +23,7 @@ import {
   PasskeyEnrollmentSteps,
   usePasskeyEnrollment,
 } from '@/components/profile/PasskeyEnrollment';
+import { accountQueryRetryDelay, retryTransientAccountQuery } from './account-query-retry';
 
 export type PasskeySummary = {
   id: string;
@@ -81,7 +82,13 @@ export function PasskeysCard({
   pathname?: string;
 }) {
   const trpc = useTRPC();
-  const passkeysQuery = useQuery(trpc.user.getPasskeys.queryOptions());
+  const passkeysQuery = useQuery(
+    trpc.user.getPasskeys.queryOptions(undefined, {
+      trpc: { context: { skipBatch: true } },
+      retry: retryTransientAccountQuery,
+      retryDelay: accountQueryRetryDelay,
+    })
+  );
 
   // The credential API is a browser global, so support starts unknown (`null`)
   // and is only ever `true`/`false` after the client has read it. The unsupported
@@ -150,7 +157,7 @@ export function PasskeysCard({
             <span className="font-medium">Passkeys</span>
           </div>
 
-          {passkeysQuery.isLoading ? (
+          {passkeysQuery.isPending ? (
             // Sized like the rows it replaces, so loading→content does not move
             // anything around the card.
             <div
@@ -247,7 +254,7 @@ export function PasskeysCard({
             </>
           )}
 
-          {canCreatePasskeys === false && !passkeysQuery.isLoading && (
+          {canCreatePasskeys === false && !passkeysQuery.isPending && (
             <p role="alert" className="text-muted-foreground text-sm leading-relaxed">
               This browser cannot create passkeys.
             </p>

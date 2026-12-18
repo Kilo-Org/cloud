@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createKiloClient } from '@kilocode/sdk';
@@ -421,6 +429,245 @@ describe('kilo server spawn environment', () => {
 
     expect(existsSync(bashEnvPath)).toBe(false);
     expect(existsSync(envPath)).toBe(false);
+  });
+
+  it('keeps its startup scripts in the runtime directory', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-runtime-'));
+    try {
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: runtimeRoot,
+        BUN_OPTIONS: '--smol',
+      });
+      const bashEnvPath = prepared.env.BASH_ENV;
+      const envPath = prepared.env.ENV;
+      const bunOptions = prepared.env.BUN_OPTIONS;
+      if (bashEnvPath === undefined || envPath === undefined || bunOptions === undefined) {
+        throw new Error('expected startup hook paths');
+      }
+      const preloadPath = bunOptions.split(' ').find(option => option.startsWith('--preload='));
+      expect(preloadPath).toBeDefined();
+      expect(bashEnvPath.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(envPath.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
+      const preloadFile = preloadPath?.slice('--preload='.length) ?? '';
+      expect(preloadFile.startsWith(`${runtimeRoot}/kilo-server-env-`)).toBe(true);
+      expect(bunOptions.startsWith('--smol ')).toBe(true);
+      for (const path of [bashEnvPath, envPath, preloadFile]) {
+        expect(statSync(path).mode & 0o777).toBe(0o600);
+      }
+
+      prepared.cleanup();
+      expect(existsSync(bashEnvPath)).toBe(false);
+      expect(existsSync(envPath)).toBe(false);
+    } finally {
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the preload option path free of whitespace when the configured root has spaces', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-server-spaced-'));
+    try {
+      const spacedRuntime = join(root, 'runtime dir');
+      const home = join(root, 'home');
+      mkdirSync(spacedRuntime);
+      mkdirSync(home);
+      const checkScript = join(home, 'check.mjs');
+      writeFileSync(
+        checkScript,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "const shell = spawnSync('sh', ['-c', 'printf \"%s\" \"${KILO_SERVER_PASSWORD-unset}\"'], { encoding: 'utf8' });",
+          'console.log(shell.stdout);',
+          '',
+        ].join('\n')
+      );
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: spacedRuntime,
+        HOME: home,
+      });
+      try {
+        const bashEnvPath = prepared.env.BASH_ENV;
+        const bunOptions = prepared.env.BUN_OPTIONS;
+        if (bashEnvPath === undefined || bunOptions === undefined) {
+          throw new Error('expected startup hook paths');
+        }
+        expect(bashEnvPath.startsWith(join(home, '.run'))).toBe(true);
+        expect(bunOptions).not.toContain(' ');
+        const result = spawnSync(process.execPath, [checkScript], {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(result.stdout.trim()).toBe('unset');
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retries cleanup after a failed removal and never throws from it', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-cleanup-'));
+    try {
+      let attempts = 0;
+      const prepared = prepareKiloServerSpawnEnv(
+        {
+          ...baseEnv,
+          XDG_RUNTIME_DIR: runtimeRoot,
+        },
+        {
+          removeDirectory: directory => {
+            attempts += 1;
+            if (attempts === 1) return false;
+            if (attempts === 2) throw new Error('directory busy');
+            rmSync(directory, { recursive: true, force: true });
+            return true;
+          },
+        }
+      );
+      const bashEnvPath = prepared.env.BASH_ENV;
+      if (bashEnvPath === undefined) throw new Error('expected startup hook path');
+
+      expect(() => prepared.cleanup()).not.toThrow();
+      expect(attempts).toBe(1);
+      expect(existsSync(bashEnvPath)).toBe(true);
+
+      expect(() => prepared.cleanup()).not.toThrow();
+      expect(attempts).toBe(2);
+      expect(existsSync(bashEnvPath)).toBe(true);
+
+      prepared.cleanup();
+      expect(attempts).toBe(3);
+      expect(existsSync(bashEnvPath)).toBe(false);
+
+      prepared.cleanup();
+      expect(attempts).toBe(3);
+    } finally {
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('removes server credentials from shell and direct child process environments', () => {
+    const runtimeRoot = mkdtempSync(join(tmpdir(), 'kilo-server-children-'));
+    const childScriptPath = join(runtimeRoot, 'child-check.mjs');
+    const childScript = [
+      "import { spawnSync } from 'node:child_process';",
+      "const shell = spawnSync('sh', ['-c', 'printf \"%s|%s\" \"${KILO_SERVER_PASSWORD-unset}\" \"${OPENCODE_SERVER_PASSWORD-unset}\"'], { encoding: 'utf8' });",
+      "const nodeDefault = spawnSync(process.execPath, ['-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")'], { encoding: 'utf8' });",
+      "const bunDefault = Bun.spawnSync([process.execPath, '-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")']);",
+      "const bunExplicit = Bun.spawnSync([process.execPath, '-e', 'console.log(process.env.KILO_SERVER_USERNAME ?? \"unset\")'], { env: process.env });",
+      "const bunExplicitLiteral = Bun.spawnSync([process.execPath, '-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")'], { env: { ...process.env, KILO_SERVER_PASSWORD: 'literal' } });",
+      "const bunObject = Bun.spawnSync({ cmd: [process.execPath, '-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")'] });",
+      "const bunObjectExplicit = Bun.spawnSync({ cmd: [process.execPath, '-e', 'console.log(process.env.KILO_SERVER_USERNAME ?? \"unset\")'], env: { ...process.env, KILO_SERVER_USERNAME: 'literal' } });",
+      "const bunNull = Bun.spawnSync([process.execPath, '-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")'], null);",
+      "const bunSpawned = await Bun.spawn([process.execPath, '-e', 'console.log(process.env.KILO_SERVER_PASSWORD ?? \"unset\")']);",
+      'const bunAsync = (await new Response(bunSpawned.stdout).text()).trim();',
+      'console.log(JSON.stringify({',
+      '  serverPassword: process.env.KILO_SERVER_PASSWORD ?? null,',
+      '  serverUsername: process.env.KILO_SERVER_USERNAME ?? null,',
+      '  bunEnvPassword: Bun.env.KILO_SERVER_PASSWORD ?? null,',
+      '  enumerated: Object.keys(process.env).filter(name =>',
+      "    name.startsWith('KILO_SERVER_') || name.startsWith('OPENCODE_SERVER_')),",
+      '  shell: shell.stdout,',
+      '  nodeDefault: nodeDefault.stdout.trim(),',
+      '  bunDefault: bunDefault.stdout.toString().trim(),',
+      '  bunExplicit: bunExplicit.stdout.toString().trim(),',
+      '  bunExplicitLiteral: bunExplicitLiteral.stdout.toString().trim(),',
+      '  bunObject: bunObject.stdout.toString().trim(),',
+      '  bunObjectExplicit: bunObjectExplicit.stdout.toString().trim(),',
+      '  bunNull: bunNull.stdout.toString().trim(),',
+      '  bunAsync,',
+      '  bunOptions: process.env.BUN_OPTIONS ?? null,',
+      '}));',
+      '',
+    ].join('\n');
+    writeFileSync(childScriptPath, childScript);
+    const credential = createKiloServerCredential();
+    const prepared = prepareKiloServerSpawnEnv({
+      ...baseEnv,
+      XDG_RUNTIME_DIR: runtimeRoot,
+    });
+    try {
+      const result = spawnSync(process.execPath, [childScriptPath], {
+        env: {
+          ...prepared.env,
+          ...credential.env,
+          OPENCODE_SERVER_USERNAME: 'opencode',
+          OPENCODE_SERVER_PASSWORD: 'opencode-password',
+        },
+        encoding: 'utf8',
+      });
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        serverPassword: credential.env.KILO_SERVER_PASSWORD,
+        serverUsername: credential.env.KILO_SERVER_USERNAME,
+        bunEnvPassword: credential.env.KILO_SERVER_PASSWORD,
+        enumerated: [],
+        shell: 'unset|unset',
+        nodeDefault: 'unset',
+        bunDefault: 'unset',
+        bunExplicit: 'unset',
+        bunExplicitLiteral: 'unset',
+        bunObject: 'unset',
+        bunObjectExplicit: 'unset',
+        bunNull: 'unset',
+        bunAsync: 'unset',
+        bunOptions: null,
+      });
+    } finally {
+      prepared.cleanup();
+      rmSync(runtimeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('applies the preload hook to a standalone compiled Bun executable', () => {
+    const root = mkdtempSync(join(tmpdir(), 'kilo-server-compiled-'));
+    try {
+      const entryPath = join(root, 'entry.mjs');
+      const binaryPath = join(root, 'entry-binary');
+      writeFileSync(
+        entryPath,
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "const shell = spawnSync('sh', ['-c', 'printf \"%s|%s\" \"${KILO_SERVER_PASSWORD-unset}\" \"${OPENCODE_SERVER_PASSWORD-unset}\"'], { encoding: 'utf8' });",
+          'console.log(JSON.stringify({',
+          '  serverPassword: process.env.KILO_SERVER_PASSWORD ?? null,',
+          '  shell: shell.stdout,',
+          '}));',
+          '',
+        ].join('\n')
+      );
+      const build = spawnSync(
+        process.execPath,
+        ['build', '--compile', entryPath, '--outfile', binaryPath],
+        { encoding: 'utf8' }
+      );
+      expect(build.status).toBe(0);
+      const credential = createKiloServerCredential();
+      const prepared = prepareKiloServerSpawnEnv({
+        ...baseEnv,
+        XDG_RUNTIME_DIR: root,
+        OPENCODE_SERVER_PASSWORD: 'opencode-password',
+      });
+      try {
+        const result = spawnSync(binaryPath, [], {
+          env: { ...prepared.env, ...credential.env },
+          encoding: 'utf8',
+        });
+        expect(result.status).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          serverPassword: credential.env.KILO_SERVER_PASSWORD,
+          shell: 'unset|unset',
+        });
+      } finally {
+        prepared.cleanup();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
 

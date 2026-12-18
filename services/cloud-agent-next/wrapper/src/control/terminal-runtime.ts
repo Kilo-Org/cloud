@@ -309,8 +309,8 @@ export function createControlTerminalRuntime(options: {
           ...WORKSPACE_TERMINAL_ENV,
           ...KILO_SERVER_CHILD_ENV_SCRUB,
           // kilo serve's own environment points BASH_ENV and ENV at the
-          // wrapper's temporary scrub scripts; clear those paths unless the
-          // runtime itself configured startup files.
+          // wrapper's runtime-directory scrub scripts; clear those paths unless
+          // the runtime itself configured startup files.
           BASH_ENV: env.BASH_ENV ?? '',
           ENV: env.ENV ?? '',
         },

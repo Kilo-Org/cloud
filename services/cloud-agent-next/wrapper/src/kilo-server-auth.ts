@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, rmdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,7 +15,7 @@ export type KiloServer = {
 };
 
 export type KiloServerCredential = {
-  /** Spawn env for `kilo serve`; child shells and PTYs scrub these. */
+  /** Spawn env for `kilo serve`; credentials never reach its children. */
   readonly env: Readonly<Record<string, string>>;
   readonly authorization: string;
 };
@@ -42,6 +42,13 @@ export type PreparedKiloServerSpawnEnv = {
   readonly env: Record<string, string>;
   cleanup(): void;
 };
+
+export type PrepareKiloServerSpawnEnvDeps = {
+  /** Removes the prepared script directory; returns whether removal succeeded. */
+  removeDirectory?: (directory: string) => boolean;
+};
+
+const BUN_OPTIONS_PATH_WHITESPACE = /\s/;
 
 function shellSingleQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
@@ -188,23 +195,161 @@ function scrubScript(
   return lines.join('\n');
 }
 
+function preloadScript(ownOption: string): string {
+  return [
+    '(() => {',
+    `  const ownOption = ${JSON.stringify(ownOption)};`,
+    '  const currentOptions = process.env.BUN_OPTIONS;',
+    '  if (currentOptions !== undefined) {',
+    "    const remainingOptions = currentOptions.split(ownOption).join('').trim();",
+    '    if (remainingOptions.length > 0) process.env.BUN_OPTIONS = remainingOptions;',
+    '    else delete process.env.BUN_OPTIONS;',
+    '  }',
+    `  const credentialNames = ${JSON.stringify(KILO_SERVER_AUTH_ENV_VARS)};`,
+    '  const captured = Object.create(null);',
+    '  for (const name of credentialNames) {',
+    '    if (!Object.prototype.hasOwnProperty.call(process.env, name)) continue;',
+    '    captured[name] = process.env[name];',
+    '    delete process.env[name];',
+    '  }',
+    '  if (Object.keys(captured).length === 0) return;',
+    '  const hasCaptured = name =>',
+    "    typeof name === 'string' && Object.prototype.hasOwnProperty.call(captured, name);",
+    '  const envPrototype = Object.getPrototypeOf(process.env);',
+    '  const hiddenEnv = new Proxy(envPrototype ?? Object.create(null), {',
+    '    get(target, name, receiver) {',
+    '      if (hasCaptured(name)) return captured[name];',
+    '      return Reflect.get(target, name, receiver);',
+    '    },',
+    '    has(target, name) {',
+    '      return hasCaptured(name) || Reflect.has(target, name);',
+    '    },',
+    '    set(target, name, value, receiver) {',
+    '      if (hasCaptured(name)) {',
+    '        captured[name] = String(value);',
+    '        return true;',
+    '      }',
+    '      return Reflect.set(target, name, value, receiver);',
+    '    },',
+    '  });',
+    '  Object.setPrototypeOf(process.env, hiddenEnv);',
+    '  const sanitizeEnv = env => {',
+    '    if (Array.isArray(env)) {',
+    "      return env.filter(entry => !hasCaptured(String(entry).split('=')[0]));",
+    '    }',
+    "    if (env !== null && typeof env === 'object') {",
+    '      const next = {};',
+    '      for (const key of Object.keys(env)) {',
+    '        if (!hasCaptured(key)) next[key] = env[key];',
+    '      }',
+    '      return next;',
+    '    }',
+    '    return env;',
+    '  };',
+    '  const sanitizedProcessEnv = () => sanitizeEnv({ ...process.env });',
+    '  const sanitizeOptions = options => {',
+    '    if (options === undefined || options === null) {',
+    '      return { env: sanitizedProcessEnv() };',
+    '    }',
+    '    if (options.env === undefined || options.env === null) {',
+    '      return { ...options, env: sanitizedProcessEnv() };',
+    '    }',
+    '    return { ...options, env: sanitizeEnv(options.env) };',
+    '  };',
+    '  const wrapSpawn = spawn =>',
+    '    function (...args) {',
+    '      if (Array.isArray(args[0])) {',
+    '        args[1] = sanitizeOptions(args[1]);',
+    '      } else if (args[0] !== null && typeof args[0] === "object") {',
+    '        args[0] = sanitizeOptions(args[0]);',
+    '      } else {',
+    '        args[1] = sanitizeOptions(args[1]);',
+    '      }',
+    '      return spawn.apply(this, args);',
+    '    };',
+    "  if (typeof Bun !== 'undefined') {",
+    "    if (typeof Bun.spawn === 'function') Bun.spawn = wrapSpawn(Bun.spawn);",
+    "    if (typeof Bun.spawnSync === 'function') Bun.spawnSync = wrapSpawn(Bun.spawnSync);",
+    '  }',
+    '})();',
+    '',
+  ].join('\n');
+}
+
+function usableRuntimeRoot(candidate: string | undefined): string | undefined {
+  if (candidate === undefined || candidate.length === 0) return undefined;
+  if (BUN_OPTIONS_PATH_WHITESPACE.test(candidate)) return undefined;
+  return candidate;
+}
+
+function serverRuntimeDirectory(env: Readonly<Record<string, string>>): string {
+  const configured =
+    usableRuntimeRoot(env.XDG_RUNTIME_DIR) ??
+    usableRuntimeRoot(env.HOME === undefined ? undefined : join(env.HOME, '.run')) ??
+    usableRuntimeRoot(process.env.XDG_RUNTIME_DIR) ??
+    usableRuntimeRoot(process.env.HOME === undefined ? undefined : join(process.env.HOME, '.run'));
+  if (configured !== undefined) return configured;
+  const temporary = tmpdir();
+  return usableRuntimeRoot(temporary) ?? '/tmp';
+}
+
+function removeScriptDirectory(directory: string): boolean {
+  try {
+    rmSync(directory, { recursive: true, force: true });
+    return true;
+  } catch {
+    // The exit handler can try again; cleanup must never throw out of lifecycle hooks.
+    return false;
+  }
+}
+
+function removeRuntimeRootIfCreated(runtimeRoot: string, rootExisted: boolean): void {
+  if (rootExisted) return;
+  try {
+    rmdirSync(runtimeRoot);
+  } catch {
+    // A shared runtime directory may still hold other entries; leave it in place.
+  }
+}
+
 /**
- * Attaches per-process `BASH_ENV` and `ENV` scripts that unset the Kilo server
- * credentials before any runtime-configured startup file runs, then restore the
- * startup variable so nested shells do not recurse into the scrub script.
+ * Attaches per-process startup hooks. The Bun preload removes the credentials
+ * from the server's own environment while keeping them readable by the server,
+ * so no child process inherits them regardless of shell or spawn path. The
+ * shell hooks cover a non-preload launch and unset them before runtime startup
+ * files run, then restore the startup variables so nested shells do not recurse.
  */
 export function prepareKiloServerSpawnEnv(
-  env: Readonly<Record<string, string>>
+  env: Readonly<Record<string, string>>,
+  deps: PrepareKiloServerSpawnEnvDeps = {}
 ): PreparedKiloServerSpawnEnv {
-  const directory = mkdtempSync(join(tmpdir(), 'kilo-server-env-'));
+  const removeDirectory = deps.removeDirectory ?? removeScriptDirectory;
+  const runtimeRoot = serverRuntimeDirectory(env);
+  const rootExisted = existsSync(runtimeRoot);
+  mkdirSync(runtimeRoot, { recursive: true, mode: 0o700 });
+  let directory: string;
+  try {
+    directory = mkdtempSync(join(runtimeRoot, 'kilo-server-env-'));
+  } catch (error) {
+    removeRuntimeRootIfCreated(runtimeRoot, rootExisted);
+    throw error;
+  }
   const bashEnvPath = join(directory, 'bash-env.sh');
   const envPath = join(directory, 'env.sh');
+  const preloadPath = join(directory, 'preload.cjs');
+  const preloadOption = `--preload=${preloadPath}`;
+  const existingBunOptions = env.BUN_OPTIONS?.trim();
   try {
     const originals = { BASH_ENV: env.BASH_ENV ?? '', ENV: env.ENV ?? '' };
     writeFileSync(bashEnvPath, scrubScript('BASH_ENV', originals), { mode: 0o600 });
     writeFileSync(envPath, scrubScript('ENV', originals), { mode: 0o600 });
+    writeFileSync(preloadPath, preloadScript(preloadOption), { mode: 0o600 });
   } catch (error) {
-    rmSync(directory, { recursive: true, force: true });
+    try {
+      if (removeDirectory(directory)) removeRuntimeRootIfCreated(runtimeRoot, rootExisted);
+    } catch {
+      // Preserve the original write failure when cleanup also fails.
+    }
     throw error;
   }
   let cleaned = false;
@@ -213,12 +358,22 @@ export function prepareKiloServerSpawnEnv(
       ...env,
       BASH_ENV: bashEnvPath,
       ENV: envPath,
-      ...(!env.SHELL && existsSync('/bin/bash') ? { SHELL: '/bin/bash' } : {}),
+      BUN_OPTIONS:
+        existingBunOptions === undefined || existingBunOptions.length === 0
+          ? preloadOption
+          : `${existingBunOptions} ${preloadOption}`,
     },
     cleanup() {
       if (cleaned) return;
+      let removed = false;
+      try {
+        removed = removeDirectory(directory);
+      } catch {
+        return;
+      }
+      if (!removed) return;
       cleaned = true;
-      rmSync(directory, { recursive: true, force: true });
+      removeRuntimeRootIfCreated(runtimeRoot, rootExisted);
     },
   };
 }

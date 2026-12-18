@@ -247,6 +247,46 @@ export type KiloProcessSpawnInput = {
 
 export type KiloProcessSpawner = (input: KiloProcessSpawnInput) => Promise<KiloProcess>;
 
+type KiloExitWatcher = {
+  readonly pid?: number;
+  once(event: 'exit', listener: () => void): unknown;
+  once(event: 'error', listener: () => void): unknown;
+};
+
+export function watchKiloProcessExit(watcher: KiloExitWatcher, cleanup: () => void): Promise<void> {
+  return new Promise(resolve => {
+    const settle = (): void => {
+      try {
+        cleanup();
+      } catch {
+        // Cleanup must never keep a dead process from resolving its exit.
+      } finally {
+        resolve();
+      }
+    };
+    watcher.once('exit', settle);
+    watcher.once('error', () => {
+      if (watcher.pid === undefined) settle();
+    });
+  });
+}
+
+export function cleanupFailedKiloStartup(
+  stop: Promise<boolean>,
+  cleanup: () => void
+): Promise<void> {
+  return stop
+    .catch(() => false)
+    .then(stopped => {
+      if (!stopped) return;
+      try {
+        cleanup();
+      } catch {
+        // A failed startup still reports its original error.
+      }
+    });
+}
+
 async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<KiloProcess> {
   const backend = runtimeHarness();
   const env =
@@ -272,18 +312,7 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
     throw error;
   }
   proc.stderr.resume();
-  const exited = new Promise<void>(resolve => {
-    proc.once('exit', () => {
-      preparedEnv.cleanup();
-      resolve();
-    });
-    proc.once('error', () => {
-      if (proc.pid === undefined) {
-        preparedEnv.cleanup();
-        resolve();
-      }
-    });
-  });
+  const exited = watchKiloProcessExit(proc, () => preparedEnv.cleanup());
   try {
     const url = await new Promise<string>((resolve, reject) => {
       let output = '';
@@ -324,10 +353,9 @@ async function defaultSpawnKiloProcess(input: KiloProcessSpawnInput): Promise<Ki
       stop: deadlineAt => processes.stop(deadlineAt),
     };
   } catch (error) {
-    void processes
-      .stop(Date.now() + KILO_STOP_TIMEOUT_MS)
-      .catch(() => false)
-      .finally(preparedEnv.cleanup);
+    void cleanupFailedKiloStartup(processes.stop(Date.now() + KILO_STOP_TIMEOUT_MS), () =>
+      preparedEnv.cleanup()
+    );
     throw error;
   }
 }

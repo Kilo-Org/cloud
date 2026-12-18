@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,7 @@ import {
   GH_STACK_EXTENSIONS_ROOT,
 } from '../../../src/shared/runtime-distribution.js';
 import {
+  cleanupFailedKiloStartup,
   cleanupStaleKiloPidfiles,
   createKiloRuntime,
   createKiloRuntimes,
@@ -26,6 +28,7 @@ import {
   liveRuntimeClient,
   parseKiloPidfile,
   prepareKiloFilesystem,
+  watchKiloProcessExit,
   type KiloFeedCallbacks,
   type KiloProcess,
   type KiloProcessSpawner,
@@ -784,6 +787,47 @@ describe('parseKiloPidfile', () => {
     expect(parseKiloPidfile('{"pid":0,"startTime":"1"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12,"startTime":"abc"}')).toBeUndefined();
     expect(parseKiloPidfile('{"pid":12}')).toBeUndefined();
+  });
+});
+
+describe('Kilo process environment cleanup', () => {
+  it('resolves the process exit when environment cleanup throws', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+      throw new Error('cleanup failed');
+    });
+    watcher.emit('exit', 1, null);
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('resolves the process exit when spawn fails before a pid exists', async () => {
+    const watcher = new EventEmitter() as EventEmitter & { pid?: number };
+    let cleaned = 0;
+    const exited = watchKiloProcessExit(watcher, () => {
+      cleaned += 1;
+    });
+    watcher.emit('error', new Error('spawn failed'));
+    await exited;
+    expect(cleaned).toBe(1);
+  });
+
+  it('cleans the environment after a failed startup only when stop confirms exit', async () => {
+    let cleaned = 0;
+    const cleanup = (): void => {
+      cleaned += 1;
+    };
+    await cleanupFailedKiloStartup(Promise.resolve(false), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.reject(new Error('stop failed')), cleanup);
+    expect(cleaned).toBe(0);
+    await cleanupFailedKiloStartup(Promise.resolve(true), () => {
+      throw new Error('cleanup failed');
+    });
+    await cleanupFailedKiloStartup(Promise.resolve(true), cleanup);
+    expect(cleaned).toBe(1);
   });
 });
 

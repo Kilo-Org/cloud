@@ -104,6 +104,37 @@ describe('model preflight for stored sessions', () => {
     expect(assertKiloModelAvailable).not.toHaveBeenCalled();
   });
 
+  it('reuses prefetched metadata without another metadata read', async () => {
+    await preflightExistingPromptModel({
+      env,
+      userId: 'user-1',
+      cloudAgentSessionId: metadata.identity.sessionId,
+      procedure: 'send',
+      metadata,
+    });
+
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(assertKiloModelAvailable).toHaveBeenCalledWith(
+      expect.objectContaining({ submittedModel: 'stored/model' })
+    );
+  });
+
+  it('still rejects retired prefetched metadata', async () => {
+    await expect(
+      preflightSessionRuntime({
+        env,
+        userId: 'user-1',
+        cloudAgentSessionId: metadata.identity.sessionId,
+        procedure: 'send',
+        metadata: { ...metadata, workspace: { sandboxId: 'ses-abcdef', sandboxProvider: 'cloudflare' } },
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
+    });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+  });
+
   it('validates an explicit continuation model in stored runtime context', async () => {
     await preflightExistingPromptModel({
       env,

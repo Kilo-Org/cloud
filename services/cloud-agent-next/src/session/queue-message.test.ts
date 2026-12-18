@@ -128,6 +128,27 @@ describe('preflightAndQueuePromptMessage', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('reuses prefetched metadata across preflight and queue admission', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    const prefetchedMetadata = metadata;
+
+    await preflightAndQueuePromptMessage(
+      { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+      { env, userId: 'user_abc', prefetchedMetadata },
+      'send'
+    );
+
+    expect(preflightSessionRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(preflightExistingPromptModel).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it.each(['prompt', 'command'] as const)(
     'sends a %s once when a lost response is reported as retryable',
     async type => {

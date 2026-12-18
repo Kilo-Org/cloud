@@ -17,6 +17,7 @@ import type {
 } from '../execution/types.js';
 import type { SessionId } from '../types/ids.js';
 import type { Env } from '../types.js';
+import type { SessionMetadata } from '../persistence/session-metadata.js';
 import type { QueueAckResponse } from '../router/schemas.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type {} from '../control-plane/session/session-do.js';
@@ -139,6 +140,8 @@ export type QueueMessageContext = {
   authToken?: string;
   botModelAuthorized?: boolean;
   utsWrite?: true | 'personal-runtime-control';
+  /** Already-fetched session metadata for this chat, reused by preflight and admission. */
+  prefetchedMetadata?: SessionMetadata;
 };
 
 /**
@@ -310,6 +313,7 @@ export async function preflightAndAdmitPromptMessage<T>(
   procedure: string,
   admit: (input: QueueMessageInput, ctx: QueueMessageContext) => Promise<T>
 ): Promise<T> {
+  const prefetched = ctx.prefetchedMetadata;
   await preflightSessionRuntime({
     env: ctx.env,
     ctx: ctx.executionCtx,
@@ -317,6 +321,7 @@ export async function preflightAndAdmitPromptMessage<T>(
     cloudAgentSessionId: input.cloudAgentSessionId,
     procedure,
     replayBudget: ctx.replayBudget,
+    ...(prefetched === undefined ? {} : { metadata: prefetched }),
   });
   await preflightRuntimeAuthorizationRecovery(input.cloudAgentSessionId, ctx);
   if (!ctx.botModelAuthorized) {
@@ -328,6 +333,7 @@ export async function preflightAndAdmitPromptMessage<T>(
       requestedModel: input.agent?.model,
       procedure,
       replayBudget: ctx.replayBudget,
+      ...(prefetched === undefined ? {} : { metadata: prefetched }),
     });
   }
   return admit(input, ctx);
@@ -352,7 +358,9 @@ async function queueControlPlaneMessage(
   ctx: QueueMessageContext
 ): Promise<QueueAckResponse> {
   const sessionId = input.cloudAgentSessionId as SessionId;
-  const metadata = await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget);
+  const metadata =
+    ctx.prefetchedMetadata ??
+    (await fetchSessionMetadata(ctx.env, ctx.userId, sessionId, ctx.replayBudget));
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

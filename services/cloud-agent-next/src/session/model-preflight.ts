@@ -19,6 +19,8 @@ type StoredSessionPreflightInput = {
   cloudAgentSessionId: string;
   procedure: string;
   replayBudget?: DOReplayBudget;
+  /** Already-fetched session metadata to reuse instead of an additional DO read. */
+  metadata?: CloudAgentSessionState;
 };
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
@@ -28,12 +30,14 @@ type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
-  const metadata = await fetchSessionMetadata(
-    input.env,
-    input.userId,
-    input.cloudAgentSessionId,
-    input.replayBudget
-  );
+  const metadata =
+    input.metadata ??
+    (await fetchSessionMetadata(
+      input.env,
+      input.userId,
+      input.cloudAgentSessionId,
+      input.replayBudget
+    ));
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

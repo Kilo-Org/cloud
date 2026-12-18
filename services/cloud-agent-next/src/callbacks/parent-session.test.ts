@@ -203,6 +203,41 @@ describe('workspace session callback delivery', () => {
     );
   });
 
+  it('overlaps the target metadata read with workspace resolution and reuses it', async () => {
+    const target = {
+      ...parent,
+      identity: { userId, sessionId: targetId },
+      parentCloudAgentSessionId: undefined,
+    };
+    let targetRequested = false;
+    let targetRequestedBeforeWorkspaceDescribe = false;
+    getMetadata.mockImplementation(async (_env, owner, sessionId) => {
+      if (owner !== userId) return null;
+      if (sessionId === childId) return child;
+      if (sessionId === targetId) {
+        targetRequested = true;
+        return target;
+      }
+      return null;
+    });
+    describeWorkspace.mockImplementation(async () => {
+      targetRequestedBeforeWorkspaceDescribe = targetRequested;
+      return {
+        state: 'active',
+        authorizationId: '32345678-1234-4234-8234-123456789abc',
+        worktreeId,
+        organizationId: null,
+      };
+    });
+    expect(await deliverWorkspaceSessionCallback(env, job, 1)).toEqual({ type: 'success' });
+    expect(targetRequestedBeforeWorkspaceDescribe).toBe(true);
+    expect(queuePrompt).toHaveBeenCalledWith(
+      expect.objectContaining({ cloudAgentSessionId: targetId }),
+      expect.objectContaining({ prefetchedMetadata: target }),
+      'workspace_session_callback'
+    );
+  });
+
   it('routes the queue job through the workspace session delivery path', async () => {
     const ack = vi.fn();
     const retry = vi.fn();

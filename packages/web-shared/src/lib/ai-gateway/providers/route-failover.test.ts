@@ -938,7 +938,7 @@ describe('sendUpstreamWithFailover attempts', () => {
             failoverTo(kilo)
           );
           await writer.write(new TextEncoder().encode(created + progress));
-          await jest.advanceTimersByTimeAsync(999);
+          await jest.advanceTimersByTimeAsync(1_999);
           await writer.write(new TextEncoder().encode(errorFrame));
           await writer.close();
           expect((await pending).providerContext).toBe(kilo);
@@ -946,8 +946,8 @@ describe('sendUpstreamWithFailover attempts', () => {
       );
 
       it.each([
-        ['ChatGPT', chatGpt, created + progress, 1_000],
-        ['OpenCode Go', openCodeGo, rejected, 1_000],
+        ['ChatGPT', chatGpt, created + progress, 2_000],
+        ['OpenCode Go', openCodeGo, rejected, 2_000],
         ['ordinary BYOK', route('key'), created + progress, 250],
         ['ordinary BYOK without EOF', route('key'), rejected, 250],
       ] as const)(

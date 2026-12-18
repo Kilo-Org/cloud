@@ -15,6 +15,8 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
+import { destroyOrgInstancesForUser } from '@/lib/kiloclaw/instance-registry';
+import { KiloClawInternalClient } from '@/lib/kiloclaw/kiloclaw-internal-client';
 import {
   bumpOrganizationGroupPolicyRevision,
   lockOrganizationGroupPolicy,
@@ -219,13 +221,55 @@ export async function removeUserFromOrganization(
       })) ?? { rowCount: 0, effects: [] })
     : await withWebAuthorityWriter(tx => run(tx, false));
 
-  // Session access invalidation is a best-effort network call and must not run
-  // inside a caller-provided transaction; the caller handles it after commit.
+  // Session access invalidation and KiloClaw teardown are best-effort network
+  // calls and must not run inside a caller-provided transaction; the caller
+  // handles them after commit.
   if (result.rowCount > 0) {
     await invalidateMemberSessionAccess(organizationId, userId);
+    await cleanupRemovedMemberInstances(userId, organizationId);
   }
 
   return result;
+}
+
+/**
+ * KiloClaw instance cleanup after a member removal.
+ */
+export async function cleanupRemovedMemberInstances(
+  memberId: string,
+  organizationId: string
+): Promise<void> {
+  // Runs after the membership deletion transaction commits.
+  // Fire-and-forget worker calls — Postgres rows are already soft-deleted,
+  // so even if worker calls fail the instance is "dead" from the platform
+  // perspective and reconciliation will clean up.
+  try {
+    const destroyedInstances = await destroyOrgInstancesForUser(memberId, organizationId);
+    if (destroyedInstances.length > 0) {
+      const client = new KiloClawInternalClient();
+      const results = await Promise.allSettled(
+        destroyedInstances.map(({ instanceId }) =>
+          client.destroy(memberId, instanceId, { reason: 'org_member_cleanup' })
+        )
+      );
+      for (const [i, result] of results.entries()) {
+        if (result.status === 'rejected') {
+          console.error(
+            `[kiloclaw-org] Failed to destroy worker instance ${destroyedInstances[i].instanceId} for removed member ${memberId}:`,
+            result.reason
+          );
+        }
+      }
+      console.log(
+        `[kiloclaw-org] Destroyed ${destroyedInstances.length} instance(s) for removed member ${memberId} in org ${organizationId}`
+      );
+    }
+  } catch (err) {
+    console.error(
+      `[kiloclaw-org] Failed to clean up KiloClaw instances for removed member ${memberId}:`,
+      err
+    );
+  }
 }
 
 /**

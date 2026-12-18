@@ -55,6 +55,7 @@ import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupRemovedMemberInstances,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   removeUserFromOrganization,
@@ -1988,6 +1989,7 @@ export async function revokeAllDirectoryMemberships(
   // above because a `txn` was passed.
   for (const organizationId of revokedOrganizationIds) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    await cleanupRemovedMemberInstances(user.id, organizationId);
   }
   if (revokedOrganizationIds.length > 0) {
     await runAfterResponse(async () => {

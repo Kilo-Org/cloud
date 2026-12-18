@@ -1,6 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  CUSTOM_ROUTER_DECIDE_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
+} from '@kilocode/auto-routing-contracts';
 import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import {
@@ -15,6 +21,19 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const WEB_API_ROOT = path.join(REPO_ROOT, 'apps/web/src/app/api');
 const SERVICES_ROOT = path.join(REPO_ROOT, 'services');
 const ROUTE_FILE_PATTERN = /^route\.(?:[jt]sx?|mdx?)$/;
+
+/** Prebuilt external worker packages whose runtime bundle lives outside `services/<name>/src/`. */
+const PREBUILT_EXTERNAL_WORKERS: Readonly<Record<string, true>> = {
+  pages: true,
+  'pages-output': true,
+};
+
+const AUTO_ROUTING_CONSTANTS: Readonly<Record<string, string>> = {
+  CUSTOM_ROUTER_DECIDE_PATH,
+  CUSTOM_ROUTER_EVAL_CASE_PATH,
+  CUSTOM_ROUTER_EVAL_PLAN_PATH,
+  CUSTOM_ROUTER_EVAL_RESULT_PATH,
+};
 
 /**
  * Frozen grandfathered backlog of pending routes and worker API groups.
@@ -71,12 +90,12 @@ function walkRouteFiles(root: string): string[] {
     if (!entry.isFile() || !ROUTE_FILE_PATTERN.test(entry.name)) continue;
     const fullPath = path.join(entry.parentPath, entry.name);
     const relativePosix = path.relative(root, fullPath).split(path.sep).join('/');
-    if (AUTO_EXCLUDED_WEB_API_PREFIXES.some(prefix => relativePosix.startsWith(prefix))) {
+    const dirSegments = stripRouteGroups(relativePosix.split('/').slice(0, -1));
+    const normalizedPrefix = dirSegments.length === 0 ? '' : `${dirSegments.join('/')}/`;
+    if (AUTO_EXCLUDED_WEB_API_PREFIXES.some(prefix => normalizedPrefix.startsWith(prefix))) {
       continue;
     }
-    const dirSegments = relativePosix.split('/').slice(0, -1);
-    const urlSegments = stripRouteGroups(dirSegments);
-    results.push(urlSegments.length === 0 ? '/api' : `/api/${urlSegments.join('/')}`);
+    results.push(dirSegments.length === 0 ? '/api' : `/api/${dirSegments.join('/')}`);
   }
   return results.sort();
 }
@@ -125,47 +144,129 @@ function liveRootRouterProcedureTypes(): Map<string, string> {
   return result;
 }
 
-function readServiceSources(serviceDir: string): string {
+type ServiceSourceIndex = {
+  /** Exact method+path registrations discovered via Hono `.get/.post/...` or pathname switches. */
+  readonly httpRegistrations: ReadonlySet<string>;
+  /** Mounted Hono sub-router prefixes (e.g. `app.route('/api', ...)`). */
+  readonly mountPrefixes: readonly string[];
+  /** Exact tRPC procedure keys registered on the worker's router (for `cloud-agent-next`). */
+  readonly trpcProcedures: ReadonlySet<string>;
+  /** Whether the service is a prebuilt external worker with `source.json` and no `src/`. */
+  readonly isPrebuiltExternal: boolean;
+};
+
+function indexServiceSources(serviceName: string, serviceDir: string): ServiceSourceIndex {
   const srcRoot = path.join(serviceDir, 'src');
   if (!fs.existsSync(srcRoot)) {
-    const readmePath = path.join(serviceDir, 'README.md');
-    return fs.existsSync(readmePath) ? fs.readFileSync(readmePath, 'utf8') : '';
+    return {
+      httpRegistrations: new Set(),
+      mountPrefixes: [],
+      trpcProcedures: new Set(),
+      isPrebuiltExternal:
+        Object.hasOwn(PREBUILT_EXTERNAL_WORKERS, serviceName) &&
+        fs.existsSync(path.join(serviceDir, 'source.json')),
+    };
   }
-  const chunks: string[] = [];
+
+  const httpRegistrations = new Set<string>();
+  const mountPrefixes = new Set<string>();
+  const trpcProcedures = new Set<string>();
+
   for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
     if (!entry.isFile() || !/\.(?:ts|tsx|js|mjs)$/.test(entry.name)) continue;
     if (/\.test\./.test(entry.name)) continue;
-    chunks.push(fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'));
+    const text = fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8');
+
+    // Exact Hono literal route registrations: .get('/path', ...)
+    for (const match of text.matchAll(
+      /\.(get|post|put|patch|delete|all)\(\s*['"]([^'"]+)['"]/g
+    )) {
+      const method = match[1]?.toUpperCase();
+      const routePath = match[2];
+      if (method && routePath) {
+        httpRegistrations.add(`${method} ${routePath}`);
+      }
+    }
+
+    // Exact Hono constant-backed route registrations (e.g. app.post(CUSTOM_ROUTER_DECIDE_PATH, ...))
+    for (const match of text.matchAll(
+      /\.(get|post|put|patch|delete|all)\(\s*([A-Z][A-Z0-9_]+)\s*,/g
+    )) {
+      const method = match[1]?.toUpperCase();
+      const constName = match[2];
+      const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
+      if (method && resolved) {
+        httpRegistrations.add(`${method} ${resolved}`);
+      }
+    }
+
+    // Exact Hono sub-router mount prefixes: .route('/api', ...)
+    for (const match of text.matchAll(/\.route\(\s*['"]([^'"]+)['"]/g)) {
+      const prefix = match[1];
+      if (prefix && prefix !== '/') {
+        mountPrefixes.add(prefix.endsWith('/') ? prefix.slice(0, -1) : prefix);
+      }
+    }
+
+    // Direct/handler tRPC procedure names for workers with their own tRPC router (cloud-agent-next).
+    if (serviceName === 'cloud-agent-next') {
+      const rel = path.relative(srcRoot, path.join(entry.parentPath, entry.name));
+      if (rel === 'router.ts') {
+        const block = /export const appRouter = router\(\{([\s\S]*?)\}\);/.exec(text)?.[1] ?? '';
+        for (const line of block.split('\n')) {
+          const trimmed = line.trim().replace(/,$/, '');
+          if (/^[a-zA-Z0-9_]+$/.test(trimmed)) {
+            trpcProcedures.add(trimmed);
+          }
+        }
+      } else if (rel.startsWith(`router${path.sep}handlers${path.sep}`)) {
+        for (const match of text.matchAll(/^\s{2,4}([a-zA-Z0-9_]+)\s*:\s*(?:protected|public|authenticated|balanced|sandbox|[a-zA-Z0-9_]*Procedure)/gm)) {
+          if (match[1]) trpcProcedures.add(match[1]);
+        }
+      }
+    }
+
+    // Custom fetch pathname handlers (e.g. kilo-mcp `/mcp` or raw Request switch handlers).
+    for (const match of text.matchAll(/pathname\s*===\s*['"]([^'"]+)['"]/g)) {
+      if (match[1]) {
+        for (const method of ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'ALL']) {
+          httpRegistrations.add(`${method} ${match[1]}`);
+        }
+      }
+    }
   }
-  // Also include packages/auto-routing-contracts when validating constant-backed paths in auto-routing.
-  const contractsPath = path.join(
-    REPO_ROOT,
-    'packages/auto-routing-contracts/src/custom-router.ts'
-  );
-  if (path.basename(serviceDir) === 'auto-routing' && fs.existsSync(contractsPath)) {
-    chunks.push(fs.readFileSync(contractsPath, 'utf8'));
-  }
-  return chunks.join('\n');
+
+  return {
+    httpRegistrations,
+    mountPrefixes: [...mountPrefixes],
+    trpcProcedures,
+    isPrebuiltExternal: false,
+  };
 }
 
-function workerRouteExistsInSource(source: string, routeSpec: string): boolean {
+function workerRouteExistsInIndex(index: ServiceSourceIndex, routeSpec: string): boolean {
+  if (index.isPrebuiltExternal) {
+    return true;
+  }
   if (routeSpec.startsWith('trpc:')) {
     const procName = routeSpec.slice('trpc:'.length);
-    return source.includes(procName);
+    return index.trpcProcedures.has(procName);
+  }
+  if (index.httpRegistrations.has(routeSpec)) {
+    return true;
   }
   const spaceIndex = routeSpec.indexOf(' ');
-  const rawPath = spaceIndex === -1 ? routeSpec : routeSpec.slice(spaceIndex + 1);
-  if (rawPath === '/*') return true;
-  // Match full path or sub-router path after stripping a mounted prefix (/api, /api/kiloclaw, etc.).
-  if (source.includes(rawPath)) return true;
-  if (
-    rawPath.startsWith('/api/kiloclaw/') &&
-    source.includes(rawPath.slice('/api/kiloclaw'.length))
-  ) {
-    return true;
-  }
-  if (rawPath.startsWith('/api/') && source.includes(rawPath.slice('/api'.length))) {
-    return true;
+  if (spaceIndex === -1) return false;
+  const method = routeSpec.slice(0, spaceIndex);
+  const fullPath = routeSpec.slice(spaceIndex + 1);
+  // Check verified mounted sub-router prefix + exact sub-route registration.
+  for (const mountPrefix of index.mountPrefixes) {
+    if (fullPath.startsWith(`${mountPrefix}/`)) {
+      const subPath = fullPath.slice(mountPrefix.length);
+      if (index.httpRegistrations.has(`${method} ${subPath}`)) {
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -287,7 +388,7 @@ describe('tRPC parity manifest', () => {
     });
   });
 
-  test('WORKER_API_TRPC_PARITY entries reference live unguarded MCP procedures, real worker routes, and forbid new pending groups', () => {
+  test('WORKER_API_TRPC_PARITY entries reference live unguarded MCP procedures, exact worker route registrations, and forbid new pending groups', () => {
     const invalidProcedures: string[] = [];
     const denylistedProcedures: string[] = [];
     const guardedProcedures: string[] = [];
@@ -295,16 +396,16 @@ describe('tRPC parity manifest', () => {
     const missingRoutes: string[] = [];
     const newPending: string[] = [];
     const weakRationales: string[] = [];
-    const sourceCache = new Map<string, string>();
+    const indexCache = new Map<string, ServiceSourceIndex>();
 
     for (const [key, entry] of Object.entries(WORKER_API_TRPC_PARITY)) {
-      let serviceSource = sourceCache.get(entry.service);
-      if (serviceSource === undefined) {
-        serviceSource = readServiceSources(path.join(SERVICES_ROOT, entry.service));
-        sourceCache.set(entry.service, serviceSource);
+      let serviceIndex = indexCache.get(entry.service);
+      if (serviceIndex === undefined) {
+        serviceIndex = indexServiceSources(entry.service, path.join(SERVICES_ROOT, entry.service));
+        indexCache.set(entry.service, serviceIndex);
       }
       for (const routeSpec of entry.routes) {
-        if (!workerRouteExistsInSource(serviceSource, routeSpec)) {
+        if (!workerRouteExistsInIndex(serviceIndex, routeSpec)) {
           missingRoutes.push(`${key} -> ${routeSpec}`);
         }
       }

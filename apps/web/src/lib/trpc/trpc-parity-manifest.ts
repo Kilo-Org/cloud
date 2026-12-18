@@ -26,6 +26,8 @@ export type TrpcParityExclusionReason =
   | 'oauth_redirect'
   | 'binary_or_stream'
   | 'sensitive_native_only'
+  | 'metered_proxy'
+  | 'deprecated_eol'
   | 'public_static'
   | 'internal_or_infra';
 
@@ -250,8 +252,8 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   },
   '/api/exa/[...path]': {
     status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale: 'Metered, billable user/org pass-through HTTP proxy to upstream Exa search API.',
+    reason: 'metered_proxy',
+    rationale: 'Metered, billable first-party user/org HTTP proxy to upstream Exa search API.',
   },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
@@ -537,15 +539,15 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   },
   '/api/security-advisor/analyze': {
     status: 'excluded',
-    reason: 'internal_or_infra',
+    reason: 'deprecated_eol',
     rationale:
-      'End-of-life legacy plugin shim kept for backwards compatibility; authenticates, rate-limits, and logs deprecation notices.',
+      'End-of-life legacy plugin alias re-exporting /api/shell-security/analyze; authenticates, rate-limits, records scans, emits PostHog telemetry, and returns a static discontinuation notice.',
   },
   '/api/shell-security/analyze': {
     status: 'excluded',
-    reason: 'internal_or_infra',
+    reason: 'deprecated_eol',
     rationale:
-      'End-of-life plugin shim kept for backwards compatibility; authenticates, rate-limits, and logs deprecation notices.',
+      'End-of-life first-party plugin shim; authenticates, rate-limits, records scan rows, emits PostHog telemetry, and returns a static discontinuation notice.',
   },
   '/api/sso/organizations': {
     status: 'excluded',
@@ -666,18 +668,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'binary_or_stream',
     rationale: 'Realtime WebSocket event stream and short-lived connection ticket endpoint.',
   },
-  'git-token-service/credentials': {
-    service: 'git-token-service',
-    routes: [
-      'POST /internal/github-user-authorizations/token',
-      'POST /internal/gitlab/credentials',
-      'POST /internal/bitbucket/repositories',
-    ],
-    status: 'excluded',
-    reason: 'sensitive_native_only',
-    rationale:
-      'POST-only internal credential proxy issuing scoped git provider tokens for runtimes; stays out of MCP.',
-  },
   'kilo-chat/conversations-and-messages': {
     service: 'kilo-chat',
     routes: [
@@ -729,11 +719,11 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   },
   'kiloclaw/instance-proxy': {
     service: 'kiloclaw',
-    routes: ['ALL /i/:instanceId/*'],
+    routes: ['ALL /i/:instanceId/*', 'ALL *'],
     status: 'excluded',
     reason: 'binary_or_stream',
     rationale:
-      'Authenticated catch-all HTTP/WebSocket reverse proxy directly to the user OpenClaw container runtime.',
+      'Authenticated catch-all instance (/i/:instanceId/*) and root (*) HTTP/WebSocket reverse proxy to the user OpenClaw container runtime.',
   },
   'notifications/badges': {
     service: 'notifications',
@@ -761,23 +751,38 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   'session-ingest/sessions': {
     service: 'session-ingest',
     routes: [
+      'DELETE /api/session/:sessionId',
       'GET /api/session/:sessionId/export',
       'GET /api/session/:sessionId/messages',
       'GET /api/session/:sessionId/diff',
+      'POST /api/session/:sessionId/title',
       'POST /api/session/:sessionId/unshare',
       'GET /api/sessions/active',
+      'GET /api/sessions/active/scoped',
+      'GET /api/instances/active',
     ],
     status: 'covered',
     procedures: [
       'cliSessionsV2.list',
       'cliSessionsV2.get',
+      'cliSessionsV2.delete',
+      'cliSessionsV2.rename',
       'cliSessionsV2.getSessionMessages',
       'cliSessionsV2.getSessionMessagesPage',
       'cliSessionsV2.getSessionDiff',
       'cliSessionsV2.unshare',
       'activeSessions.list',
+      'activeSessions.scopedRoster',
+      'activeSessions.listInstances',
     ],
-    note: 'POST /api/session/:sessionId/share maps to cliSessionsV2.share which is intentionally guarded in GUARDED_MCP_TARGETS.',
+  },
+  'session-ingest/share-guarded': {
+    service: 'session-ingest',
+    routes: ['POST /api/session/:sessionId/share'],
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Public session sharing maps to cliSessionsV2.share, which is intentionally guarded in GUARDED_MCP_TARGETS.',
   },
   'session-sync/sessions': {
     service: 'session-sync',
@@ -818,6 +823,18 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
       'webhookTriggers.getRequestLogs',
     ],
   },
+  'webhook-agent-ingest/inbound-and-callbacks': {
+    service: 'webhook-agent-ingest',
+    routes: [
+      'ALL /inbound/user/:userId/:triggerId',
+      'ALL /inbound/org/:orgId/:triggerId',
+      'POST /api/callbacks/execution',
+    ],
+    status: 'excluded',
+    reason: 'webhook',
+    rationale:
+      'Inbound third-party webhook trigger receivers and internal execution callback endpoint.',
+  },
   'webhook-agent-ingest/triggers-write': {
     service: 'webhook-agent-ingest',
     routes: [
@@ -841,6 +858,8 @@ export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'audit-relay': 'Internal audit log ingestion relay.',
   'auto-routing-benchmark': 'Internal offline benchmark worker for auto-routing evaluation.',
   'code-review-infra': 'Internal code review infrastructure runner.',
+  'git-token-service':
+    'Internal POST-only /internal/* git provider credential proxy (GIT_TOKEN_LEGACY_AUDIENCES).',
   'gmail-push': 'Inbound Google Pub/Sub Gmail push webhook receiver.',
   'internal-read-proxy':
     'Internal STS-authenticated read proxy for Axiom, Sentry, PostHog, and DB.',

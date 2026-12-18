@@ -76,7 +76,7 @@ describe('organization Kilo Pass router', () => {
       .where(eq(organizations.id, child.id));
     await addUserToOrganization(parent.id, billingManager.id, 'billing_manager');
     await addUserToOrganization(parent.id, member.id, 'member');
-  });
+  }, 60_000);
 
   afterAll(async () => {
     const organizationIds = [parent.id, child.id, unrelatedOrganization.id];

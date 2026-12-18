@@ -20,6 +20,7 @@ import { RUNTIME_BASE_ABI } from '../sandbox-control/runtime-release.js';
 import { NetworkSecretConfigurationError } from '../network-secrets/errors.js';
 import {
   buildNetworkSecretGrants,
+  invalidateBuilderNetworkSecretCache,
   readBuildNetworkSecretGrants,
   networkSecretBuildRejection,
 } from './network-secrets.js';
@@ -990,7 +991,10 @@ export class EnvironmentBuildCoordinator {
         last_heartbeat_at: now,
         stage_times: withStage(build, 'capturing', now),
       });
-      if (captured !== null) await this.deps.armAlarm(now);
+      if (captured !== null) {
+        invalidateBuilderNetworkSecretCache(this.deps.store);
+        await this.deps.armAlarm(now);
+      }
       return 'ok';
     }
     await this.failRunning(build.id, result.reason, result.detail);
@@ -1533,7 +1537,7 @@ export class EnvironmentBuildCoordinator {
     const now = this.deps.now();
     const current = this.deps.store.build(buildId);
     if (current === null) return null;
-    return this.deps.store.transition(buildId, from, {
+    const stopping = this.deps.store.transition(buildId, from, {
       state: 'stopping',
       outcome,
       ...(failure.reason === undefined ? {} : { failure_reason: failure.reason }),
@@ -1541,6 +1545,8 @@ export class EnvironmentBuildCoordinator {
       next_cleanup_at: null,
       stage_times: withStage(current, 'stopping', now),
     });
+    if (stopping !== null) invalidateBuilderNetworkSecretCache(this.deps.store);
+    return stopping;
   }
 
   /** Non-secret provider reconciliation state, kept in the build row. */

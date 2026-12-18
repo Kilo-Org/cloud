@@ -1,23 +1,30 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptWithPublicKey } from '@kilocode/encryption';
+import type * as EncryptionModule from '@kilocode/encryption';
+import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import { mintNetworkSecretGrants } from '../network-secrets/grants.js';
 import { createControlPlaneCredential } from '../sandbox-control/managed-credential.js';
+import type * as SecretsModule from '../secrets.js';
 import type { Env } from '../types.js';
-import { resolveBuilderNetworkSecret } from './network-secrets.js';
-import type { BuildRow } from './store.js';
+import { EnvironmentBuildCoordinator, type CoordinatorDeps } from './coordinator.js';
+import {
+  invalidateBuilderNetworkSecretCache,
+  resolveBuilderNetworkSecret,
+} from './network-secrets.js';
+import type { BuildRow, BuildStore } from './store.js';
 
 const readSecret = vi.hoisted(() => vi.fn());
 const decryptSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('../secrets.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../secrets.js')>()),
+  ...(await importOriginal<typeof SecretsModule>()),
   readCloudAgentNextSecret: readSecret,
 }));
 
 vi.mock('@kilocode/encryption', async importOriginal => {
-  const actual = await importOriginal<typeof import('@kilocode/encryption')>();
+  const actual = await importOriginal<typeof EncryptionModule>();
   return {
     ...actual,
     decryptWithPrivateKey: (
@@ -92,10 +99,7 @@ function makeEnv(overrides: Record<string, unknown> = {}): Env {
   } as unknown as Env;
 }
 
-function makeBuild(
-  grantsJson: string,
-  overrides: Record<string, unknown> = {}
-): BuildRow {
+function makeBuild(grantsJson: string, overrides: Record<string, unknown> = {}): BuildRow {
   return {
     id: 'build-1',
     input: INPUT_JSON,
@@ -105,6 +109,7 @@ function makeBuild(
     created_at: NOW - 1_000,
     deadline_at: DEADLINE,
     actor_user_id: 'user-1',
+    stage_times: '{}',
     ...overrides,
   } as unknown as BuildRow;
 }
@@ -301,7 +306,7 @@ describe('resolveBuilderNetworkSecret', () => {
     const pending = run({ store, credential: alias });
     expect(store.activeBuild).toHaveBeenCalled();
     state.build = { ...state.build, state: 'stopping' } as BuildRow;
-    releaseKey?.(privateKeyPem);
+    if (releaseKey !== undefined) releaseKey(privateKeyPem);
 
     await expect(pending).resolves.toBeNull();
     expect(readSecret).toHaveBeenCalledTimes(1);
@@ -332,8 +337,8 @@ describe('resolveBuilderNetworkSecret', () => {
     await expect(run({ store, credential: alias, now: clock })).resolves.toBeNull();
   });
 
-  it('bounds the decrypted secret cache size per store', async () => {
-    const entries = Array.from({ length: 17 }, (_, index) => ({
+  it('caches every secret a build may carry without eviction', async () => {
+    const entries = Array.from({ length: NETWORK_SECRET_LIMITS.MAX_SECRETS }, (_, index) => ({
       key: `SERVICE_TOKEN_${index}`,
       value: `value-${index}`,
       hosts: ['api.example.com'],
@@ -352,15 +357,72 @@ describe('resolveBuilderNetworkSecret', () => {
     await expect(
       run({ store, credential: grantFor(grants, entries[0].key).alias })
     ).resolves.toMatchObject({ type: 'network', value: entries[0].value });
-    expect(readSecret).toHaveBeenCalledTimes(entries.length + 1);
-    expect(decryptSpy).toHaveBeenCalledTimes(entries.length + 1);
+    expect(readSecret).toHaveBeenCalledTimes(entries.length);
+    expect(decryptSpy).toHaveBeenCalledTimes(entries.length);
 
     const lastEntry = entries[entries.length - 1];
     if (!lastEntry) throw new Error('Missing last secret entry');
     await expect(
       run({ store, credential: grantFor(grants, lastEntry.key).alias })
     ).resolves.toMatchObject({ type: 'network', value: lastEntry.value });
-    expect(readSecret).toHaveBeenCalledTimes(entries.length + 1);
-    expect(decryptSpy).toHaveBeenCalledTimes(entries.length + 1);
+    expect(readSecret).toHaveBeenCalledTimes(entries.length);
+    expect(decryptSpy).toHaveBeenCalledTimes(entries.length);
+  });
+
+  it('drops cached state and decrypted secrets when the store cache is invalidated', async () => {
+    const grants = makeGrants();
+    const { store } = makeStore(makeBuild(JSON.stringify(grants)));
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+
+    await expect(run({ store, credential: alias })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    invalidateBuilderNetworkSecretCache(store);
+    await expect(run({ store, credential: alias })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops cached secrets when the coordinator stops the preparing build', async () => {
+    const grants = makeGrants();
+    let build = makeBuild(JSON.stringify(grants));
+    const store = {
+      environment: vi.fn(() => ({ environmentId: ENVIRONMENT_ID, deletedAt: null })),
+      activeBuild: vi.fn(() => build),
+      build: vi.fn((buildId: string) => (buildId === build.id ? build : null)),
+      transition: vi.fn((buildId: string, from: readonly string[], patch: object) => {
+        if (buildId !== build.id || !from.includes(build.state)) return null;
+        build = { ...build, ...patch } as BuildRow;
+        return build;
+      }),
+    };
+    const coordinator = new EnvironmentBuildCoordinator(ENVIRONMENT_ID, {
+      now: () => NOW,
+      armAlarm: vi.fn(async () => {}),
+      store: store as unknown as BuildStore,
+    } as unknown as CoordinatorDeps);
+    const alias = grantFor(grants, 'SERVICE_TOKEN').alias;
+
+    await expect(run({ store, credential: alias })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(decryptSpy).toHaveBeenCalledTimes(1);
+
+    await coordinator.cancel(build.id);
+    build = { ...build, state: 'preparing' };
+
+    await expect(run({ store, credential: alias })).resolves.toMatchObject({
+      type: 'network',
+      value: 'synthetic-value',
+    });
+    expect(readSecret).toHaveBeenCalledTimes(2);
+    expect(decryptSpy).toHaveBeenCalledTimes(2);
   });
 });

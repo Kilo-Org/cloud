@@ -1,4 +1,4 @@
-import type { NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
+import { NETWORK_SECRET_LIMITS, type NetworkSecrets } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentBuildInput as ProfileBuildInput } from '@kilocode/cloud-agent-profile';
 import { decryptWithPrivateKey } from '@kilocode/encryption';
 import {
@@ -18,12 +18,7 @@ import {
 } from '../network-secrets/contract.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type { EnvironmentBuildTarget } from './target.js';
-import {
-  parseBuildInput,
-  type BuildInputRecord,
-  type BuildRow,
-  type BuildStore,
-} from './store.js';
+import { parseBuildInput, type BuildRow, type BuildStore } from './store.js';
 
 export function networkSecretBuildRejection(
   secrets: NetworkSecrets | undefined,
@@ -70,11 +65,12 @@ export function buildNetworkSecretEnvironment(
 }
 
 const NETWORK_SECRET_CACHE_TTL_MS = 5 * 60_000;
-const NETWORK_SECRET_CACHE_MAX_SECRETS = 16;
+// A build carries at most NETWORK_SECRET_LIMITS.MAX_SECRETS grants, so the per-store cache
+// holds every envelope the active build can resolve without evicting one before reuse.
+const NETWORK_SECRET_CACHE_MAX_SECRETS = NETWORK_SECRET_LIMITS.MAX_SECRETS;
 
 type CachedBuildNetworkSecrets = {
   signature: string;
-  input: BuildInputRecord;
   grants: ReturnType<typeof readBuildNetworkSecretGrants>;
   expiresAt: number;
 };
@@ -105,7 +101,7 @@ function clearCache(cache: BuilderNetworkSecretCache): void {
   cache.secrets.clear();
 }
 
-/** Drop a store's cached builder state and decrypted values on a terminal transition. */
+/** Drop a store's cached builder state and decrypted values after a build lifecycle change. */
 export function invalidateBuilderNetworkSecretCache(store: object): void {
   builderNetworkSecretCaches.delete(store);
 }
@@ -148,7 +144,6 @@ function readLiveBuilderBuild(input: {
   if (grants.length === 0) return null;
   const live: CachedBuildNetworkSecrets = {
     signature,
-    input: record,
     grants,
     expiresAt: Math.min(build.deadline_at, input.now + NETWORK_SECRET_CACHE_TTL_MS),
   };

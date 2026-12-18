@@ -67,19 +67,21 @@ export function createSharedWorktreeChanges(deps: {
       },
       transactionSync: <T>(callback: () => T) => deps.storage.transactionSync(callback),
     };
-    const previous = worktreeChangesSnapshotSchema.safeParse(storage.kv.get(WORKTREE_CHANGES_KEY));
-    if (!deleted() && input.saved) {
+    if (input.saved && !deleted()) {
       const saved = input.saved;
       const snapshot = worktreeChangesSnapshotSchema.parse(saved.snapshot);
+      const stored = storage.kv.get(WORKTREE_CHANGES_KEY);
+      const previous =
+        stored === undefined ? undefined : worktreeChangesSnapshotSchema.safeParse(stored);
       const canPromote =
-        storage.kv.get(WORKTREE_CHANGES_KEY) === undefined ||
+        stored === undefined ||
         (deps.storage.kv.get(`${prefix}source`) === 'migration' &&
-          previous.success &&
+          previous?.success === true &&
           Date.parse(snapshot.capturedAt) > Date.parse(previous.data.capturedAt));
       if (canPromote) {
         const revision = Math.max(
           snapshot.revision,
-          previous.success ? previous.data.revision + 1 : 1
+          previous?.success ? previous.data.revision + 1 : 1
         );
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
         const listedRevisions = new Map(
@@ -117,7 +119,7 @@ export function createSharedWorktreeChanges(deps: {
           deps.storage.kv.put(`${prefix}source`, 'migration');
         });
         deps.onSnapshot(context, revision);
-      } else if (previous.success && snapshot.revision > previous.data.revision) {
+      } else if (previous?.success && snapshot.revision > previous.data.revision) {
         const revision = snapshot.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Worktree revision exhausted');
         storage.kv.put(WORKTREE_CHANGES_KEY, { ...previous.data, revision });
@@ -137,10 +139,11 @@ export function createSharedWorktreeChanges(deps: {
         const result = await deps.capture({ operation, session: context.session, payload });
         if (deleted())
           return { ok: false, code: 'not_ready', message: 'Worktree deleted', retryable: false };
+        if (!result.ok) return { ok: false, ...result.error };
         const current = worktreeChangesSnapshotSchema.safeParse(
           storage.kv.get(WORKTREE_CHANGES_KEY)
         );
-        if (result.ok && current.success && current.data.revision >= payload.revision) {
+        if (current.success && current.data.revision >= payload.revision) {
           return {
             ok: false,
             code: 'stale',
@@ -148,7 +151,7 @@ export function createSharedWorktreeChanges(deps: {
             retryable: true,
           };
         }
-        return result.ok ? result : { ok: false, ...result.error };
+        return result;
       },
       waitUntil: () => {},
     });

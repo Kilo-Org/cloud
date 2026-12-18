@@ -1,5 +1,5 @@
 import { Effect, Option, Ref, Stream } from 'effect';
-import type { ModelError, ModelUsage } from './model.js';
+import { ModelError, type ModelUsage, type StopReason } from './model.js';
 import { appendTurn, sinceSummary } from './session.js';
 import { onStore, type StoreError } from './storage.js';
 import { countUsage } from './usage.js';
@@ -72,6 +72,24 @@ const isFull = (wiring: Wiring): Effect.Effect<boolean> =>
   );
 
 /**
+ * Checks that a summary reply is one, rather than an empty record or a tool
+ * request that would drop the earlier conversation from the model's context.
+ */
+const checkedSummary = (said: string, stop: StopReason): Effect.Effect<string, ModelError> => {
+  if (stop === 'tools') {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser asked for a tool' })
+    );
+  }
+  if (said.length === 0) {
+    return Effect.fail(
+      new ModelError({ reason: 'stream', cause: 'the summariser returned no text' })
+    );
+  }
+  return Effect.succeed(said);
+};
+
+/**
  * Asks the model to summarise what the session holds now.
  *
  * The counts go into the session's total. A summary is a call like any other
@@ -110,9 +128,17 @@ const summaryOf = (wiring: Wiring): Effect.Effect<string, ModelError> =>
       .pipe(
         Stream.tap(event => (event.kind === 'done' ? countUsage(wiring, event) : Effect.void)),
         Stream.runFold(
-          () => '',
-          (held, event) => (event.kind === 'delta' ? held + event.text : held)
-        )
+          (): { said: string; stop: StopReason } => ({ said: '', stop: 'unknown' }),
+          (held, event) => {
+            if (event.kind === 'delta') {
+              held.said += event.text;
+            } else if (event.kind === 'done') {
+              held.stop = event.stop;
+            }
+            return held;
+          }
+        ),
+        Effect.flatMap(({ said, stop }) => checkedSummary(said, stop))
       );
   });
 

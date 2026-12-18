@@ -507,7 +507,8 @@ describe('runAutoCommit', () => {
     mockHasGitUpstream.mockResolvedValue(tracking);
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/feature/topic\n');
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}')
+        return tracking ? ok('origin/feature/topic\n') : { ...ok(), exitCode: 1 };
       if (args[0] === 'status') return ok(' M file.ts');
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -550,10 +551,13 @@ describe('runAutoCommit', () => {
   });
 
   it('re-checks the tracking state after committing before pushing', async () => {
-    mockHasGitUpstream.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     mockGetCurrentBranch.mockResolvedValue('feature/topic');
+    let upstreamReads = 0;
     mockGit.mockImplementation(async args => {
-      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') return ok('origin/main\n');
+      if (args[0] === 'rev-parse' && args.at(-1) === '@{u}') {
+        upstreamReads += 1;
+        return upstreamReads === 1 ? { ...ok(), exitCode: 1 } : ok('origin/main\n');
+      }
       if (args[0] === 'status') return ok(' M file.ts');
       if (args.includes('reflog')) return raw(`${commitHash}\n`);
       if (args.includes('cat-file')) return commitObject('test commit');
@@ -586,6 +590,7 @@ describe('runAutoCommit', () => {
         data: expect.objectContaining({ message: 'No uncommitted changes' }),
       })
     );
+    expect(mockGit.mock.calls.map(([args]) => args)).toEqual([['status', '--porcelain']]);
   });
 
   it('commits and pushes on a feature branch', async () => {
@@ -605,6 +610,11 @@ describe('runAutoCommit', () => {
         commitMessage: 'test commit',
       })
     );
+    expect(
+      mockGit.mock.calls.filter(
+        ([args]) => args[0] === 'rev-parse' && args.at(-1) === '@{u}'
+      )
+    ).toHaveLength(2);
   });
 
   it.each(['unknown', 'failed'] as const)(
@@ -884,8 +894,8 @@ describe('runAutoCommit', () => {
     expect(await pending).toEqual({ success: false, error: 'Task cancelled' });
     expect(request.signal.reason).toBe(reason);
     expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
-      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
       ['status', '--porcelain'],
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
     ]);
   });
 
@@ -978,8 +988,8 @@ describe('runAutoCommit', () => {
   it('redacts authenticated GitHub remotes from push failure events', async () => {
     mockGetCurrentBranch.mockResolvedValue('feature/cool-stuff');
     mockGit
-      .mockResolvedValueOnce(ok('origin/feature/cool-stuff\n'))
       .mockResolvedValueOnce(ok(' M file.ts'))
+      .mockResolvedValueOnce(ok('origin/feature/cool-stuff\n'))
       .mockResolvedValueOnce(ok())
       .mockResolvedValueOnce(ok('[feature/cool-stuff abc1234] test commit'))
       .mockResolvedValueOnce(raw(`${commitHash}\n`))
@@ -1851,8 +1861,8 @@ describe('runAutoCommit', () => {
       expect(request.signal.reason).toBe(reason);
       expect(result).toEqual({ success: false, error: 'Task cancelled' });
       expect(mockGit.mock.calls.map(([args]) => args)).toEqual([
-        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
         ['status', '--porcelain'],
+        ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
       ]);
       expect(events.map(event => event.data.message)).toEqual([
         'Generating commit message...',
@@ -1894,6 +1904,9 @@ describe('runAutoCommit', () => {
         ([args]) => args.includes('update-ref') && args.includes(signedServerCommit)
       )
     ).toBe(true);
+    expect(
+      mockGit.mock.calls.filter(([args]) => args[0] === 'rev-parse' && args.at(-1) === '@{u}')
+    ).toHaveLength(3);
     expect(events.at(-1)?.data).toMatchObject({
       success: true,
       commitHash: signedServerCommit,

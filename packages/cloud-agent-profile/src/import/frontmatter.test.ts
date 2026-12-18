@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { parseFrontmatter } from './frontmatter';
+import { MAX_IMPORT_CONFIG_NESTING_DEPTH } from './limits';
 
 describe('parseFrontmatter', () => {
   test('preserves prototype-like keys as data and detects duplicates', () => {
@@ -175,5 +176,23 @@ describe('parseFrontmatter', () => {
       status: 'error',
       message: 'Duplicate key "description" in frontmatter',
     });
+  });
+
+  test('bounds nested map depth', () => {
+    const nested = (levels: number) => {
+      const lines = ['---'];
+      for (let index = 0; index < levels - 1; index += 1) {
+        lines.push(`${'  '.repeat(index)}level${index}:`);
+      }
+      lines.push(`${'  '.repeat(levels - 1)}leaf: value`, '---', 'Body');
+      return lines.join('\n');
+    };
+
+    expect(parseFrontmatter(nested(MAX_IMPORT_CONFIG_NESTING_DEPTH)).status).toBe('ok');
+    const overLimit = parseFrontmatter(nested(MAX_IMPORT_CONFIG_NESTING_DEPTH + 1));
+    expect(overLimit.status).toBe('error');
+    if (overLimit.status === 'error') {
+      expect(overLimit.message).toContain(String(MAX_IMPORT_CONFIG_NESTING_DEPTH));
+    }
   });
 });

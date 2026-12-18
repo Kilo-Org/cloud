@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { isReservedAgentSlug, RESERVED_AGENT_SLUGS } from '@kilocode/app-shared/agent-profile';
+import { AGENT_OPTIONS_MAX_DEPTH, AGENT_PERMISSION_MAX_PATTERNS } from '@kilocode/db/schema-types';
 import { agentCreateInputSchema, agentUpdateInputSchema, BUILTIN_AGENT_SLUGS } from './agents';
 
 describe('agentCreateInputSchema slug', () => {
@@ -62,5 +63,51 @@ describe('BUILTIN_AGENT_SLUGS', () => {
   test('leaves a profile id that belongs to no CLI agent alone', () => {
     expect(isReservedAgentSlug('reviewer')).toBe(false);
     expect(BUILTIN_AGENT_SLUGS.has('reviewer')).toBe(false);
+  });
+});
+
+describe('agent input config bounds', () => {
+  const nestedOptions = (levels: number): Record<string, unknown> => {
+    let value: unknown = 'leaf';
+    for (let index = 0; index < levels; index += 1) value = { nested: value };
+    return value as Record<string, unknown>;
+  };
+  const widePatterns = () =>
+    Object.fromEntries(
+      Array.from({ length: AGENT_PERMISSION_MAX_PATTERNS + 1 }, (_, index) => [
+        `pattern${index}`,
+        'allow',
+      ])
+    );
+
+  test('rejects deeply nested options and oversized permission maps', () => {
+    for (const schema of [agentCreateInputSchema, agentUpdateInputSchema]) {
+      expect(
+        schema.safeParse({
+          slug: 'reviewer',
+          name: 'Reviewer',
+          config: { options: nestedOptions(AGENT_OPTIONS_MAX_DEPTH + 1) },
+        }).success
+      ).toBe(false);
+      expect(
+        schema.safeParse({
+          slug: 'reviewer',
+          name: 'Reviewer',
+          config: { permission: { bash: widePatterns() } },
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  test('create and update schemas accept legitimate configs', () => {
+    const config = {
+      prompt: 'You review',
+      permission: { bash: { 'git *': 'allow' } },
+      options: { nested: { enabled: true } },
+    };
+    expect(
+      agentCreateInputSchema.safeParse({ slug: 'reviewer', name: 'Reviewer', config }).success
+    ).toBe(true);
+    expect(agentUpdateInputSchema.safeParse({ slug: 'reviewer', config }).success).toBe(true);
   });
 });

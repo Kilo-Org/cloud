@@ -2,9 +2,11 @@
 import {
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_REFRESH_TOKEN_PREFIX,
+  decodeBase64Url,
   encodeBase64Url,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import {
   authorizationCode,
   authorize,
@@ -458,5 +460,76 @@ describe('token exchange per environment', () => {
       scopes: REQUESTED_SCOPES,
     });
     expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
+  });
+});
+
+const proofClaimsSchema = z.object({ nonce: z.string().optional() });
+
+/** An issuer of its own, so the nonce one test leaves behind never reaches another. */
+const nonceTarget = (): UtsTarget => ({
+  ...production,
+  issuer: `https://${crypto.randomUUID()}.uts.example.test`,
+});
+
+const nonceChallenge = (fresh?: string) =>
+  Response.json(
+    { error: 'use_dpop_nonce' },
+    { headers: fresh === undefined ? {} : { 'DPoP-Nonce': fresh }, status: 400 }
+  );
+
+/** Answers each `/token` call by its 1-based number; returns the nonce each proof carried. */
+function nonceIssuer(answer: (call: number) => Response): (string | undefined)[] {
+  const nonces: (string | undefined)[] = [];
+  const fetcher: typeof fetch = (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const [, claims = ''] = (request.headers.get('DPoP') ?? '').split('.');
+    const proof: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(claims)));
+    nonces.push(proofClaimsSchema.parse(proof).nonce);
+    return Promise.resolve(answer(nonces.length));
+  };
+  vi.stubGlobal('fetch', fetcher);
+  return nonces;
+}
+
+describe('RFC 9449 DPoP server nonce', () => {
+  const refresh: Parameters<typeof mintTokens>[2] = {
+    fields: { grant_type: 'refresh_token', refresh_token: canonical },
+    scopes: REQUESTED_SCOPES,
+  };
+
+  it('answers a use_dpop_nonce refusal once with its nonce and proves the next mint with the latest one', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(call =>
+      call === 1
+        ? nonceChallenge('nonce-1')
+        : Response.json(tokenBody(target), { headers: { 'DPoP-Nonce': `nonce-${call}` } })
+    );
+
+    const minted = await mintTokens(target, keys, refresh);
+    expect([...minted.tokens.keys()]).toStrictEqual([...REQUESTED_SCOPES]);
+    await mintTokens(target, keys, refresh);
+
+    expect(nonces).toStrictEqual([undefined, 'nonce-1', 'nonce-2']);
+  });
+
+  it('stops after one retry when the issuer refuses the fresh nonce too', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(call => nonceChallenge(`nonce-${call}`));
+
+    await expect(mintTokens(target, keys, refresh)).rejects.toMatchObject({ reason: 'issuer' });
+
+    expect(nonces).toStrictEqual([undefined, 'nonce-1']);
+  });
+
+  it('does not retry a use_dpop_nonce refusal that names no nonce', async () => {
+    const target = nonceTarget();
+    const keys = await generateDeviceKey();
+    const nonces = nonceIssuer(() => nonceChallenge());
+
+    await expect(mintTokens(target, keys, refresh)).rejects.toMatchObject({ reason: 'issuer' });
+
+    expect(nonces).toStrictEqual([undefined]);
   });
 });

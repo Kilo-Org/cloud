@@ -58,6 +58,9 @@ SQL
   {
     echo 'BEGIN;'
     while IFS= read -r tag; do
+      if [[ "$tag" == 0391_burly_texas_twister ]]; then
+        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLES TO anon, authenticated, service_role;'
+      fi
       if [[ "$tag" == "$upgrade_tag" ]]; then
         printf '\\i %s/browser-acl-upgrade.sql\n' "$acl_dir"
       fi
@@ -71,6 +74,7 @@ SQL
         echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated, service_role;'
       fi
       if [[ "$tag" == "$upgrade_tag" ]]; then
+        echo 'ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;'
         echo 'DO $$ BEGIN PERFORM pg_temp.assert_browser_acl_upgrade(false); END $$;'
         echo 'DROP TABLE public.browser_acl_upgrade_control;'
         printf '\\echo PASS 0392 upgrade: seeded grants removed, unrelated access retained\n'

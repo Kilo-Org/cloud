@@ -3564,6 +3564,13 @@
       "when": 1797586737955,
       "tag": "0508_usage_hourly_repairs",
       "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1797590000000,
+      "tag": "0509_restrict_web_browser_supabase_roles",
+      "breakpoints": true
     }
   ]
 }

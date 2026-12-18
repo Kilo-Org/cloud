@@ -595,6 +595,7 @@ describe('session and API token reset mutations', () => {
     await createAppShellHandoff({
       userId: user.id,
       targetPath: '/app-shell/github-app',
+      utsSessionId: 'uts-session-1',
     });
     const caller = await createCallerForUser(user.id);
 
@@ -646,6 +647,7 @@ describe('session and API token reset mutations', () => {
     const handoff = await createAppShellHandoff({
       userId: user.id,
       targetPath: '/app-shell/github-app',
+      utsSessionId: 'uts-session-1',
     });
     const caller = await createCallerForUser(user.id);
 
@@ -656,7 +658,9 @@ describe('session and API token reset mutations', () => {
     expect(updated.web_session_pepper).not.toBe('web-session-pepper-before');
     expect(updated.api_token_pepper).toBe('api-pepper-before');
     // A hand-off minted before the sign-out cannot open a shell after it.
-    await expect(consumeAppShellHandoff(handoff)).resolves.toBeNull();
+    await expect(
+      consumeAppShellHandoff(handoff, async () => ({ userId: user.id, sessionId: 'uts-session-1' }))
+    ).resolves.toBeNull();
     expect(securityPushes()).toEqual([
       {
         recipientUserId: user.id,
@@ -897,6 +901,7 @@ describe('session and API token reset mutations', () => {
     const handoff = await createAppShellHandoff({
       userId: target.id,
       targetPath: '/app-shell/connected-accounts',
+      utsSessionId: 'uts-session-1',
     });
     const caller = await createSessionCallerForUser(admin.id);
 
@@ -906,7 +911,12 @@ describe('session and API token reset mutations', () => {
     expect(updated.web_session_pepper).toEqual(expect.any(String));
     expect(updated.web_session_pepper).not.toBe('web-session-pepper-before');
     expect(updated.api_token_pepper).toBe('api-pepper-before');
-    await expect(consumeAppShellHandoff(handoff)).resolves.toBeNull();
+    await expect(
+      consumeAppShellHandoff(handoff, async () => ({
+        userId: target.id,
+        sessionId: 'uts-session-1',
+      }))
+    ).resolves.toBeNull();
     expect(securityPushes()).toEqual([
       {
         recipientUserId: target.id,

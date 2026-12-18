@@ -886,7 +886,7 @@ export async function settleWorkosMethod(
     });
     // The relink carries the passkey removal as `delete_passkeys`, so no standalone removal is
     // queued ahead of the method the relink keeps.
-    await deleteUserPasskeys(tx, user.id);
+    await deleteUserPasskeys(tx, user.id, { kind: 'covered', by: 'workos-relink' });
   }
   // Delegated credentials prove the removed methods, not the WorkOS claim:
   // a personal ChatGPT connection (the removed OpenAI method's grant) and
@@ -2288,7 +2288,7 @@ export async function anonymizeCloudUserData(
   // Passkey credentials are PII: the credential id, public key and user-facing
   // label identify the user's device. Consumed sign-in tickets are removed too:
   // their `kilo_user_id` still names the deleted account.
-  await deleteUserPasskeys(tx, userId);
+  await deleteUserPasskeys(tx, userId, { kind: 'covered', by: 'account-deleted' });
   await deleteUserBrowserAuthorities(tx, userId);
   // Step-up challenges and proofs are PII and session-bound; a deleted account
   // must not leave either behind.

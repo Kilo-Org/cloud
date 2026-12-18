@@ -219,7 +219,10 @@ export async function resetAccountToMagicLink(
       stepUp: 'account_recovery',
       deviceSession: 'account_recovery',
     });
-    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId);
+    const removedPasskeyCount = await deleteUserPasskeys(tx, kiloUserId, {
+      kind: 'covered',
+      by: 'credential-reset',
+    });
     if (!held && webAuthorityEnabled()) await enqueueUserAuthority(tx, kiloUserId, reset);
 
     return {

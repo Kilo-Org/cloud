@@ -1,4 +1,5 @@
-// Oxlint JS plugin: drizzle enforce-delete-with-where / enforce-update-with-where.
+// Oxlint JS plugin: drizzle enforce-delete-with-where / enforce-update-with-where /
+// credential-delete-owner.
 
 function isDrizzleObjName(name, drizzleObjectName) {
   if (typeof drizzleObjectName === 'string') return name === drizzleObjectName;
@@ -135,9 +136,65 @@ function createRule(method, messageId) {
   };
 }
 
+const CREDENTIAL_TABLES = new Set(['user_auth_provider', 'passkey_credentials']);
+
+function credentialTable(node, aliases) {
+  if (!node) return null;
+  if (node.type === 'Identifier') {
+    return aliases.get(node.name) ?? (CREDENTIAL_TABLES.has(node.name) ? node.name : null);
+  }
+  if (
+    node.type === 'MemberExpression' &&
+    !node.computed &&
+    node.property.type === 'Identifier' &&
+    CREDENTIAL_TABLES.has(node.property.name)
+  ) {
+    return node.property.name;
+  }
+  return null;
+}
+
+// UTS signs in from its own copy of each account's methods and passkeys, so a Web-only delete
+// leaves the method usable there. Only the owner files allowed in .oxlintrc.json may delete these
+// rows, and each one queues the UTS effect that removes the method in UTS as well.
+const credentialDeleteOwner = {
+  meta: {
+    type: 'problem',
+    messages: {
+      credentialDeleteOwner:
+        'Deleting `{{ table }}` rows here leaves the method usable in UTS. Delete through an owner that queues the UTS authority effect (unlinkAuthProviderFromUser, deletePasskey, deleteUserPasskeys, resetAccountToMagicLink, settleWorkosMethod, anonymizeCloudUserData, the Apple notification route).',
+    },
+    schema: [],
+  },
+  create(context) {
+    const aliases = new Map();
+    return {
+      ImportSpecifier(node) {
+        const imported =
+          node.imported.type === 'Identifier' ? node.imported.name : node.imported.value;
+        if (CREDENTIAL_TABLES.has(imported)) aliases.set(node.local.name, imported);
+      },
+      CallExpression(node) {
+        const callee = node.callee;
+        if (
+          callee.type !== 'MemberExpression' ||
+          callee.computed ||
+          callee.property.type !== 'Identifier' ||
+          callee.property.name !== 'delete'
+        ) {
+          return;
+        }
+        const table = credentialTable(node.arguments[0], aliases);
+        if (table) context.report({ node, messageId: 'credentialDeleteOwner', data: { table } });
+      },
+    };
+  },
+};
+
 module.exports = {
   rules: {
     'enforce-delete-with-where': createRule('delete', 'enforceDeleteWithWhere'),
     'enforce-update-with-where': createRule('update', 'enforceUpdateWithWhere'),
+    'credential-delete-owner': credentialDeleteOwner,
   },
 };

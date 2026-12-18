@@ -117,7 +117,8 @@
     "@next/next/no-head-import-in-document": "error",
     "@next/next/no-script-component-in-head": "error",
     "drizzle/enforce-delete-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
-    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }]
+    "drizzle/enforce-update-with-where": ["error", { "drizzleObjectName": ["db", "ctx.db"] }],
+    "drizzle/credential-delete-owner": "error"
   },
   "overrides": [
     {
@@ -271,6 +272,26 @@
         "@typescript-eslint/no-unsafe-assignment": "off",
         "@typescript-eslint/no-unsafe-return": "off",
         "@typescript-eslint/unbound-method": "off"
+      }
+    },
+    {
+      // The owners of sign-in method and passkey deletes. Each queues the UTS effect that removes
+      // the method in UTS too, and the credential-delete-authority suite proves it. Tests and
+      // local seeds reset fixtures.
+      "files": [
+        "apps/web/src/app/api/auth/apple-notifications/route.ts",
+        "apps/web/src/lib/auth/passkey.ts",
+        "apps/web/src/lib/user/account-recovery.ts",
+        "apps/web/src/lib/user/index.ts",
+        "apps/web/src/lib/user/session-revocation.ts",
+        "dev/seed/**/*.ts",
+        "**/*.test.ts",
+        "**/*.test.tsx",
+        "**/__tests__/**/*.ts",
+        "**/__tests__/**/*.tsx"
+      ],
+      "rules": {
+        "drizzle/credential-delete-owner": "off"
       }
     }
   ]

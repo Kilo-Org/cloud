@@ -110,6 +110,14 @@ export async function revokeUserSessions(
 }
 
 /**
+ * How UTS learns that a user's passkeys are gone: the call emits one `credential-removal` per
+ * passkey, or the caller's own authority effect already removes every passkey in UTS.
+ */
+export type PasskeyRemovalAuthority =
+  | { kind: 'emit'; actor: string }
+  | { kind: 'covered'; by: 'credential-reset' | 'workos-relink' | 'account-deleted' };
+
+/**
  * Deletes a user's passkeys and every passkey ceremony still bound to them.
  *
  * Open challenges are dropped so a pending registration or authentication
@@ -121,7 +129,7 @@ export async function revokeUserSessions(
 export async function deleteUserPasskeys(
   tx: DrizzleTransaction,
   kiloUserId: string,
-  authorityActor?: string
+  authority: PasskeyRemovalAuthority
 ): Promise<number> {
   const removed = await tx
     .delete(passkey_credentials)
@@ -141,12 +149,12 @@ export async function deleteUserPasskeys(
   await tx
     .delete(web_browser_continuations)
     .where(eq(web_browser_continuations.user_id, kiloUserId));
-  if (authorityActor && webAuthorityEnabled()) {
+  if (authority.kind === 'emit' && webAuthorityEnabled()) {
     await enqueueUserAuthority(
       tx,
       kiloUserId,
       ...removed.map(({ credential_id }) =>
-        credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, authorityActor)
+        credentialRemovalAuthorityEvent({ kind: 'passkey', credential_id }, authority.actor)
       )
     );
   }

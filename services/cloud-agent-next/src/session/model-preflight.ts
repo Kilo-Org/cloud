@@ -19,21 +19,39 @@ type StoredSessionPreflightInput = {
   cloudAgentSessionId: string;
   procedure: string;
   replayBudget?: DOReplayBudget;
+  /** Already-fetched session metadata to reuse instead of an additional DO read. */
+  metadata?: CloudAgentSessionState;
 };
 
 type ExistingPromptModelPreflightInput = StoredSessionPreflightInput & {
   requestedModel?: string;
 };
 
+function assertPrefetchedMetadataIdentity(
+  metadata: CloudAgentSessionState,
+  userId: string,
+  sessionId: string
+): void {
+  if (metadata.identity.userId !== userId || metadata.identity.sessionId !== sessionId) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session metadata identity mismatch' });
+  }
+}
+
 async function requireSessionMetadata(
   input: StoredSessionPreflightInput
 ): Promise<CloudAgentSessionState> {
-  const metadata = await fetchSessionMetadata(
-    input.env,
-    input.userId,
-    input.cloudAgentSessionId,
-    input.replayBudget
-  );
+  const prefetched = input.metadata;
+  if (prefetched !== undefined) {
+    assertPrefetchedMetadataIdentity(prefetched, input.userId, input.cloudAgentSessionId);
+  }
+  const metadata =
+    prefetched ??
+    (await fetchSessionMetadata(
+      input.env,
+      input.userId,
+      input.cloudAgentSessionId,
+      input.replayBudget
+    ));
   if (!metadata) {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
   }

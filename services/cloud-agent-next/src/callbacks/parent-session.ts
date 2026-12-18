@@ -115,13 +115,11 @@ export async function deliverWorkspaceSessionCallback(
   }
 
   try {
-    const workspace = await resolveCallbackWorkspace(
-      env,
-      source.userId,
-      job.payload.cloudAgentSessionId
-    );
-    // The named chat only. A deleted target fails rather than moving to another chat.
-    const target = await fetchSessionMetadata(env, source.userId, targetSessionId);
+    const [workspace, target] = await Promise.all([
+      resolveCallbackWorkspace(env, source.userId, job.payload.cloudAgentSessionId),
+      // The named chat only. A deleted target fails rather than moving to another chat.
+      fetchSessionMetadata(env, source.userId, targetSessionId),
+    ]);
     if (
       !target ||
       target.identity.sessionId !== targetSessionId ||
@@ -151,7 +149,7 @@ export async function deliverWorkspaceSessionCallback(
             : parentSessionCallbackPrompt(job.payload, targetSessionId),
         },
       },
-      { env, userId: source.userId },
+      { env, userId: source.userId, prefetchedMetadata: target },
       'workspace_session_callback'
     );
     return { type: 'success' };

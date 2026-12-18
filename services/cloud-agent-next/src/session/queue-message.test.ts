@@ -128,6 +128,46 @@ describe('preflightAndQueuePromptMessage', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  it('reuses prefetched metadata across preflight and queue admission', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+    const prefetchedMetadata = {
+      ...metadata,
+      identity: { ...metadata.identity, sessionId: 'workspace_existing' },
+    };
+
+    await preflightAndQueuePromptMessage(
+      { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+      { env, userId: 'user_abc', prefetchedMetadata },
+      'send'
+    );
+
+    expect(preflightSessionRuntime).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(preflightExistingPromptModel).toHaveBeenCalledWith(
+      expect.objectContaining({ metadata: prefetchedMetadata })
+    );
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects prefetched metadata with a mismatched identity', async () => {
+    const send = makeSend({ type: 'ok' });
+    const env = makeEnv({ send }) as Env;
+
+    await expect(
+      preflightAndQueuePromptMessage(
+        { cloudAgentSessionId: 'workspace_existing', turn: { type: 'prompt', prompt: 'hi' } },
+        { env, userId: 'user_abc', prefetchedMetadata: metadata },
+        'send'
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(fetchSessionMetadata).not.toHaveBeenCalled();
+    expect(preflightSessionRuntime).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it.each(['prompt', 'command'] as const)(
     'sends a %s once when a lost response is reported as retryable',
     async type => {

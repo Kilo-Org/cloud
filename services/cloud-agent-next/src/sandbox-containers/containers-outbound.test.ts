@@ -684,6 +684,29 @@ describe('ContainersOutbound runtime proxy origin', () => {
     );
   });
 
+  it('strips sandbox client-IP headers before forwarding to Session Sync', async () => {
+    const sessionSync = vi.fn(async (_request: Request) => new Response('synced'));
+    const worker = outbound({ containerId: 'container-1' }, {
+      ...env,
+      SESSION_SYNC: { fetch: sessionSync },
+    } as unknown as Partial<ContainersOutboundEnv>);
+    await worker.fetch(
+      new Request('https://session-sync.kiloapps.io/v1/auth/exchange', {
+        method: 'POST',
+        headers: {
+          'CF-Connecting-IP': '192.0.2.10',
+          'X-Forwarded-For': '198.51.100.20, 192.0.2.10',
+        },
+      })
+    );
+    const forwarded = sessionSync.mock.calls[0]?.[0];
+    expect(forwarded?.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(
+      await runtimeProxyOriginProof(env, 'container-1')
+    );
+    expect(forwarded?.headers.has('CF-Connecting-IP')).toBe(false);
+    expect(forwarded?.headers.has('X-Forwarded-For')).toBe(false);
+  });
+
   it.each(['https://example.com/api/profile', 'https://control.example.com/kilo/session'])(
     'strips the proof header from requests outside the facade: %s',
     async url => {

@@ -397,8 +397,8 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
     async maintainNoticeRows(batch) {
       requireBatchSize(batch, 5000);
       const statement = sql.raw(RETENTION_SQL.replaceAll('__BATCH__', String(batch)));
-      return store.drizzle(async db => {
-        const { rows } = await db.execute(statement);
+      return store.transaction(async tx => {
+        const { rows } = await tx.execute(statement);
         const counts = parseRetentionCounts(rows[0]);
         return [
           { kind: 'known_devices', deleted: counts.known_devices },

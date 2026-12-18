@@ -6,7 +6,11 @@ import {
 } from '@kilocode/uts-contracts';
 import pg from 'pg';
 import { describe, expect, it } from 'vitest';
-import { IdentityStore, IdentityStoreError } from '../../src/db/client';
+import {
+  IdentityStore,
+  IdentityStoreError,
+  TRANSACTION_LOCK_TIMEOUT,
+} from '../../src/db/client';
 import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
@@ -567,16 +571,20 @@ function retentionStore(options: { counts?: RetentionCounts; failure?: Error } =
       const text = typeof config === 'string' ? config : config.text;
       const values = maybeValues ?? (typeof config === 'string' ? [] : (config.values ?? []));
       queries.push({ text, values });
-      if (options.failure) throw options.failure;
-      const rows = [options.counts ?? { known_devices: 0, known_networks: 0, notices: 0 }];
-      return { rows, fields: [], rowCount: rows.length, command: 'SELECT' };
+      if (options.failure && text.includes('WITH stale_devices AS')) throw options.failure;
+      const rows =
+        text === 'COMMIT'
+          ? []
+          : [options.counts ?? { known_devices: 0, known_networks: 0, notices: 0 }];
+      const command = text === 'COMMIT' ? 'COMMIT' : text.startsWith('BEGIN') ? 'BEGIN' : 'SELECT';
+      return { rows, fields: [], rowCount: rows.length, command };
     },
   };
   return { queries, store: new IdentityStore(client as unknown as pg.Client) };
 }
 
 describe('notice retention', () => {
-  it('deletes all three retention kinds in one autocommit statement with SKIP LOCKED selections', async () => {
+  it('deletes all three retention kinds in one statement inside a bounded transaction with SKIP LOCKED selections', async () => {
     const batch = 17;
     const { queries, store } = retentionStore({
       counts: { known_devices: 2, known_networks: 0, notices: 7 },
@@ -587,8 +595,16 @@ describe('notice retention', () => {
       { kind: 'known_networks', deleted: 0 },
       { kind: 'notices', deleted: 7 },
     ]);
-    expect(queries).toHaveLength(1);
-    const [{ text, values }] = queries;
+    expect(queries).toHaveLength(3);
+    const [begin, statement, commit] = queries;
+    expect(begin.text).toContain('BEGIN;');
+    expect(begin.text).toContain("SET LOCAL statement_timeout = '5s'");
+    expect(begin.text).toContain(`SET LOCAL lock_timeout = '${TRANSACTION_LOCK_TIMEOUT}'`);
+    expect(begin.text).toContain("SET LOCAL transaction_timeout = '10s'");
+    expect(begin.values).toEqual([]);
+    expect(commit.text).toBe('COMMIT');
+    expect(commit.values).toEqual([]);
+    const { text, values } = statement;
     expect(text.trimStart().startsWith('WITH stale_devices AS')).toBe(true);
     expect(text).not.toMatch(/\b(?:BEGIN|COMMIT|ROLLBACK)\b/i);
     expect(text.match(/DELETE FROM/g) ?? []).toHaveLength(3);
@@ -629,6 +645,9 @@ describe('notice retention', () => {
       failure: 'retryable',
       sqlState: '57014',
     });
-    expect(queries).toHaveLength(1);
+    expect(queries).toHaveLength(3);
+    expect(queries[0].text).toContain('BEGIN;');
+    expect(queries[1].text.trimStart().startsWith('WITH stale_devices AS')).toBe(true);
+    expect(queries[2].text).toBe('ROLLBACK');
   });
 });

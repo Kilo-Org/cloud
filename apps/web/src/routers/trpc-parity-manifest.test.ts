@@ -1,6 +1,7 @@
 import { describe, expect, test } from '@jest/globals';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
 import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import {
   AUTO_EXCLUDED_WEB_API_PREFIXES,
@@ -13,6 +14,7 @@ import { rootRouter } from './root-router';
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const WEB_API_ROOT = path.join(REPO_ROOT, 'apps/web/src/app/api');
 const SERVICES_ROOT = path.join(REPO_ROOT, 'services');
+const ROUTE_FILE_PATTERN = /^route\.(?:[jt]sx?|mdx?)$/;
 
 /**
  * Frozen grandfathered backlog of pending routes and worker API groups.
@@ -34,6 +36,7 @@ const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
   '/api/marketplace/skills': true,
   '/api/models/stats': true,
   '/api/models/stats/[slug]': true,
+  '/api/organizations': true,
   '/api/organizations/[id]/browser-policy': true,
   '/api/organizations/[id]/defaults': true,
   '/api/organizations/[id]/guardrails': true,
@@ -45,29 +48,35 @@ const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
   '/api/public/leaderboard-model-usage': true,
   '/api/public/leaderboard-provider-race': true,
   '/api/public/oss-sponsors': true,
+  '/api/user': true,
   '/api/users/notifications': true,
 };
 
 const GRANDFATHERED_PENDING_WORKER_GROUPS: Readonly<Record<string, true>> = {
   'ai-attribution/tracking': true,
+  'auto-routing/cli-eval': true,
   'cloud-agent-next/hosted-workspaces': true,
   'kilo-chat/conversations-and-messages': true,
   'notifications/badges': true,
   'session-sync/sessions': true,
 };
 
+function stripRouteGroups(segments: readonly string[]): string[] {
+  return segments.filter(segment => !(segment.startsWith('(') && segment.endsWith(')')));
+}
+
 function walkRouteFiles(root: string): string[] {
   const results: string[] = [];
   for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || entry.name !== 'route.ts') continue;
+    if (!entry.isFile() || !ROUTE_FILE_PATTERN.test(entry.name)) continue;
     const fullPath = path.join(entry.parentPath, entry.name);
     const relativePosix = path.relative(root, fullPath).split(path.sep).join('/');
     if (AUTO_EXCLUDED_WEB_API_PREFIXES.some(prefix => relativePosix.startsWith(prefix))) {
       continue;
     }
-    const routeSuffix =
-      relativePosix === 'route.ts' ? '' : `/${relativePosix.slice(0, -'/route.ts'.length)}`;
-    results.push(`/api${routeSuffix}`);
+    const dirSegments = relativePosix.split('/').slice(0, -1);
+    const urlSegments = stripRouteGroups(dirSegments);
+    results.push(urlSegments.length === 0 ? '/api' : `/api/${urlSegments.join('/')}`);
   }
   return results.sort();
 }
@@ -86,7 +95,18 @@ function discoverRouteBearingWorkers(servicesRoot: string): string[] {
   return workers.sort();
 }
 
-function liveRootRouterProcedures(): Set<string> {
+function readProcedureType(entry: unknown): string {
+  if (typeof entry !== 'object' || entry === null || !('_def' in entry)) {
+    return '';
+  }
+  const { _def } = entry;
+  if (typeof _def !== 'object' || _def === null || !('type' in _def)) {
+    return '';
+  }
+  return typeof _def.type === 'string' ? _def.type : '';
+}
+
+function liveRootRouterProcedureTypes(): Map<string, string> {
   const def: unknown = rootRouter._def;
   if (typeof def !== 'object' || def === null || !('procedures' in def)) {
     throw new Error('rootRouter exposed no procedures record');
@@ -95,11 +115,85 @@ function liveRootRouterProcedures(): Set<string> {
   if (typeof procedures !== 'object' || procedures === null) {
     throw new Error('rootRouter exposed invalid procedures record');
   }
-  return new Set(Object.keys(procedures));
+  const result = new Map<string, string>();
+  for (const [procPath, procEntry] of Object.entries(procedures)) {
+    result.set(procPath, readProcedureType(procEntry));
+  }
+  return result;
+}
+
+function readServiceSources(serviceDir: string): string {
+  const srcRoot = path.join(serviceDir, 'src');
+  if (!fs.existsSync(srcRoot)) return '';
+  const chunks: string[] = [];
+  for (const entry of fs.readdirSync(srcRoot, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !/\.(?:ts|tsx|js|mjs)$/.test(entry.name)) continue;
+    if (/\.test\./.test(entry.name)) continue;
+    chunks.push(fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'));
+  }
+  // Also include packages/auto-routing-contracts when validating constant-backed paths in auto-routing.
+  const contractsPath = path.join(REPO_ROOT, 'packages/auto-routing-contracts/src/custom-router.ts');
+  if (path.basename(serviceDir) === 'auto-routing' && fs.existsSync(contractsPath)) {
+    chunks.push(fs.readFileSync(contractsPath, 'utf8'));
+  }
+  return chunks.join('\n');
+}
+
+function workerRouteExistsInSource(source: string, routeSpec: string): boolean {
+  if (routeSpec.startsWith('trpc:')) {
+    const procName = routeSpec.slice('trpc:'.length);
+    return source.includes(procName);
+  }
+  const spaceIndex = routeSpec.indexOf(' ');
+  const rawPath = spaceIndex === -1 ? routeSpec : routeSpec.slice(spaceIndex + 1);
+  if (rawPath === '/*') return true;
+  // Match full path or sub-router path after stripping a mounted prefix (/api, /api/kiloclaw, etc.).
+  if (source.includes(rawPath)) return true;
+  if (rawPath.startsWith('/api/kiloclaw/') && source.includes(rawPath.slice('/api/kiloclaw'.length))) {
+    return true;
+  }
+  if (rawPath.startsWith('/api/') && source.includes(rawPath.slice('/api'.length))) {
+    return true;
+  }
+  return false;
 }
 
 describe('tRPC parity manifest', () => {
-  const liveProcedures = liveRootRouterProcedures();
+  const liveProcedureTypes = liveRootRouterProcedureTypes();
+
+  function checkCoveredProcedures(
+    label: string,
+    procedures: readonly string[]
+  ): {
+    invalidProcedures: string[];
+    denylistedProcedures: string[];
+    guardedProcedures: string[];
+    nonCallableTypes: string[];
+  } {
+    const invalidProcedures: string[] = [];
+    const denylistedProcedures: string[] = [];
+    const guardedProcedures: string[] = [];
+    const nonCallableTypes: string[] = [];
+
+    for (const proc of procedures) {
+      const procType = liveProcedureTypes.get(proc);
+      if (procType === undefined) {
+        invalidProcedures.push(`${label} -> ${proc}`);
+        continue;
+      }
+      if (procType !== 'query' && procType !== 'mutation') {
+        nonCallableTypes.push(`${label} -> ${proc} (${procType || 'unknown'})`);
+      }
+      if (isDenylistedPath(proc)) {
+        denylistedProcedures.push(`${label} -> ${proc}`);
+      }
+      if (isGuardedMcpTarget(proc)) {
+        guardedProcedures.push(`${label} -> ${proc}`);
+      }
+    }
+
+    return { invalidProcedures, denylistedProcedures, guardedProcedures, nonCallableTypes };
+  }
 
   test('every non-auto-excluded apps/web/src/app/api route is accounted for with no stale entries', () => {
     const discovered = walkRouteFiles(WEB_API_ROOT);
@@ -111,25 +205,31 @@ describe('tRPC parity manifest', () => {
     expect({ missing, stale }).toEqual({ missing: [], stale: [] });
   });
 
-  test('WEB_API_TRPC_PARITY covered procedures exist in live rootRouter and are MCP-publishable', () => {
+  test('WEB_API_TRPC_PARITY covered procedures exist in live rootRouter and are unguarded MCP queries/mutations', () => {
     const invalidProcedures: string[] = [];
     const denylistedProcedures: string[] = [];
+    const guardedProcedures: string[] = [];
+    const nonCallableTypes: string[] = [];
 
     for (const [route, entry] of Object.entries(WEB_API_TRPC_PARITY)) {
       if (entry.status !== 'covered') continue;
-      for (const proc of entry.procedures) {
-        if (!liveProcedures.has(proc)) {
-          invalidProcedures.push(`${route} -> ${proc}`);
-        }
-        if (isDenylistedPath(proc)) {
-          denylistedProcedures.push(`${route} -> ${proc}`);
-        }
-      }
+      const checked = checkCoveredProcedures(route, entry.procedures);
+      invalidProcedures.push(...checked.invalidProcedures);
+      denylistedProcedures.push(...checked.denylistedProcedures);
+      guardedProcedures.push(...checked.guardedProcedures);
+      nonCallableTypes.push(...checked.nonCallableTypes);
     }
 
-    expect({ invalidProcedures, denylistedProcedures }).toEqual({
+    expect({
+      invalidProcedures,
+      denylistedProcedures,
+      guardedProcedures,
+      nonCallableTypes,
+    }).toEqual({
       invalidProcedures: [],
       denylistedProcedures: [],
+      guardedProcedures: [],
+      nonCallableTypes: [],
     });
   });
 
@@ -175,22 +275,34 @@ describe('tRPC parity manifest', () => {
     });
   });
 
-  test('WORKER_API_TRPC_PARITY entries reference live MCP-publishable procedures and forbid new pending groups', () => {
+  test('WORKER_API_TRPC_PARITY entries reference live unguarded MCP procedures, real worker routes, and forbid new pending groups', () => {
     const invalidProcedures: string[] = [];
     const denylistedProcedures: string[] = [];
+    const guardedProcedures: string[] = [];
+    const nonCallableTypes: string[] = [];
+    const missingRoutes: string[] = [];
     const newPending: string[] = [];
     const weakRationales: string[] = [];
+    const sourceCache = new Map<string, string>();
 
     for (const [key, entry] of Object.entries(WORKER_API_TRPC_PARITY)) {
-      if (entry.status === 'covered') {
-        for (const proc of entry.procedures) {
-          if (!liveProcedures.has(proc)) {
-            invalidProcedures.push(`${key} -> ${proc}`);
-          }
-          if (isDenylistedPath(proc)) {
-            denylistedProcedures.push(`${key} -> ${proc}`);
-          }
+      let serviceSource = sourceCache.get(entry.service);
+      if (serviceSource === undefined) {
+        serviceSource = readServiceSources(path.join(SERVICES_ROOT, entry.service));
+        sourceCache.set(entry.service, serviceSource);
+      }
+      for (const routeSpec of entry.routes) {
+        if (!workerRouteExistsInSource(serviceSource, routeSpec)) {
+          missingRoutes.push(`${key} -> ${routeSpec}`);
         }
+      }
+
+      if (entry.status === 'covered') {
+        const checked = checkCoveredProcedures(key, entry.procedures);
+        invalidProcedures.push(...checked.invalidProcedures);
+        denylistedProcedures.push(...checked.denylistedProcedures);
+        guardedProcedures.push(...checked.guardedProcedures);
+        nonCallableTypes.push(...checked.nonCallableTypes);
       } else if (entry.status === 'pending') {
         if (!Object.hasOwn(GRANDFATHERED_PENDING_WORKER_GROUPS, key)) {
           newPending.push(key);
@@ -203,9 +315,20 @@ describe('tRPC parity manifest', () => {
       }
     }
 
-    expect({ invalidProcedures, denylistedProcedures, newPending, weakRationales }).toEqual({
+    expect({
+      invalidProcedures,
+      denylistedProcedures,
+      guardedProcedures,
+      nonCallableTypes,
+      missingRoutes,
+      newPending,
+      weakRationales,
+    }).toEqual({
       invalidProcedures: [],
       denylistedProcedures: [],
+      guardedProcedures: [],
+      nonCallableTypes: [],
+      missingRoutes: [],
       newPending: [],
       weakRationales: [],
     });

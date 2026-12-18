@@ -250,8 +250,8 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   },
   '/api/exa/[...path]': {
     status: 'excluded',
-    reason: 'internal_or_infra',
-    rationale: 'Metered pass-through HTTP proxy to upstream Exa search API.',
+    reason: 'sensitive_native_only',
+    rationale: 'Metered, billable user/org pass-through HTTP proxy to upstream Exa search API.',
   },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
@@ -309,9 +309,10 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Mints browser-session subscription credential for realtime chat events.',
   },
   '/api/kilo-chat/token': {
-    status: 'covered',
-    procedures: ['kiloChat.getToken'],
-    note: 'Token retrieval is already exposed via kiloChat.getToken.',
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Mints UTS kilo-chat:chat.use bearer token from live browser session; credential issuer stays out of MCP.',
   },
   '/api/kilo-pass/apple/notifications': {
     status: 'excluded',
@@ -330,7 +331,7 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   },
   '/api/kiloclaw/status': {
     status: 'covered',
-    procedures: ['kiloclaw.getStatus'],
+    procedures: ['kiloclaw.getStatus', 'organizations.kiloclaw.getStatus'],
   },
   '/api/legal/[document]': {
     status: 'excluded',
@@ -413,8 +414,9 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Serves generated OpenAPI JSON specification document.',
   },
   '/api/organizations': {
-    status: 'covered',
-    procedures: ['organizations.list'],
+    status: 'pending',
+    resourceGroup: 'profile-and-promocodes',
+    note: 'Expose MCP-callable organization list (organizations.list is guarded and rejects delegated MCP callers).',
   },
   '/api/organizations/[id]': {
     status: 'covered',
@@ -535,13 +537,15 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
   },
   '/api/security-advisor/analyze': {
     status: 'excluded',
-    reason: 'public_static',
-    rationale: 'End-of-life legacy alias returning a static discontinuation notice.',
+    reason: 'internal_or_infra',
+    rationale:
+      'End-of-life legacy plugin shim kept for backwards compatibility; authenticates, rate-limits, and logs deprecation notices.',
   },
   '/api/shell-security/analyze': {
     status: 'excluded',
-    reason: 'public_static',
-    rationale: 'End-of-life plugin endpoint returning a static discontinuation notice.',
+    reason: 'internal_or_infra',
+    rationale:
+      'End-of-life plugin shim kept for backwards compatibility; authenticates, rate-limits, and logs deprecation notices.',
   },
   '/api/sso/organizations': {
     status: 'excluded',
@@ -564,8 +568,9 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     rationale: 'Binary CLI session blob upload endpoint.',
   },
   '/api/user': {
-    status: 'covered',
-    procedures: ['user.getMe'],
+    status: 'pending',
+    resourceGroup: 'profile-and-promocodes',
+    note: 'Expose full ClientUser projection via user tRPC router (user.getMe returns only id, email, isAdmin).',
   },
   '/api/users/notifications': {
     status: 'pending',
@@ -603,6 +608,19 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     bridgeStrategy: 'thin_trpc_proxy',
     note: 'Expose user/org AI attribution identity and tracking via thin apps/web tRPC proxy.',
   },
+  'auto-routing/cli-eval': {
+    service: 'auto-routing',
+    routes: [
+      'POST /v1/decide',
+      'POST /v1/eval/plan',
+      'POST /v1/eval/case',
+      'POST /v1/eval/result',
+    ],
+    status: 'pending',
+    resourceGroup: 'auto-routing-cli-eval',
+    bridgeStrategy: 'thin_trpc_proxy',
+    note: 'Expose user-authenticated custom-router CLI decide/eval endpoints via thin apps/web tRPC proxy.',
+  },
   'cloud-agent-next/hosted-workspaces': {
     service: 'cloud-agent-next',
     routes: [
@@ -629,7 +647,7 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     routes: [
       'trpc:getSession',
       'trpc:prepareSession',
-      'trpc:initiateFromPreparedSession',
+      'trpc:initiateFromKilocodeSessionV2',
       'trpc:buildEnvironment',
       'trpc:getEnvironmentBuildStatus',
       'trpc:getEnvironmentBuildLogs',
@@ -655,11 +673,15 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
   },
   'git-token-service/credentials': {
     service: 'git-token-service',
-    routes: ['POST /token', 'GET /repositories'],
+    routes: [
+      'POST /internal/github-user-authorizations/token',
+      'POST /internal/gitlab/credentials',
+      'POST /internal/bitbucket/repositories',
+    ],
     status: 'excluded',
     reason: 'sensitive_native_only',
     rationale:
-      'Issues scoped git provider credentials for runtimes; credential proxy stays out of MCP.',
+      'POST-only internal credential proxy issuing scoped git provider tokens for runtimes; stays out of MCP.',
   },
   'kilo-chat/conversations-and-messages': {
     service: 'kilo-chat',
@@ -698,16 +720,25 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'internal_or_infra',
     rationale: 'Staff-only Grafana operational dashboard proxy.',
   },
-  'kiloclaw/instance-api': {
+  'kiloclaw/control-api': {
     service: 'kiloclaw',
-    routes: ['ALL /i/:instanceId/*', 'GET /api/kiloclaw/status'],
+    routes: ['GET /api/kiloclaw/status', 'GET /api/kiloclaw/config'],
     status: 'covered',
     procedures: [
       'kiloclaw.getStatus',
+      'organizations.kiloclaw.getStatus',
       'kiloclaw.getConfig',
       'kiloclaw.gatewayStatus',
       'kiloclaw.fileTree',
     ],
+  },
+  'kiloclaw/instance-proxy': {
+    service: 'kiloclaw',
+    routes: ['ALL /i/:instanceId/*'],
+    status: 'excluded',
+    reason: 'binary_or_stream',
+    rationale:
+      'Authenticated catch-all HTTP/WebSocket reverse proxy directly to the user OpenClaw container runtime.',
   },
   'notifications/badges': {
     service: 'notifications',
@@ -724,32 +755,34 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     reason: 'public_static',
     rationale: 'Public static hosted Pages output domain.',
   },
-  'pages/hosted-output': {
+  'pages/app-and-mcp': {
     service: 'pages',
-    routes: ['GET /*'],
+    routes: ['POST /mcp', 'POST /api/tools', 'GET /*'],
     status: 'excluded',
-    reason: 'public_static',
-    rationale: 'Hosted Pages web application and static document serving.',
+    reason: 'internal_or_infra',
+    rationale:
+      'Standalone stateful Pages application exposing its own dedicated MCP server (POST /mcp), tool endpoint, and browser sign-in.',
   },
   'session-ingest/sessions': {
     service: 'session-ingest',
     routes: [
-      'GET /session/:sessionId/messages',
-      'GET /session/:sessionId/diff',
-      'POST /session/:sessionId/share',
-      'POST /session/:sessionId/unshare',
-      'GET /sessions/active',
+      'GET /api/session/:sessionId/export',
+      'GET /api/session/:sessionId/messages',
+      'GET /api/session/:sessionId/diff',
+      'POST /api/session/:sessionId/unshare',
+      'GET /api/sessions/active',
     ],
     status: 'covered',
     procedures: [
       'cliSessionsV2.list',
       'cliSessionsV2.get',
       'cliSessionsV2.getSessionMessages',
+      'cliSessionsV2.getSessionMessagesPage',
       'cliSessionsV2.getSessionDiff',
-      'cliSessionsV2.share',
       'cliSessionsV2.unshare',
       'activeSessions.list',
     ],
+    note: 'POST /api/session/:sessionId/share maps to cliSessionsV2.share which is intentionally guarded in GUARDED_MCP_TARGETS.',
   },
   'session-sync/sessions': {
     service: 'session-sync',
@@ -766,32 +799,42 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     bridgeStrategy: 'thin_trpc_proxy',
     note: 'Expose JSON session-sync read/write operations via apps/web tRPC proxy (binary /blobs/:hash stays excluded).',
   },
-  'user-data-export/exports': {
-    service: 'user-data-export',
-    routes: ['POST /internal/exports/dispatch', 'POST /internal/exports/download'],
-    status: 'covered',
-    procedures: ['userExports.list', 'userExports.request', 'userExports.createDownload'],
-  },
-  'webhook-agent-ingest/triggers': {
+  'webhook-agent-ingest/triggers-read-invoke-delete': {
     service: 'webhook-agent-ingest',
     routes: [
-      'GET /triggers/user/:userId/:triggerId',
-      'POST /triggers/user/:userId/:triggerId',
-      'PUT /triggers/user/:userId/:triggerId',
-      'DELETE /triggers/user/:userId/:triggerId',
-      'POST /triggers/user/:userId/:triggerId/invoke',
-      'GET /triggers/user/:userId/:triggerId/requests',
+      'GET /api/triggers/user/:userId/:triggerId',
+      'DELETE /api/triggers/user/:userId/:triggerId',
+      'POST /api/triggers/user/:userId/:triggerId/invoke',
+      'GET /api/triggers/user/:userId/:triggerId/requests',
+      'GET /api/triggers/user/:userId/:triggerId/requests/:requestId',
+      'GET /api/triggers/org/:orgId/:triggerId',
+      'DELETE /api/triggers/org/:orgId/:triggerId',
+      'POST /api/triggers/org/:orgId/:triggerId/invoke',
+      'GET /api/triggers/org/:orgId/:triggerId/requests',
+      'GET /api/triggers/org/:orgId/:triggerId/requests/:requestId',
     ],
     status: 'covered',
     procedures: [
       'webhookTriggers.list',
-      'webhookTriggers.create',
       'webhookTriggers.get',
-      'webhookTriggers.update',
       'webhookTriggers.delete',
       'webhookTriggers.invoke',
       'webhookTriggers.listRequests',
+      'webhookTriggers.getRequestLogs',
     ],
+  },
+  'webhook-agent-ingest/triggers-write': {
+    service: 'webhook-agent-ingest',
+    routes: [
+      'POST /api/triggers/user/:userId/:triggerId',
+      'PUT /api/triggers/user/:userId/:triggerId',
+      'POST /api/triggers/org/:orgId/:triggerId',
+      'PUT /api/triggers/org/:orgId/:triggerId',
+    ],
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale:
+      'Webhook trigger create/update procedures (webhookTriggers.create, webhookTriggers.update) are intentionally guarded in GUARDED_MCP_TARGETS.',
   },
 };
 
@@ -801,8 +844,6 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
  */
 export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'audit-relay': 'Internal audit log ingestion relay.',
-  'auto-routing':
-    'Internal STS-authenticated routing decision, preview, classify, and admin worker.',
   'auto-routing-benchmark': 'Internal offline benchmark worker for auto-routing evaluation.',
   'code-review-infra': 'Internal code review infrastructure runner.',
   'gmail-push': 'Inbound Google Pub/Sub Gmail push webhook receiver.',
@@ -815,6 +856,8 @@ export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'security-sync': 'Internal security finding sync worker invoked via tRPC.',
   sts: 'Internal Security Token Service (STS) credential broker.',
   'usage-ingest': 'Internal usage metering ingestion worker.',
+  'user-data-export':
+    'Internal STS-only export dispatch/download worker (userExports.* tRPC procedures intentionally refuse delegated MCP callers).',
   uts: 'Unified Token Service (UTS) OAuth/OIDC authorization server.',
   'uts-feed': 'Internal UTS revocation and session feed worker.',
 };

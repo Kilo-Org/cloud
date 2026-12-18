@@ -80,6 +80,7 @@ import {
   FEED_BACKFILL_DEADLINE_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
   HEAD_BACKFILL_WAIT_MS,
+  PUBLISH_BACKFILL_WAIT_MS,
   feedAlarmIntervalMs,
   type UtsFeedDO,
 } from '../../src/feed/UtsFeedDO';
@@ -650,6 +651,31 @@ describe('feed object startup', () => {
     expect(elapsed).toBeLessThan(HEAD_BACKFILL_WAIT_MS + 150);
     const logged = errors.mock.calls.map(call => String(call[0])).join('\n');
     expect(logged).not.toContain('uts_feed.head.startup_wait_timed_out');
+  });
+
+  it('vouches for a publish that reaches a restarted object while its first backfill completes', async () => {
+    await restartFeed({ mode: 'slow', delayMs: 250 });
+    const startedAt = Date.now();
+    expect(await feedStub(0).publish([grantEntry()], fixtureRpcAuth('feed', 'publish'))).toEqual({
+      status: 'stored',
+      vouching: true,
+    });
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(200);
+    expect(elapsed).toBeLessThan(PUBLISH_BACKFILL_WAIT_MS + 150);
+  });
+
+  it('answers an unvouched publish once the first backfill outlasts the publish budget', async () => {
+    await restartFeed({ mode: 'slow', delayMs: PUBLISH_BACKFILL_WAIT_MS + 400 });
+    const startedAt = Date.now();
+    expect(await feedStub(0).publish([grantEntry()], fixtureRpcAuth('feed', 'publish'))).toEqual({
+      status: 'stored',
+      vouching: false,
+    });
+    const elapsed = Date.now() - startedAt;
+    expect(elapsed).toBeGreaterThanOrEqual(PUBLISH_BACKFILL_WAIT_MS - 100);
+    expect(elapsed).toBeLessThan(PUBLISH_BACKFILL_WAIT_MS + 250);
+    await new Promise(resolve => setTimeout(resolve, feedBackfill.delayMs - elapsed + 100));
   });
 
   it('answers publicKeys while the first backfill is still pending', async () => {

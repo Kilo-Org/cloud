@@ -3,6 +3,7 @@ import type { WebMirrorImportRequest, WorkosRelinkRequest } from '@kilocode/uts-
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import type { SsoAuthority } from '../../src/sso-authority/ports';
 import { identityStoreSubjects, type SubjectStore } from '../../src/subjects/store';
 import { insertBrowserSession, TestDatabase } from './harness';
 import { AuthorityFixture } from './sso-stub';
@@ -25,6 +26,8 @@ let owner: pg.Client;
 let copier: SubjectStore;
 let app: SubjectStore;
 let appWithoutSso: SubjectStore;
+let appCountingSso: SubjectStore;
+let ssoReads = 0;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -45,6 +48,17 @@ beforeAll(async () => {
     ports
   );
   appWithoutSso = identityStoreSubjects(new IdentityStore(await db.connect('uts_app_a')));
+  const countingSso: SsoAuthority = async input => {
+    ssoReads++;
+    return await authorityFixture.sso(input);
+  };
+  appCountingSso = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    false,
+    { sso: countingSso }
+  );
 });
 afterAll(() => db?.drop());
 
@@ -139,6 +153,22 @@ function relinkBody(
 function relink(body: WorkosRelinkRequest, store: SubjectStore = app) {
   return store.syncWorkosRelink({ ...caller, request: body });
 }
+
+const statusOperation = (
+  subject: string,
+  operation: 'revoke' | 'unblock',
+  reason: 'access_block' | 'access_unblock',
+  sourceVersion: number
+) =>
+  app.applyOperation({
+    ...caller,
+    operationId: randomUUID(),
+    subject,
+    operation,
+    reason,
+    actor,
+    sourceVersion,
+  });
 
 /** What the account can sign in with, and which of its sessions still work. */
 async function signIn(subject: string) {
@@ -242,9 +272,15 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
     expect(await relink(body)).toMatchObject({ outcome: 'already_applied' });
     expect(await cutoffOf(subject)).toBe(cutoff);
     expect(await relinkAudits(subject)).toHaveLength(1);
-    await expect(
-      relink({ ...body, provider_subject: `other-${body.provider_subject}` })
-    ).rejects.toMatchObject({ sqlState: '22023' });
+    for (const changed of [
+      { provider_subject: `other-${body.provider_subject}` },
+      { verified_email: `other-${email}` },
+      { workos_connection_id: `other-${connection}` },
+      { workos_connection_id: null },
+      { delete_passkeys: false },
+    ]) {
+      await expect(relink({ ...body, ...changed })).rejects.toMatchObject({ sqlState: '22023' });
+    }
 
     expect(await copy(first)).toEqual({ outcome: 'refused', error: 'stale' });
     const method = async () =>
@@ -361,6 +397,68 @@ describe('a WorkOS relink onto a connection that serves the address', () => {
     expect(await cutoffOf(subject)).toBe(cutoff);
   });
 
+  it('removes the methods after a newer block reached UTS first, so the unblock restores only the WorkOS method', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    // Web's drain sends an access block ahead of every older effect of the subject, a pending
+    // relink included.
+    expect(await statusOperation(subject, 'revoke', 'access_block', 102)).toMatchObject({
+      outcome: 'applied',
+    });
+    const body = relinkBody(subject, email, connection, 101);
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: { status: 'blocked', recovery: false },
+    });
+    await owner.query(
+      "UPDATE uts.accounts SET blocked_at = now() - interval '61 seconds' WHERE id = $1",
+      [subject]
+    );
+    expect(await statusOperation(subject, 'unblock', 'access_unblock', 103)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+
+  it('removes the methods when only the account email version is newer than the relink', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    expect(
+      await app.syncPrimaryEmail({
+        ...caller,
+        actor,
+        operationId: randomUUID(),
+        subject,
+        primaryEmail: email,
+        sourceVersion: 102,
+      })
+    ).toMatchObject({ outcome: 'already_applied' });
+    const body = relinkBody(subject, email, connection, 101);
+
+    expect(await relink(body)).toMatchObject({ outcome: 'applied' });
+    expect(await signIn(subject)).toEqual({
+      methods: workosOnly(body.provider_subject, connection),
+      passkeys: 0,
+      sessions: 0,
+      account: active,
+    });
+  });
+
   it('changes nothing when the account is newer than the relink', async () => {
     const { connection, domain } = company();
     const first = account(domain);
@@ -424,6 +522,45 @@ describe('a WorkOS relink that cannot keep its method', () => {
       sessions: 0,
       account: quarantined,
     });
+  });
+
+  it('quarantines an account relinked with no proven connection, without asking the authority', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await insertBrowserSession(owner, subject);
+    const body = { ...relinkBody(subject, email, connection, 101), workos_connection_id: null };
+    const reads = ssoReads;
+
+    expect(await relink(body, appCountingSso)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(ssoReads).toBe(reads);
+    expect(await signIn(subject)).toEqual({
+      methods: [],
+      passkeys: 0,
+      sessions: 0,
+      account: quarantined,
+    });
+    expect(await relinkAudits(subject)).toEqual([
+      expect.objectContaining({
+        removedMethods: 2,
+        removedPasskeys: 1,
+        workosKept: false,
+        workosAdded: false,
+        workosConnectionId: null,
+        recoveryRequired: true,
+      }),
+    ]);
+    expect(await relink(body, appCountingSso)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    await expect(
+      relink({ ...body, workos_connection_id: connection }, appCountingSso)
+    ).rejects.toMatchObject({ sqlState: '22023' });
   });
 
   it('quarantines an account whose WorkOS identity another account holds', async () => {
@@ -494,6 +631,34 @@ describe('a WorkOS relink that cannot keep its method', () => {
     expect(await relinkAudits(subject)).toEqual([
       expect.objectContaining({ workosAdded: true, recoveryRequired: true }),
     ]);
+  });
+
+  it('retries without writing anything when the connection read fails for an account in recovery', async () => {
+    const { connection, domain } = company();
+    const first = account(domain);
+    const { app_user_id: subject, primary_email: email } = first;
+    expect(await copy(first)).toMatchObject({ outcome: 'imported' });
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [subject]
+    );
+    const before = await signIn(subject);
+    const cutoff = await cutoffOf(subject);
+
+    await expect(
+      relink(relinkBody(subject, email, connection, 101), appWithoutSso)
+    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    expect(await signIn(subject)).toEqual(before);
+    expect(before).toMatchObject({ passkeys: 1, account: quarantined });
+    expect(before.methods).toHaveLength(2);
+    expect(await cutoffOf(subject)).toBe(cutoff);
+    expect(await relinkAudits(subject)).toEqual([]);
+    const { rows } = await owner.query(
+      `SELECT 1 FROM uts.subject_operations WHERE target = $1 AND operation = 'workos_relink_sync'`,
+      [subject]
+    );
+    expect(rows).toEqual([]);
   });
 
   it('retries without writing anything when the connection read fails and decides the outcome', async () => {

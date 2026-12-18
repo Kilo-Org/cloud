@@ -188,7 +188,7 @@ export function workosRelinkAuthorityEvent(
   identity: {
     providerSubject: string;
     verifiedEmail: string;
-    workosConnectionId: string;
+    workosConnectionId: string | null;
     deletePasskeys: boolean;
   },
   actor: string

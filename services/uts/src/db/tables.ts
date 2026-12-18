@@ -2292,6 +2292,7 @@ export const subjectOperations = uts.table(
     credentialRecoveryRequired: boolean('credential_recovery_required')
       .notNull()
       .default(sql`false`),
+    requestDigest: bytea('request_digest'),
   },
   table => [
     index('subject_operations_target_source_version_idx').using(

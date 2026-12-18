@@ -5,6 +5,8 @@ import {
   RuntimeHandleBindingSchema,
   RuntimeHandleIssueSchema,
   UTS_RUNTIME_HANDLE_AUDIENCE,
+  UTS_RUNTIME_HANDLE_PATH,
+  UTS_RUNTIME_HANDLE_VERIFY_PATH,
 } from '@kilocode/uts-contracts';
 import * as localCredentials from './uts-local-credentials.js';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
@@ -22,6 +24,7 @@ import {
   runtimeProxyAuthorizationDenial,
 } from './runtime-credential-proxy-rpc.js';
 import {
+  invalidateUtsRuntimeHandleVerificationCache,
   issueRuntimeCredentialProxyHandle,
   RUNTIME_PROXY_GRANT_KEY,
   runtimeProxyGrantSchema,
@@ -47,6 +50,7 @@ vi.mock('./logger.js', () => {
 beforeEach(() => {
   loggerWarnMock.mockClear();
   loggerWithFieldsMock.mockClear();
+  invalidateUtsRuntimeHandleVerificationCache();
 });
 
 const secret = 'test-secret';
@@ -106,6 +110,14 @@ function signedToken(expiresAt: number, nonce?: string): string {
   return jwt.sign({ exp: Math.floor(expiresAt / 1000), ...(nonce ? { nonce } : {}) }, secret, {
     noTimestamp: true,
   });
+}
+
+function utsHandleWithSecret(claims: Record<string, unknown>, credentialSecret: string): string {
+  const header = Buffer.from(
+    JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+  ).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${header}.${payload}.${credentialSecret}`;
 }
 
 function storage() {
@@ -515,6 +527,206 @@ describe('persisted runtime credential proxy RPC', () => {
     const first = await issue({ store, currentFence: fence(1), token });
     const second = await issue({ store, currentFence: fence(1), token });
     expect(second).toBe(first);
+  });
+
+  it('invalidates cached previous and concurrently replaced UTS handles when issuance rotates', async () => {
+    const store = storage();
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const session = metadata();
+    delete session.identity.orgId;
+    const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+    let issueCount = 0;
+    let pendingReplacement: string | undefined;
+    let storedGrant: RuntimeProxyGrant | undefined;
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, path, _scope, body) => {
+        if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+          const credential = (body as { credential: string }).credential;
+          return { status: 'ok', body: jwt.decode(credential) };
+        }
+        expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
+        const { binding } = RuntimeHandleIssueSchema.parse(body);
+        const claims = {
+          ...binding,
+          aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+          userId: session.identity.userId,
+          ...(session.identity.orgId ? { orgId: session.identity.orgId } : {}),
+        };
+        issueCount += 1;
+        const credential = utsHandleWithSecret(claims, String(issueCount).repeat(43));
+        if (issueCount === 2 && pendingReplacement !== undefined) {
+          await store.put(RUNTIME_PROXY_GRANT_KEY, {
+            ...storedGrant!,
+            utsHandle: pendingReplacement,
+          });
+        }
+        return { status: 'ok', body: { credential } };
+      });
+    const verifyCalls = () =>
+      request.mock.calls.filter(([, path]) => path === UTS_RUNTIME_HANDLE_VERIFY_PATH).length;
+    try {
+      const options = {
+        env: utsEnv,
+        storage: store,
+        metadata: session,
+        authorization: authorization(),
+        fence: fence(1),
+        token,
+        mode: 'contained' as const,
+        sandboxSessionKey: `${session.identity.sessionId}:3`,
+        issuer: 'uts' as const,
+      };
+      const first = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof first).toBe('string');
+      const previousHandle = first as string;
+      const claims = jwt.decode(previousHandle);
+      if (claims === null || typeof claims !== 'object') throw new Error('Expected handle claims');
+      const racedHandle = utsHandleWithSecret(claims, 'b'.repeat(43));
+      pendingReplacement = racedHandle;
+      storedGrant = await store.get<RuntimeProxyGrant>(RUNTIME_PROXY_GRANT_KEY);
+
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      await verifyRuntimeCredentialProxyHandle(utsEnv, racedHandle);
+      expect(verifyCalls()).toBe(2);
+
+      const rotated = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof rotated).toBe('string');
+      expect(rotated).not.toBe(previousHandle);
+      expect(rotated).not.toBe(racedHandle);
+
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(3);
+      await verifyRuntimeCredentialProxyHandle(utsEnv, racedHandle);
+      expect(verifyCalls()).toBe(4);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('clears a previous handle verification that raced with issuance rotation', async () => {
+    const store = storage();
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const session = metadata();
+    delete session.identity.orgId;
+    const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+    let issueCount = 0;
+    let previousHandle: string | undefined;
+    let verifyDuringIssue: Promise<unknown> | undefined;
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, path, _scope, body) => {
+        if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+          const credential = (body as { credential: string }).credential;
+          return { status: 'ok', body: jwt.decode(credential) };
+        }
+        expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
+        issueCount += 1;
+        const { binding } = RuntimeHandleIssueSchema.parse(body);
+        const claims = {
+          ...binding,
+          aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+          userId: session.identity.userId,
+          ...(session.identity.orgId ? { orgId: session.identity.orgId } : {}),
+        };
+        if (issueCount === 2 && previousHandle !== undefined) {
+          // Verification starts after the pre-call invalidation but completes while UTS is
+          // handling the rotation, so it repopulates the cache at the new epoch.
+          verifyDuringIssue = verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+          await verifyDuringIssue;
+        }
+        return {
+          status: 'ok',
+          body: { credential: utsHandleWithSecret(claims, String(issueCount).repeat(43)) },
+        };
+      });
+    const verifyCalls = () =>
+      request.mock.calls.filter(([, path]) => path === UTS_RUNTIME_HANDLE_VERIFY_PATH).length;
+    try {
+      const options = {
+        env: utsEnv,
+        storage: store,
+        metadata: session,
+        authorization: authorization(),
+        fence: fence(1),
+        token,
+        mode: 'contained' as const,
+        sandboxSessionKey: `${session.identity.sessionId}:3`,
+        issuer: 'uts' as const,
+      };
+      const first = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof first).toBe('string');
+      previousHandle = first as string;
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(1);
+
+      const rotated = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof rotated).toBe('string');
+      expect(rotated).not.toBe(previousHandle);
+      expect(verifyDuringIssue).toBeDefined();
+      expect(verifyCalls()).toBe(2);
+
+      await verifyRuntimeCredentialProxyHandle(utsEnv, previousHandle);
+      expect(verifyCalls()).toBe(3);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it('invalidates the cached previous UTS handle when issuance fails after UTS was called', async () => {
+    const store = storage();
+    const token = signedToken(Date.now() + 10 * 60_000);
+    const session = metadata();
+    delete session.identity.orgId;
+    const utsEnv = { ENVIRONMENT: 'development', NEXTAUTH_SECRET: secret } as never;
+    let issueCount = 0;
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, path, _scope, body) => {
+        if (path === UTS_RUNTIME_HANDLE_VERIFY_PATH) {
+          const credential = (body as { credential: string }).credential;
+          return { status: 'ok', body: jwt.decode(credential) };
+        }
+        expect(path).toBe(UTS_RUNTIME_HANDLE_PATH);
+        issueCount += 1;
+        if (issueCount > 1) return { status: 'unavailable' };
+        const { binding } = RuntimeHandleIssueSchema.parse(body);
+        const claims = {
+          ...binding,
+          aud: UTS_RUNTIME_HANDLE_AUDIENCE,
+          userId: session.identity.userId,
+          ...(session.identity.orgId ? { orgId: session.identity.orgId } : {}),
+        };
+        return {
+          status: 'ok',
+          body: { credential: utsHandleWithSecret(claims, 'c'.repeat(43)) },
+        };
+      });
+    const verifyCalls = () =>
+      request.mock.calls.filter(([, path]) => path === UTS_RUNTIME_HANDLE_VERIFY_PATH).length;
+    try {
+      const options = {
+        env: utsEnv,
+        storage: store,
+        metadata: session,
+        authorization: authorization(),
+        fence: fence(1),
+        token,
+        mode: 'contained' as const,
+        sandboxSessionKey: `${session.identity.sessionId}:3`,
+        issuer: 'uts' as const,
+      };
+      const handle = await issuePersistedRuntimeProxyGrant(options);
+      expect(typeof handle).toBe('string');
+      await verifyRuntimeCredentialProxyHandle(utsEnv, handle as string);
+      expect(verifyCalls()).toBe(1);
+
+      await expect(issuePersistedRuntimeProxyGrant(options)).resolves.toBeNull();
+      await verifyRuntimeCredentialProxyHandle(utsEnv, handle as string);
+      expect(verifyCalls()).toBe(2);
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it('resolves a persisted control credential across a connection-only change', async () => {

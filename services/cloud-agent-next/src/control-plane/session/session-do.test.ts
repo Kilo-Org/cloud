@@ -3,14 +3,97 @@ import { afterEach, expect, it, vi } from 'vitest';
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
 import * as utsSocketRevocation from '../../uts-socket-revocation.js';
+import * as localCredentials from '../../uts-local-credentials.js';
+import * as runtimeDelegation from '../../uts/runtime-delegation.js';
+import {
+  invalidateUtsRuntimeHandleVerificationCache,
+  verifyRuntimeCredentialProxyHandle,
+} from '../../runtime-credential-proxy.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../socket-alarm.js';
 import { SandboxSessionV2 } from './session-do.js';
 
 const { UTS_SOCKET_RECHECK_INTERVAL_MS } = utsSocketRevocation;
 
 afterEach(() => {
+  invalidateUtsRuntimeHandleVerificationCache();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it('clears cached UTS handle verifications when runtime delegation revocation rejects', async () => {
+  invalidateUtsRuntimeHandleVerificationCache();
+  const sessionId = 'agent_revoke_rejects';
+  const now = Math.floor(Date.now() / 1000);
+  const claims = {
+    aud: 'cloud-agent-next:runtime-credential-proxy',
+    grantId: '11111111-1111-4111-8111-111111111111',
+    authorizationId: '22222222-2222-4222-8222-222222222222',
+    sessionId,
+    kiloSessionId: 'kilo_revoke',
+    userId: 'user_revoke',
+    nonce: 'a'.repeat(43),
+    mode: 'contained',
+    allocationId: 'allocation_revoke',
+    fence: { plane: 'legacy', instanceGeneration: 1 },
+    iat: now - 1,
+    exp: now + 120,
+  };
+  const header = Buffer.from(
+    JSON.stringify({ typ: 'uts-runtime-handle', alg: 'UTS-opaque' })
+  ).toString('base64url');
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const handle = `${header}.${payload}.fixture`;
+  const env = {
+    ENVIRONMENT: 'development',
+    STS_BROKER_CALLER_HMAC_KEY: 'synthetic-cloud-agent-next-test-broker-key',
+  } as never;
+  const verify = vi
+    .spyOn(localCredentials, 'requestUtsLocalCredential')
+    .mockResolvedValue({ status: 'ok', body: claims });
+  const revoke = vi
+    .spyOn(runtimeDelegation, 'revokeRuntimeDelegation')
+    .mockImplementation(async () => {
+      // Repopulate the cache at the post-pre-call epoch while revocation is in flight so only
+      // the post-call `finally` invalidation can clear it.
+      await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
+      throw new Error('revocation failed');
+    });
+  const stored = new Map<string, unknown>();
+  const custody = runtimeDelegation.runtimeDelegationCustodySchema.parse({
+    delegation_id: '33333333-3333-4333-8333-333333333333',
+    proxyAuthorizationId: '44444444-4444-4444-8444-444444444444',
+    deadlineSeconds: now + 600,
+    sessionId,
+    kiloSessionId: 'kilo_revoke',
+    sandboxId: 'sandbox_revoke',
+    userId: 'user_revoke',
+  });
+  stored.set(runtimeDelegation.RUNTIME_DELEGATION_KEY, custody);
+  const instance = Object.assign(Object.create(SandboxSessionV2.prototype), {
+    env,
+    ctx: {
+      storage: {
+        get: async (key: string) => stored.get(key),
+        put: async (key: string, value: unknown) => {
+          stored.set(key, value);
+        },
+      },
+    },
+  }) as {
+    revokeUtsRuntimeDelegation(custody: runtimeDelegation.RuntimeDelegationCustody): Promise<void>;
+  };
+
+  await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
+  expect(verify).toHaveBeenCalledTimes(1);
+
+  await expect(instance.revokeUtsRuntimeDelegation(custody)).rejects.toThrow('revocation failed');
+  expect(revoke).toHaveBeenCalledTimes(1);
+  expect(stored.get(runtimeDelegation.RUNTIME_DELEGATION_KEY)).toMatchObject({ revoked: true });
+  // The pre-call invalidation and the in-flight verification that raced with revocation.
+  expect(verify).toHaveBeenCalledTimes(2);
+
+  await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(claims);
+  expect(verify).toHaveBeenCalledTimes(3);
 });
 
 it.each([

@@ -848,23 +848,35 @@ describe('UTS runtime handle verification cache', () => {
     expect(request).toHaveBeenCalledTimes(6);
   });
 
-  it('clamps the positive cache TTL to the claim expiry and the 15s expiryOnly TTL', async () => {
+  it('bounds full verification caching to 2s and clamps to claim expiry while caching expiryOnly for 15s', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
     const now = Math.floor(Date.now() / 1000);
-    const expiring = utsHandleClaims({ iat: now - 1, exp: now + 10 });
+    const expiring = utsHandleClaims({ iat: now - 1, exp: now + 1 });
     const handle = utsOpaqueHandle(expiring);
     const request = vi
       .spyOn(localCredentials, 'requestUtsLocalCredential')
       .mockResolvedValue({ status: 'ok', body: expiring });
 
     await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(expiring);
-    vi.advanceTimersByTime(9_000);
+    vi.advanceTimersByTime(999);
     await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toEqual(expiring);
     expect(request).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(2_000);
+    vi.advanceTimersByTime(1);
     await expect(verifyRuntimeCredentialProxyHandle(env, handle)).resolves.toBeNull();
     expect(request).toHaveBeenCalledTimes(2);
+
+    const longLivedNow = Math.floor(Date.now() / 1000);
+    const longLived = utsHandleClaims({ iat: longLivedNow - 1, exp: longLivedNow + 120 });
+    const longHandle = utsOpaqueHandle(longLived);
+    request.mockResolvedValue({ status: 'ok', body: longLived });
+    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
+    vi.advanceTimersByTime(1_999);
+    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
+    expect(request).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(1);
+    await expect(verifyRuntimeCredentialProxyHandle(env, longHandle)).resolves.toEqual(longLived);
+    expect(request).toHaveBeenCalledTimes(4);
 
     const expiredNow = Math.floor(Date.now() / 1000);
     const expired = utsHandleClaims({ iat: expiredNow - 120, exp: expiredNow - 1 });
@@ -877,12 +889,85 @@ describe('UTS runtime handle verification cache', () => {
     await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, expiredHandle)).resolves.toBe(
       (expiredNow - 1) * 1000
     );
-    expect(request).toHaveBeenCalledTimes(3);
+    expect(request).toHaveBeenCalledTimes(5);
     vi.advanceTimersByTime(2_000);
     await expect(verifyRuntimeCredentialProxyHandleExpiresAt(env, expiredHandle)).resolves.toBe(
       (expiredNow - 1) * 1000
     );
-    expect(request).toHaveBeenCalledTimes(4);
+    expect(request).toHaveBeenCalledTimes(6);
+  });
+
+  it('invalidates only the targeted cached handle and keeps unrelated handles cached', async () => {
+    const firstClaims = utsHandleClaims({ sessionId: 'agent_targeted_a' });
+    const secondClaims = utsHandleClaims({ sessionId: 'agent_targeted_b' });
+    const firstHandle = utsOpaqueHandle(firstClaims);
+    const secondHandle = utsOpaqueHandle(secondClaims);
+    const byHandle = new Map([
+      [firstHandle, firstClaims],
+      [secondHandle, secondClaims],
+    ]);
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(async (_env, _path, _scope, body) => {
+        const credential = (body as { credential: string }).credential;
+        return { status: 'ok', body: byHandle.get(credential) };
+      });
+
+    await expect(verifyRuntimeCredentialProxyHandle(env, firstHandle)).resolves.toEqual(
+      firstClaims
+    );
+    await expect(verifyRuntimeCredentialProxyHandle(env, secondHandle)).resolves.toEqual(
+      secondClaims
+    );
+    expect(request).toHaveBeenCalledTimes(2);
+
+    invalidateUtsRuntimeHandleVerificationCache({ handle: firstHandle });
+    await expect(verifyRuntimeCredentialProxyHandle(env, firstHandle)).resolves.toEqual(
+      firstClaims
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+    await expect(verifyRuntimeCredentialProxyHandle(env, secondHandle)).resolves.toEqual(
+      secondClaims
+    );
+    expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops an abandoned in-flight verification after its TTL instead of joining it', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const claims = utsHandleClaims({ sessionId: 'agent_inflight_ttl' });
+    const handle = utsOpaqueHandle(claims);
+    const resolvers: Array<(value: UtsVerifyResult) => void> = [];
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(() => new Promise<UtsVerifyResult>(resolve => resolvers.push(resolve)));
+    const ctx = { waitUntil() {} };
+
+    const abandoned = verifyRuntimeCredentialProxyHandle(env, handle, ctx);
+    expect(request).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(20_000);
+    const fresh = verifyRuntimeCredentialProxyHandle(env, handle, ctx);
+    expect(request).toHaveBeenCalledTimes(2);
+    resolvers[1]?.({ status: 'ok', body: claims });
+    await expect(fresh).resolves.toEqual(claims);
+    resolvers[0]?.({ status: 'ok', body: claims });
+    await expect(abandoned).resolves.toEqual(claims);
+  });
+
+  it('bounds abandoned in-flight entries to 512 and evicts the oldest', async () => {
+    const claims = utsHandleClaims({ sessionId: 'agent_inflight_bound' });
+    const handle = utsOpaqueHandle(claims);
+    const request = vi
+      .spyOn(localCredentials, 'requestUtsLocalCredential')
+      .mockImplementation(() => new Promise<UtsVerifyResult>(() => {}));
+    const contexts = Array.from({ length: 512 }, () => ({ waitUntil() {} }));
+
+    for (const ctx of contexts) void verifyRuntimeCredentialProxyHandle(env, handle, ctx);
+    expect(request).toHaveBeenCalledTimes(512);
+    void verifyRuntimeCredentialProxyHandle(env, handle, { waitUntil() {} });
+    expect(request).toHaveBeenCalledTimes(513);
+    void verifyRuntimeCredentialProxyHandle(env, handle, contexts[0]!);
+    expect(request).toHaveBeenCalledTimes(514);
   });
 
   it('evicts the least recently used entry beyond 512 cached handles', async () => {

@@ -7207,14 +7207,18 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.put(RUNTIME_DELEGATION_KEY, { ...custody, revoked: true });
     this.utsInference = undefined;
     invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
-    const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
-      delegationId: custody.delegation_id,
-      signal: runtimeDelegationSignal(),
-    });
-    // A verification that started while revocation was in flight observed the pre-revocation
-    // state; clear the epoch again so its result cannot repopulate the cache.
-    invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
-    if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
+    try {
+      const result = await revokeRuntimeDelegation(runtimeDelegationCall(this.env, 'lifecycle'), {
+        delegationId: custody.delegation_id,
+        signal: runtimeDelegationSignal(),
+      });
+      if (result.status !== 'revoked') throw new Error('Runtime delegation revocation unavailable');
+    } finally {
+      // A verification that started while revocation was in flight observed the pre-revocation
+      // state; clear the epoch again even when revocation fails so its result cannot repopulate
+      // the cache.
+      invalidateUtsRuntimeHandleVerificationCache({ sessionId: custody.sessionId });
+    }
   }
 
   /**

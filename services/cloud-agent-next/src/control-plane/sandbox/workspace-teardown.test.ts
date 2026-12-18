@@ -4,12 +4,14 @@ import {
   type AllocationEvent,
   type AllocationState,
 } from './allocation.js';
+import { deleteRoute, listRoutes } from './routes.js';
 import {
   createWorkspaceTeardownState,
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
 } from './workspace-teardown.js';
 import { readWorkspaceSpec } from './workspace-spec.js';
+import { WorktreeDeletionIncompleteError } from './worktree-deletion.js';
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
 vi.mock('../../workspace.js', () => ({ getWorktreeWorkspacePath: () => '/workspace' }));
@@ -103,6 +105,8 @@ function createKv() {
 
 beforeEach(() => {
   vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+  vi.mocked(listRoutes).mockResolvedValue([]);
+  vi.mocked(deleteRoute).mockResolvedValue(undefined);
 });
 
 describe('workspace teardown queue progress', () => {
@@ -559,5 +563,254 @@ describe('workspace teardown queue progress', () => {
     expect(values.get(`worktree_deletion/${WORKTREE_ID}`)).toMatchObject({
       retainedGeneration: GENERATION,
     });
+  });
+
+  it('revokes a preparing route before re-reading the retained disk', async () => {
+    const routeSessionId = 'route-session-1';
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    let allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'creating',
+      allocationId: ALLOCATION_ID,
+    };
+    let routes = [
+      {
+        sessionId: routeSessionId,
+        state: 'preparing',
+        credentialSource: { scopeId: WORKTREE_ID },
+        spec: { sessionId: routeSessionId, kiloSessionId },
+      },
+    ];
+    vi.mocked(listRoutes).mockImplementation(async () => routes as never);
+    vi.mocked(deleteRoute).mockImplementation(async (_db, _kv, sessionId) => {
+      routes = routes.filter(route => route.sessionId !== sessionId);
+    });
+    const target = deferred<
+      { generation: string; allocationId: string; retained: boolean } | undefined
+    >();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const { kv, storage } = createKv();
+    Object.assign(storage, { kv });
+    const retire = vi.fn();
+    const owners = {
+      sessions: { claimOwner: vi.fn(async () => {}), retire },
+      snapshots: { fence: vi.fn() },
+      status: { broadcast: vi.fn() },
+      wrapper: { bound: vi.fn(() => null) },
+      allocation: { read: vi.fn(async () => allocation) },
+      provider: {
+        adapter: vi.fn(() => adapter),
+        kind: vi.fn(() => 'aws-ec2'),
+        stopConfirmed: vi.fn(async () => true),
+      },
+      worktreeChanges: { purge: vi.fn() },
+      artifacts: {},
+    } as never;
+    const platform = createPlatform(allocation, {
+      readAllocation: () => allocation,
+      onDispatch: (event, current) => {
+        if (event.type === 'stop-requested' && current.kind === 'creating') {
+          allocation = { ...current, kind: 'stopping', stopAttempt: 1 };
+        }
+        return allocation;
+      },
+    });
+
+    const deletion = deleteWorktree(platform, storage, {} as never, owners, {
+      worktreeId: WORKTREE_ID,
+      kiloUserId: 'user-1',
+      location: { sandboxId: platform.sandboxId, provider: 'aws' },
+      sessionIds: [kiloSessionId],
+    });
+    await targetCalled.promise;
+    expect(retire).toHaveBeenCalledWith(routeSessionId);
+    expect(deleteRoute).toHaveBeenCalledWith(expect.anything(), expect.anything(), routeSessionId);
+
+    target.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
+    await expect(deletion).resolves.toEqual({
+      deleted: true,
+      sessionIds: [kiloSessionId],
+    });
+    expect(destroy).toHaveBeenCalledWith({ generation: GENERATION });
+  });
+
+  it('bounds re-reads when the allocation keeps changing while reading the retained disk', async () => {
+    let state: AllocationState = initialAllocationState();
+    let allocationCounter = 0;
+    const target = vi.fn(async () => {
+      allocationCounter += 1;
+      state = {
+        ...initialAllocationState(),
+        kind: 'creating',
+        allocationId: `allocation-${allocationCounter}`,
+      };
+      return {
+        generation: GENERATION,
+        allocationId: state.allocationId ?? '',
+        retained: true,
+      };
+    });
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = { retainedWorkspace: { diskSizeGiB: 10, target, destroy } };
+    const { storage } = createKv();
+    const owners = {
+      sessions: { claimOwner: vi.fn(async () => {}), retire: vi.fn() },
+      snapshots: { fence: vi.fn() },
+      status: { broadcast: vi.fn() },
+      wrapper: { bound: vi.fn(() => null) },
+      allocation: { read: vi.fn(async () => state) },
+      provider: {
+        adapter: vi.fn(() => adapter),
+        kind: vi.fn(() => 'aws-ec2'),
+        stopConfirmed: vi.fn(async () => true),
+      },
+      worktreeChanges: { purge: vi.fn() },
+      artifacts: {},
+    } as never;
+    const platform = createPlatform(state, {
+      readAllocation: () => state,
+      onDispatch: (event, current) => {
+        if (event.type === 'stop-requested' && current.kind === 'creating') {
+          state = {
+            ...initialAllocationState(),
+            kind: 'stopping',
+            allocationId: current.allocationId,
+            stopAttempt: 1,
+          };
+        }
+        return state;
+      },
+    });
+
+    const deletion = deleteWorktree(platform, storage, {} as never, owners, {
+      worktreeId: WORKTREE_ID,
+      kiloUserId: 'user-1',
+      location: { sandboxId: platform.sandboxId, provider: 'aws' },
+      sessionIds: [],
+    });
+    await expect(deletion).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError);
+    expect(target).toHaveBeenCalledTimes(5);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  it('does not start a replacement release for the same disk after provider.target() resolves', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: 0,
+      dueAt: 0,
+      retryAt: 0,
+    });
+    const target = deferred<
+      { generation: string; allocationId: string; retained: boolean } | undefined
+    >();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const release = reconcileRetainedWorkspaceRelease(platform, {} as never, owners);
+    await targetCalled.promise;
+    const fresh = {
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: Date.now(),
+      dueAt: Date.now() + 60_000,
+      retryAt: Date.now() + 60_000,
+    };
+    teardown.forgetRelease();
+    teardown.putRelease(fresh);
+    target.resolve({ generation: GENERATION, allocationId: ALLOCATION_ID, retained: true });
+    await release;
+    expect(destroy).not.toHaveBeenCalled();
+    expect(teardown.release()).toEqual(fresh);
+  });
+
+  it('does not cancel a replacement release for the same disk when the allocation changes', async () => {
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.putRelease({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: 0,
+      dueAt: 0,
+      retryAt: 0,
+    });
+    const target = deferred<
+      { generation: string; allocationId: string; retained: boolean } | undefined
+    >();
+    const targetCalled = deferred<void>();
+    const destroy = vi.fn(async () => 'destroyed' as const);
+    const adapter = {
+      retainedWorkspace: {
+        diskSizeGiB: 10,
+        target: vi.fn(() => {
+          targetCalled.resolve();
+          return target.promise;
+        }),
+        destroy,
+      },
+    };
+    const owners = {
+      allocation: { read: vi.fn(async () => allocation) },
+      teardown,
+      provider: { adapter: vi.fn(() => adapter) },
+    } as never;
+    const platform = createPlatform(allocation);
+
+    const release = reconcileRetainedWorkspaceRelease(platform, {} as never, owners);
+    await targetCalled.promise;
+    const fresh = {
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: Date.now(),
+      dueAt: Date.now() + 60_000,
+      retryAt: Date.now() + 60_000,
+    };
+    teardown.forgetRelease();
+    teardown.putRelease(fresh);
+    target.resolve({
+      generation: GENERATION,
+      allocationId: 'allocation-other',
+      retained: true,
+    });
+    await release;
+    expect(destroy).not.toHaveBeenCalled();
+    expect(teardown.release()).toEqual(fresh);
   });
 });

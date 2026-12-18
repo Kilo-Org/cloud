@@ -2,8 +2,8 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
 -- A WorkOS relink adds its `workos` method to a managed account only in the transaction whose relink
--- audit says it adds it for that connection. The row names no mailbox, as Web mirrors every WorkOS
--- method: WorkOS proves the SSO tie, not an address.
+-- audit says it adds it for that connection and the account's own primary address. The row itself
+-- names no mailbox, as Web mirrors every WorkOS method: WorkOS proves the SSO tie, not an address.
 CREATE FUNCTION uts.is_current_workos_relink(p_account text, p_connection text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT EXISTS (
@@ -12,6 +12,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalo
       AND event.txid = pg_current_xact_id() AND event.event_type = 'ai.kilo.uts.workos_relink.synced'
       AND event.event #>> '{data,attributes,workosAdded}' = 'true'
       AND event.event #>> '{data,attributes,workosConnectionId}' = p_connection
+      AND event.event #>> '{data,attributes,workosEmail}' = target.primary_email
     WHERE target.id = p_account AND target.imported_at IS NOT NULL
   )
 $$;
@@ -182,8 +183,8 @@ $$;
 --> statement-breakpoint
 
 -- A relink may add only its own `workos` method, naming no mailbox and with no proof of its own: its
--- receipt names that identity and its audit says it added it for that connection, in the same
--- transaction.
+-- receipt names that identity and its audit says it added it for that connection and the account's
+-- own primary address, in the same transaction.
 CREATE OR REPLACE FUNCTION uts.check_sign_in_method_proof() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -251,6 +252,7 @@ BEGIN
         AND event.event #>> '{data,attributes,operationId}' = receipt.operation_id::text
         AND event.event #>> '{data,attributes,workosAdded}' = 'true'
         AND event.event #>> '{data,attributes,workosConnectionId}' = NEW.workos_connection_id
+        AND event.event #>> '{data,attributes,workosEmail}' = a.primary_email
       WHERE receipt.target = NEW.account_id AND receipt.operation = 'workos_relink_sync'
         AND receipt.created_at = now()
         AND receipt.credential_target_ref = sha256(convert_to('identity:workos:' || NEW.provider_subject, 'UTF8'))

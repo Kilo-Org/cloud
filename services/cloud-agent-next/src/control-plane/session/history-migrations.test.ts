@@ -155,10 +155,12 @@ describe('restored history migration bundle', () => {
   });
 
   it('orders journal timestamps so instances already past an entry still apply later ones', () => {
-    // The Durable Object migrator applies only entries newer than the last applied `when`.
+    // The Durable Object migrator applies only entries newer than the last applied `when`,
+    // and drizzle-kit stamps new entries with Date.now(), so future-dated entries could be skipped.
     const timestamps = migrations.journal.entries.map(entry => entry.when);
     for (let index = 1; index < timestamps.length; index += 1)
       expect(timestamps[index]).toBeGreaterThan(timestamps[index - 1]);
+    expect(timestamps.at(-1)).toBeLessThanOrEqual(Date.now());
   });
 
   it('indexes scoped chronological hydration batches in the schema, snapshot and migration', () => {

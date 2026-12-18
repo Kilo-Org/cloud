@@ -7,10 +7,15 @@ export type FrontmatterBlock =
 
 /** The delimiter a line carries, ignoring one trailing `\r` and trailing blanks. */
 function delimiterOf(line: string): FrontmatterDelimiter | null {
-  const withoutCarriageReturn = line.endsWith('\r') ? line.slice(0, -1) : line;
-  const bare = withoutCarriageReturn.replace(/[ \t]+$/, '');
-  if (bare === '---' || bare === '+++') return bare;
-  return null;
+  const end = line.endsWith('\r') ? line.length - 1 : line.length;
+  if (end < 3) return null;
+  const prefix = line.slice(0, 3);
+  if (prefix !== '---' && prefix !== '+++') return null;
+  for (let i = 3; i < end; i++) {
+    const char = line.charCodeAt(i);
+    if (char !== 0x20 && char !== 0x09) return null;
+  }
+  return prefix;
 }
 
 /**

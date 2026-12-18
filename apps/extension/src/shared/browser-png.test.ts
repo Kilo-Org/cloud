@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { recompressPng, recompressPngBase64 } from './browser-png';
 import {
   pngChunk,
@@ -7,6 +7,53 @@ import {
   pngScanlinesOf,
   writeRgbPng,
 } from './browser-png-test-images';
+
+const withLeadingIdatChunks = (png: Uint8Array, leading: readonly number[]): Buffer => {
+  const bytes = Buffer.from(png);
+  const before: Buffer[] = [bytes.subarray(0, 8)];
+  const after: Buffer[] = [];
+  const idat: Buffer[] = [];
+  let offset = 8;
+
+  while (offset < bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString('latin1', offset + 4, offset + 8);
+    const chunk = bytes.subarray(offset, offset + 12 + length);
+
+    if (type === 'IDAT') {
+      idat.push(bytes.subarray(offset + 8, offset + 8 + length));
+    } else if (idat.length === 0) {
+      before.push(chunk);
+    } else {
+      after.push(chunk);
+    }
+
+    offset += 12 + length;
+  }
+
+  const data = Buffer.concat(idat);
+  const chunks = [...before];
+  let position = 0;
+
+  for (const length of leading) {
+    chunks.push(pngChunk('IDAT', data.subarray(position, position + length)));
+    position += length;
+  }
+
+  chunks.push(pngChunk('IDAT', data.subarray(position)), ...after);
+
+  return Buffer.concat(chunks);
+};
+
+const withBase64Whitespace = (base64: string): string => {
+  const parts: string[] = [];
+
+  for (let index = 0; index < base64.length; index += 16) {
+    parts.push(base64.slice(index, index + 16));
+  }
+
+  return parts.join('\n \t');
+};
 
 /** What decoding reads: every chunk but the image data verbatim, and the inflated scanlines. */
 const expectSameImage = (actual: Uint8Array, expected: Uint8Array): void => {
@@ -66,5 +113,108 @@ describe('base64 png re-deflate', () => {
     expectSameImage(new Uint8Array(Buffer.from(recompressed, 'base64')), fast);
     await expect(recompressPngBase64('QUJD')).resolves.toBe('QUJD');
     await expect(recompressPngBase64('not base64!')).resolves.toBe('not base64!');
+  });
+
+  it('leaves already-compressed screenshots unchanged without decoding them', async () => {
+    const gamma = pngChunk('gAMA', new Uint8Array([0, 0, 177, 143]));
+    const base64 = Buffer.from(
+      writeRgbPng({ extraChunks: [gamma], idatChunks: 3, level: 6 })
+    ).toString('base64');
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+
+    await expect(recompressPngBase64(base64)).resolves.toBe(base64);
+    expect(atobSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('inspects only the PNG header prefix of a large already-compressed screenshot', async () => {
+    const base64 = Buffer.from(
+      writeRgbPng({ level: 6, size: { height: 128, width: 128 } })
+    ).toString('base64');
+    const codePointAtSpy = vi.spyOn(String.prototype, 'codePointAt');
+    const recompressed = await recompressPngBase64(base64);
+    const calls = codePointAtSpy.mock.calls.length;
+
+    codePointAtSpy.mockRestore();
+    expect(recompressed).toBe(base64);
+    expect(calls).toBeLessThan(500);
+  });
+
+  it('inspects across split, empty, one-byte, unpadded, and whitespace-padded base64', async () => {
+    const split = withLeadingIdatChunks(writeRgbPng({ level: 6 }), [0, 1]);
+    const base64 = withBase64Whitespace(split.toString('base64'));
+    const unpadded = base64.replace(/=+$/, '');
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const [whitespaceResult, unpaddedResult] = await Promise.all([
+      recompressPngBase64(base64),
+      recompressPngBase64(unpadded),
+    ]);
+
+    expect(whitespaceResult).toBe(base64);
+    expect(unpaddedResult).toBe(unpadded);
+    expect(atobSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('leaves truncated, corrupt, and invalid base64 unchanged without decoding it', async () => {
+    const compressed = writeRgbPng({ level: 6 });
+    const truncated = compressed.slice(0, -10);
+    const corrupt = Buffer.from(compressed);
+
+    corrupt.writeUInt32BE(4_294_967_295, 8);
+
+    const inputs = [
+      Buffer.from(truncated).toString('base64'),
+      corrupt.toString('base64'),
+      'QUJD',
+      'not base64!',
+    ];
+    const atobSpy = vi.spyOn(globalThis, 'atob');
+    const results = await Promise.all(inputs.map(input => recompressPngBase64(input)));
+
+    expect(results).toStrictEqual(inputs);
+    expect(atobSpy).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+  });
+
+  it('re-deflates speed-compressed PNGs with empty and one-byte leading IDAT chunks', async () => {
+    const fast = withLeadingIdatChunks(writeRgbPng({ level: 1 }), [0, 1]);
+    const recompressed = await recompressPngBase64(fast.toString('base64'));
+    const bytes = new Uint8Array(Buffer.from(recompressed, 'base64'));
+
+    expect(pngChunksOf(bytes).types).toStrictEqual(['IHDR', 'IDAT', 'IEND']);
+    expectSameImage(bytes, fast);
+  });
+
+  it('re-deflates a speed-compressed PNG whose base64 contains ASCII whitespace', async () => {
+    const fast = writeRgbPng({ level: 0 });
+    const base64 = withBase64Whitespace(Buffer.from(fast).toString('base64'));
+    const recompressed = await recompressPngBase64(base64);
+    const bytes = new Uint8Array(Buffer.from(recompressed, 'base64'));
+
+    expect(recompressed.length).toBeLessThan(base64.length);
+    expectSameImage(bytes, fast);
+  });
+
+  it('encodes re-deflated PNGs like standard base64 for every byte remainder', async () => {
+    const cases = await Promise.all(
+      Array.from({ length: 12 }, (_unused, index) => {
+        const width = index + 1;
+        const fast = writeRgbPng({ level: 0, size: { height: 24, width } });
+
+        return Promise.all([
+          recompressPng(fast),
+          recompressPngBase64(Buffer.from(fast).toString('base64')),
+        ]);
+      })
+    );
+    const remainders = new Set<number>();
+
+    for (const [recompressed, encoded] of cases) {
+      expect(encoded).toBe(Buffer.from(recompressed).toString('base64'));
+      remainders.add(recompressed.length % 3);
+    }
+
+    expect([...remainders].toSorted((left, right) => left - right)).toStrictEqual([0, 1, 2]);
   });
 });

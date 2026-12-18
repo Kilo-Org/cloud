@@ -45458,6 +45458,50 @@
     ],
     "searchBlob": "providerReview.unresolveThread Reopen a previously resolved review comment thread on a pull request or merge request. providerreview unresolvethread platform organizationid projectpath mriid instancehint discussionid operationkey workspace reposlug prid threadid platform organizationId projectPath mrIid instanceHint discussionId operationKey workspace repoSlug prId threadId"
   },
+  "publicReports.getLeaderboardModelProviderUsage": {
+    "path": "publicReports.getLeaderboardModelProviderUsage",
+    "kind": "query",
+    "summary": "Read the public leaderboard of AI model usage broken down by inference provider over the last 30 complete UTC days, including token volume, cost, cache ratio, error rate, and each provider's share of a model.",
+    "inputSchema": {},
+    "tags": [
+      "publicreports",
+      "getleaderboardmodelproviderusage"
+    ],
+    "searchBlob": "publicReports.getLeaderboardModelProviderUsage Read the public leaderboard of AI model usage broken down by inference provider over the last 30 complete UTC days, including token volume, cost, cache ratio, error rate, and each provider's share of a model. publicreports getleaderboardmodelproviderusage"
+  },
+  "publicReports.getLeaderboardModelUsage": {
+    "path": "publicReports.getLeaderboardModelUsage",
+    "kind": "query",
+    "summary": "Read the public daily model usage leaderboard for the last 30 complete UTC days, with token totals per model and coding mode.",
+    "inputSchema": {},
+    "tags": [
+      "publicreports",
+      "getleaderboardmodelusage"
+    ],
+    "searchBlob": "publicReports.getLeaderboardModelUsage Read the public daily model usage leaderboard for the last 30 complete UTC days, with token totals per model and coding mode. publicreports getleaderboardmodelusage"
+  },
+  "publicReports.getLeaderboardProviderRace": {
+    "path": "publicReports.getLeaderboardProviderRace",
+    "kind": "query",
+    "summary": "Read the public provider race leaderboard of weekly token volume by model lab, showing open-weights versus proprietary labs and historical weeks.",
+    "inputSchema": {},
+    "tags": [
+      "publicreports",
+      "getleaderboardproviderrace"
+    ],
+    "searchBlob": "publicReports.getLeaderboardProviderRace Read the public provider race leaderboard of weekly token volume by model lab, showing open-weights versus proprietary labs and historical weeks. publicreports getleaderboardproviderrace"
+  },
+  "publicReports.listOssSponsors": {
+    "path": "publicReports.listOssSponsors",
+    "kind": "query",
+    "summary": "List active open-source sponsors with their GitHub repository URL and sponsorship tier.",
+    "inputSchema": {},
+    "tags": [
+      "publicreports",
+      "listosssponsors"
+    ],
+    "searchBlob": "publicReports.listOssSponsors List active open-source sponsors with their GitHub repository URL and sponsorship tier. publicreports listosssponsors"
+  },
   "requestLogs.getDetails": {
     "path": "requestLogs.getDetails",
     "kind": "query",

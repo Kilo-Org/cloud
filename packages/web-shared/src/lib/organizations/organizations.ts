@@ -135,6 +135,29 @@ export async function findOrganizationByStripeCustomerId(
   );
 }
 
+/**
+ * Whether the user belongs to any live organization whose billing organization
+ * (itself, or its live parent) is on the enterprise plan.
+ */
+export async function userHasEnterpriseOrganization(
+  userId: User['id'],
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ id: organizations.id })
+    .from(organizations)
+    .innerJoin(
+      organization_memberships,
+      eq(organization_memberships.organization_id, organizations.id)
+    )
+    .leftJoin(billingOrganization, billingOrganizationJoin())
+    .where(
+      and(userMembershipInLiveOrganization(userId), eq(billingOrganization.plan, 'enterprise'))
+    )
+    .limit(1);
+  return row != null;
+}
+
 export async function getUserOrganizationsWithSeats(
   userId: User['id']
 ): Promise<UserOrganizationWithSeats[]> {

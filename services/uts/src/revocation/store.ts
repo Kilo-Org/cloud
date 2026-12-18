@@ -139,7 +139,15 @@ export async function readFeedEntries(
   if (entries.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
   return {
     status: 'read',
-    entries: entries.map(row => StoredFeedEntrySchema.parse(row)),
+    entries: entries.map(row =>
+      StoredFeedEntrySchema.parse({
+        kind: row.kind,
+        id: row.id,
+        revoked_before: row.revoked_before,
+        revoked_at: row.revoked_at,
+        expires_at: row.expires_at,
+      })
+    ),
     rev,
   };
 }

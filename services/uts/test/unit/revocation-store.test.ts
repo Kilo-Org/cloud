@@ -83,6 +83,24 @@ describe('readFeedEntries', () => {
     expect(params).toContain(FEED_MAX_ENTRIES + 1);
   });
 
+  it('drops non-entry columns before strict parsing', async () => {
+    const row = { ...entryRow('g-2'), extra: 'ignored' } as Row;
+    const { store } = fakeStore([row]);
+    await expect(readFeedEntries(store, { kind: 'since', afterSeq: 0 })).resolves.toEqual({
+      status: 'read',
+      rev: 7,
+      entries: [
+        {
+          kind: 'grant',
+          id: 'g-2',
+          revokedBefore: null,
+          revokedAt: T0,
+          expiresAt: T0 + 1_200_000,
+        },
+      ],
+    });
+  });
+
   it('scans every live entry for an all read', async () => {
     const { store, queries } = fakeStore([entryRow('g-1')]);
     const result = await readFeedEntries(store, { kind: 'all' });

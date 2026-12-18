@@ -62,6 +62,7 @@ type PrefillInput = { setNativeProps: (props: { text: string }) => void };
 
 type HarnessProps = {
   shareId: string;
+  autoSend?: boolean;
   input: RefObject<PrefillInput | null>;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   onChangeText: (text: string) => void;
@@ -71,6 +72,7 @@ type HarnessProps = {
 
 function Harness({
   shareId,
+  autoSend,
   input,
   addCandidates,
   onChangeText,
@@ -84,6 +86,7 @@ function Harness({
       maxLength: 4000,
       onChangeText,
       addCandidates,
+      autoSend,
       onDelivered,
     })
   );
@@ -484,6 +487,114 @@ describe('useSharePrefill control', () => {
     await settle();
     expect(changed).toEqual(['first body', 'second body']);
     expect(delivered).toEqual([1]);
+    expect(routerMock.setParams).toHaveBeenCalledTimes(2);
+    expect(routerMock.setParams).toHaveBeenLastCalledWith({
+      shareId: undefined,
+      autoSend: undefined,
+    });
+  });
+
+  it('holds a text-only newer share until stale autoSend leaves the rendered params', async () => {
+    routerMock.setReady(false);
+    const firstId = putSharePayload({
+      text: 'first body',
+      files: [],
+      failedFiles: [],
+    });
+    const secondId = putSharePayload({
+      text: 'second body',
+      files: [],
+      failedFiles: [],
+    });
+    const input = makeInput();
+    const changed: string[] = [];
+    const delivered: string[] = [];
+
+    const renderer = await mount({
+      shareId: firstId,
+      autoSend: true,
+      input: input.ref,
+      addCandidates: async () => {
+        await Promise.resolve();
+      },
+      onChangeText: text => {
+        changed.push(text);
+      },
+      onDelivered: () => {
+        delivered.push('first');
+      },
+    });
+    expect(changed).toEqual(['first body']);
+    expect(delivered).toEqual(['first']);
+
+    // The newer text-only share takes over while the older share's clear is
+    // still pending and the rendered route still carries its autoSend.
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        <Harness
+          shareId={secondId}
+          autoSend
+          input={input.ref}
+          addCandidates={async () => {
+            await Promise.resolve();
+          }}
+          onChangeText={text => {
+            changed.push(text);
+          }}
+          onDelivered={() => {
+            delivered.push('second');
+          }}
+          onControl={next => {
+            control = next;
+          }}
+        />
+      );
+    });
+    await settle();
+
+    expect(changed).toEqual(['first body']);
+    expect(delivered).toEqual(['first']);
+    expect(routerMock.setParams).not.toHaveBeenCalled();
+
+    // Readiness returns after the newer share's delivery point. The stale
+    // autoSend clear is dispatched, but delivery waits for the rendered prop.
+    act(() => {
+      routerMock.setReady(true);
+    });
+    await settle();
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      autoSend: undefined,
+    });
+    expect(changed).toEqual(['first body']);
+    expect(delivered).toEqual(['first']);
+
+    // Route params reach the composer with autoSend gone; delivery can run.
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        <Harness
+          shareId={secondId}
+          autoSend={false}
+          input={input.ref}
+          addCandidates={async () => {
+            await Promise.resolve();
+          }}
+          onChangeText={text => {
+            changed.push(text);
+          }}
+          onDelivered={() => {
+            delivered.push('second');
+          }}
+          onControl={next => {
+            control = next;
+          }}
+        />
+      );
+    });
+    await settle();
+    expect(changed).toEqual(['first body', 'second body']);
+    expect(delivered).toEqual(['first', 'second']);
     expect(routerMock.setParams).toHaveBeenCalledTimes(2);
     expect(routerMock.setParams).toHaveBeenLastCalledWith({
       shareId: undefined,

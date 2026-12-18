@@ -126,6 +126,12 @@ type UseSharePrefillOptions = {
   onChangeText: (text: string) => void;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   onDelivered?: () => void;
+  /**
+   * Whether the route's rendered `autoSend` param is set. Used to hold a newer
+   * share's delivery until a stale `autoSend` from an older share has left the
+   * rendered params, so its `onDelivered` cannot arm auto-send.
+   */
+  autoSend?: boolean;
 };
 
 /**
@@ -156,6 +162,7 @@ export function useSharePrefill({
   onChangeText,
   addCandidates,
   onDelivered,
+  autoSend,
 }: UseSharePrefillOptions): SharePrefillControl {
   const router = useRouter();
   const navigationRef = useNavigationContainerRef();
@@ -168,6 +175,15 @@ export function useSharePrefill({
     shareId: string | undefined;
     clearShareId: boolean;
   } | null>(null);
+  const autoSendRef = useRef(autoSend === true);
+  autoSendRef.current = autoSend === true;
+  // Set when a newer share takes over while the older share's deferred clear
+  // still has to strip the rendered route's stale autoSend. The newer share's
+  // delivery waits until the composer renders with autoSend gone, so its
+  // synchronous text-only onDelivered cannot arm auto-send for this share.
+  const waitingForAutoSendClearRef = useRef(false);
+  const deferredDeliveryRef = useRef<string | null>(null);
+  const [deliveryEpoch, setDeliveryEpoch] = useState(0);
   const applyRouteClear = useCallback(
     (clearShareId: boolean): void => {
       router.setParams(
@@ -190,9 +206,9 @@ export function useSharePrefill({
       return;
     }
     // A newer share owns shareId now, but the older share's autoSend can still
-    // be on the route (a focused delivery sets only shareId/organizationId)
-    // and would arm auto-send for the newer share. Carry only that clear
-    // forward; an absent share id owns nothing, so the full clear still runs.
+    // be on the route and would arm auto-send for the newer share. Carry only
+    // that clear forward; an absent share id owns nothing, so the full clear
+    // still runs.
     if (
       pending.clearShareId &&
       shareId !== undefined &&
@@ -200,6 +216,9 @@ export function useSharePrefill({
       pending.shareId !== shareId
     ) {
       pendingClearRef.current = { shareId: undefined, clearShareId: false };
+      if (autoSendRef.current) {
+        waitingForAutoSendClearRef.current = true;
+      }
     }
     if (!navigationReady || !navigationRef.isReady()) {
       return;
@@ -234,8 +253,14 @@ export function useSharePrefill({
 
   useEffect(() => {
     if (shareId === undefined || shareId === '') {
+      deferredDeliveryRef.current = null;
       return undefined;
     }
+    if (waitingForAutoSendClearRef.current && autoSendRef.current) {
+      deferredDeliveryRef.current = shareId;
+      return undefined;
+    }
+    deferredDeliveryRef.current = null;
 
     runRef.current += 1;
     const run = runRef.current;
@@ -269,7 +294,17 @@ export function useSharePrefill({
         runRef.current += 1;
       }
     };
-  }, [shareId, inputRef, clearShareParams, attempt]);
+  }, [shareId, inputRef, clearShareParams, attempt, deliveryEpoch]);
+  useEffect(() => {
+    if (!waitingForAutoSendClearRef.current || autoSend === true) {
+      return;
+    }
+    waitingForAutoSendClearRef.current = false;
+    if (deferredDeliveryRef.current !== null) {
+      deferredDeliveryRef.current = null;
+      setDeliveryEpoch(previous => previous + 1);
+    }
+  }, [autoSend]);
 
   const failed = failedShareId !== null && failedShareId === shareId;
 

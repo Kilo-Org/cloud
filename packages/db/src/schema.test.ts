@@ -17,8 +17,12 @@ import {
   UserDeletionStepStatus,
 } from './schema-types';
 
+// Static schema/migration assertions can run without a database when the suite
+// is selected explicitly; database-backed cases still require POSTGRES_URL.
 const schemaTestDb = createDrizzleClient({
-  connectionString: computeDatabaseUrl(),
+  connectionString: process.env.POSTGRES_URL
+    ? computeDatabaseUrl()
+    : 'postgres://db.example.test:5432/kilo_schema_test',
   poolConfig: { application_name: 'db-schema-test', max: 1 },
 });
 

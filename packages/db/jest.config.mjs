@@ -17,6 +17,8 @@ const databaseBackedSuites = [
   '<rootDir>/src/device-session-realtime-outbox.test.ts',
 ];
 
+const explicitlySelectedPaths = process.argv.includes('--runTestsByPath');
+
 /** @type {import('jest').Config} */
 export default {
   testEnvironment: 'node',
@@ -33,5 +35,8 @@ export default {
     ],
   },
   testMatch: ['<rootDir>/src/**/*.test.ts'],
-  testPathIgnorePatterns: ['/node_modules/', ...databaseBackedSuites],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    ...(explicitlySelectedPaths ? [] : databaseBackedSuites),
+  ],
 };

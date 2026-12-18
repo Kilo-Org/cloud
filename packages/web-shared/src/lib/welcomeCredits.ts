@@ -1,4 +1,4 @@
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { credit_transactions } from '@kilocode/db/schema';
 import { and, inArray } from 'drizzle-orm';
 
@@ -6,7 +6,10 @@ export async function hasReceivedAnyFreeWelcomeCredits(userId: string) {
   return (await getUsersWithAnyFreeWelcomeCredits([userId])).has(userId);
 }
 
-export async function getUsersWithAnyFreeWelcomeCredits(userIds: string[]): Promise<Set<string>> {
+export async function getUsersWithAnyFreeWelcomeCredits(
+  userIds: string[],
+  database: DrizzleDatabase = db
+): Promise<Set<string>> {
   if (userIds.length === 0) return new Set();
 
   const disqualifyingCategories = [
@@ -16,7 +19,7 @@ export async function getUsersWithAnyFreeWelcomeCredits(userIds: string[]): Prom
     'automatic-welcome-credits', // legacy users < 30-09-2025
   ];
 
-  const results = await db
+  const results = await database
     .select({
       kilo_user_id: credit_transactions.kilo_user_id,
       credit_category: credit_transactions.credit_category,

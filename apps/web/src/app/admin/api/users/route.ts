@@ -10,7 +10,7 @@ import {
   getPaymentStatusByUserIds,
 } from '@kilocode/web-shared/lib/admin-utils-serverside';
 import { getUsersWithAnyFreeWelcomeCredits } from '@kilocode/web-shared/lib/welcomeCredits';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   kilocode_users,
   user_admin_notes,
@@ -63,15 +63,25 @@ export async function GET(
 
     const conditions = [];
 
-    if (searchTerm) {
-      const referralCodeOwnerId = (
-        await db
-          .select({ kilo_user_id: referral_codes.kilo_user_id })
-          .from(referral_codes)
-          .where(eq(referral_codes.code, searchTerm))
-          .limit(1)
-      )[0]?.kilo_user_id;
+    const [referralCodeOwnerId, userIdsWithMatchingNotes] = await Promise.all([
+      searchTerm
+        ? readDb
+            .select({ kilo_user_id: referral_codes.kilo_user_id })
+            .from(referral_codes)
+            .where(eq(referral_codes.code, searchTerm))
+            .limit(1)
+            .then(rows => rows[0]?.kilo_user_id)
+        : Promise.resolve(undefined),
+      notesSearchTerm
+        ? readDb
+            .selectDistinct({ kilo_user_id: user_admin_notes.kilo_user_id })
+            .from(user_admin_notes)
+            .where(ilike(user_admin_notes.note_content, `%${notesSearchTerm}%`))
+            .then(rows => rows.map(row => row.kilo_user_id))
+        : Promise.resolve(undefined),
+    ]);
 
+    if (searchTerm) {
       conditions.push(
         or(
           ilike(kilocode_users.google_user_email, `%${searchTerm}%`),
@@ -87,18 +97,12 @@ export async function GET(
     }
 
     if (notesSearchTerm) {
-      const usersWithMatchingNotes = await db
-        .selectDistinct({ kilo_user_id: user_admin_notes.kilo_user_id })
-        .from(user_admin_notes)
-        .where(ilike(user_admin_notes.note_content, `%${notesSearchTerm}%`));
-
-      const userIdsWithMatchingNotes = usersWithMatchingNotes.map(row => row.kilo_user_id);
-
+      const matchingNoteUserIds = userIdsWithMatchingNotes ?? [];
       conditions.push(
         or(
           ilike(kilocode_users.blocked_reason, `%${notesSearchTerm}%`),
-          ...(userIdsWithMatchingNotes.length > 0
-            ? [inArray(kilocode_users.id, userIdsWithMatchingNotes)]
+          ...(matchingNoteUserIds.length > 0
+            ? [inArray(kilocode_users.id, matchingNoteUserIds)]
             : [])
         )
       );
@@ -130,7 +134,7 @@ export async function GET(
     if (orgMembership === 'in_org') {
       conditions.push(
         exists(
-          db
+          readDb
             .select({ one: sql`1` })
             .from(organization_memberships)
             .where(eq(organization_memberships.kilo_user_id, kilocode_users.id))
@@ -139,7 +143,7 @@ export async function GET(
     } else if (orgMembership === 'not_in_org') {
       conditions.push(
         notExists(
-          db
+          readDb
             .select({ one: sql`1` })
             .from(organization_memberships)
             .where(eq(organization_memberships.kilo_user_id, kilocode_users.id))
@@ -169,42 +173,48 @@ export async function GET(
     const orderFunction = sortOrder === 'asc' ? asc : desc;
     const orderCondition = orderFunction(kilocode_users[sortField]);
 
-    const users = await db.query.kilocode_users.findMany({
-      where: whereCondition,
-      orderBy: orderCondition,
-      limit: limit,
-      offset: (page - 1) * limit,
-    });
-
-    const totalUserCountResult = await db
-      .select({ count: count() })
-      .from(kilocode_users)
-      .where(whereCondition);
+    const [users, totalUserCountResult] = await Promise.all([
+      readDb.query.kilocode_users.findMany({
+        where: whereCondition,
+        orderBy: orderCondition,
+        limit: limit,
+        offset: (page - 1) * limit,
+      }),
+      readDb.select({ count: count() }).from(kilocode_users).where(whereCondition),
+    ]);
 
     const totalUserCount = totalUserCountResult[0]?.count || 0;
 
     const userIds = users.map(user => user.id);
+    const domainSuffixesByUserId = new Map(
+      users.map(user => [user.id, emailDomainSuffixes(user.google_user_email)])
+    );
 
-    const paymentMethodsByUserId = await getPaymentStatusByUserIds(userIds);
-    const notes =
-      userIds.length <= 0
-        ? []
-        : await db.query.user_admin_notes.findMany({
-            where: inArray(user_admin_notes.kilo_user_id, userIds),
-            orderBy: desc(user_admin_notes.created_at),
-          });
-    const usersWithValidationCredits = await getUsersWithAnyFreeWelcomeCredits(userIds);
+    let paymentMethodsByUserId: Awaited<ReturnType<typeof getPaymentStatusByUserIds>> = {};
+    let notes: Awaited<ReturnType<typeof readDb.query.user_admin_notes.findMany>> = [];
+    let usersWithValidationCredits: Set<string> = new Set();
+    let blacklistedDomains: Set<string> = new Set();
+
+    if (userIds.length > 0) {
+      const domains = [...new Set([...domainSuffixesByUserId.values()].flat())];
+      const [paymentMethods, fetchedNotes, validationCredits, blockedDomains] = await Promise.all([
+        getPaymentStatusByUserIds(userIds, readDb),
+        readDb.query.user_admin_notes.findMany({
+          where: inArray(user_admin_notes.kilo_user_id, userIds),
+          orderBy: desc(user_admin_notes.created_at),
+        }),
+        getUsersWithAnyFreeWelcomeCredits(userIds, readDb),
+        findBlacklistedDomains(readDb, domains),
+      ]);
+      paymentMethodsByUserId = paymentMethods;
+      notes = fetchedNotes;
+      usersWithValidationCredits = validationCredits;
+      blacklistedDomains = blockedDomains;
+    }
 
     const notesByUserId = Map.groupBy(notes, note => note.kilo_user_id);
 
     const totalPages = Math.ceil(totalUserCount / limit);
-
-    const domainSuffixesByUserId = new Map(
-      users.map(user => [user.id, emailDomainSuffixes(user.google_user_email)])
-    );
-    const blacklistedDomains = await findBlacklistedDomains(db, [
-      ...new Set([...domainSuffixesByUserId.values()].flat()),
-    ]);
 
     const usersWithPaymentStatus: UserTableProps[] = users.map(user => ({
       ...toClientUser(user),

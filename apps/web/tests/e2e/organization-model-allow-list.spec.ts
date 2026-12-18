@@ -206,7 +206,7 @@ test.describe('organization model allow list', () => {
 
       const settings = await readSettings(id);
       expect(settings.model_allow_list).toEqual([modelA, modelB]);
-      expect(settings.model_deny_list).toEqual([modelC]);
+      expect(settings).not.toHaveProperty('model_deny_list');
       expect(settings.provider_allow_list).toEqual([providerAlpha, providerBeta]);
 
       await page.reload();

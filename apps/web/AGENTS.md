@@ -27,6 +27,8 @@ GitLab `webhook_events_v2` rows at `YYYY/MM/DD/<id>.json` (UTC `created_at`).
 Organizations accepting new models inherit the catalog minus `model_deny_list`.
 Omit redundant `model_allow_list` copies so catalog changes require no settings
 writes. `[]` denies all. Pin current access when enabling `disable_new_models`.
+Pinned approvals survive temporary catalog gaps. Derive current denials from
+the pin and retain off-catalog denials for switches back to inheritance.
 Provider and group policies still apply.
 
 ## Client Server State

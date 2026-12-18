@@ -87,6 +87,44 @@ describe('utf8Preview', () => {
     expect(utf8Preview('a\ud800', 4)).toBeUndefined();
   });
 
+  it('avoids extra scans and slices on non-ASCII input', () => {
+    const byteLength = Buffer.byteLength;
+    let byteLengthCalls = 0;
+    let preview: string | undefined;
+    Buffer.byteLength = function (this: unknown, ...args: Parameters<typeof Buffer.byteLength>) {
+      byteLengthCalls++;
+      return byteLength.apply(this, args);
+    } as typeof Buffer.byteLength;
+    try {
+      preview = utf8Preview('a'.repeat(100) + 'é'.repeat(100), 150);
+    } finally {
+      Buffer.byteLength = byteLength;
+    }
+    expect(preview).toBe('a'.repeat(100) + 'é'.repeat(25));
+    expect(byteLengthCalls).toBe(0);
+
+    const slice = String.prototype.slice;
+    let sliceCalls = 0;
+    let wholeFits: string | undefined;
+    let asciiPreview: string | undefined;
+    String.prototype.slice = function (this: string, start?: number, end?: number) {
+      sliceCalls++;
+      return slice.call(this, start, end);
+    } as typeof String.prototype.slice;
+    let wholeFitsCalls = 0;
+    try {
+      wholeFits = utf8Preview('a'.repeat(500), 1024);
+      wholeFitsCalls = sliceCalls;
+      asciiPreview = utf8Preview('a'.repeat(500), 100);
+    } finally {
+      String.prototype.slice = slice;
+    }
+    expect(wholeFits).toBeUndefined();
+    expect(wholeFitsCalls).toBe(0);
+    expect(asciiPreview).toBe('a'.repeat(100));
+    expect(sliceCalls).toBe(1);
+  });
+
   it('measures UTF-8 without invoking TextEncoder', () => {
     const encode = TextEncoder.prototype.encode;
     const encodeInto = TextEncoder.prototype.encodeInto;

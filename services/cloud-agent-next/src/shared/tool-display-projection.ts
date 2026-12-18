@@ -91,10 +91,13 @@ export function utf8Preview(text: string, maxBytes: number): string | undefined 
   if (text.length * 3 <= maxBytes) return undefined;
   const limit = Math.floor(maxBytes);
   if (!(limit > 0)) return '';
-  const prefix = text.slice(0, limit);
-  if (isAscii(prefix)) return prefix.length === text.length ? undefined : prefix;
-  let total = 0;
-  for (let index = 0; index < text.length; index++) {
+  const scan = Math.min(text.length, limit);
+  let index = 0;
+  while (index < scan && text.charCodeAt(index) <= 0x7f) index++;
+  if (index === scan) return scan === text.length ? undefined : text.slice(0, scan);
+  // Everything before `index` was ASCII (one byte per code unit); keep counting from there.
+  let total = index;
+  for (; index < text.length; index++) {
     const code = text.charCodeAt(index);
     if (code < 0x80) {
       if (total + 1 > limit) return text.slice(0, index);

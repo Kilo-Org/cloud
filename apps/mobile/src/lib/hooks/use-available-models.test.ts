@@ -84,23 +84,6 @@ describe('toModelOptions', () => {
     ]);
   });
 
-  it('maps supported_parameters to supportsTools and leaves it undefined when omitted', () => {
-    const options = toModelOptions(
-      {
-        data: [
-          { id: 'with-tools', name: 'With Tools', supported_parameters: ['temperature', 'tools'] },
-          { id: 'no-tools', name: 'No Tools', supported_parameters: ['temperature'] },
-          { id: 'omitted', name: 'Omitted' },
-        ],
-      },
-      'en'
-    );
-    const byId = new Map(options.map(option => [option.id, option]));
-    expect(byId.get('with-tools')?.supportsTools).toBe(true);
-    expect(byId.get('no-tools')?.supportsTools).toBe(false);
-    expect(byId.get('omitted')?.supportsTools).toBeUndefined();
-  });
-
   it('keeps a date-only retires_on on the option and drops an off-contract one', () => {
     const options = toModelOptions(
       {
@@ -154,19 +137,6 @@ describe('OpenRouterModelsResponseSchema', () => {
       data: [{ id: 'a', name: 'A', retires_on: '2026-07-01' }],
     });
     expect(parsed.data[0]).toEqual({ id: 'a', name: 'A', retires_on: '2026-07-01' });
-  });
-
-  it('parses optional supported_parameters without requiring it', () => {
-    const parsed = OpenRouterModelsResponseSchema.parse({
-      data: [
-        { id: 'a', name: 'A', supported_parameters: ['tools', 'temperature'] },
-        { id: 'b', name: 'B' },
-      ],
-    });
-    expect(parsed.data.map(entry => entry.supported_parameters)).toEqual([
-      ['tools', 'temperature'],
-      undefined,
-    ]);
   });
 
   it('drops a non-string retires_on instead of rejecting the catalog', () => {

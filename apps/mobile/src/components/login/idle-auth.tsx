@@ -13,12 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { FormField } from '@/components/ui/form-field';
 import { Text } from '@/components/ui/text';
-import {
-  INLINE_LINK_BOX_CLASS,
-  INLINE_LINK_CONNECTOR_CLASS,
-  INLINE_LINK_ROW_CLASS,
-  inlineLinkHitSlop,
-} from '@/lib/a11y/tap-target';
+import { LEGAL_LINK_BOX_CLASS, LEGAL_LINK_ROW_CLASS } from '@/lib/a11y/tap-target';
 import { type PendingLinkOffer } from '@/lib/auth/native-auth-contract';
 import { pendingLinkOptions } from '@/lib/auth/pending-link';
 import { type EmailCodeRefusal, useNativeAuth } from '@/lib/auth/use-native-auth';
@@ -31,16 +26,6 @@ import {
 } from '@/lib/login-draft';
 import { type LegalDocument } from '@/lib/legal-document';
 import { cn } from '@/lib/utils';
-
-/** The two links the legal sentence exposes as custom accessibility actions. */
-const LEGAL_LINK_ACTIONS: readonly {
-  name: string;
-  labelKey: 'login.terms' | 'common.privacyPolicy';
-  document: LegalDocument;
-}[] = [
-  { name: 'openTerms', labelKey: 'login.terms', document: 'terms' },
-  { name: 'openPrivacy', labelKey: 'common.privacyPolicy', document: 'privacy' },
-];
 
 /**
  * Keeps the refusal that no further code can clear: an address no account holds (`link_required`),
@@ -116,15 +101,14 @@ export function IdleAuth({
   const openLegalDocument = (document: LegalDocument) => {
     router.push({ pathname: '/(auth)/legal/[document]', params: { document } });
   };
-  // The wrapper's label: the translated parts joined the way the row renders
-  // them, so the catalog owns every space in the sentence. `termsPrefix` ends
-  // with whatever separator the locale puts before the Terms link — a space
-  // where words are space-separated, nothing in Chinese — `termsConnector`
-  // carries the conjunction with its own spacing, and the suffix is the
-  // sentence's final punctuation. The link inside the sentence paints and reads
-  // `termsInSentence`, the form the locale's consent verb governs, while it
-  // announces, and the screen it opens names, `common.termsOfService` — the
-  // document's own title.
+  // The consent caption: the translated parts joined the way the sentence
+  // reads, so the catalog owns every space. `termsPrefix` ends with whatever
+  // separator the locale puts before the terms phrase — a space where words are
+  // space-separated, nothing in Chinese — `termsConnector` carries the
+  // conjunction with its own spacing, and the suffix is the sentence's final
+  // punctuation. The caption keeps the locale's consent form
+  // (`termsInSentence`), while the Terms control below names the document's own
+  // title (`common.termsOfService`).
   const legalSentence =
     `${t('login.termsPrefix')}${t('login.termsInSentence')}${t('login.termsConnector')}` +
     `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
@@ -528,99 +512,41 @@ export function IdleAuth({
           <Text>{t('common.continue')}</Text>
         </Button>
       </View>
-      {/* The sentence is one accessible element: Android's screen reader does
-            not keep the row's visual order once the line wraps (in pt-BR the
-            tree read the Privacy link before Terms), so the wrapper carries the
-            whole visible-order sentence as its label and exposes each link as a
-            custom accessibility action. The children keep their classes and
-            hit slops — the row's layout and the links' 44pt touch targets are
-            unchanged — and `no-hide-descendants` (plus
-            `accessibilityElementsHidden` for iOS) removes the flattened links
-            from the tree, leaving the wrapper the only focusable node. */}
-      <View
-        accessible
-        accessibilityRole="text"
-        accessibilityLabel={legalSentence}
-        accessibilityActions={LEGAL_LINK_ACTIONS.map(action => ({
-          name: action.name,
-          label: t(action.labelKey),
-        }))}
-        onAccessibilityAction={event => {
-          const action = LEGAL_LINK_ACTIONS.find(
-            item => item.name === event.nativeEvent.actionName
-          );
-          if (action) {
-            openLegalDocument(action.document);
-          }
-        }}
-        className={cn('flex-row flex-wrap items-center justify-center', INLINE_LINK_ROW_CLASS)}
-      >
-        {/* The sentence is a row of nodes, not one Text with nested handlers: an
-            inline link's own box is what the control-size audit measures, so
-            each link carries the shared inline-link box and its own per-side
-            reach — 4dp toward the connector, 12dp away — which still adds to
-            44pt from the 28dp floor. The box adds no height to the line (its
-            28dp floor is cancelled by the shared layout-neutral form), so the
-            only gaps between the words are the sentence's own spaces, and the
-            connector's min-width keeps both 4dp facing reaches apart in a
-            catalog with a short conjunction. The 12.25dp `text-sm` copy is
-            DESIGN.md's label step: the smaller `text-xs` sat below every other
-            line on the screen and its 8dp wrapped-line gap left the two lines
-            of the sentence reading as separate items. The row's 13dp margin
-            still holds the links' vertical reach clear of the buttons above and
-            below: the far side reaches `(28 - 17.5) / 2 + 18 = 23.25dp` past the
-            sentence line, inside the screen's 10.5dp gutter plus that margin. A
-            long locale wraps the sentence, so the row also keeps the
-            shared wrapped-line gap (`INLINE_LINK_LINE_GAP_CLASS`); a sentence
-            that fits one line never sees it. */}
-
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className="text-sm text-muted-foreground"
-        >
-          {t('login.termsPrefix')}
-        </Text>
+      {/* The consent sentence is one naturally wrapping paragraph: a single
+            `Text` lets the platform lay out LTR, RTL, and unspaced scripts in
+            one flow, with the catalog carrying every space and punctuation. */}
+      <Text variant="muted" className="text-center">
+        {legalSentence}
+      </Text>
+      {/* The two legal documents are controls of their own below the caption,
+            never words split across a flex row. Each link carries the shared
+            48dp legal-link box on its own accessibility node in the flow, with
+            no hitSlop or negative margin to overlap neighbouring buttons, and
+            each Pressable is directly focusable in reading order. The row sizes
+            to its content and centres itself: a full-width row centring its
+            children would leave the link labels off the form's start-aligned
+            content column on wide screens, where that block is centred. */}
+      <View className={cn(LEGAL_LINK_ROW_CLASS, 'justify-center self-center')}>
         <Pressable
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={INLINE_LINK_BOX_CLASS}
-          hitSlop={inlineLinkHitSlop('start')}
           accessibilityRole="link"
           accessibilityLabel={t('common.termsOfService')}
+          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
           onPress={() => {
             openLegalDocument('terms');
           }}
         >
-          <Text className="text-sm text-primary underline">{t('login.termsInSentence')}</Text>
+          <Text className="text-sm text-primary underline">{t('common.termsOfService')}</Text>
         </Pressable>
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={cn('text-sm text-muted-foreground', INLINE_LINK_CONNECTOR_CLASS)}
-        >
-          {t('login.termsConnector')}
-        </Text>
         <Pressable
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className={INLINE_LINK_BOX_CLASS}
-          hitSlop={inlineLinkHitSlop('end')}
           accessibilityRole="link"
           accessibilityLabel={t('common.privacyPolicy')}
+          className={cn(LEGAL_LINK_BOX_CLASS, 'active:opacity-70')}
           onPress={() => {
             openLegalDocument('privacy');
           }}
         >
           <Text className="text-sm text-primary underline">{t('common.privacyPolicy')}</Text>
         </Pressable>
-        <Text
-          importantForAccessibility="no-hide-descendants"
-          accessibilityElementsHidden
-          className="text-sm text-muted-foreground"
-        >
-          {t('login.termsSuffix')}
-        </Text>
       </View>
       <Button
         // A text action that opens the browser sign-in options. It wears the

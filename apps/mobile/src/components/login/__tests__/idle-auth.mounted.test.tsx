@@ -1,4 +1,4 @@
-/* eslint-disable max-lines -- the suite owns the sign-in hierarchy contract and the inline-link touch-target audit for one screen, and the SSO-recovery, passkey, legal-link, and email-validation suites share one native-auth mock harness; splitting them would duplicate every mock in this file */
+/* eslint-disable max-lines -- the suite owns the sign-in hierarchy contract and the legal-link touch-target audit for one screen, and the SSO-recovery, passkey, legal-link, and email-validation suites share one native-auth mock harness; splitting them would duplicate every mock in this file */
 // eslint-disable-next-line import/no-nodejs-modules -- Use the compiler's compatible CommonJS export.
 import { createRequire } from 'node:module';
 import tailwindcss from '@tailwindcss/postcss';
@@ -9,19 +9,9 @@ import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  FLOOR_BOX_MEASURED_DP,
-  INLINE_LINK_BOX_CLASS,
-  INLINE_LINK_CONNECTOR_CLASS,
-  INLINE_LINK_FACING_HIT_SLOP_DP,
-  INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP,
-  INLINE_LINK_LINE_GAP_CLASS,
-  INLINE_LINK_LINE_GAP_DP,
-  INLINE_LINK_OUTER_HIT_SLOP_DP,
-  INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP,
-  INLINE_LINK_ROW_CLASS,
-  INLINE_LINK_ROW_MARGIN_DP,
-  INLINE_LINK_SENTENCE_LINE_DP,
-  MIN_TAP_TARGET_DP,
+  LEGAL_LINK_BOX_CLASS,
+  LEGAL_LINK_MIN_DP,
+  LEGAL_LINK_ROW_CLASS,
   TOUCH_TARGET_DP,
 } from '@/lib/a11y/tap-target';
 import { i18n } from '@/i18n';
@@ -210,66 +200,38 @@ function findLink(root: I, label: string): I {
   return link;
 }
 
-/** The sentence end a legal link's accessibility label sits at. */
-function linkEdge(label: string | undefined): 'start' | 'end' {
-  return label === 'Terms of Service' ? 'start' : 'end';
+/** The single naturally wrapping consent caption. */
+function legalCaption(root: I): I {
+  const captions = root.findAll(
+    n =>
+      typeof n.type === 'string' &&
+      (n.type as string) === 'Text' &&
+      n.props.variant === 'muted' &&
+      String(n.props.className).includes('text-center')
+  );
+  const caption = captions[0];
+  if (!caption || captions.length !== 1) {
+    throw new Error(`legal caption found ${captions.length} times, expected once`);
+  }
+  return caption;
 }
 
 /**
- * The per-side slop the legal link at one end of the sentence must render. The
- * facing side points at the connector (4dp) or, vertically, at the line the
- * neighbour can occupy below it (0dp); the outer side reaches over plain prose
- * (12dp) and past the row's own line (18dp). The vertical sides still sum to the
- * symmetric reach the consent sentence uses, and the box's 27.8dp measured
- * height plus that 18dp clears the 44pt target where 16dp landed 0.2dp short.
- * The sentence is LTR in this suite's native mock.
- */
-function expectedLinkSlop(edge: 'start' | 'end'): {
-  top: number;
-  bottom: number;
-  left: number;
-  right: number;
-} {
-  return {
-    top:
-      edge === 'start'
-        ? INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP
-        : INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP,
-    bottom:
-      edge === 'start'
-        ? INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP
-        : INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP,
-    left: edge === 'start' ? INLINE_LINK_OUTER_HIT_SLOP_DP : INLINE_LINK_FACING_HIT_SLOP_DP,
-    right: edge === 'start' ? INLINE_LINK_FACING_HIT_SLOP_DP : INLINE_LINK_OUTER_HIT_SLOP_DP,
-  };
-}
-
-/**
- * The legal line's copy in render order: the prefix Text's children plus every
- * link label, connector, and the suffix, concatenated. The sentence's own word
- * spaces are what a reader sees, so a doubled space or a floating period shows
- * up here without measuring pixels.
+ * The consent sentence: one Text node whose localized parts the catalog owns,
+ * so doubled spaces or punctuation drift show up here without measuring pixels.
  */
 function legalSentence(root: I): string {
-  const row = root.find(
+  return String(legalCaption(root).props.children);
+}
+
+/** The centered wrapping row holding the two standalone legal links. */
+function legalLinkRow(root: I): I {
+  return root.find(
     n =>
       typeof n.type === 'string' &&
       (n.type as string) === 'View' &&
-      String(n.props.className).includes('flex-wrap')
+      String(n.props.className).includes(LEGAL_LINK_ROW_CLASS)
   );
-  return row
-    .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')
-    .map(node => {
-      const children = node.props.children;
-      if (typeof children === 'string') {
-        return children;
-      }
-      if (Array.isArray(children)) {
-        return children.map(child => (typeof child === 'string' ? child : '')).join('');
-      }
-      return '';
-    })
-    .join('');
 }
 
 /** The box a control's className declares, in dp: its own height and width. */
@@ -788,7 +750,7 @@ describe('IdleAuth email continue copy', () => {
     expect(texts(renderer.root)).toContain('Privacy Policy');
   });
 
-  it('offers each legal link as its own pressable target on the audit floor', async () => {
+  it('offers each legal link as its own full-size pressable target', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
 
@@ -798,61 +760,38 @@ describe('IdleAuth email continue copy', () => {
       'Privacy Policy',
     ]);
 
+    const [minHeight, minWidth] = await Promise.all([
+      compiledNumber(LEGAL_LINK_BOX_CLASS, 'minHeight'),
+      compiledNumber(LEGAL_LINK_BOX_CLASS, 'minWidth'),
+    ]);
+    expect(minHeight).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+    expect(minWidth).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+    expect(minHeight).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+    expect(minWidth).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
+
     for (const link of links) {
-      const box = boxDp(link.props.className as string);
-      expect(box.width).toBeGreaterThanOrEqual(MIN_TAP_TARGET_DP);
-      expect(box.height).toBeGreaterThanOrEqual(MIN_TAP_TARGET_DP);
-      // Each link reaches the 44pt design target from its own rect: the facing
-      // side (4dp) points at the connector, the outer side (12dp) reaches over
-      // plain prose, so the two sides are not equal and the reach is
-      // box + facing + outer rather than box + 2 * slop.
-      const slop = link.props.hitSlop as {
-        top: number;
-        bottom: number;
-        left: number;
-        right: number;
-      };
-      expect(slop).toEqual(expectedLinkSlop(linkEdge(link.props.accessibilityLabel as string)));
-      // Horizontal is the declared 28dp box plus its 4dp/12dp sides; this slice
-      // leaves those slops alone. Vertical is measured: the box lays out at
-      // FLOOR_BOX_MEASURED_DP on Android, and 27.8 + 18 = 45.8dp carries the
-      // target where the old 16dp far side landed at 43.8dp.
-      expect(box.width + slop.left + slop.right).toBeGreaterThanOrEqual(TOUCH_TARGET_DP);
-      expect(FLOOR_BOX_MEASURED_DP + slop.top + slop.bottom).toBeGreaterThanOrEqual(
-        TOUCH_TARGET_DP
-      );
+      const className = String(link.props.className);
+      expect(link.props.accessibilityRole).toBe('link');
+      // A real control-sized node: no hitSlop or negative margin reaching into
+      // the Continue or More sign-in options gutters.
+      expect(link.props.hitSlop).toBeUndefined();
+      expect(className).not.toMatch(/(?:^|\s)-m[xy]?-/);
+      expect(className).toContain(LEGAL_LINK_BOX_CLASS);
+      expect(className).toContain('active:opacity-70');
+      const box = boxDp(className);
+      expect(box.width).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+      expect(box.height).toBeGreaterThanOrEqual(LEGAL_LINK_MIN_DP);
+      // The visible label and the accessible label name the same document.
+      const labels = link
+        .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')
+        .map(n => n.props.children);
+      expect(labels).toEqual([link.props.accessibilityLabel]);
     }
 
-    // The sentence's copy is unchanged: both links still render, with the
-    // connector and suffix the sentence carried before.
-    expect(texts(renderer.root)).toEqual(
-      expect.arrayContaining(['Terms of Service', 'Privacy Policy', ' and ', '.'])
+    // The caption still carries the complete sentence in one flow.
+    expect(legalSentence(renderer.root)).toBe(
+      'By continuing you agree to our Terms of Service and Privacy Policy.'
     );
-
-    act(() => {
-      renderer.unmount();
-    });
-  });
-
-  it('routes the sentence connector through the shared inline-link gap', async () => {
-    const start = vi.fn<StartFn>();
-    const renderer = await mountIdleAuth(start);
-
-    // The connector text is the only node between the two links, so it carries
-    // the shared gap class that keeps their facing reaches off each other in a
-    // catalog with a short conjunction (ru " и ", pl " i ", ar " و ",
-    // zh " 和 "). `tap-target.test.ts` compiles the class's width.
-    const connectors = renderer.root.findAll(
-      n =>
-        typeof n.type === 'string' && (n.type as string) === 'Text' && n.props.children === ' and '
-    );
-    expect(connectors).toHaveLength(1);
-    expect(connectors[0]?.props.className).toContain(INLINE_LINK_CONNECTOR_CLASS);
-    // The connector's compiled floor holds both facing reaches apart: 2 * 4dp
-    // plus 2dp of headroom, so the two touch regions never meet between the
-    // links. `tap-target.test.ts` checks the same floor against the constant.
-    const connectorFloorDp = await compiledNumber(INLINE_LINK_CONNECTOR_CLASS, 'minWidth');
-    expect(connectorFloorDp).toBeGreaterThanOrEqual(2 * INLINE_LINK_FACING_HIT_SLOP_DP);
 
     act(() => {
       renderer.unmount();
@@ -883,48 +822,36 @@ describe('IdleAuth email continue copy', () => {
     });
   });
 
-  it('reads the whole sentence from one accessible wrapper in visible order', async () => {
+  it('renders the sentence in one caption and exposes both links directly in order', async () => {
     const start = vi.fn<StartFn>();
     const renderer = await mountIdleAuth(start);
 
-    // Android's screen reader does not keep the row's visual order once the
-    // line wraps (pt-BR announced the Privacy link before Terms), so the
-    // wrapper — not the flattened children — carries the sentence.
-    const wrapper = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        n.props.accessible === true &&
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('By continuing')
-    );
-    expect(wrapper.props.accessibilityRole).toBe('text');
-    expect(wrapper.props.accessibilityLabel).toBe(
+    const caption = legalCaption(renderer.root);
+    expect(caption.props.variant).toBe('muted');
+    expect(String(caption.props.className)).toBe('text-center');
+    expect(caption.props.children).toBe(
       'By continuing you agree to our Terms of Service and Privacy Policy.'
     );
-    expect(wrapper.props.accessibilityActions).toEqual([
-      { name: 'openTerms', label: 'Terms' },
-      { name: 'openPrivacy', label: 'Privacy Policy' },
-    ]);
 
-    // The wrapper's action handlers open the same screens the hidden links do.
-    const handleAction = wrapper.props.onAccessibilityAction as (event: {
-      nativeEvent: { actionName: string };
-    }) => void;
-    act(() => {
-      handleAction({ nativeEvent: { actionName: 'openTerms' } });
-    });
-    expect(mockedPush).toHaveBeenCalledWith({
-      pathname: '/(auth)/legal/[document]',
-      params: { document: 'terms' },
-    });
-    act(() => {
-      handleAction({ nativeEvent: { actionName: 'openPrivacy' } });
-    });
-    expect(mockedPush).toHaveBeenCalledWith({
-      pathname: '/(auth)/legal/[document]',
-      params: { document: 'privacy' },
-    });
+    // No hidden wrapper and no custom accessibility actions: the caption reads
+    // as a paragraph and each link is its own focusable control in reading
+    // order, below the caption.
+    expect(
+      renderer.root.findAll(n => n.props.importantForAccessibility === 'no-hide-descendants')
+    ).toHaveLength(0);
+    expect(
+      renderer.root.findAll(n => n.props.accessibilityElementsHidden !== undefined)
+    ).toHaveLength(0);
+    expect(renderer.root.findAll(n => n.props.accessibilityActions !== undefined)).toHaveLength(0);
+
+    const links = linkPressables(renderer.root);
+    for (const link of links) {
+      expect(link.props.importantForAccessibility).toBeUndefined();
+      expect(link.props.accessibilityElementsHidden).toBeUndefined();
+      expect(link.props.accessibilityActions).toBeUndefined();
+    }
+    const order = renderer.root.findAll(n => n === caption || links.includes(n));
+    expect(order).toEqual([caption, ...links]);
 
     act(() => {
       renderer.unmount();
@@ -1063,22 +990,10 @@ describe('IdleAuth layout repairs', () => {
     // the input; the two-line 'Unable to deliver email...' message reserved a
     // 35pt hole the owner measured as a 50pt input-to-Continue gap.
     expect(renderer.root.findByType('FormField').props.reserveErrorMessages).toBeUndefined();
-    // The only `no-hide-descendants` nodes on the screen are the legal
-    // sentence's own five children under its accessible wrapper.
-    const hidden = renderer.root.findAllByProps({
-      importantForAccessibility: 'no-hide-descendants',
-    });
-    expect(hidden).toHaveLength(5);
-    const wrapper = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        n.props.accessible === true &&
-        typeof n.props.accessibilityLabel === 'string' &&
-        n.props.accessibilityLabel.includes('By continuing')
-    );
-    const wrapperNodes = new Set(wrapper.findAll(() => true));
-    expect(hidden.every(node => wrapperNodes.has(node))).toBe(true);
+    // No node hides the consent caption's descendants or its legal links.
+    expect(
+      renderer.root.findAll(n => n.props.importantForAccessibility === 'no-hide-descendants')
+    ).toHaveLength(0);
 
     act(() => {
       renderer.unmount();
@@ -1164,10 +1079,8 @@ describe('IdleAuth layout repairs', () => {
     );
     for (const link of linkPressables(renderer.root)) {
       expect(String(link.props.className)).not.toMatch(/(?:^|\s)px-/);
-      expect(String(link.props.className)).toContain(INLINE_LINK_BOX_CLASS);
-      expect(link.props.hitSlop).toEqual(
-        expectedLinkSlop(linkEdge(link.props.accessibilityLabel as string))
-      );
+      expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
+      expect(link.props.hitSlop).toBeUndefined();
     }
 
     act(() => {
@@ -1201,19 +1114,15 @@ describe('IdleAuth layout repairs', () => {
         const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
         // Chinese separates no words with spaces, so the catalog carries
-        // neither a separator before the Terms link nor spaces around the
-        // conjunction: the row and the wrapper's label render the same
+        // neither a separator before the terms phrase nor spaces around the
+        // conjunction: the single caption and each link label keep the
         // unspaced sentence.
         expect(legalSentence(renderer.root)).toBe(expected);
-        const wrapper = renderer.root.find(
-          n =>
-            typeof n.type === 'string' &&
-            (n.type as string) === 'View' &&
-            n.props.accessible === true &&
-            typeof n.props.accessibilityLabel === 'string' &&
-            n.props.accessibilityLabel.includes(terms)
-        );
-        expect(wrapper.props.accessibilityLabel).toBe(expected);
+        expect(legalSentence(renderer.root)).toContain(terms);
+        expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+          i18n.t('common.termsOfService'),
+          i18n.t('common.privacyPolicy'),
+        ]);
 
         act(() => {
           renderer.unmount();
@@ -1226,74 +1135,81 @@ describe('IdleAuth layout repairs', () => {
     }
   );
 
-  it('cancels the inline link box height so the box never lifts the sentence line', async () => {
-    // The audit floor stays on the node's own rect...
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'minHeight')).toBe(28);
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'minWidth')).toBe(28);
-    // ...while the vertical cancel keeps its outer at 14dp, below the 17.5dp
-    // text-sm line, so the legal row lays out on the sentence's own line and
-    // never on the box's 28dp floor.
-    expect(await compiledNumber(INLINE_LINK_BOX_CLASS, 'marginBlock')).toBe(-7);
-    const cancelDp = (await compiledNumber(INLINE_LINK_BOX_CLASS, 'marginBlock')) ?? 0;
-    expect(28 + 2 * cancelDp).toBeLessThan(INLINE_LINK_SENTENCE_LINE_DP);
-  });
-
-  it('keeps each legal link touch region inside the row gutter, clear of the Continue button', async () => {
+  it('sizes each legal link as a full 48dp control in the flow without negative margins', async () => {
     const renderer = await mountIdleAuth(vi.fn<StartFn>());
 
-    // Each legal link keeps its whole vertical reach on the far side of the
-    // sentence line (the facing side belongs to the neighbour's line), so a
-    // link's region reaches (28 - 17.5) / 2 + 18 = 23.25dp past that line. The
-    // screen's `gap-3` gutter to the Continue button above the row (and the
-    // ghost button below) is 10.5dp, so the legal row carries its own margin and
-    // the free space is 10.5 + 13 = 23.5dp each side. Without that clearance the
-    // region covered the Continue button's bottom strip and a tap there opened
-    // the link instead of sending the code (the earlier mis-routed-tap finding).
-    expect(INLINE_LINK_ROW_CLASS).toBe(
-      `my-[${INLINE_LINK_ROW_MARGIN_DP}px] ${INLINE_LINK_LINE_GAP_CLASS}`
-    );
-    // Two link boxes on adjacent wrapped lines: the gap beats both overflows
-    // together, and the two facing reaches (which sit on top of those overflows)
-    // still stop short of each other inside it.
-    const overflowDp = (MIN_TAP_TARGET_DP - INLINE_LINK_SENTENCE_LINE_DP) / 2;
-    expect(overflowDp).toBe(5.25);
-    expect(INLINE_LINK_LINE_GAP_DP).toBeGreaterThan(2 * overflowDp);
-    expect(2 * (overflowDp + INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP)).toBeLessThan(
-      INLINE_LINK_LINE_GAP_DP
-    );
-    // The far reach is what the screen gutter and the row's margin have to hold.
-    const gutterDp = 10.5 + INLINE_LINK_ROW_MARGIN_DP;
-    expect(overflowDp + INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP).toBeLessThanOrEqual(gutterDp);
-
-    const row = renderer.root.find(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'View' &&
-        String(n.props.className).includes('flex-wrap')
-    );
-    expect(String(row.props.className)).toContain(INLINE_LINK_ROW_CLASS);
-
+    expect(await compiledNumber(LEGAL_LINK_BOX_CLASS, 'minHeight')).toBe(LEGAL_LINK_MIN_DP);
+    expect(await compiledNumber(LEGAL_LINK_BOX_CLASS, 'minWidth')).toBe(LEGAL_LINK_MIN_DP);
+    const marginBlock = await compiledNumber(LEGAL_LINK_BOX_CLASS, 'marginBlock');
+    expect(marginBlock ?? 0).toBe(0);
     for (const link of linkPressables(renderer.root)) {
-      const slop = link.props.hitSlop as {
-        top: number;
-        bottom: number;
-        left: number;
-        right: number;
-      };
-      // The side that points at the other link's line carries no reach; the far
-      // side carries all of it, and the row's gutter has to hold it.
-      expect(Math.min(slop.top, slop.bottom)).toBe(INLINE_LINK_FACING_VERTICAL_HIT_SLOP_DP);
-      expect(Math.max(slop.top, slop.bottom)).toBe(INLINE_LINK_OUTER_VERTICAL_HIT_SLOP_DP);
-      expect(overflowDp + Math.max(slop.top, slop.bottom)).toBeLessThanOrEqual(gutterDp);
-      // The region the gutter bounds is still the full design target, measured
-      // from the box's Android height rather than its declared floor.
-      expect(FLOOR_BOX_MEASURED_DP + slop.top + slop.bottom).toBeGreaterThanOrEqual(
-        TOUCH_TARGET_DP
-      );
+      expect(String(link.props.className)).toContain(LEGAL_LINK_BOX_CLASS);
     }
 
     act(() => {
       renderer.unmount();
     });
+  });
+
+  it('lays the legal links in a centered wrapping row clear of adjacent buttons', async () => {
+    const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+    const row = legalLinkRow(renderer.root);
+    const className = String(row.props.className);
+    expect(className).toContain(LEGAL_LINK_ROW_CLASS);
+    expect(className).toContain('justify-center');
+    // The row centres itself at its intrinsic width instead of stretching and
+    // centring its children inside a full-width box: on wide screens the form
+    // is a centred max-width block, and an off-start child there leaves the
+    // page gutter as a stray content column.
+    expect(className).toContain('self-center');
+    expect(className).not.toMatch(/(?:^|\s)-m[xy]?-/);
+
+    const rowLinks = linkPressables(row);
+    expect(rowLinks.map(link => link.props.accessibilityLabel)).toEqual([
+      'Terms of Service',
+      'Privacy Policy',
+    ]);
+    for (const link of rowLinks) {
+      // Adjacent wrapping is the row's own gap, never a negative margin or slop.
+      expect(link.props.hitSlop).toBeUndefined();
+      expect(String(link.props.className)).not.toMatch(/(?:^|\s)-m[xy]?-/);
+    }
+
+    // The caption sits above the link row as separate blocks, so long
+    // sentences wrap naturally without fragmenting into flex items.
+    expect(legalCaption(renderer.root).parent).not.toBe(row);
+
+    act(() => {
+      renderer.unmount();
+    });
+  });
+
+  it('renders the Arabic RTL consent sentence as one caption above the two Arabic links', async () => {
+    await act(async () => {
+      await i18n.changeLanguage('ar');
+    });
+    try {
+      const renderer = await mountIdleAuth(vi.fn<StartFn>());
+
+      expect(legalSentence(renderer.root)).toBe(
+        'بالمتابعة، توافق على شروط الخدمة وسياسة الخصوصية.'
+      );
+      const caption = legalCaption(renderer.root);
+      expect(caption.props.variant).toBe('muted');
+      expect(String(caption.props.className)).toContain('text-center');
+      expect(linkPressables(renderer.root).map(link => link.props.accessibilityLabel)).toEqual([
+        'شروط الخدمة',
+        'سياسة الخصوصية',
+      ]);
+
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      await act(async () => {
+        await i18n.changeLanguage('en');
+      });
+    }
   });
 });

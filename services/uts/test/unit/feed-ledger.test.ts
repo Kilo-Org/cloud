@@ -539,16 +539,25 @@ describe('sizeReport', () => {
       shardsChanged: 0,
     });
 
-    backfill(ledger, T0 + 1_000, [grant('g-3')]);
+    // Three new entries in one rebuild, two of them in the same shard: the count is shards, not
+    // rebuilds or entries.
+    const added = [grant('g-3'), grant('g-8'), grant('g-4')];
+    const all = [...first, ...added];
+    const before = serializeShards(first);
+    const changed = serializeShards(all).filter(
+      (shard, index) => shard.hash !== before[index]?.hash
+    ).length;
+    expect(changed).toBe(2);
+    backfill(ledger, T0 + 1_000, added);
     expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS - 1)).toBeNull();
     expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
-      entries: 3,
-      listBytes: serializeList([...first, grant('g-3')]).bytes,
-      shardsChanged: 1,
+      entries: 5,
+      listBytes: serializeList(all).bytes,
+      shardsChanged: changed,
     });
     expect(ledger.sizeReport(T0 + 2 * FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
-      entries: 3,
-      listBytes: serializeList([...first, grant('g-3')]).bytes,
+      entries: 5,
+      listBytes: serializeList(all).bytes,
       shardsChanged: 0,
     });
   });

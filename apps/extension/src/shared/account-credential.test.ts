@@ -85,15 +85,10 @@ describe('account credential', () => {
   });
 
   const organizationCredential = () =>
-    utsCredential(
-      UTS_TARGETS.production,
-      { grantId: 'grant-1', subject: 'subject-1' },
-      undefined,
-      {
-        account: { grantId: 'org-grant-1', subject: 'subject-1' },
-        organizationId: '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
-      }
-    );
+    utsCredential(UTS_TARGETS.production, { grantId: 'grant-1', subject: 'subject-1' }, undefined, {
+      account: { grantId: 'org-grant-1', subject: 'subject-1' },
+      organizationId: '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
+    });
 
   it.each([
     'organizations.cloudAgentNext.getSession',
@@ -138,7 +133,11 @@ describe('account credential', () => {
       grantId: 'grant-1',
       subject: 'subject-1',
     });
-    for (const path of ['activeSessions.list', 'cliSessionsV2.list', ORGANIZATION_STREAM_TICKET_PATH]) {
+    for (const path of [
+      'activeSessions.list',
+      'cliSessionsV2.list',
+      ORGANIZATION_STREAM_TICKET_PATH,
+    ]) {
       // eslint-disable-next-line no-await-in-loop -- each assertion names its own path
       await expect(credential.tokenFor(trpcScopeFor(path), path)).resolves.toBe('personal-token');
     }

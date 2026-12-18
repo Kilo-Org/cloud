@@ -2315,7 +2315,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // not an in-memory field that a hibernation clears.
       if (
         this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
-        handleSandboxDataFrame(this.db, this.allOwners, ws, message)
+        handleSandboxDataFrame(this.db, this.allOwners, message)
       )
         return;
       // Resolve an outstanding control request before the serial queue so the

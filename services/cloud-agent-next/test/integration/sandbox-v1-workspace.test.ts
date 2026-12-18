@@ -2607,7 +2607,7 @@ describe('sandbox v1 workspace spec', () => {
     if (readResult.ok) expect(Buffer.from(readResult.value).toString('utf8')).toBe('hello');
   });
 
-  it('credits exec output back to the socket that sent it', async () => {
+  it('grants one upfront exec output credit window without refunding per chunk', async () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     const exec = stub.execWorkspaceCommand({ processId: 'p-credit', argv: ['echo', 'hello'] });
@@ -2619,6 +2619,12 @@ describe('sandbox v1 workspace spec', () => {
       ok: true,
       result: { processId: 'p-credit' },
     });
+    const credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    expect(credit).toEqual({
+      type: 'sandbox.process.credit',
+      processId: 'p-credit',
+      bytes: 1024 * 1024,
+    });
     wrapper.send({
       type: 'sandbox.process.output',
       processId: 'p-credit',
@@ -2626,11 +2632,8 @@ describe('sandbox v1 workspace spec', () => {
       stream: 'stdout',
       data: Buffer.from('hello\n').toString('base64'),
     });
-    // The start opens a credit window of its own; the output's credit comes after it.
-    let credit = await wrapper.nextSkipping(['heartbeat_ack']);
-    while (credit?.type === 'sandbox.process.credit' && credit.bytes !== 6)
-      credit = await wrapper.nextSkipping(['heartbeat_ack']);
-    expect(credit).toEqual({ type: 'sandbox.process.credit', processId: 'p-credit', bytes: 6 });
+    // The upfront window already covers the output; no per-chunk credit refund is sent.
+    expect(await wrapper.nextSkipping(['heartbeat_ack'], 100)).toBeNull();
     wrapper.send({ type: 'sandbox.process.exit', processId: 'p-credit', exitCode: 0 });
     await expect(exec).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'hello\n' });
   });

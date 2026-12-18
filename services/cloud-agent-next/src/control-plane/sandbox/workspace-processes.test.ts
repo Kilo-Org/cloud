@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SandboxProcessDatabase } from './sandbox-processes.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
 
@@ -75,5 +75,83 @@ describe('WorkspaceProcesses.get', () => {
 
     expect(processes.get('p-unknown')).toBeNull();
     expect(counters.rowsRead).toBe(0);
+  });
+});
+
+function execCollector() {
+  return {
+    stdout: [] as string[],
+    stderr: [] as string[],
+    bytes: 0,
+    truncated: false,
+    droppedBytes: 0,
+    withheldBytes: 0,
+    outputGaps: [] as Array<{ fromSeq: number; toSeq: number; reason: 'ring_trim' }>,
+    settle: null as (() => void) | null,
+  };
+}
+
+function seedCollector(
+  processes: WorkspaceProcesses,
+  processId: string,
+  collector: ReturnType<typeof execCollector>
+): void {
+  (
+    processes as unknown as { execOutput: Map<string, ReturnType<typeof execCollector>> }
+  ).execOutput.set(processId, collector);
+}
+
+describe('WorkspaceProcesses.acceptOutput', () => {
+  it('buffers output chunks without sending per-chunk credit frames', () => {
+    const send = vi.fn();
+    const owners = { wrapper: { send } } as never;
+    const processes = new WorkspaceProcesses({} as never, {} as never, owners);
+    const collector = execCollector();
+    seedCollector(processes, 'p-output', collector);
+
+    processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId: 'p-output',
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('hello').toString('base64'),
+    });
+
+    expect(collector).toMatchObject({ bytes: 5, truncated: false });
+    expect(collector.stdout).toEqual(['hello']);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('truncates output past the upfront credit window without buffering it', () => {
+    const processes = new WorkspaceProcesses({} as never, {} as never, {} as never);
+    const collector = execCollector();
+    collector.bytes = 1024 * 1024 - 2;
+    seedCollector(processes, 'p-output', collector);
+
+    processes.acceptOutput({
+      type: 'sandbox.process.output',
+      processId: 'p-output',
+      seq: 0,
+      stream: 'stderr',
+      data: Buffer.from('hello').toString('base64'),
+    });
+
+    expect(collector).toMatchObject({ bytes: 1024 * 1024 - 2, truncated: true });
+    expect(collector.stderr).toEqual([]);
+  });
+
+  it('records withheld bytes from the exit frame', () => {
+    const processes = new WorkspaceProcesses({} as never, {} as never, {} as never);
+    const collector = execCollector();
+    seedCollector(processes, 'p-output', collector);
+
+    processes.acceptExit({
+      type: 'sandbox.process.exit',
+      processId: 'p-output',
+      exitCode: 0,
+      withheldBytes: 12,
+    });
+
+    expect(collector).toMatchObject({ withheldBytes: 12, droppedBytes: 0 });
   });
 });

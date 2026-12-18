@@ -537,29 +537,21 @@ export class WorkspaceProcesses {
   }
 
   /**
-   * Collects an `exec`'s output inside its window and returns the credit on the socket the output
-   * arrived on.
+   * Collects an `exec`'s output inside the window granted upfront by `exec`. No credit is returned
+   * per chunk: the wrapper stops streaming once that single window is exhausted.
    */
-  acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket): void {
+  acceptOutput(data: ProcessOutputFrame): void {
     const collector = this.execOutput.get(data.processId);
     if (collector === undefined) return;
-    const bytes = Buffer.from(data.data, 'base64').byteLength;
+    const bytes = Buffer.byteLength(data.data, 'base64');
     if (collector.bytes + bytes > EXEC_OUTPUT_LIMIT_BYTES) {
       collector.truncated = true;
       return;
     }
     collector.bytes += bytes;
-    if (data.stream === 'stdout')
-      collector.stdout.push(Buffer.from(data.data, 'base64').toString('utf8'));
-    else collector.stderr.push(Buffer.from(data.data, 'base64').toString('utf8'));
-    // Return the credit so the wrapper keeps streaming inside the window.
-    if (creditSocket.readyState === WebSocket.OPEN) {
-      this.owners.wrapper.send(creditSocket, {
-        type: 'sandbox.process.credit',
-        processId: data.processId,
-        bytes,
-      });
-    }
+    const decoded = Buffer.from(data.data, 'base64');
+    if (data.stream === 'stdout') collector.stdout.push(decoded.toString('utf8'));
+    else collector.stderr.push(decoded.toString('utf8'));
   }
 
   nextWorkspaceProcessSignalAt(): number | null {

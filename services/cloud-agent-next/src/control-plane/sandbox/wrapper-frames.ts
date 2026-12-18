@@ -131,7 +131,6 @@ export type FrameOwners = StopOwners &
 export function handleSandboxDataFrame(
   db: FrameDatabase,
   owners: Pick<FrameOwners, 'io' | 'processes'>,
-  ws: WebSocket,
   message: string | ArrayBuffer
 ): boolean {
   let parsed: unknown;
@@ -153,7 +152,7 @@ export function handleSandboxDataFrame(
   }
   if (data.type === 'sandbox.process.output') {
     recordSandboxProcessOutput(db, { pid: data.processId, seq: data.seq });
-    owners.processes.acceptOutput(data, ws);
+    owners.processes.acceptOutput(data);
     return true;
   }
   return false;

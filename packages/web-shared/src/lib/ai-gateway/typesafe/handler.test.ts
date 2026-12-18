@@ -36,6 +36,7 @@ import {
   extractHeaderAndLimitLength,
 } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type * as CreditsBlockedResponses from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import type * as ModelRoutingResponses from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import type * as UpstreamResponseHeaders from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
@@ -171,6 +172,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/request-headers', () => ({
   ),
   extractFraudAndProjectHeaders: jest.fn(),
   extractHeaderAndLimitLength: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
+  withOpenRouterTrainingPolicy: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/provider-privacy', () => ({
   ...jest.requireActual<typeof ProviderPrivacy>(
@@ -447,6 +451,9 @@ function mockMeteredClock() {
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     // The OAuth-discovery challenge asks the transport for its deployment; unconfigured here.
     jest
       .mocked(utsEnvironmentTransport)
@@ -706,6 +713,26 @@ describe('handleSystemOneRequest', () => {
       expect(upstreamRequest().body.provider).toEqual(expected);
     }
   );
+
+  it('applies the training restriction to the resolved OpenRouter model', async () => {
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementationOnce(async (_provider, _model, preferences) => ({
+        ...preferences,
+        data_collection: 'deny',
+      }));
+    const provider = { data_collection: 'allow', zdr: true } as const;
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS, provider })
+    );
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith(
+      'openrouter',
+      TYPESAFE_MODEL,
+      provider
+    );
+    expect(upstreamRequest().body.provider).toEqual({ data_collection: 'deny', zdr: true });
+  });
 
   it.each([undefined, { only: ['attacker'] }])(
     'omits provider without effective settings: %j',

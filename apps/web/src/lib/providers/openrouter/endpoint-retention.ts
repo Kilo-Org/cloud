@@ -23,6 +23,46 @@ function routeKey(value: string) {
 
 export type ZdrRoutes = Map<string, Map<string, 'zdr' | 'safety'>>;
 
+/** A provider card can sample just the training endpoint. Match its full tag against the
+ * public inventory and require a distinct, verified non-training sibling. Absence from the
+ * ZDR list alone says nothing about training. */
+export function mixedTrainingModels(
+  provider: OpenRouterProvider,
+  cards: readonly OpenRouterModel[],
+  models: GatewayModelMap,
+  zdrRoutes: ZdrRoutes | null
+): Set<string> {
+  const mixed = new Set<string>();
+  const policies = new Map<string, Map<string, boolean>>();
+  for (const card of cards) {
+    const endpoint = card.endpoint;
+    if (!endpoint?.provider_slug || endpoint.is_free) continue;
+    const tag = routeKey(endpoint.provider_slug);
+    if (normalizeInferenceProviderId(tag) !== normalizeInferenceProviderId(provider.slug)) continue;
+    const id = getSnapshotModelVariantId(card);
+    const routes = policies.get(id) ?? new Map<string, boolean>();
+    const training = endpoint.data_policy?.training;
+    if (training === undefined) continue;
+    routes.set(tag, training || routes.get(tag) === true);
+    policies.set(id, routes);
+  }
+  for (const [id, policiesByTag] of policies) {
+    const verified = zdrRoutes?.get(routeKey(id));
+    let trains = false;
+    let nonTraining = false;
+    for (const { tag } of models[id]?.endpoints ?? []) {
+      if (!tag || normalizeInferenceProviderId(tag) !== normalizeInferenceProviderId(provider.slug))
+        continue;
+      const key = routeKey(tag);
+      const training = policiesByTag.get(key);
+      if (training === true) trains = true;
+      else if (training === false || verified?.has(key)) nonTraining = true;
+    }
+    if (trains && nonTraining) mixed.add(id);
+  }
+  return mixed;
+}
+
 export const openRouterZdrSource: MetadataSource<ZdrRoutes> = {
   url: 'https://openrouter.ai/api/v1/endpoints/zdr',
   headers: () => ATTRIBUTION_HEADERS,

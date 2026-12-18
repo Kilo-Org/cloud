@@ -61,6 +61,7 @@ import {
   fetchUpstream,
   UPSTREAM_DURATION_BUDGET_MS,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
@@ -304,11 +305,19 @@ export async function handleSystemOneRequest(request: NextRequest) {
   });
   if (preferences.kind === 'rejected') return preferences.response;
   const requestPrivacy = getEffectiveProviderPrivacy(parsed.data.provider);
-  const providerPolicy =
+  const requestedPolicy =
     preferences.provider ?? (Object.keys(requestPrivacy).length > 0 ? requestPrivacy : undefined);
 
-  const dataCollectionRejected = await dataCollectionPolicyRejection(resolvedModel, providerPolicy);
+  const dataCollectionRejected = await dataCollectionPolicyRejection(
+    resolvedModel,
+    requestedPolicy
+  );
   if (dataCollectionRejected) return dataCollectionRejected;
+  const providerPolicy = await withOpenRouterTrainingPolicy(
+    route.provider.type,
+    resolvedModel,
+    requestedPolicy
+  );
 
   // Resolved before bouncer decides: a request no eligible provider can serve never reaches the
   // provider, so it owes no decide and no usage row.

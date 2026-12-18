@@ -46,6 +46,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { resolveAdmissionModel } from '@kilocode/web-shared/lib/ai-gateway/model-admission';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import type { NextResponse } from 'next/server';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
@@ -433,6 +434,16 @@ export async function applyProviderSpecificLogic({
   });
 
   applyReasoningDetailsTransform(provider, requestToMutate);
+
+  const { body } = requestToMutate;
+  if (typeof body.model === 'string') {
+    const preferences = await withOpenRouterTrainingPolicy(
+      provider.type,
+      body.model,
+      body.provider
+    );
+    if (preferences !== body.provider) body.provider = preferences;
+  }
 
   if (isMuse) {
     // Provider transforms such as `extra_body` can reintroduce disabled reasoning or tools.

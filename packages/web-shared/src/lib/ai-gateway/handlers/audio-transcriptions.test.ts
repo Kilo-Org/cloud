@@ -19,6 +19,7 @@ import type { OrganizationSettings } from '@kilocode/web-shared/lib/organization
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { withOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokKeyState } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { UPSTREAM_DURATION_BUDGET_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
@@ -146,6 +147,10 @@ function makeMultipartRequest(
   });
 }
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy', () => ({
+  withOpenRouterTrainingPolicy: jest.fn(),
+}));
+
 function setUserAuth(byokKiloCreditsFallback = false) {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
@@ -220,6 +225,9 @@ async function transcribe(headers: Record<string, string> = {}) {
 describe('POST /api/gateway/v1/audio/transcriptions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest
+      .mocked(withOpenRouterTrainingPolicy)
+      .mockImplementation(async (_provider, _model, preferences) => preferences);
     jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     globalThis.fetch = mockedFetch;
     mockedIsFreeModel.mockResolvedValue(false);
@@ -1407,6 +1415,24 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     const upstreamFile = upstreamForm.get('file') as File;
     expect(upstreamFile.name).toBe('speech.wav');
     expect(upstreamFile.size).toBe(8);
+  });
+
+  it('applies the model restriction before serializing multipart provider preferences', async () => {
+    setUserAuth();
+    jest.mocked(withOpenRouterTrainingPolicy).mockResolvedValueOnce({ data_collection: 'deny' });
+    mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+    const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
+    const model = 'openai/gpt-4o-mini-transcribe';
+    const response = await handleAudioTranscriptionsRequest(
+      makeMultipartRequest(
+        { model },
+        { blob: new Blob(['UklGRiQA'], { type: 'audio/wav' }), filename: 'speech.wav' }
+      ) as never
+    );
+    expect(response.status).toBe(200);
+    expect(withOpenRouterTrainingPolicy).toHaveBeenCalledWith('openrouter', model, undefined);
+    const form = mockedFetch.mock.calls[0][1]?.body as FormData;
+    expect(form.get('provider')).toBe(JSON.stringify({ data_collection: 'deny' }));
   });
 
   it('forwards the organization data collection policy on multipart requests', async () => {

@@ -3111,6 +3111,8 @@ export const OpenRouterBaseModel = z.object({
 export type OpenRouterEndpoint = z.infer<typeof OpenRouterEndpoint>;
 export const OpenRouterEndpoint = z.object({
   provider_display_name: z.string(),
+  /** Full route tag on upstream provider cards, including the endpoint variant. */
+  provider_slug: z.string().optional().catch(undefined),
   variant: z.string().nullish(),
   is_free: z.boolean(),
   pricing: OpenRouterPricing,
@@ -3199,9 +3201,15 @@ export const NormalizedProvider = z.object({
   models: z.array(OpenRouterModel),
 });
 
+export const OpenRouterTrainingRestrictions = z.array(
+  z.object({ id: z.string(), since: z.number(), releaseAfter: z.number().optional() })
+);
+
 export type NormalizedOpenRouterResponse = z.infer<typeof NormalizedOpenRouterResponse>;
 export const NormalizedOpenRouterResponse = z.object({
   providers: z.array(NormalizedProvider),
+  /** Exact model variants whose OpenRouter listing depends on enforcing data_collection: deny. */
+  openRouterDenyDataCollection: OpenRouterTrainingRestrictions.optional(),
   total_providers: z.number(),
   total_models: z.number(),
   generated_at: z.string(),

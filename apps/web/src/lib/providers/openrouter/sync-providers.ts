@@ -8,6 +8,7 @@ import {
 import {
   formatModelIds,
   gatewayModelEndpointsSource,
+  getOpenRouterAliasTarget,
   joinGatewayModelEndpoints,
   openRouterGatewayModelsSource,
   readStoredGatewayModels,
@@ -67,7 +68,15 @@ import {
   type ProviderModelData,
 } from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
-import { openRouterRetention, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
+import {
+  mixedTrainingModels,
+  openRouterRetention,
+  openRouterZdrSource,
+  type ZdrRoutes,
+} from './endpoint-retention';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { TRAINING_POLICY_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
+import { MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-snapshot.server';
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import {
@@ -230,11 +239,19 @@ export async function renderProviders(params: {
     unavailableModelIds
   );
 
-  for (const { provider, models } of providerModelData) {
+  const openRouterDenyDataCollection = new Set<string>();
+  for (const data of providerModelData) {
+    const { provider, models } = data;
+    const mixed = mixedTrainingModels(provider, models, openRouterModels, params.zdrRoutes);
+    for (const id of mixed) openRouterDenyDataCollection.add(id);
+    data.mixedTrainingModelIds = mixed;
     for (const model of models) {
       if (!model.endpoint) continue;
+      const restricted = mixed.has(getSnapshotModelVariantId(model));
+      delete model.endpoint.provider_slug;
+      if (restricted) model.endpoint.provider_display_name = provider.displayName;
       model.endpoint.data_policy = {
-        training: model.endpoint.data_policy?.training,
+        training: restricted ? false : model.endpoint.data_policy?.training,
         ...openRouterRetention(model, provider, openRouterModels, params.zdrRoutes),
       };
     }
@@ -294,8 +311,13 @@ export async function renderProviders(params: {
     // Keep distinct alias variants even when the same provider serves their base.
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
+      const id = getSnapshotModelVariantId(model);
+      const target = getOpenRouterAliasTarget(openRouterModels, id) ?? id;
+      const source = data.mixedTrainingModelIds?.has(target)
+        ? 'endpoints'
+        : data.trainingPolicySource;
       const normalizedModel = withDisplayPricing(
-        withSnapshotDataPolicy(model, data.provider.dataPolicy, data.trainingPolicySource)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy, source)
       );
       uniqueModelsMap.set(snapshotModelKey(model), normalizedModel);
     });
@@ -361,11 +383,20 @@ export async function renderProviders(params: {
   // Calculate total models across all providers
   const totalModels = sortedProviders.reduce((sum, provider) => sum + provider.models.length, 0);
 
+  // A gateway without a cached alias pin can send the alias itself upstream.
+  for (const id of Object.keys(openRouterModels)) {
+    const target = getOpenRouterAliasTarget(openRouterModels, id);
+    if (target && openRouterDenyDataCollection.has(target)) openRouterDenyDataCollection.add(id);
+  }
+  const since = Date.now();
   const result: NormalizedOpenRouterResponse = {
     providers: sortedProviders,
+    openRouterDenyDataCollection: [...openRouterDenyDataCollection]
+      .sort()
+      .map(id => ({ id, since })),
     total_providers: sortedProviders.length,
     total_models: totalModels,
-    generated_at: new Date().toISOString(),
+    generated_at: new Date(since).toISOString(),
   };
 
   return result;
@@ -438,6 +469,37 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
   }
 }
 
+/** Publish a routing restriction before lifting a warning, and retire it only after old
+ * catalog caches have expired. Called under the publication lock, including on manual syncs. */
+export function stageTrainingRestrictions(
+  snapshot: NormalizedOpenRouterResponse,
+  previous: NormalizedOpenRouterResponse | null,
+  now: number
+) {
+  const restrictions = snapshot.openRouterDenyDataCollection;
+  if (!restrictions) return;
+  const prior = new Map(previous?.openRouterDenyDataCollection?.map(rule => [rule.id, rule]));
+  const pending = new Set<string>();
+  for (const rule of restrictions) {
+    rule.since = prior.get(rule.id)?.since ?? now;
+    prior.delete(rule.id);
+    if (now - rule.since < TRAINING_POLICY_TTL_MS) pending.add(rule.id);
+  }
+  for (const rule of prior.values()) {
+    const releaseAfter = rule.releaseAfter ?? now + MODELS_BY_PROVIDER_SNAPSHOT_TTL_MS;
+    if (releaseAfter > now) restrictions.push({ ...rule, releaseAfter });
+  }
+  if (!pending.size) return;
+  for (const provider of snapshot.providers) {
+    if (provider.byokOnly) continue;
+    for (const model of provider.models) {
+      if (model.endpoint?.data_policy && pending.has(getSnapshotModelVariantId(model))) {
+        model.endpoint.data_policy.training = true;
+      }
+    }
+  }
+}
+
 /**
  * Apply a freshly-synced OpenRouter snapshot to the database and emit
  * per-org audit log entries describing how it affects each enterprise
@@ -497,6 +559,7 @@ export async function applySnapshotChangesAndAudit(params: {
       .orderBy(desc(modelsByProvider.id))
       .limit(1);
     const previousSnapshot = previousSnapshotRow?.data ?? null;
+    stageTrainingRestrictions(providers, previousSnapshot, Date.now());
     const diff = computeSnapshotDiff(previousSnapshot, providers);
     await preserveModelAccessOnCatalogChange(
       tx,

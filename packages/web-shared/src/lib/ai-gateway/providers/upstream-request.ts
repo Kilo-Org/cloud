@@ -31,6 +31,7 @@ import {
 import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { enforceOpenRouterTrainingPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/training-policy';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
@@ -526,6 +527,9 @@ async function sendUpstreamFetch({
           : await untilAborted(resolveProviderApiKey(provider.apiKey, format), combinedSignal);
       combinedSignal.throwIfAborted();
       headers.set(provider.apiKeyHeader ?? 'Authorization', value);
+    }
+    if (provider.type === 'openrouter') {
+      body = await untilAborted(enforceOpenRouterTrainingPolicy(body), combinedSignal);
     }
   } catch {
     budgetSignal.removeEventListener('abort', onBudgetExceeded);

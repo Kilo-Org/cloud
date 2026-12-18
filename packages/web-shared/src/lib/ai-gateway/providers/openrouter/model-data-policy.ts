@@ -1,8 +1,8 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
- * An OpenRouter provider's own training policy applies to every offering. For providers only
- * Vercel lists, the provider policy summarizes all models, so use it only as a fallback.
+ * A provider policy is only a fallback for Vercel-only providers (it summarizes all models)
+ * and OpenRouter offerings restricted to non-training endpoints at dispatch.
  */
 export function withSnapshotDataPolicy(
   model: OpenRouterModel,

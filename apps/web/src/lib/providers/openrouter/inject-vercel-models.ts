@@ -20,11 +20,13 @@ import {
   maxEndpointPricing,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
+import { getSnapshotModelVariantId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 
 export type ProviderModelData = Array<{
   provider: OpenRouterProvider;
   models: OpenRouterModel[];
   trainingPolicySource?: 'provider' | 'endpoints';
+  mixedTrainingModelIds?: ReadonlySet<string>;
 }>;
 
 function getUniqueModels(providerModelData: ProviderModelData) {
@@ -226,7 +228,11 @@ function addToOpenRouterProvider(
     if (listed.length > 0) {
       for (const model of listed) {
         raiseToVercelPricing(model, endpoint);
-        mergeVercelEndpointDataPolicy(model, mergedPolicy);
+        // Where OpenRouter is restricted, only Vercel's own risk can add training back.
+        const restricted = providerData.mixedTrainingModelIds?.has(
+          getSnapshotModelVariantId(model)
+        );
+        mergeVercelEndpointDataPolicy(model, restricted ? endpointPolicy : mergedPolicy);
       }
       return;
     }

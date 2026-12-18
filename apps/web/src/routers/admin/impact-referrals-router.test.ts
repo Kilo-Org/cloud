@@ -3,7 +3,10 @@ import { desc, eq } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createSessionCallerForUser } from '@/routers/test-utils';
-import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUserInsert,
+  insertTestUser,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   impact_advocate_participants,
   impact_advocate_registration_attempts,
@@ -15,6 +18,7 @@ import {
   impact_referral_reward_decisions,
   impact_referral_rewards,
   impact_referrals,
+  kilocode_users,
   type User,
 } from '@kilocode/db/schema';
 
@@ -441,6 +445,51 @@ describe('admin impact referrals investigation', () => {
     expect(seenReferralIds).toEqual(expectedRows.map(row => row.id));
     expect(new Set(seenReferralIds).size).toBe(timestamps.length);
     expect(firstNextCursor?.createdAt).toContain('123456');
+  });
+
+  it('returns every referral when no page limit is supplied', async () => {
+    const referees = Array.from({ length: 51 }, (_, index) =>
+      defineTestUserInsert({
+        google_user_email: `all-referrals-${index}-${Math.random()}@example.com`,
+      })
+    );
+    await db.insert(kilocode_users).values(referees);
+    await db.insert(impact_referrals).values(
+      referees.map((referee, index) => ({
+        product: 'kiloclaw' as const,
+        referee_user_id: referee.id,
+        referrer_user_id: referrer.id,
+        impact_referral_id: `RS-ALL-${index}`,
+      }))
+    );
+
+    const caller = await createSessionCallerForUser(admin.id);
+    const result = await caller.admin.impactReferrals.investigateReferrer({
+      search: referrer.id,
+      product: 'kiloclaw',
+    });
+
+    expect(result.referrals).toHaveLength(51);
+    expect(result.nextCursor).toBeNull();
+  });
+
+  it('rejects malformed referral cursor timestamps', async () => {
+    const caller = await createSessionCallerForUser(admin.id);
+
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        cursor: { createdAt: 'not-a-timestamp', id: crypto.randomUUID() },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      caller.admin.impactReferrals.investigateReferrer({
+        search: referrer.id,
+        product: 'kiloclaw',
+        cursor: { createdAt: '2026-02-30 00:00:00+00', id: crypto.randomUUID() },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
   it('selects the latest registration attempt and latest conversion per referee', async () => {

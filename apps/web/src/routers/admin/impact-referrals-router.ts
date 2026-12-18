@@ -24,11 +24,48 @@ const ReferralProductSchema = z.enum([
   ImpactReferralProduct.KiloPass,
 ]);
 
+const CURSOR_TIMESTAMP_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,6}))?(?:Z|[+-](\d{2})(?::?(\d{2}))?)$/;
+
+function isValidCursorTimestamp(value: string): boolean {
+  const match = CURSOR_TIMESTAMP_PATTERN.exec(value);
+  if (!match) return false;
+  const [, year, month, day, hour, minute, second, fraction = '', offsetHour, offsetMinute] = match;
+  if (offsetHour !== undefined && Number(offsetHour) > 15) return false;
+  if (offsetMinute !== undefined && Number(offsetMinute) > 59) return false;
+  const wallClock = new Date(
+    Date.UTC(
+      Number(year),
+      Number(month) - 1,
+      Number(day),
+      Number(hour),
+      Number(minute),
+      Number(second),
+      Number(fraction.padEnd(3, '0').slice(0, 3))
+    )
+  );
+  return (
+    wallClock.getUTCFullYear() === Number(year) &&
+    wallClock.getUTCMonth() === Number(month) - 1 &&
+    wallClock.getUTCDate() === Number(day) &&
+    wallClock.getUTCHours() === Number(hour) &&
+    wallClock.getUTCMinutes() === Number(minute) &&
+    wallClock.getUTCSeconds() === Number(second)
+  );
+}
+
+const ReferralCursorSchema = z.object({
+  createdAt: z
+    .string()
+    .refine(isValidCursorTimestamp, 'Cursor timestamp must be a valid timestamp.'),
+  id: z.string().uuid(),
+});
+
 const ReferralInvestigationInputSchema = z.object({
   search: z.string().trim().min(1),
   product: ReferralProductSchema.default(ImpactReferralProduct.KiloPass),
-  limit: z.number().int().min(1).max(200).default(50),
-  cursor: z.object({ createdAt: z.string(), id: z.string().uuid() }).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+  cursor: ReferralCursorSchema.optional(),
 });
 
 const NullableString = z.string().nullable();
@@ -36,7 +73,7 @@ const NullableString = z.string().nullable();
 const ReferralInvestigationOutputSchema = z.object({
   product: ReferralProductSchema,
   productLabel: z.string(),
-  nextCursor: z.object({ createdAt: z.string(), id: z.string().uuid() }).nullable(),
+  nextCursor: ReferralCursorSchema.nullable(),
   referrer: z.object({
     id: z.string(),
     email: NullableString,
@@ -251,7 +288,7 @@ async function findReferrer(search: string) {
 async function investigateReferrer(
   search: string,
   product: ImpactReferralProduct,
-  options: { limit: number; cursor?: { createdAt: string; id: string } }
+  options: { limit?: number; cursor?: { createdAt: string; id: string } }
 ): Promise<ReferralInvestigationOutput> {
   const referrer = await findReferrer(search);
   if (!referrer) {
@@ -268,6 +305,39 @@ async function investigateReferrer(
         and(eq(impact_referrals.created_at, cursor.createdAt), lt(impact_referrals.id, cursor.id))
       )
     : undefined;
+
+  const referralQuery = db
+    .select({
+      referralId: impact_referrals.id,
+      referralProduct: impact_referrals.product,
+      impactReferralId: impact_referrals.impact_referral_id,
+      referralCreatedAt: impact_referrals.created_at,
+      refereeId: kilocode_users.id,
+      refereeEmail: kilocode_users.google_user_email,
+      refereeName: kilocode_users.google_user_name,
+      touchId: impact_attribution_touches.id,
+      touchProvider: impact_attribution_touches.provider,
+      touchType: impact_attribution_touches.touch_type,
+      landingPath: impact_attribution_touches.landing_path,
+      rsCode: impact_attribution_touches.rs_code,
+      imRef: impact_attribution_touches.im_ref,
+      touchedAt: impact_attribution_touches.touched_at,
+      expiresAt: impact_attribution_touches.expires_at,
+    })
+    .from(impact_referrals)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referrals.referee_user_id))
+    .leftJoin(
+      impact_attribution_touches,
+      eq(impact_attribution_touches.id, impact_referrals.source_touch_id)
+    )
+    .where(
+      and(
+        eq(impact_referrals.product, product),
+        eq(impact_referrals.referrer_user_id, referrer.id),
+        cursorFilter
+      )
+    )
+    .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id));
 
   const [participantRows, referralRowsWithExtra] = await Promise.all([
     db
@@ -289,42 +359,11 @@ async function investigateReferrer(
       )
       .orderBy(desc(impact_advocate_participants.created_at))
       .limit(50),
-    db
-      .select({
-        referralId: impact_referrals.id,
-        referralProduct: impact_referrals.product,
-        impactReferralId: impact_referrals.impact_referral_id,
-        referralCreatedAt: impact_referrals.created_at,
-        refereeId: kilocode_users.id,
-        refereeEmail: kilocode_users.google_user_email,
-        refereeName: kilocode_users.google_user_name,
-        touchId: impact_attribution_touches.id,
-        touchProvider: impact_attribution_touches.provider,
-        touchType: impact_attribution_touches.touch_type,
-        landingPath: impact_attribution_touches.landing_path,
-        rsCode: impact_attribution_touches.rs_code,
-        imRef: impact_attribution_touches.im_ref,
-        touchedAt: impact_attribution_touches.touched_at,
-        expiresAt: impact_attribution_touches.expires_at,
-      })
-      .from(impact_referrals)
-      .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referrals.referee_user_id))
-      .leftJoin(
-        impact_attribution_touches,
-        eq(impact_attribution_touches.id, impact_referrals.source_touch_id)
-      )
-      .where(
-        and(
-          eq(impact_referrals.product, product),
-          eq(impact_referrals.referrer_user_id, referrer.id),
-          cursorFilter
-        )
-      )
-      .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id))
-      .limit(limit + 1),
+    limit === undefined ? referralQuery : referralQuery.limit(limit + 1),
   ]);
-  const hasMore = referralRowsWithExtra.length > limit;
-  const referralRows = hasMore ? referralRowsWithExtra.slice(0, limit) : referralRowsWithExtra;
+  const hasMore = limit !== undefined && referralRowsWithExtra.length > limit;
+  const referralRows =
+    limit !== undefined && hasMore ? referralRowsWithExtra.slice(0, limit) : referralRowsWithExtra;
   const lastReferral = referralRows[referralRows.length - 1];
   const nextCursor =
     hasMore && lastReferral
@@ -458,8 +497,7 @@ async function investigateReferrer(
           product: impact_referral_reward_applications.product,
           beneficiaryUserId: impact_referral_reward_applications.beneficiary_user_id,
           subscriptionId: impact_referral_reward_applications.subscription_id,
-          previousRenewalBoundary:
-            impact_referral_reward_applications.previous_renewal_boundary,
+          previousRenewalBoundary: impact_referral_reward_applications.previous_renewal_boundary,
           newRenewalBoundary: impact_referral_reward_applications.new_renewal_boundary,
           localOperationId: impact_referral_reward_applications.local_operation_id,
           stripeOperationId: impact_referral_reward_applications.stripe_operation_id,

@@ -109,6 +109,11 @@ const EnvVarsSchema = z
      * refuse.
      */
     UTS_EMIT_ACR_CLAIM: z.enum(['on', 'off']).optional(),
+    /**
+     * RFC 9449 section 8 server nonces. `expand` (the default) issues `DPoP-Nonce` and checks a
+     * proof's nonce only when it carries one; `strict` also refuses a proof without one.
+     */
+    UTS_DPOP_NONCE_MODE: z.enum(['expand', 'strict']).optional(),
     CLOUDFLARE_API_BASE_URL: OriginSchema.optional(),
     LOGIN_ROTATION_PERIOD_SECONDS: z
       .string()
@@ -208,6 +213,11 @@ export type UtsConfig = {
    * Absent keeps it off, so the deploy order cannot hand an older verifier a claim it refuses.
    */
   emitAcrClaim?: true;
+  /**
+   * Refuses a first-party DPoP proof without a server nonce (src/oauth/dpop-nonce.ts). Absent
+   * issues nonces where the key is readable and checks only the nonces proofs carry.
+   */
+  dpopNonceStrict?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
   patLookupConnections?: number;
@@ -255,6 +265,8 @@ export type Env = {
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` emits the `acr` access- and ID-token claim; absent or `off` keeps it out. */
   UTS_EMIT_ACR_CLAIM?: string;
+  /** `strict` refuses a DPoP proof without a server nonce; absent or `expand` admits it. */
+  UTS_DPOP_NONCE_MODE?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
   UTS_MCP_ORG_PENDING_INTERACTIONS_MODE?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
@@ -344,6 +356,12 @@ export type Env = {
    * off and is logged.
    */
   WORKFLOW_TOKEN_POLICIES?: string;
+  /**
+   * The trusted OpenID Shared Signals transmitters (src/ssf/config.ts): a JSON array of
+   * `{ issuer, provider, workosConnectionId? }`, where a `workos` transmitter must name its
+   * `workosConnectionId` and no other may. Absent, empty or malformed keeps the SSF receiver off.
+   */
+  SSF_TRANSMITTERS?: string;
 } & SignInEnv &
   AttestEnv &
   SecretsEnv;
@@ -389,6 +407,7 @@ export function readConfig(env: Env): UtsConfig {
     staffAccountIds: new Set(vars.UTS_STAFF_ACCOUNT_IDS ?? []),
     ...(vars.UTS_EMIT_SSO_ORG_CLAIM === 'on' ? { emitSsoOrgClaim: true as const } : {}),
     ...(vars.UTS_EMIT_ACR_CLAIM === 'on' ? { emitAcrClaim: true as const } : {}),
+    ...(vars.UTS_DPOP_NONCE_MODE === 'strict' ? { dpopNonceStrict: true as const } : {}),
     sandboxV1EnabledIds: readSandboxV1Allowlist(vars.SANDBOX_V1_ENABLED_IDS),
     managerBaseUrl: vars.MANAGER_BASE_URL ?? null,
     loginRotation:

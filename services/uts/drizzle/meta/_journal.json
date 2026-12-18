@@ -750,6 +750,34 @@
       "when": 1797518600009,
       "tag": "0106_authorization_codes_nonce_access",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1797518600010,
+      "tag": "0107_credential_reset_operation",
+      "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1797518600011,
+      "tag": "0108_credential_reset_guards",
+      "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1797518600012,
+      "tag": "0109_workspace_grant_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1797518600013,
+      "tag": "0110_ssf_signal_device_code_guard",
+      "breakpoints": true
     }
   ]
 }

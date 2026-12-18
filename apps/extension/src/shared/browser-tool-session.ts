@@ -3133,9 +3133,13 @@ export const createBrowserToolSession = ({
     let destination: URL | undefined = undefined;
 
     try {
-      destination = new URL(url, current?.url);
+      destination = new URL(url);
     } catch {
-      return { error: `Invalid URL: ${url}`, ok: false };
+      try {
+        destination = new URL(url, current?.url);
+      } catch {
+        return { error: `Invalid URL: ${url}`, ok: false };
+      }
     }
 
     const scheme = destination.protocol.slice(0, -1);

@@ -2287,6 +2287,26 @@ describe('device verification page', () => {
     expect([...crossOrigin.calls, ...sourceless.calls]).toEqual([]);
   });
 
+  it('names the Devices page when a decision hits the grant cap', async () => {
+    const store = fakeSignIn({ decideDeviceCode: async () => 'grant_limit' });
+    const response = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: await approvalSessionOf(COOKIE),
+        approval_binding: await approvalBindingOf(COOKIE, 'link'),
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'grant_limit',
+      manage_url: 'http://localhost:3000/account/sessions',
+    });
+  });
+
   it('refuses a first-party decision that claims another source than its approval page showed', async () => {
     const binding = await approvalSessionOf(COOKIE);
     const linkBinding = await approvalBindingOf(COOKIE, 'link');

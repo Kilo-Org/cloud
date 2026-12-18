@@ -9,6 +9,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_ENDPOINTS,
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
@@ -26,7 +27,7 @@ import { maskedAddress } from './email/address';
 import { CHEVRON_MARK, EMAIL_MARK, PASSKEY_MARK, PROVIDER_MARKS, SSO_MARK } from './icons';
 import type { LastMethod } from './last-method';
 import { SIGNIN_SCRIPT_URL } from './script';
-import type { PendingDevice, UserCodeSource } from './store';
+import type { PasskeySignal, PendingDevice, UserCodeSource } from './store';
 import { SIGNIN_NOSCRIPT_STYLE_URL, SIGNIN_STYLE_URL } from './style';
 
 /**
@@ -126,6 +127,39 @@ export function appSignInHref(environment: Parameters<typeof resourceOriginOf>[0
 export function appProfileHref(environment: Parameters<typeof resourceOriginOf>[0]): string | null {
   const origin = appOriginOf(environment);
   return origin === null ? null : `${origin}/profile`;
+}
+
+/** Who asked for the grant the per-account cap refused: a Kilo app, or a third-party app. */
+export type GrantLimitClient = 'first_party' | 'third_party';
+
+/**
+ * Where the user frees a slot of the per-account grant cap: the Web devices page for a Kilo app,
+ * or this issuer's apps page for a third-party app. Null when the Web has no origin.
+ */
+export function grantLimitManageHref(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string | null {
+  if (client === 'third_party') {
+    return `${UTS_ENDPOINTS[environment].issuer}${UTS_APPS_PAGE_PATH}`;
+  }
+  const origin = appOriginOf(environment);
+  return origin === null ? null : `${origin}/account/sessions`;
+}
+
+/**
+ * The OAuth `error_description` of the per-account grant cap. A removed grant keeps its slot for
+ * 20 minutes (`grantIssuanceAllowed`), so the copy names that wait instead of an immediate retry.
+ */
+export function grantLimitDescription(
+  environment: Parameters<typeof resourceOriginOf>[0],
+  client: GrantLimitClient
+): string {
+  const href = grantLimitManageHref(environment, client);
+  const where = href === null ? 'in your Kilo account settings' : `at ${href}`;
+  return client === 'third_party'
+    ? `too many active app grants; disconnect an app ${where} and try again in about 20 minutes`
+    : `too many active sign-ins; sign out of a device ${where} and try again in about 20 minutes`;
 }
 
 /**
@@ -881,11 +915,32 @@ export function emailLinkLandingPage(nextHref: string | null = null): Response {
 }
 
 /**
+ * What the script hands the browser's passkey provider through the WebAuthn Level 3 signals: the
+ * account's address (`data-name`) for each user handle (`data-user-ids`, space-separated), and,
+ * only where UTS is the account's passkey authority, the credentials each handle still has
+ * (`data-accepted`, `<userId>:<credentialId>,…` entries). Base64url never holds a space, `:` or
+ * `,`. An account without a passkey for the relying party has nothing to signal.
+ */
+function passkeySignalMarkup(signal: PasskeySignal | null): string {
+  if (signal === null || signal.users.length === 0) return '';
+  const userIds = signal.users.map(user => user.userId).join(' ');
+  const accepted = signal.accepted
+    ? ` data-accepted="${escapeHtml(signal.users.map(user => `${user.userId}:${user.credentialIds.join(',')}`).join(' '))}"`
+    : '';
+  return `\n<div id="passkey-signal" data-name="${escapeHtml(signal.name)}" data-user-ids="${escapeHtml(userIds)}"${accepted} hidden></div>`;
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
- * for no challenge (design 5.14).
+ * for no challenge (design 5.14). `signal` names the account's passkeys for the browser's passkey
+ * provider (`passkeySignalMarkup`).
  */
-export function passkeysPage(rpId: string, profileHref: string | null = null): Response {
+export function passkeysPage(
+  rpId: string,
+  profileHref: string | null = null,
+  signal: PasskeySignal | null = null
+): Response {
   return render(
     'Add a passkey',
     'passkeys',
@@ -898,7 +953,7 @@ export function passkeysPage(rpId: string, profileHref: string | null = null): R
 </div>
 <button type="submit" id="passkey-register">Add a passkey</button>
 </div>
-</form>${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
+</form>${passkeySignalMarkup(signal)}${profileHref === null ? '' : `\n<p><a href="${escapeHtml(profileHref)}" class="back-link">Return to account settings</a></p>`}`,
     200,
     {
       rpId,
@@ -1033,9 +1088,17 @@ export function deviceApprovalPage(
   /** The first-party page's proof of the code, source and browser it showed (src/signin/script.ts). */
   approvalBinding?: string,
   /** The organization a first-party code is bound to (`org`), when it names one. */
-  organization?: DeviceOrganizationView
+  organization?: DeviceOrganizationView,
+  /** The approving browser's country, compared with the requesting device's (RFC 10027). */
+  approverCountry: string | null = null
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
+  // RFC 10027: a code relayed by an attacker is requested from the attacker's network. Flag a
+  // requester country that differs from this browser's; either side unknown shows no flag.
+  const locationMismatch =
+    device.country !== null && approverCountry !== null && device.country !== approverCountry
+      ? `\n<p class="notice notice-error" id="device-location-mismatch" role="alert">This sign-in was requested from ${escapeHtml(device.country)}, but you are in ${escapeHtml(approverCountry)}. If you are not using a VPN or a remote machine, deny it.</p>`
+      : '';
   // An organization-only request with no eligible membership cannot be approved: render the
   // refusal instead of an Approve button the decision would always refuse.
   const noEligibleOrganization =
@@ -1145,7 +1208,8 @@ ${
       thirdParty === undefined
         ? 'Only approve this if you started the sign-in yourself and the code matches your device.'
         : 'Only approve if you started this sign-in yourself on another device'
-    }</p>${linkNotice}
+    }</p>
+<p class="notice notice-warning" id="device-phishing-warning">Never approve a code someone sent you or asked you to enter, even if they say they are from Kilo. Approving gives them access to your account.</p>${locationMismatch}${linkNotice}
 <div class="account">
 <p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
 <form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}" id="device-sign-out-form">
@@ -1177,6 +1241,9 @@ ${organizationPicker(thirdParty.picker, thirdParty.organizations)}
 ${consentBoxes(thirdParty.lines)}
 </div>`
 }
+<a class="button" id="device-manage-devices" target="_blank" rel="noopener noreferrer" hidden>${
+      thirdParty === undefined ? 'Manage signed-in devices' : 'Manage connected apps'
+    }</a>
 <div class="actions" id="device-actions">
 ${approve}
 <button type="button" class="button-outline" id="device-deny">Deny</button>
@@ -1489,6 +1556,51 @@ export function ipv6LoopbackRedirectPage(location: URL): Response {
         "default-src 'none'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
     },
   });
+}
+
+/**
+ * The end-session confirmation (OIDC RP-Initiated Logout 1.0 section 2): one same-origin form that
+ * posts `binding` (proof the page was rendered for this browser's issuer session) and the
+ * already-validated return back to the end-session endpoint. When the return is a registered
+ * `post_logout_redirect_uri`, the page names its host and its `form-action` allows that redirect.
+ * `retry` renders it as the retryable 503 of a sign-out that did not finish: posting again ends
+ * the same session once the store or the revocation feed recovers.
+ */
+export function logoutConfirmPage(view: {
+  action: string;
+  binding: string;
+  clientId: string | null;
+  postLogoutRedirectUri: string | null;
+  state: string | null;
+  retry: boolean;
+}): Response {
+  const hidden = (name: string, value: string | null) =>
+    value === null ? '' : `\n<input type="hidden" name="${name}" value="${escapeHtml(value)}">`;
+  const destination =
+    view.postLogoutRedirectUri === null
+      ? ''
+      : `\n<p>Afterwards you return to <code>${escapeHtml(redirectTargetSummary(view.postLogoutRedirectUri))}</code>.</p>`;
+  const notice = view.retry
+    ? '<p class="notice notice-error" role="alert">Signing out did not finish. Try again in a moment.</p>\n'
+    : '';
+  const response = page(
+    'Sign out of Kilo',
+    'logout',
+    `${notice}<p>Sign out of Kilo in this browser? Apps you connected stay connected.</p>${destination}
+<form method="post" action="${escapeHtml(view.action)}" id="logout-form">
+<input type="hidden" name="logout_binding" value="${escapeHtml(view.binding)}">${hidden('client_id', view.clientId)}${hidden('post_logout_redirect_uri', view.postLogoutRedirectUri)}${hidden('state', view.state)}
+<button type="submit" id="logout">Sign out</button>
+</form>`,
+    view.retry ? 503 : 200
+  );
+  if (view.retry) response.headers.set('Retry-After', '2');
+  if (view.postLogoutRedirectUri !== null) {
+    response.headers.set(
+      'Content-Security-Policy',
+      contentSecurityPolicy(formActionFor(view.postLogoutRedirectUri), null)
+    );
+  }
+  return response;
 }
 
 function thirdPartyClientDetails(clientId: string): string {

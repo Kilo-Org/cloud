@@ -4,6 +4,7 @@ import {
   type TokenResponse,
   type UtsAccessTokenClaims,
   KILO_API_HOME_WIDGET_SCOPE,
+  OIDC_BACKCHANNEL_LOGOUT_EVENT,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   acrOfAmr,
@@ -24,8 +25,11 @@ import type { Env, UtsConfig } from '../env';
 import type { Minted } from '../grants/store';
 import {
   type SignableIdTokenClaims,
+  type SignableLogoutTokenClaims,
   SignableIdTokenClaimsSchema,
+  SignableLogoutTokenClaimsSchema,
   UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
+  UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
 } from '../keys/claims';
 import { signerForGrant } from '../keys/signer-choice';
 import { base64url } from './credentials';
@@ -185,6 +189,31 @@ export async function idTokenClaims(
   });
 }
 
+/**
+ * The Logout Token claims of OIDC Back-Channel Logout 1.0 section 2.4 for the relying party
+ * `clientId`: the subject `sub`, the session `sid` the relying party knows, a fresh `jti`, and
+ * the one `events` member. A Logout Token never carries `nonce` (section 2.4), and the schema
+ * refuses one. Null when the input cannot form a Logout Token (a `clientId` that is no URL, an
+ * empty `subject` or `sid`).
+ */
+export function logoutTokenClaims(
+  config: UtsConfig,
+  input: { clientId: string; subject: string; sid: string },
+  nowSeconds: number
+): SignableLogoutTokenClaims | null {
+  const parsed = SignableLogoutTokenClaimsSchema.safeParse({
+    iss: config.endpoints.issuer,
+    sub: input.subject,
+    aud: input.clientId,
+    iat: nowSeconds,
+    exp: nowSeconds + UTS_MAX_LOGOUT_TOKEN_LIFETIME_SECONDS,
+    jti: crypto.randomUUID(),
+    sid: input.sid,
+    events: { [OIDC_BACKCHANNEL_LOGOUT_EVENT]: {} },
+  });
+  return parsed.success ? parsed.data : null;
+}
+
 export type IdTokenSignOutcome =
   | { status: 'signed'; token: string }
   | { status: 'unavailable' }
@@ -195,45 +224,78 @@ export type IdTokenSignerAccess = (
   claims: SignableIdTokenClaims
 ) => Promise<IdTokenSignOutcome>;
 
+/** Signs one Logout Token with the signer object its `sid` picks. */
+export type LogoutTokenSignerAccess = (
+  claims: SignableLogoutTokenClaims
+) => Promise<IdTokenSignOutcome>;
+
+/**
+ * One relying-party token signed by `signer` through `method`; a failed call is `unavailable`, a
+ * refused claim set `misconfigured`, as `signerAccess` answers.
+ */
+async function signRelyingPartyToken(
+  env: Env,
+  config: UtsConfig,
+  ctx: SecretsExecutionContext | undefined,
+  method: 'signIdToken' | 'signLogoutToken',
+  signer: number,
+  claims: SignableIdTokenClaims | SignableLogoutTokenClaims
+): Promise<IdTokenSignOutcome> {
+  const event = method === 'signIdToken' ? 'uts.mint.id_token_sign' : 'uts.mint.logout_token_sign';
+  let result: SignResult;
+  try {
+    const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+    const auth = doRpcAuthParam(
+      await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_SIGNER_DO_CLASS,
+        method,
+        object: signerRpcIdentity(config, signer),
+      })
+    );
+    if (auth === 'unavailable') return { status: 'unavailable' };
+    result = await withCallScope({ deadlineAt }, () => {
+      const stub = getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) });
+      return plainRpcResult(
+        method === 'signIdToken'
+          ? stub.signIdToken(claims, auth)
+          : stub.signLogoutToken(claims, auth)
+      );
+    });
+  } catch (error) {
+    console.error(JSON.stringify({ event: `${event}_failed`, signer, error: String(error) }));
+    return { status: 'unavailable' };
+  }
+  if (result.status === 'signed') return { status: 'signed', token: result.token };
+  if (result.status === 'unavailable') return result;
+  console.error(JSON.stringify({ event: `${event}_refused`, signer, reason: result.reason }));
+  return { status: 'misconfigured', reason: result.reason };
+}
+
 /** Signs one ID Token with the signer object the grant id picks, as `signerAccess` does. */
 export function idTokenSignerAccess(
   env: Env,
   config: UtsConfig,
   ctx?: SecretsExecutionContext
 ): IdTokenSignerAccess {
-  return async (grantId, claims) => {
-    const signer = signerForGrant(grantId);
-    let result: SignResult;
-    try {
-      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
-      const auth = doRpcAuthParam(
-        await mintDoRpcAuth(env, config, ctx, {
-          class: UTS_SIGNER_DO_CLASS,
-          method: 'signIdToken',
-          object: signerRpcIdentity(config, signer),
-        })
-      );
-      if (auth === 'unavailable') return { status: 'unavailable' };
-      result = await withCallScope({ deadlineAt }, () =>
-        plainRpcResult(
-          getSignerStub(env, config, signer, {
-            retry: stubRetryForDeadline(deadlineAt),
-          }).signIdToken(claims, auth)
-        )
-      );
-    } catch (error) {
-      console.error(
-        JSON.stringify({ event: 'uts.mint.id_token_sign_failed', signer, error: String(error) })
-      );
-      return { status: 'unavailable' };
-    }
-    if (result.status === 'signed') return { status: 'signed', token: result.token };
-    if (result.status === 'unavailable') return result;
-    console.error(
-      JSON.stringify({ event: 'uts.mint.id_token_sign_refused', signer, reason: result.reason })
+  return async (grantId, claims) =>
+    await signRelyingPartyToken(env, config, ctx, 'signIdToken', signerForGrant(grantId), claims);
+}
+
+/** Signs one Logout Token with the signer object its `sid` picks, as `signerAccess` does. */
+export function logoutTokenSignerAccess(
+  env: Env,
+  config: UtsConfig,
+  ctx?: SecretsExecutionContext
+): LogoutTokenSignerAccess {
+  return async claims =>
+    await signRelyingPartyToken(
+      env,
+      config,
+      ctx,
+      'signLogoutToken',
+      signerForGrant(claims.sid),
+      claims
     );
-    return { status: 'misconfigured', reason: result.reason };
-  };
 }
 
 /**

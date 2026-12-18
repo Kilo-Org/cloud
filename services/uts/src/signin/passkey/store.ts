@@ -32,7 +32,9 @@ import type {
   AssertionRead,
   ChallengeInput,
   ChallengeResult,
+  PasskeySignal,
   PasskeyUse,
+  PasskeyUser,
   RegistrationInput,
   RegistrationResult,
   SignInInput,
@@ -42,6 +44,7 @@ import type {
 } from '../store';
 import { claimSessionDeniedAudit } from '../rate-store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
+import { base64url } from '../../token/credentials';
 
 const now = sql<string>`now()`;
 /** The challenge lifetime in SQL. */
@@ -597,5 +600,48 @@ export async function registerPasskey(
     { change: 'passkey_added', passkeyId },
     auditId
   );
-  return { outcome: 'registered', passkeyId };
+  return {
+    outcome: 'registered',
+    passkeyId,
+    accepted: await passkeyUsers(tx, live.accountId, challenge.rpId),
+  };
+}
+
+/** `accountId`'s passkeys for `rpId`, oldest first, grouped by the user handle of each. */
+async function passkeyUsers(tx: UtsDb, accountId: string, rpId: string): Promise<PasskeyUser[]> {
+  const rows = await tx
+    .select({ credentialId: p.credentialId, userHandle: p.userHandle })
+    .from(p)
+    .where(and(eq(p.accountId, accountId), eq(p.rpId, rpId)))
+    .orderBy(p.addedAt);
+  const users = new Map<string, string[]>();
+  for (const row of rows) {
+    const userId = base64url(row.userHandle);
+    const credentialIds = users.get(userId);
+    if (credentialIds === undefined) users.set(userId, [base64url(row.credentialId)]);
+    else credentialIds.push(base64url(row.credentialId));
+  }
+  return [...users].map(([userId, credentialIds]) => ({ userId, credentialIds }));
+}
+
+/**
+ * The passkey page's WebAuthn Level 3 signal: the account's address and its passkeys for `rpId`.
+ * Only an account Web does not manage (`imported_at` null, the same rule that lets this store
+ * register its passkeys) has its list here as the authority, so only that one is `accepted`.
+ */
+export async function readPasskeySignal(
+  tx: UtsDb,
+  accountId: string,
+  rpId: string
+): Promise<PasskeySignal | null> {
+  const [account] = await tx
+    .select({ email: accounts.primaryEmail, importedAt: accounts.importedAt })
+    .from(accounts)
+    .where(eq(accounts.id, accountId));
+  if (!account) return null;
+  return {
+    name: account.email,
+    users: await passkeyUsers(tx, accountId, rpId),
+    accepted: account.importedAt === null,
+  };
 }

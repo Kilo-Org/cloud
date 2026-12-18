@@ -20,6 +20,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
+import { grantLimitDescription } from '../signin/pages';
 import {
   type MintClient,
   type ScopeRegistry,
@@ -53,6 +54,7 @@ import {
   targetMismatch,
 } from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
+import type { DpopNonceRead } from './dpop-nonce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } from './refusals';
 
@@ -75,8 +77,8 @@ import { type TokenRefusals, auditTokenRefusal, tokenErrorKeepsRefusalSlot } fro
  * (`kilo-mobile`) first runs the attestation step (src/attest/gate.ts): two more statements and,
  * for Android, one Play Integrity call, once per code; a retry of an attested exchange runs one.
  * Only the device grant and that attestation step read the runtime secrets (src/secrets.ts), so a
- * refresh never waits for STS; a device grant or attestation whose secret STS cannot deliver
- * answers a retryable 503.
+ * refresh never waits for STS (the DPoP nonce key is the direct Worker secret alone); a device
+ * grant or attestation whose secret STS cannot deliver answers a retryable 503.
  *
  * A refused exchange or third-party refresh whose statement revoked a grant (a second use of a
  * code, a reused rotated token) publishes the statement's feed entries before it answers; a failed
@@ -149,6 +151,8 @@ export type TokenDeps = {
   homeWidgetGrant: HomeWidgetGrant;
   /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
   workloadOidcGrant?: HomeWidgetGrant;
+  /** Optional RFC 7523 JWT bearer grant of an ID-JAG (src/oidc-exchange/id-jag.ts). */
+  idJagGrant?: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -156,6 +160,8 @@ export type TokenDeps = {
    * refuses the client; `unavailable` answers a retryable 503.
    */
   attestation: () => Promise<AttestationService>;
+  /** The request's DPoP server-nonce handling (src/oauth/dpop-nonce.ts); absent turns it off. */
+  dpopNonce?: DpopNonceRead;
 };
 
 /** The token endpoint on the issuer origin: the `htu` of every token request's DPoP proof. */
@@ -174,14 +180,13 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
-  access_denied: 'too many grants; disconnect an existing sign-in and retry',
   interaction_required: 'organization_sso_required',
   invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | keyof typeof GRANT_ERRORS
   | 'grant_limit'
   | 'org_denied'
   | 'dpop_mismatch'
@@ -189,13 +194,16 @@ type GrantErrorOutcome =
   | 'dpop_replay';
 
 /** The grant errors a refusal answers with; `dpop_replay` answers a refused proof instead. */
-type GrantErrorCode = keyof typeof GRANT_ERRORS;
+type GrantErrorCode = keyof typeof GRANT_ERRORS | 'access_denied';
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
   if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
+
+/** The outcomes every caller can refuse without knowing the environment. */
+type PlainGrantErrorOutcome = Exclude<GrantErrorOutcome, 'grant_limit'>;
 
 /** The wire error of any outcome, as a refusal line names it. */
 function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpop_proof' {
@@ -207,7 +215,7 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  * token answer like any invalid grant, so the response tells an attacker nothing more. A proof
  * whose `jti` the grant recorded before answers `invalid_dpop_proof`, as a refused proof does.
  */
-export function grantError(outcome: GrantErrorOutcome): Response {
+export function grantError(outcome: PlainGrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
   if (outcome === 'org_denied') {
     return oauthError(
@@ -216,8 +224,24 @@ export function grantError(outcome: GrantErrorOutcome): Response {
       'the account is not a member of the selected organization'
     );
   }
-  const error = grantErrorCode(outcome);
-  return oauthError(error, 400, GRANT_ERRORS[error]);
+  if (outcome === 'dpop_mismatch' || outcome === 'reuse_detected') {
+    return oauthError('invalid_grant', 400, GRANT_ERRORS.invalid_grant);
+  }
+  return oauthError(outcome, 400, GRANT_ERRORS[outcome]);
+}
+
+/**
+ * The refusal of a stored grant's outcome. The per-account grant cap keeps the RFC 6749
+ * `access_denied` code and names the page where the client's user frees a slot.
+ */
+function storedGrantError(
+  outcome: GrantErrorOutcome,
+  config: UtsConfig,
+  client: MintClient
+): Response {
+  if (outcome !== 'grant_limit') return grantError(outcome);
+  const kind = client.kind === 'third_party' ? 'third_party' : 'first_party';
+  return oauthError('access_denied', 400, grantLimitDescription(config.environment, kind));
 }
 
 /**
@@ -252,7 +276,7 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 export function refuseGrant(
   grantType: string,
   client: MintClient,
-  outcome: GrantErrorOutcome
+  outcome: PlainGrantErrorOutcome
 ): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
@@ -270,14 +294,16 @@ export function refuseStoredGrant(
   auditedByStatement = false
 ): Response {
   logGrantRefusal(grantType, client, outcome);
-  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) return grantError(outcome);
+  if (auditedByStatement || AUDITED_BY_STATEMENT[outcome] === true) {
+    return storedGrantError(outcome, deps.config, client);
+  }
   auditTokenRefusal(deps.refusals, deps.config.environment, {
     grantType,
     clientKind: client.kind,
     reason: outcome,
     clientId: client.clientId,
   });
-  return grantError(outcome);
+  return storedGrantError(outcome, deps.config, client);
 }
 
 type TokenSelection = { scopes: string[] | null; resources: string[] | null };
@@ -372,10 +398,11 @@ export function multipleClientAuthentication(authorization: string | null = null
 }
 
 /**
- * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`,
- * `/revoke`, `/introspect`) that authenticates other than by `client_id` alone (RFC 6749 sections
- * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic (alone or
- * beside body credentials) answers 401 with a `Basic` challenge; another `Authorization` header
+ * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`, the
+ * ID-JAG `jwt-bearer` grant, `/revoke`, `/introspect`) that authenticates other than by
+ * `client_id` alone (RFC 6749 sections 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521
+ * section 4.2.1). HTTP Basic (alone or beside body credentials) answers 401 with a `Basic`
+ * challenge; another `Authorization` header
  * beside body credentials, a `client_secret` (every public client, first-party or CIMD, is
  * `none`), or a client assertion answers 400. Null when the request may go on. The RFC 8693
  * exchanges carry their caller's `Authorization: Bearer` and never come here.
@@ -719,7 +746,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     }
     const device = deviceContext(request, params, identity.client);
     if (device instanceof Response) return device;
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     if (identity.client.attestation === 'required') {
       const attestation = await deps.attestation();
@@ -832,7 +859,7 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
     if (grantId === null) return refuseGrant('refresh_token', client, 'invalid_grant');
-    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config));
+    const proof = await firstPartyProof(request, tokenEndpointUrl(deps.config), deps.dpopNonce);
     if (proof instanceof Response) return proof;
     const result = await deps.grants(async grants =>
       grants.refreshFirstParty({
@@ -919,7 +946,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
-      grantType.value === UTS_GRANT_TYPES.deviceCode;
+      grantType.value === UTS_GRANT_TYPES.deviceCode ||
+      grantType.value === UTS_GRANT_TYPES.jwtBearer;
     const refused =
       web === null && publicClient ? publicClientAuthRefusal(request, form.params) : null;
     if (web !== null) {
@@ -988,6 +1016,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
           }
           break;
         }
+        case UTS_GRANT_TYPES.jwtBearer:
+          response = deps.idJagGrant
+            ? await deps.idJagGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
         default:
           response = oauthError('unsupported_grant_type', 400);
       }
@@ -996,9 +1029,9 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
-  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
-  // pending, release it and never spend the writer's refusal window. Every other 4xx keeps
-  // it, including refusals a grant statement already ran for (`access_denied` from an
+  // Only a grant refusal keeps the reserved slot: a success, a device poll still pending, and a
+  // DPoP nonce challenge release it and never spend the writer's refusal window. Every other 4xx
+  // keeps it, including refusals a grant statement already ran for (`access_denied` from an
   // organization refusal, `invalid_scope`, a replayed proof's `invalid_dpop_proof`).
   let refusal = false;
   if (response.status >= 400 && response.status < 500) {

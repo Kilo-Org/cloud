@@ -235,6 +235,7 @@ function parse(
       },
       appendChild: child => {
         appended.push(child);
+        element.children.push(child as unknown as FakeElement);
       },
       getAttribute: name => attributes.get(name) ?? null,
       hasAttribute: name => attributes.has(name),
@@ -249,7 +250,9 @@ function parse(
           ? element.buttons
           : selector === 'input[name="consent"]'
             ? element.pageElements.filter(item => item.name === 'consent')
-            : [],
+            : selector === 'input[name="cf-turnstile-response"]'
+              ? element.children.filter(item => item.name === 'cf-turnstile-response')
+              : [],
       // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
       querySelector: selector => {
         if (selector === 'button') return element.buttons[0] ?? null;
@@ -314,6 +317,19 @@ function parse(
 type Capabilities = Record<string, boolean> | 'no method' | 'no webauthn';
 type Reply = { status: number; data: unknown };
 
+type TurnstileParams = {
+  sitekey: string;
+  action: string;
+  'response-field-name': string;
+  theme: string;
+  size: string;
+  appearance?: string;
+  callback: (token: string) => void;
+  'error-callback': () => void;
+  'expired-callback': () => void;
+  'timeout-callback': () => void;
+};
+
 type Browser = {
   host?: string;
   pathname?: string;
@@ -336,11 +352,17 @@ type Browser = {
   /** Whether `CSS.supports('selector(:has(*))')` answers true; defaults to true. */
   cssHas?: boolean;
   create?: () => Promise<unknown>;
+  /**
+   * The WebAuthn Level 3 signal methods: absent, recorded, or recorded and then refused by the
+   * provider (`rejects`) or thrown synchronously (`throws`).
+   */
+  signals?: 'record' | 'rejects' | 'throws';
   replies?: Record<string, (Reply | Promise<Reply>)[]>;
   /** What Turnstile's API does: records each render and answers a widget id. */
   turnstile?: {
-    render: (selector: string, params: Record<string, string>) => string;
+    render: (selector: string, params: TurnstileParams) => string;
     remove: (id: string) => void;
+    reset?: (id: string) => void;
   };
 };
 
@@ -420,6 +442,7 @@ async function load(response: Response, browser: Browser) {
   }
   const requests: { path: string; body: unknown }[] = [];
   const requestHeaders: Record<string, string>[] = [];
+  const signals: { method: string; options: unknown }[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
   // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
@@ -548,10 +571,31 @@ async function load(response: Response, browser: Browser) {
       browser.conditional === undefined
         ? {}
         : { isConditionalMediationAvailable: async () => browser.conditional };
+    const mode = browser.signals;
+    const signalMethods =
+      mode === undefined
+        ? {}
+        : Object.fromEntries(
+            [
+              'signalUnknownCredential',
+              'signalAllAcceptedCredentials',
+              'signalCurrentUserDetails',
+            ].map(method => [
+              method,
+              (options: unknown) => {
+                // Copied out of the script's context, so an assertion compares plain values.
+                signals.push({ method, options: JSON.parse(JSON.stringify(options)) });
+                if (mode === 'throws') throw new TypeError('The provider failed.');
+                return mode === 'rejects'
+                  ? Promise.reject(new DOMException('The provider refused.', 'NotAllowedError'))
+                  : Promise.resolve();
+              },
+            ])
+          );
     context.PublicKeyCredential =
       capabilities === 'no method'
-        ? conditional
-        : { getClientCapabilities: async () => capabilities, ...conditional };
+        ? { ...conditional, ...signalMethods }
+        : { getClientCapabilities: async () => capabilities, ...conditional, ...signalMethods };
   }
   const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
   runInNewContext(await script.text(), context);
@@ -635,6 +679,8 @@ async function load(response: Response, browser: Browser) {
     forms,
     requests,
     requestHeaders,
+    /** Every WebAuthn Level 3 signal the script sent, in order. */
+    signals,
     gets,
     passTurnstile,
     tick,
@@ -952,6 +998,152 @@ describe('passkey registration on the issuer host', () => {
   });
 });
 
+describe('passkey signals (WebAuthn Level 3)', () => {
+  const EMAIL = 'user@example.test';
+  const USER = 'dXNlcg';
+  const ownedPage = () =>
+    passkeysPage(RP_ID, null, {
+      name: EMAIL,
+      users: [{ userId: USER, credentialIds: ['Y3JlZDE', 'Y3JlZDI'] }],
+      accepted: true,
+    });
+  const REGISTERED: Reply = {
+    status: 201,
+    data: {
+      outcome: 'registered',
+      passkey_id: '0b8c5c1e-6a4e-4d4e-9c1e-000000000001',
+      accepted: [{ user_id: USER, credential_ids: ['Y3JlZDE', 'Y3JlZDI', 'AQID'] }],
+    },
+  };
+  const UNKNOWN: Reply = {
+    status: 400,
+    data: { error: 'passkey_refused', unknown_credential: true },
+  };
+
+  it('names the address and the accepted passkeys of an account UTS manages', async () => {
+    const page = await load(ownedPage(), { capabilities: {}, signals: 'record' });
+    expect(page.signals).toEqual([
+      {
+        method: 'signalCurrentUserDetails',
+        options: { rpId: RP_ID, userId: USER, name: EMAIL, displayName: '' },
+      },
+      {
+        method: 'signalAllAcceptedCredentials',
+        options: { rpId: RP_ID, userId: USER, allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI'] },
+      },
+    ]);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('never sends an accepted list for an account Web manages, whose list here may lag', async () => {
+    const page = await load(
+      passkeysPage(RP_ID, null, {
+        name: EMAIL,
+        users: [{ userId: USER, credentialIds: ['Y3JlZDE'] }],
+        accepted: false,
+      }),
+      { capabilities: {}, signals: 'record' }
+    );
+    expect(page.signals.map(signal => signal.method)).toEqual(['signalCurrentUserDetails']);
+  });
+
+  it('signals nothing for an account without a passkey', async () => {
+    const page = await load(passkeysPage(RP_ID, null, { name: EMAIL, users: [], accepted: true }), {
+      capabilities: {},
+      signals: 'record',
+    });
+    expect(page.signals).toEqual([]);
+  });
+
+  it('signals the passkeys a registration answers with', async () => {
+    const page = await load(ownedPage(), {
+      capabilities: {},
+      signals: 'record',
+      create: attestationCredential,
+      values: { 'passkey-name': 'Laptop' },
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [REGISTERED],
+      },
+    });
+    await page.submitForm('passkey-register-form', 'passkey-register');
+    expect(page.element('status').textContent).toBe('Passkey added.');
+    expect(page.signals.at(-1)).toEqual({
+      method: 'signalAllAcceptedCredentials',
+      options: {
+        rpId: RP_ID,
+        userId: USER,
+        allAcceptedCredentialIds: ['Y3JlZDE', 'Y3JlZDI', 'AQID'],
+      },
+    });
+  });
+
+  it('asks the provider to drop a passkey the server does not know, and still says why', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY], '/signin/passkey/verify': [UNKNOWN] },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([
+      { method: 'signalUnknownCredential', options: { rpId: RP_ID, credentialId: 'AQID' } },
+    ]);
+    expect(page.element('status').textContent).toBe(
+      'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+    );
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+
+  it('keeps a passkey the server refused for another reason', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      signals: 'record',
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 400, data: { error: 'passkey_refused' } }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.signals).toEqual([]);
+    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+  });
+
+  it.each([
+    { provider: 'refuses the signal', signals: 'rejects' },
+    { provider: 'throws at the signal', signals: 'throws' },
+    { provider: 'has no signal methods', signals: undefined },
+  ] as const)(
+    'adds a passkey and explains a refused sign-in where the browser $provider',
+    async ({ signals }) => {
+      const page = await load(ownedPage(), {
+        capabilities: {},
+        signals,
+        create: attestationCredential,
+        values: { 'passkey-name': 'Laptop' },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [REGISTERED],
+        },
+      });
+      await page.submitForm('passkey-register-form', 'passkey-register');
+      expect(page.element('status').textContent).toBe('Passkey added.');
+
+      const refused = await load(signIn(), {
+        capabilities: {},
+        signals,
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [UNKNOWN],
+        },
+      });
+      await refused.click('passkey-sign-in');
+      expect(refused.element('status').textContent).toBe(
+        'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+      );
+    }
+  );
+});
+
 describe('device approval on the issuer host', () => {
   it('offers only Deny for a code from a link when the browser reports no related origins', async () => {
     const page = await load(approval('link'), {
@@ -1008,6 +1200,34 @@ describe('device approval on the issuer host', () => {
     // The code is no longer pending, so neither button offers another decision.
     expect(page.element('device-approve').disabled).toBe(true);
     expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('links the Devices page on the grant cap, in a new tab, until the next attempt', async () => {
+    const manage = 'http://localhost:3000/account/sessions';
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [
+          { status: 403, data: { error: 'grant_limit', manage_url: manage } },
+          { status: 503, data: { error: 'temporarily_unavailable' } },
+        ],
+      },
+    });
+    const link = page.element('device-manage-devices');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain(
+      'Remove one you no longer use, wait about 20 minutes, then start a new sign-in on your device.'
+    );
+    expect(link.getAttribute('href')).toBe(manage);
+    expect(link.hidden).toBe(false);
+    // A later attempt that fails another way never keeps the stale link.
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toContain('Try again in a moment.');
+    expect(link.hidden).toBe(true);
+    expect(link.getAttribute('href')).toBeNull();
   });
 
   it('disables both buttons after an approval', async () => {
@@ -2852,7 +3072,13 @@ describe('address form with Turnstile', () => {
     const page = await load(check(), { capabilities: { relatedOrigins: true } });
     const form = page.element('email-check-form');
     await page.submitForm('email-check-form');
+    // The optional address form's 3-second window is not enough for a required check.
     for (let round = 0; round < 12; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(page.element('status').textContent).toBe('Checking your browser…');
+    for (let round = 0; round < 28; round++) await page.tick();
     expect(form.requestedSubmits).toBe(0);
     expect(page.intervals()).toBe(0);
     expect(form.buttons.every(button => !button.disabled)).toBe(true);
@@ -2878,7 +3104,7 @@ describe('address form with Turnstile', () => {
     const page = await load(card('google'), { capabilities: { relatedOrigins: true } });
     const form = page.element('signup-form');
     await page.submitForm('signup-form');
-    for (let round = 0; round < 12; round++) await page.tick();
+    for (let round = 0; round < 40; round++) await page.tick();
     expect(form.requestedSubmits).toBe(0);
     expect(page.element('status').textContent).toBe(
       'The check did not finish. Try again, or go back and sign in another way.'
@@ -2889,6 +3115,204 @@ describe('address form with Turnstile', () => {
     const email = await load(card('email'), { capabilities: { relatedOrigins: true } });
     expect((await email.submitForm('signup-form')).defaultPrevented).toBe(false);
     expect(email.intervals()).toBe(0);
+  });
+
+  it('fails fast on a Turnstile error or timeout, clears the stale token, and resets for a retry', async () => {
+    const check = () =>
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      });
+    for (const kind of ['error-callback', 'timeout-callback'] as const) {
+      const resets: string[] = [];
+      let rendered: TurnstileParams | null = null;
+      const readRendered = () => rendered;
+      const page = await load(check(), {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      });
+      page.turnstileReady();
+      const params = readRendered();
+      if (params === null) throw new Error('no widget rendered');
+      const form = page.element('email-check-form');
+      await page.submitForm('email-check-form');
+      expect(page.intervals()).toBe(1);
+      page.passTurnstile('email-check-form', 'stale-token');
+      params[kind]();
+      await setImmediate();
+      expect(page.intervals()).toBe(0);
+      expect(form.requestedSubmits).toBe(0);
+      expect(form.buttons.every(button => !button.disabled)).toBe(true);
+      expect(page.element('status').textContent).toBe(
+        'The check did not finish. Try again, or go back and sign in another way.'
+      );
+      // An error or timeout never resets on its own: a persistent failure must not trigger an
+      // unbounded reset/callback loop before the visitor retries.
+      expect(resets).toEqual([]);
+      params[kind]();
+      await setImmediate();
+      expect(resets).toEqual([]);
+      expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+      // Pressing send again resets the widget once and starts a fresh wait.
+      await page.submitForm('email-check-form');
+      expect(resets).toEqual(['w1']);
+      expect(page.intervals()).toBe(1);
+      expect(page.element('status').textContent).toBe('Checking your browser…');
+    }
+  });
+
+  it('clears and resets an expired token while a required wait continues', async () => {
+    const resets: string[] = [];
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    page.passTurnstile('email-check-form', 'expired-token');
+    params['expired-callback']();
+    await setImmediate();
+    expect(resets).toEqual(['w1']);
+    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(page.intervals()).toBe(1);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+  });
+
+  it('accepts a token delivered through the widget callback and posts with it', async () => {
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    params.callback('callback-token');
+    await page.tick();
+    expect(form.requestedSubmits).toBe(1);
+    expect(page.intervals()).toBe(0);
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('never posts a required form from a token field Turnstile cleared or removed', async () => {
+    let rendered: TurnstileParams | null = null;
+    const readRendered = () => rendered;
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: (_selector, params) => {
+            rendered = params;
+            return 'w1';
+          },
+          remove: () => undefined,
+        },
+      }
+    );
+    page.turnstileReady();
+    const params = readRendered();
+    if (params === null) throw new Error('no widget rendered');
+    const form = page.element('email-check-form');
+    params.callback('stale-token');
+    // Turnstile re-rendered/cleared its own hidden field without going through the script.
+    const field = form.querySelector('input[name="cf-turnstile-response"]');
+    if (field !== null) field.value = '';
+    await page.submitForm('email-check-form');
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.intervals()).toBe(1);
+    for (let round = 0; round < 40; round++) await page.tick();
+    expect(form.requestedSubmits).toBe(0);
+    expect(page.element('status').textContent).toBe(
+      'The check did not finish. Try again, or go back and sign in another way.'
+    );
+  });
+
+  it('clears a stale token and resets the widget when restored from the history cache', async () => {
+    const resets: string[] = [];
+    const page = await load(
+      emailCheckPage({
+        email: 'a@example.com',
+        returnTo: '/signin/done',
+        deviceCode: null,
+        siteKey: '1x00000000000000000000AA',
+        refused: false,
+      }),
+      {
+        capabilities: { relatedOrigins: true },
+        turnstile: {
+          render: () => 'w1',
+          remove: () => undefined,
+          reset: id => resets.push(id),
+        },
+      }
+    );
+    page.turnstileReady();
+    const form = page.element('email-check-form');
+    await page.submitForm('email-check-form');
+    page.passTurnstile('email-check-form', 'stale-token');
+    await page.pageShow();
+    expect(resets).toEqual(['w1']);
+    expect(form.querySelector('input[name="cf-turnstile-response"]')?.value).toBe('');
+    expect(page.intervals()).toBe(0);
+    expect(form.buttons.every(button => !button.disabled)).toBe(true);
   });
 
   it('renders the widget at the width of its card, compact under 300px', async () => {

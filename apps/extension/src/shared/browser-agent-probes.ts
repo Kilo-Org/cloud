@@ -81,6 +81,42 @@ const mainFrameId = async (
 const probeJsonSchema = z.string();
 
 /**
+ * Runs one probe expression in an execution context and decodes the JSON
+ * string it returns with the probe's own schema, so every caller receives a
+ * validated value and no `unknown` leaves this module.
+ */
+const readProbePayloadInContext = async <Parsed>(input: {
+  readonly executionContextId: number;
+  readonly expression: string;
+  readonly schema: z.ZodType<Parsed>;
+  readonly session: Pick<BrowserToolPageSession, 'send'>;
+}): Promise<Parsed | undefined> => {
+  try {
+    const response = runtimeEvaluateSchema.safeParse(
+      await input.session.send('Runtime.evaluate', {
+        awaitPromise: false,
+        contextId: input.executionContextId,
+        expression: input.expression,
+        returnByValue: true,
+      })
+    );
+    const raw = probeJsonSchema.safeParse(
+      response.success ? response.data.result?.value : undefined
+    );
+
+    if (!raw.success) {
+      return undefined;
+    }
+
+    const parsed = input.schema.safeParse(JSON.parse(raw.data));
+
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
  * Runs one probe expression in a frame's isolated world and decodes the JSON
  * string it returns with the probe's own schema, so every caller reads a
  * validated payload and no `unknown` leaves this module.
@@ -97,27 +133,12 @@ const readProbePayload = async <Parsed>(input: {
     return undefined;
   }
 
-  const response = runtimeEvaluateSchema.safeParse(
-    await input.session.send('Runtime.evaluate', {
-      awaitPromise: false,
-      contextId,
-      expression: input.expression,
-      returnByValue: true,
-    })
-  );
-  const raw = probeJsonSchema.safeParse(response.success ? response.data.result?.value : undefined);
-
-  if (!raw.success) {
-    return undefined;
-  }
-
-  try {
-    const parsed = input.schema.safeParse(JSON.parse(raw.data));
-
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
+  return readProbePayloadInContext({
+    executionContextId: contextId,
+    expression: input.expression,
+    schema: input.schema,
+    session: input.session,
+  });
 };
 
 /**
@@ -261,6 +282,51 @@ export const readFrameSensitiveValues = async (
   } catch {
     return [];
   }
+};
+
+export interface FrameAgentProbes {
+  readonly hiddenText: ReadonlySet<string>;
+  readonly sensitiveValues: readonly string[];
+}
+
+/**
+ * Both per-frame snapshot probes in one isolated world: a single
+ * `Page.createIsolatedWorld` call supplies the context for the hidden-text and
+ * sensitive-value evaluations, which run concurrently. A frame that cannot be
+ * probed yields empty results instead of failing the snapshot.
+ */
+export const readFrameAgentProbes = async (
+  session: Pick<BrowserToolPageSession, 'send'>,
+  frameId: string,
+  candidates: readonly string[]
+): Promise<FrameAgentProbes> => {
+  const executionContextId = await frameExecutionContext(session, frameId);
+
+  if (executionContextId === undefined) {
+    return { hiddenText: new Set(), sensitiveValues: [] };
+  }
+
+  const [hiddenPayload, sensitivePayload] = await Promise.all([
+    candidates.length === 0
+      ? undefined
+      : readProbePayloadInContext({
+          executionContextId,
+          expression: hiddenTextProbeExpression(candidates),
+          schema: hiddenTextPayloadSchema,
+          session,
+        }),
+    readProbePayloadInContext({
+      executionContextId,
+      expression: SENSITIVE_VALUES_PROBE_EXPRESSION,
+      schema: sensitiveValuesPayloadSchema,
+      session,
+    }),
+  ]);
+
+  return {
+    hiddenText: new Set((hiddenPayload?.hidden ?? []).filter(text => text !== '')),
+    sensitiveValues: (sensitivePayload?.values ?? []).filter(value => value !== ''),
+  };
 };
 
 /**

@@ -78,6 +78,23 @@ export function absentAccountSsoReplacementNeeded(
   return ssoRequired && fences.some(fence => fence.legacyClass === 'sso');
 }
 
+/**
+ * The revocation cutoff an account imported after its tombstones must keep: the time of the latest
+ * revoke or credential reset that found no account, whatever version each one carried.
+ */
+export function tombstoneRevocationCutoff(
+  tombstones: readonly { operation: string; createdAt: string }[]
+): string | null {
+  return tombstones.reduce<string | null>(
+    (latest, row) =>
+      (row.operation === 'revoke' || row.operation === 'credential_reset_sync') &&
+      (latest === null || row.createdAt > latest)
+        ? row.createdAt
+        : latest,
+    null
+  );
+}
+
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
   await lockSsoDomain(tx, domain, 'shared');
   const h = authorityHolds;
@@ -109,8 +126,6 @@ async function coreImport(
   const matchingSso = hasSsoIdentity(request);
   if (bulk) {
     if (sso !== null && !matchingSso) return ssoMismatch;
-    await lockSsoDomain(tx, domain, 'shared');
-    await lockMailboxes(tx, email);
     if (!identities.some(identity => identity.verified_email === email)) {
       if (sso === null) return unverified;
       if (live === null || live.kind === 'unavailable')
@@ -123,7 +138,6 @@ async function coreImport(
       )
         return ssoMismatch;
     }
-    if ((await freshReadiness(tx, environment)).length === 0) return notReady;
   }
   const [existing] = await tx
     .select({ id: a.id, primaryEmail: a.primaryEmail })
@@ -144,7 +158,6 @@ async function coreImport(
   const deleted = tombstones.some(row => row.reason === 'account_deleted');
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   if (!existing && !deleted && (bulk || enforceSsoPolicy)) {
-    await lockSsoDomain(tx, domain, 'shared');
     if (
       required !== undefined &&
       (!matchingSso || sso?.app_organization_id.toLowerCase() !== required)
@@ -294,13 +307,7 @@ async function coreImport(
   );
   const blocked = request.status === 'blocked' || blockedBy?.reason === 'access_block';
   const status = blocked ? 'blocked' : 'active';
-  const cutoff = tombstones.reduce<string | null>(
-    (latest, row) =>
-      row.operation === 'revoke' && (latest === null || row.createdAt > latest)
-        ? row.createdAt
-        : latest,
-    null
-  );
+  const cutoff = tombstoneRevocationCutoff(tombstones);
   await tx.execute(sql`
     INSERT INTO ${a} (id, primary_email, status, blocked_at, status_version, email_version, imported_at, revoked_before, credential_import_version)
     VALUES (${subject}, ${email}, ${status}, ${blocked ? sql`coalesce(${blockedBy?.reason === 'access_block' ? blockedBy.createdAt : null}::timestamptz, now())` : null},

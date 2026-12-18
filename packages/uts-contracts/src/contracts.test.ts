@@ -60,6 +60,7 @@ import {
   AccountImportRequestSchema,
   AuthorityKindSchema,
   aaguidOrNull,
+  CredentialResetRequestSchema,
   MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
@@ -1691,6 +1692,40 @@ describe('OpenIdProviderMetadataSchema', () => {
     ).toBe(false);
   });
 
+  it('takes the logout members when present and a document without them', () => {
+    const withLogout = {
+      ...document,
+      end_session_endpoint: 'https://uts.kiloapps.io/logout',
+      backchannel_logout_supported: true,
+      backchannel_logout_session_supported: true,
+    };
+    const parsed = OpenIdProviderMetadataSchema.parse(withLogout);
+    expect(parsed).toEqual(withLogout);
+    expect(parsed.backchannel_logout_supported).toBe(true);
+    expect(parsed.backchannel_logout_session_supported).toBe(true);
+    const unsupported = OpenIdProviderMetadataSchema.parse({
+      ...withLogout,
+      backchannel_logout_supported: false,
+      backchannel_logout_session_supported: false,
+    });
+    expect(unsupported.backchannel_logout_supported).toBe(false);
+    expect(unsupported.backchannel_logout_session_supported).toBe(false);
+    for (const member of [
+      'backchannel_logout_supported',
+      'backchannel_logout_session_supported',
+    ] as const) {
+      expect(
+        OpenIdProviderMetadataSchema.safeParse({ ...withLogout, [member]: 'true' }).success,
+        member
+      ).toBe(false);
+    }
+    expect(OpenIdProviderMetadataSchema.safeParse(document).success).toBe(true);
+    expect(
+      OpenIdProviderMetadataSchema.safeParse({ ...document, end_session_endpoint: '/logout' })
+        .success
+    ).toBe(false);
+  });
+
   it('refuses a document that claims request objects or the claims parameter', () => {
     for (const member of [
       'request_parameter_supported',
@@ -2053,6 +2088,49 @@ describe('the membership-removed authority sync', () => {
       AuthorityHoldPrepareSchema.safeParse({
         ...prepare,
         effects: [{ kind: 'membership-removed', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the credential-reset authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000003',
+    actor: 'system:account-recovery',
+    source_version: 9,
+    subject: 'oauth/google:1',
+    primary_email: 'user@example.com',
+  };
+
+  it('is an authority kind whose body names only the mailbox the reset keeps', () => {
+    expect(AuthorityKindSchema.safeParse('credential-reset').success).toBe(true);
+    expect(CredentialResetRequestSchema.safeParse(request).success).toBe(true);
+  });
+
+  it('refuses an extra key, a UTS-native subject and an address that is not lower-case', () => {
+    for (const invalid of [
+      { ...request, keep: ['workos'] },
+      { ...request, subject: `uts_${'a'.repeat(26)}` },
+      { ...request, primary_email: 'User@example.com' },
+      { ...request, primary_email: undefined },
+    ]) {
+      expect(CredentialResetRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222223',
+      subject: request.subject,
+      predecessor_version: 8,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'credential-reset', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'credential-reset', body: { ...request, extra: 1 } }],
       }).success
     ).toBe(false);
   });

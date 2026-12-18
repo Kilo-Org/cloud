@@ -1,10 +1,10 @@
 /* eslint-disable max-lines -- the persisted-event migration table is one cohesive unit; splitting it would scatter the union's cases. */
 import { storage } from '#imports';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { conversationEventsSchema, storedConversationsSchema } from './agent-conversation-schemas';
-import { scopedStoreKey } from '@/src/shared/account-scope';
+import { accountScopeGeneration, scopedStoreKey } from '@/src/shared/account-scope';
 import { toPersistedConversationEvents } from '@/src/shared/agent-conversation-persistence';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import { normalizeStoredConversations } from '@/src/shared/agent-conversation-tabs';
@@ -284,21 +284,98 @@ export const toPersistedConversationStore = (
   })),
 });
 
+interface LoadedConversationStore {
+  readonly store: StoredAgentConversationStore;
+  readonly hasLegacyStore: boolean;
+}
+
+const emptyLoadedConversationStore = (
+  createDefaultEvents: () => AgentConversationEvent[]
+): LoadedConversationStore => ({
+  hasLegacyStore: false,
+  store: normalizeStoredConversations({ defaultEvents: createDefaultEvents() }),
+});
+
 const loadStoredConversationStore = async (
   createDefaultEvents: () => AgentConversationEvent[]
-): Promise<StoredAgentConversationStore> => {
-  const storedConversations = normalizeStoredConversationStore(
-    await storage.getItem(conversationStoreKey())
-  );
-  const legacyEvents = normalizeConversationEvents(
-    await storage.getItem(legacyConversationStoreKey())
-  );
+): Promise<LoadedConversationStore> => {
+  const storeKey = conversationStoreKey();
+  const legacyKey = legacyConversationStoreKey();
+  const generation = accountScopeGeneration();
+  const storedConversations = normalizeStoredConversationStore(await storage.getItem(storeKey));
+  if (accountScopeGeneration() !== generation) {
+    return emptyLoadedConversationStore(createDefaultEvents);
+  }
+  const legacyValue = await storage.getItem(legacyKey);
+  if (accountScopeGeneration() !== generation) {
+    return emptyLoadedConversationStore(createDefaultEvents);
+  }
+  const legacyEvents = normalizeConversationEvents(legacyValue);
 
-  return normalizeStoredConversations({
-    defaultEvents: createDefaultEvents(),
-    legacyEvents,
-    store: storedConversations,
-  });
+  return {
+    hasLegacyStore: legacyValue !== null && legacyValue !== undefined,
+    store: normalizeStoredConversations({
+      defaultEvents: createDefaultEvents(),
+      legacyEvents,
+      store: storedConversations,
+    }),
+  };
+};
+
+interface PendingConversationWrite {
+  readonly generation: number;
+  readonly legacyKey: `local:${string}`;
+  readonly snapshot: StoredAgentConversationStore;
+  readonly storeKey: `local:${string}`;
+}
+
+interface ConversationWriteState {
+  inFlight: boolean;
+  pending: PendingConversationWrite | undefined;
+}
+
+const persistConversationWrite = async (
+  write: PendingConversationWrite,
+  hasLegacyStore: { current: boolean }
+): Promise<void> => {
+  if (accountScopeGeneration() !== write.generation) {
+    return;
+  }
+  try {
+    await storage.setItem(write.storeKey, write.snapshot);
+  } catch {
+    // A rejected write must not escape; the next store update retries the latest snapshot.
+    return;
+  }
+  if (accountScopeGeneration() !== write.generation || !hasLegacyStore.current) {
+    return;
+  }
+  try {
+    await storage.removeItem(write.legacyKey);
+  } catch {
+    // Keep the flag set so the next store update retries cleanup; the write itself already succeeded.
+    return;
+  }
+  if (accountScopeGeneration() === write.generation) {
+    hasLegacyStore.current = false;
+  }
+};
+
+const flushConversationWrites = async (
+  state: ConversationWriteState,
+  hasLegacyStore: { current: boolean }
+): Promise<void> => {
+  try {
+    while (state.pending !== undefined) {
+      const next = state.pending;
+      state.pending = undefined;
+      // eslint-disable-next-line no-await-in-loop -- one write at a time; the loop only re-runs when a newer snapshot arrived mid-write.
+      await persistConversationWrite(next, hasLegacyStore);
+    }
+  } finally {
+    // Reset synchronously with the loop exit so an update queued right after it starts a fresh flush.
+    state.inFlight = false;
+  }
 };
 
 export const useStoredAgentConversations = (
@@ -322,17 +399,32 @@ export const useStoredAgentConversations = (
     queryFn: () => loadStoredConversationStore(createDefaultEvents),
     queryKey: conversationStoreQueryKey,
   });
+  const hasLegacyStoreRef = useRef(false);
+  const writeStateRef = useRef<ConversationWriteState>({ inFlight: false, pending: undefined });
   useEffect(() => {
     if (isSuccess && loadedStore !== undefined) {
-      setStore(loadedStore);
+      hasLegacyStoreRef.current = loadedStore.hasLegacyStore;
+      setStore(loadedStore.store);
       setIsLoaded(true);
     }
   }, [isSuccess, loadedStore]);
   useEffect(() => {
-    if (isLoaded) {
-      void storage.setItem(conversationStoreKey(), toPersistedConversationStore(store));
-      void storage.removeItem(legacyConversationStoreKey());
+    if (!isLoaded) {
+      return;
     }
+    const request: PendingConversationWrite = {
+      generation: accountScopeGeneration(),
+      legacyKey: legacyConversationStoreKey(),
+      snapshot: toPersistedConversationStore(store),
+      storeKey: conversationStoreKey(),
+    };
+    const state = writeStateRef.current;
+    state.pending = request;
+    if (state.inFlight) {
+      return;
+    }
+    state.inFlight = true;
+    void flushConversationWrites(state, hasLegacyStoreRef);
   }, [isLoaded, store]);
   return [store, setStore, isLoaded, isSuccess || isError];
 };

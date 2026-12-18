@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, sessionIngestRuntimeParents } from '../db/schema';
 
@@ -18,6 +18,29 @@ export function lockSubjectShared(tx: UtsDb, subject: string) {
 export async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(sql`
     SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked
+  `);
+  return rows[0]?.locked === true;
+}
+
+/** Acquire shared subject advisory locks for every distinct subject in one statement. */
+export async function tryLockSubjectsShared(
+  tx: UtsDb,
+  subjects: readonly string[]
+): Promise<boolean> {
+  const distinct = [...new Set(subjects)].sort();
+  if (distinct.length === 0) return true;
+  const values = sql.join(
+    distinct.map(subject => sql`${subject}`),
+    sql`, `
+  );
+  const { rows } = await tx.execute<{ locked: boolean }>(sql`
+    SELECT coalesce(bool_and(locked), true) AS locked
+    FROM (
+      SELECT pg_try_advisory_xact_lock_shared(
+        hashtextextended('uts.subject:' || subject::text, 0)
+      ) AS locked
+      FROM unnest(array[${values}]::text[]) AS subject
+    ) AS locks
   `);
   return rows[0]?.locked === true;
 }
@@ -44,6 +67,18 @@ export function lockAccount(tx: UtsDb, id: string, mode: RowLockMode) {
     .select({ id: accounts.id, status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, id))
+    .for(mode);
+}
+
+/** Lock several account rows in primary-key order so concurrent callers cannot deadlock. */
+export function lockAccounts(tx: UtsDb, ids: readonly string[], mode: RowLockMode) {
+  const distinct = [...new Set(ids)].sort();
+  if (distinct.length === 0) return Promise.resolve([]);
+  return tx
+    .select({ id: accounts.id, status: accounts.status })
+    .from(accounts)
+    .where(inArray(accounts.id, distinct))
+    .orderBy(asc(accounts.id))
     .for(mode);
 }
 

@@ -1,12 +1,13 @@
 import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
 import { describe, expect, it } from 'vitest';
+import type { UtsSignInResolveResponse } from '@kilocode/uts-contracts';
 import { rawToDerSignature } from '../../scripts/attest-standins';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
-import { config } from '../runtime/test-env';
+import { config, noSignInMethods } from '../runtime/test-env';
 
 /**
  * A passkey sign-in against a real P-256 assertion: the real verification library checks the
@@ -72,6 +73,60 @@ async function assertionOf(relyingParty: { rpId?: string; origin?: string } = {}
           authenticatorData: authenticatorData.toString('base64url'),
           signature: Buffer.from(rawToDerSignature(signature)).toString('base64url'),
           userHandle: handle,
+        },
+      },
+    },
+  };
+}
+
+/** A `none` attestation of a fresh ES256 credential, as a browser's registration returns it. */
+async function registrationOf() {
+  const { rpId } = config.relyingParty;
+  const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
+  const clientData = encoder.encode(
+    JSON.stringify({
+      type: 'webauthn.create',
+      challenge,
+      origin: config.relyingParty.origins[0],
+      crossOrigin: false,
+    })
+  );
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, [
+    'sign',
+    'verify',
+  ]);
+  if (!('publicKey' in pair)) throw new Error('expected an ECDSA key pair');
+  const exported = await crypto.subtle.exportKey('raw', pair.publicKey);
+  if (!(exported instanceof ArrayBuffer)) throw new Error('expected binary key bytes');
+  const raw = new Uint8Array(exported);
+  const credentialId = crypto.getRandomValues(new Uint8Array(32));
+  const authenticatorData = Buffer.concat([
+    Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
+    // User present, verified, and attested credential data; a sign count of 0.
+    Buffer.from([0x45, 0, 0, 0, 0]),
+    // No AAGUID, then the credential id's length, the id and its public key.
+    Buffer.alloc(16),
+    Buffer.from([0, credentialId.length]),
+    credentialId,
+    coseKey(raw.subarray(1, 33), raw.subarray(33)),
+  ]);
+  const id = Buffer.from(credentialId).toString('base64url');
+  return {
+    credentialId: id,
+    body: {
+      ceremony: 'registration' as const,
+      name: 'Laptop',
+      response: {
+        id,
+        rawId: id,
+        type: 'public-key' as const,
+        clientExtensionResults: {},
+        response: {
+          clientDataJSON: Buffer.from(clientData).toString('base64url'),
+          attestationObject: Buffer.from(
+            encode({ fmt: 'none', attStmt: {}, authData: new Uint8Array(authenticatorData) })
+          ).toString('base64url'),
+          transports: ['internal' as const],
         },
       },
     },
@@ -190,7 +245,7 @@ describe('passkey sign-in', () => {
     expect(store.calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
   });
 
-  it('answers an unknown credential exactly like a refused one (B3-10)', async () => {
+  it('answers an unknown credential with the refusal status and reason, plus the signal hint (B3-10)', async () => {
     const assertion = await assertionOf();
     const store = fakeSignIn({ readAssertion: async () => ({ outcome: 'unknown_passkey' }) });
     const response = await handlePasskeyVerify(
@@ -198,7 +253,52 @@ describe('passkey sign-in', () => {
       store.deps
     );
     expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({ error: 'passkey_refused' });
+    expect(await response.json()).toEqual({ error: 'passkey_refused', unknown_credential: true });
+  });
+
+  it.each([
+    [{ outcome: 'missing' }, { error: 'passkey_refused', unknown_credential: true }],
+    // Web holds the credential for an account it refuses: the provider must keep the passkey.
+    [{ outcome: 'refused', reason: 'account_blocked' }, { error: 'passkey_refused' }],
+    [{ outcome: 'sso_required' }, { error: 'passkey_refused' }],
+  ] satisfies [UtsSignInResolveResponse, object][])(
+    'hints at an unknown credential only when Web does not hold it either (%o)',
+    async (answer, expected) => {
+      const assertion = await assertionOf();
+      const store = fakeSignIn({ readAssertion: async () => ({ outcome: 'unknown_passkey' }) });
+      const response = await handlePasskeyVerify(
+        pageJson('/signin/passkey/verify', assertion.body),
+        { ...store.deps, methods: { ...noSignInMethods, resolve: async () => answer } }
+      );
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual(expected);
+    }
+  );
+
+  it('answers a registration with every passkey the account now accepts', async () => {
+    const registration = await registrationOf();
+    const accepted = [
+      { userId: 'dXNlcg', credentialIds: ['b2xkZXI', registration.credentialId] },
+      { userId: 'b3RoZXI', credentialIds: ['dGhpcmQ'] },
+    ];
+    const passkeyId = crypto.randomUUID();
+    const store = fakeSignIn({
+      registerPasskey: async () => ({ outcome: 'registered', passkeyId, accepted }),
+    });
+    const response = await handlePasskeyVerify(
+      pageJson('/signin/passkey/verify', registration.body, { cookie: 'A'.repeat(43) }),
+      store.deps
+    );
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({
+      outcome: 'registered',
+      passkey_id: passkeyId,
+      accepted: [
+        { user_id: 'dXNlcg', credential_ids: ['b2xkZXI', registration.credentialId] },
+        { user_id: 'b3RoZXI', credential_ids: ['dGhpcmQ'] },
+      ],
+    });
+    expect(store.calls.map(call => call.method)).toEqual(['registerPasskey']);
   });
 
   it('limits sign-in verifications per writer before any store call (B3-10)', async () => {

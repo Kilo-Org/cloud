@@ -17,6 +17,7 @@ import {
 const UTS_SELF_CONTAINED_HTML_PATHS: Record<string, true> = {
   '/api/auth/uts/start': true,
   '/api/auth/uts/callback': true,
+  '/api/auth/uts/reset-browser': true,
   '/api/auth/uts/sso/initiate': true,
   '/pages-auth': true,
 };

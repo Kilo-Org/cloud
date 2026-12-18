@@ -42,7 +42,12 @@ import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
-import { botLeaseGrant, workflowGrantBinding } from '../sso-authority/prefetch';
+import {
+  botLeaseGrant,
+  workflowGrantBinding,
+  workflowGrantBindings,
+  type OrgBinding,
+} from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
   type AuthorityPorts,
@@ -137,15 +142,41 @@ export function botRuntimeDelegations(
     source: AutomationRuntimeSource
   ): Promise<AutomationAuthorities> {
     const org = source.organizationId;
-    const owner = await store.drizzle(db => workflowGrantBinding(db, source.grantId));
     const rootId = 'rootGrantId' in source ? source.rootGrantId : null;
+    const resolutions = new Map<string, Promise<OrgAuthorityAnswer | null>>();
+    const resolve = (accountId: string, orgId: string | null) => {
+      const key = `${accountId}\u0000${orgId ?? ''}`;
+      let pending = resolutions.get(key);
+      if (pending === undefined) {
+        pending = resolveOrgAuthorityOrNull(ports, accountId, orgId);
+        resolutions.set(key, pending);
+      }
+      return pending;
+    };
+    const principal = org === null ? Promise.resolve(null) : resolve(source.subject, org);
+    const bindings =
+      org === null && rootId === null
+        ? Promise.resolve(new Map<string, OrgBinding>())
+        : store.drizzle(db =>
+            workflowGrantBindings(db, rootId === null ? [source.grantId] : [source.grantId, rootId])
+          );
+    const orgAuthority = bindings.then(bindings => {
+      const owner = org === null ? undefined : bindings.get(source.grantId.toLowerCase());
+      return owner === undefined || org === null ? null : resolve(owner.accountId, org);
+    });
+    const rootAuthority = bindings.then(bindings => {
+      const root = rootId === null ? undefined : bindings.get(rootId.toLowerCase());
+      return root === undefined ? null : resolve(root.accountId, root.orgId);
+    });
+    const [resolvedOrg, resolvedPrincipal, resolvedRoot] = await Promise.all([
+      orgAuthority,
+      principal,
+      rootAuthority,
+    ]);
     return {
-      org:
-        owner === null || org === null
-          ? null
-          : await resolveOrgAuthorityOrNull(ports, owner.accountId, org),
-      principal: org === null ? null : await resolveOrgAuthorityOrNull(ports, source.subject, org),
-      root: rootId === null ? null : await authorityOf(store, rootId),
+      org: resolvedOrg,
+      principal: resolvedPrincipal,
+      root: resolvedRoot,
     };
   }
   /** What a delegation lease rests on, read before its transaction opens. */

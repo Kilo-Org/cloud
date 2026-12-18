@@ -1,6 +1,6 @@
 import type { AwsStackProxyWorkerMessage } from '@kilocode/worker-utils/aws-stack-proxy';
 import { isAllowedEgressUrl } from '@kilocode/worker-utils/egress-allowlist';
-import { matchNetworkSecret, type NetworkSecretAuthority } from '../network-secrets/admission.js';
+import { matchNetworkSecret } from '../network-secrets/admission.js';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import type { NetworkSecretGrant } from '../network-secrets/grants.js';
 import { activeScopedScmGrants } from '../scm-broker/scoped-admission.js';
@@ -29,46 +29,42 @@ export function admitAwsNetworkSecret<C extends AwsScopedEgressContext<SessionCr
     identity: AwsEgressIdentity<SessionCredentialGrant, C>;
     memberIds: (grant: SessionCredentialGrant) => readonly string[];
     excludedUrls: readonly string[];
-  },
-  proof: AwsEgressProof,
-  request: AwsNetworkSecretRequest
-): Promise<AwsNetworkSecretDecision> {
-  return admitAwsNetworkSecretFromGrants(deps, proof, request, context =>
-    activeScopedScmGrants(context, deps.identity.now(), deps.memberIds)
-  );
-}
-
-/**
- * Resolves a placeholder held by the workspace's own grant, for a workspace
- * that has no chat session. The EC2 identity and egress policy rules are the
- * same as for a session grant; only the grant owner differs.
- */
-export function admitAwsWorkspaceNetworkSecret<
-  C extends AwsScopedEgressContext<SessionCredentialGrant>,
->(
-  deps: {
-    identity: AwsEgressIdentity<SessionCredentialGrant, C>;
-    excludedUrls: readonly string[];
-    workspace(): { grants: NetworkSecretGrant[]; memberId: string } | null;
+    /**
+     * The workspace's own grant, consulted lazily inside the same identity pass when no session
+     * grant holds the presented alias.
+     */
+    workspace?: () => { grants: NetworkSecretGrant[]; memberId: string } | null;
   },
   proof: AwsEgressProof,
   request: AwsNetworkSecretRequest
 ): Promise<AwsNetworkSecretDecision> {
   return admitAwsNetworkSecretFromGrants(deps, proof, request, context => {
+    const match = matchNetworkSecret(
+      activeScopedScmGrants(context, deps.identity.now(), deps.memberIds),
+      request.credential,
+      deps.excludedUrls,
+      request.url
+    );
+    if (match !== null || deps.workspace === undefined) return match;
     const workspace = deps.workspace();
-    if (workspace === null) return [];
-    return [
-      {
-        userId: context.ownerId ?? '',
-        sandboxId: context.sandboxId,
-        provider: context.provider,
-        outboundContainerId: context.outboundContainerId ?? '',
-        preparedAt: 0,
-        expiresAt: Number.MAX_SAFE_INTEGER,
-        members: [{ sessionId: workspace.memberId }],
-        networkSecrets: workspace.grants,
-      },
-    ];
+    if (workspace === null) return null;
+    return matchNetworkSecret(
+      [
+        {
+          userId: context.ownerId ?? '',
+          sandboxId: context.sandboxId,
+          provider: context.provider,
+          outboundContainerId: context.outboundContainerId ?? '',
+          preparedAt: 0,
+          expiresAt: Number.MAX_SAFE_INTEGER,
+          members: [{ sessionId: workspace.memberId }],
+          networkSecrets: workspace.grants,
+        },
+      ],
+      request.credential,
+      deps.excludedUrls,
+      request.url
+    );
   });
 }
 
@@ -81,7 +77,7 @@ async function admitAwsNetworkSecretFromGrants<
   },
   proof: AwsEgressProof,
   request: AwsNetworkSecretRequest,
-  grantsFor: (context: C) => readonly NetworkSecretAuthority[]
+  matchFor: (context: C) => ReturnType<typeof matchNetworkSecret>
 ): Promise<AwsNetworkSecretDecision> {
   const unknown = { kind: 'unknown' } as const;
   const alias = parseControlPlaneCredential(request.credential);
@@ -89,12 +85,7 @@ async function admitAwsNetworkSecretFromGrants<
   try {
     return await deps.identity.accepted(proof, async context => {
       if (alias.sandboxId !== context.sandboxId || !context.ec2) return unknown;
-      const match = matchNetworkSecret(
-        grantsFor(context),
-        request.credential,
-        deps.excludedUrls,
-        request.url
-      );
+      const match = matchFor(context);
       if (match === null) return unknown;
       if ('type' in match) return { kind: 'denied', key: match.key, reason: match.reason };
       const { secret } = match;

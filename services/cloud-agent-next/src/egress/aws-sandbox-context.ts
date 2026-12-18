@@ -18,7 +18,6 @@ import { createAwsScopedEgressAdmission } from './aws-scoped-admission.js';
 import type { AwsEgressProof } from './aws-egress-identity.js';
 import {
   admitAwsNetworkSecret,
-  admitAwsWorkspaceNetworkSecret,
   type AwsNetworkSecretRequest,
 } from './aws-network-secret-admission.js';
 
@@ -117,26 +116,17 @@ export function createAwsSandboxEgress(deps: {
     ...admission,
     /** Admits a request that the workspace grant claims; the caller routes each request once. */
     admitWorkspaceScm: workspaceAdmission.admitScm,
-    resolveNetworkSecret: (proof: AwsEgressProof, request: AwsNetworkSecretRequest) =>
+    resolveNetworkSecret: (
+      proof: AwsEgressProof,
+      request: AwsNetworkSecretRequest,
+      workspace?: () => { grants: NetworkSecretGrant[]; memberId: string } | null
+    ) =>
       admitAwsNetworkSecret(
         {
           identity: admission.identity,
           memberIds: sessionScmMemberIds,
           excludedUrls: deps.networkSecretExcludedUrls(),
-        },
-        proof,
-        request
-      ),
-    resolveWorkspaceNetworkSecret: (
-      proof: AwsEgressProof,
-      request: AwsNetworkSecretRequest,
-      workspace: () => { grants: NetworkSecretGrant[]; memberId: string } | null
-    ) =>
-      admitAwsWorkspaceNetworkSecret(
-        {
-          identity: admission.identity,
-          excludedUrls: deps.networkSecretExcludedUrls(),
-          workspace,
+          ...(workspace === undefined ? {} : { workspace }),
         },
         proof,
         request

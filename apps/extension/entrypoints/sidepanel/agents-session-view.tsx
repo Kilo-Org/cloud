@@ -504,38 +504,48 @@ export const AgentsSessionView = ({
         Retrying did not help. Go back to the session list and start a new session.
       </p>
     ) : null;
-  const statusActions = isCreditsStatus ? (
-    <AddCreditsLink organizationId={organizationId} />
-  ) : statusIndicator?.type === 'error' ? (
-    <div className="flex shrink-0 items-center gap-2">
-      <button
-        className="type-label underline outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
-        onClick={handleDismissError}
-        type="button"
-      >
-        Dismiss
-      </button>
-      {isTerminalStatusError ? (
+  const statusActions = ((): JSX.Element | null => {
+    if (isCreditsStatus) {
+      return <AddCreditsLink organizationId={organizationId} />;
+    }
+    if (statusIndicator?.type !== 'error') {
+      return null;
+    }
+    return (
+      <div className="flex shrink-0 items-center gap-2">
         <button
-          className={BANNER_ACTION_CLASS}
-          onClick={() => {
-            onBack();
-          }}
+          className="type-label underline outline-none transition hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand-primary-ring"
+          onClick={handleDismissError}
           type="button"
         >
-          Back to sessions
+          Dismiss
         </button>
-      ) : null}
-      {canRetrySwitch ? (
-        <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />
-      ) : null}
-    </div>
-  ) : null;
-  const errorActions = isCreditsError ? (
-    <AddCreditsLink organizationId={organizationId} />
-  ) : canRetrySwitch ? (
-    <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />
-  ) : null;
+        {isTerminalStatusError ? (
+          <button
+            className={BANNER_ACTION_CLASS}
+            onClick={() => {
+              onBack();
+            }}
+            type="button"
+          >
+            Back to sessions
+          </button>
+        ) : null}
+        {canRetrySwitch ? (
+          <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />
+        ) : null}
+      </div>
+    );
+  })();
+  const errorActions = ((): JSX.Element | null => {
+    if (isCreditsError) {
+      return <AddCreditsLink organizationId={organizationId} />;
+    }
+    if (!canRetrySwitch) {
+      return null;
+    }
+    return <RetryButton disabled={retryingSwitch} onClick={handleRetrySwitchSession} />;
+  })();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -624,7 +634,7 @@ export const AgentsSessionView = ({
             <span className="min-w-0 flex-1 type-label text-status-red-400">{error}</span>
             {errorActions}
           </div>
-          {statusIndicator?.type !== 'error' ? retryFailedNote : null}
+          {statusIndicator?.type === 'error' ? null : retryFailedNote}
         </div>
       )}
 

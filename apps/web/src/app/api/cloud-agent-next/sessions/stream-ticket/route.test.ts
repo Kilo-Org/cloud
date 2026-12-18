@@ -21,6 +21,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type * as UserServerModule from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -48,15 +49,15 @@ jest.mock('@/lib/cloud-agent/session-ownership', () => ({
 }));
 jest.mock('@/lib/cloud-agent/stream-ticket', () => ({ signStreamTicket: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => {
-  const actual = jest.requireActual<typeof import('@kilocode/web-shared/lib/user/server')>(
+  const actual = jest.requireActual<typeof UserServerModule>(
     '@kilocode/web-shared/lib/user/server'
   );
   return { ...actual, getUserFromAuth: jest.fn() };
 });
 
-const actualGetUserFromAuth = jest.requireActual<
-  typeof import('@kilocode/web-shared/lib/user/server')
->('@kilocode/web-shared/lib/user/server').getUserFromAuth;
+const actualGetUserFromAuth = jest.requireActual<typeof UserServerModule>(
+  '@kilocode/web-shared/lib/user/server'
+).getUserFromAuth;
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyUser = jest.mocked(verifyUserOwnsSessionV2ByCloudAgentId);
 const mockedVerifyOrg = jest.mocked(verifyOrgOwnsSessionV2ByCloudAgentId);

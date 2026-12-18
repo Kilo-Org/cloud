@@ -19,7 +19,7 @@ import { useOrganizationCreditAccount } from './organization-credit-account';
 import { PendingMemorySaveCard } from './pending-memory-save-card';
 import { PendingWorkflowSaveCard } from './pending-workflow-save-card';
 import { useOrgGrant } from './use-org-grant';
-import type { OrgGrantState } from './use-org-grant';
+import type { OrgGrantHandle, OrgGrantState } from './use-org-grant';
 
 const canAuthorize = (state: OrgGrantState): boolean =>
   state === 'authorizing' || state === 'failed' || state === 'missing';
@@ -38,17 +38,18 @@ const AgentsPanel = ({
   auth,
   credential,
   grant,
+  orgGrant,
   selectedOrganizationId,
   target,
 }: {
   auth: SignedInAccount;
   credential: AccountCredential;
   grant: AccountGrant;
+  orgGrant: OrgGrantHandle;
   selectedOrganizationId: string;
   target: UtsTarget;
 }): JSX.Element => {
   const agentsOrgId = normalizeOrganizationId(selectedOrganizationId);
-  const orgGrant = useOrgGrant(target, grant.subject, grant.grantId, agentsOrgId);
   const agentsCredential =
     agentsOrgId !== null && orgGrant.grant !== null
       ? utsCredential(target, grant, undefined, {
@@ -56,6 +57,7 @@ const AgentsPanel = ({
           organizationId: agentsOrgId,
         })
       : credential;
+  const agentsReady = agentsOrgId === null || orgGrant.state === 'ready';
 
   return (
     <>
@@ -82,13 +84,15 @@ const AgentsPanel = ({
           ) : null}
         </div>
       ) : null}
-      <ExtensionAgentsProvider
-        credential={agentsCredential}
-        key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
-        organizationId={agentsOrgId}
-      >
-        <AgentsMode />
-      </ExtensionAgentsProvider>
+      {agentsReady ? (
+        <ExtensionAgentsProvider
+          credential={agentsCredential}
+          key={`${auth.identity}:${selectedOrganizationId}:${orgGrant.grant?.grantId ?? 'personal'}`}
+          organizationId={agentsOrgId}
+        >
+          <AgentsMode />
+        </ExtensionAgentsProvider>
+      ) : null}
     </>
   );
 };
@@ -111,6 +115,14 @@ export const SignedInView = ({
   const userSelectedMode = useRef(false);
   const { isHydrated, organizationOptions, selectOrganization, selectedOrganizationId } =
     useOrganizationCreditAccount(credential, auth.identity);
+  const agentsOrgId = isHydrated ? normalizeOrganizationId(selectedOrganizationId) : null;
+  const orgGrant = useOrgGrant(
+    target,
+    grant.subject,
+    grant.grantId,
+    agentsOrgId,
+    mode === 'agents'
+  );
 
   // Hydrate persisted panel mode on mount (async WXT storage).
   useEffect(() => {
@@ -168,6 +180,7 @@ export const SignedInView = ({
               auth={auth}
               credential={credential}
               grant={grant}
+              orgGrant={orgGrant}
               selectedOrganizationId={selectedOrganizationId}
               target={target}
             />

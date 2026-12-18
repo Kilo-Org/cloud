@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   providerUnmounts: 0,
   savedModes: [] as SidePanelMode[],
   storageRead: (_key: string): Promise<unknown> => Promise.resolve(undefined),
+  storageWritten: [] as { key: string; value: string }[],
 }));
 
 const selectedOrganizationStorageKey = 'local:kiloSelectedOrganizationId';
@@ -42,7 +43,10 @@ vi.mock('#imports', () => ({
       return Promise.resolve(undefined);
     },
     removeItem: () => Promise.resolve(),
-    setItem: () => Promise.resolve(),
+    setItem: (key: string, value: string) => {
+      state.storageWritten.push({ key, value });
+      return Promise.resolve();
+    },
   },
 }));
 
@@ -66,17 +70,25 @@ vi.mock('@/src/shared/side-panel-mode', () => ({
   },
 }));
 
-vi.mock('./use-org-grant', () => ({
-  useOrgGrant: (
-    _target: unknown,
-    _accountId: string,
-    _personalGrantId: string,
-    organizationId: string | null
-  ) => {
-    state.orgGrantCalls.push(organizationId);
-    return { grant: null, onAuthorize: () => {}, state: state.orgGrantState };
-  },
-}));
+vi.mock('./use-org-grant', async () => {
+  const { useEffect: useEffectMock } = await import('react');
+  return {
+    useOrgGrant: (
+      _target: unknown,
+      _accountId: string,
+      _personalGrantId: string,
+      organizationId: string | null,
+      active = true
+    ) => {
+      useEffectMock(() => {
+        if (active && organizationId !== null) {
+          state.orgGrantCalls.push(organizationId);
+        }
+      }, [active, organizationId]);
+      return { grant: null, onAuthorize: () => {}, state: state.orgGrantState };
+    },
+  };
+});
 
 vi.mock('./auth-shell', () => ({
   Shell: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
@@ -84,11 +96,14 @@ vi.mock('./auth-shell', () => ({
   SignedInHeaderActions: ({
     organizationOptions,
     onOrganizationChange,
+    selectedOrganizationId,
   }: {
     organizationOptions: OrganizationOption[];
     onOrganizationChange: (id: string) => void;
+    selectedOrganizationId: string;
   }) => (
     <div>
+      <span data-testid="selected-organization">{selectedOrganizationId}</span>
       {organizationOptions.map(option => (
         <button
           data-testid={`select-${option.id}`}
@@ -234,6 +249,7 @@ beforeEach(() => {
   state.providerUnmounts = 0;
   state.savedModes = [];
   state.storageRead = () => Promise.resolve(undefined);
+  state.storageWritten = [];
 });
 
 describe('SignedInView Agents panel mounting', () => {
@@ -259,6 +275,7 @@ describe('SignedInView Agents panel mounting', () => {
     expect(state.providerMounts).toStrictEqual([]);
     expect(state.agentsModeMounts).toBe(0);
     expect(state.orgGrantCalls).toStrictEqual([]);
+    expect(state.storageWritten).toStrictEqual([]);
     expect(screen.queryByTestId('agents-provider')).toBeNull();
 
     await act(async () => {
@@ -266,6 +283,10 @@ describe('SignedInView Agents panel mounting', () => {
     });
     await flush();
 
+    expect(state.storageWritten).toStrictEqual([
+      { key: selectedOrganizationStorageKey, value: 'org-2' },
+    ]);
+    expect(screen.getByTestId('selected-organization').textContent).toBe('org-2');
     expect(state.providerMounts).toStrictEqual([]);
     expect(state.agentsModeMounts).toBe(0);
     expect(state.orgGrantCalls).toStrictEqual([]);
@@ -309,6 +330,9 @@ describe('SignedInView Agents panel mounting', () => {
       expect(screen.queryByText('Organization repositories need access')).not.toBeNull();
     });
     expect(screen.queryByText('Authorize organization')).not.toBeNull();
+    expect(state.orgGrantCalls).toStrictEqual(['org-1']);
+    expect(state.providerMounts).toStrictEqual([]);
+    expect(screen.queryByTestId('agents-provider')).toBeNull();
   });
 
   it('unmounts the Agents subtree when switching back to Browser mode while keeping the chat panel mounted', async () => {

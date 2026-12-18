@@ -12,11 +12,32 @@ const orgChangeSchema = z.object({ accountId: z.string(), organizationId: z.stri
 
 export type OrgGrantState = 'authorizing' | 'checking' | 'failed' | 'missing' | 'ready';
 
-interface OrgGrantHandle {
+export interface OrgGrantHandle {
   readonly grant: AccountGrant | null;
   readonly onAuthorize: () => void;
   readonly state: OrgGrantState;
 }
+
+interface OrgGrantResult {
+  readonly grant: AccountGrant | null;
+  readonly key: string;
+  readonly state: OrgGrantState;
+}
+
+const organizationGrantKey = (
+  target: UtsTarget,
+  accountId: string,
+  organizationId: string | null
+): string =>
+  [
+    target.environment,
+    target.apiBaseUrl,
+    target.gatewayResource,
+    target.issuer,
+    target.resource,
+    accountId,
+    organizationId ?? '',
+  ].join('\u0000');
 
 const stateAfterSignIn = (status: UtsOrgSessionStatus): OrgGrantState => {
   if (status.kind === 'signedIn') {
@@ -30,30 +51,56 @@ const stateAfterSignIn = (status: UtsOrgSessionStatus): OrgGrantState => {
 };
 
 /**
- * The selected organization's grant, checked when the selection or account changes. A grant the
- * issuer retires is pushed back to the authorization prompt through the store's change channel.
+ * The selected organization's grant, checked when the selection or account changes while active.
+ * State is retained across `active` toggles so switching tabs does not discard a ready grant or
+ * abort an in-flight authorization. A grant the issuer retires is pushed back to the authorization
+ * prompt through the store's change channel.
  */
-// eslint-disable-next-line max-params -- target, account, personal grant and organization are separate inputs
+// eslint-disable-next-line max-params -- target, account, personal grant, organization and active are separate inputs
 export const useOrgGrant = (
   target: UtsTarget,
   accountId: string,
   personalGrantId: string,
-  organizationId: string | null
+  organizationId: string | null,
+  active = true
 ): OrgGrantHandle => {
-  const [state, setState] = useState<OrgGrantState>(organizationId === null ? 'ready' : 'checking');
-  const [grant, setGrant] = useState<AccountGrant | null>(null);
+  const identityKey = organizationGrantKey(target, accountId, organizationId);
+  const [result, setResult] = useState<OrgGrantResult>(() => ({
+    grant: null,
+    key: identityKey,
+    state: organizationId === null ? 'ready' : 'checking',
+  }));
   const operation = useRef<AbortController | null>(null);
+  const checkedKey = useRef<string | null>(null);
+  const current: OrgGrantResult =
+    result.key === identityKey
+      ? result
+      : {
+          grant: null,
+          key: identityKey,
+          state: organizationId === null ? 'ready' : 'checking',
+        };
 
   useEffect(() => {
     operation.current?.abort();
-    setGrant(null);
-    if (organizationId === null) {
-      setState('ready');
+    operation.current = null;
+    checkedKey.current = null;
+    setResult({
+      grant: null,
+      key: identityKey,
+      state: organizationId === null ? 'ready' : 'checking',
+    });
+  }, [identityKey, organizationId]);
+
+  useEffect(() => {
+    if (!active || organizationId === null || checkedKey.current === identityKey) {
       return;
     }
+    checkedKey.current = identityKey;
+    operation.current?.abort();
     const capture = new AbortController();
     operation.current = capture;
-    setState('checking');
+    setResult({ grant: null, key: identityKey, state: 'checking' });
     void (async () => {
       try {
         const status = await checkUtsOrgSession(target, accountId, organizationId, capture.signal);
@@ -61,21 +108,21 @@ export const useOrgGrant = (
           return;
         }
         if (status.kind === 'signedIn') {
-          setGrant({ grantId: status.grantId, subject: status.subject });
-          setState('ready');
+          setResult({
+            grant: { grantId: status.grantId, subject: status.subject },
+            key: identityKey,
+            state: 'ready',
+          });
         } else {
-          setState('missing');
+          setResult({ grant: null, key: identityKey, state: 'missing' });
         }
       } catch {
         if (!capture.signal.aborted) {
-          setState('missing');
+          setResult({ grant: null, key: identityKey, state: 'missing' });
         }
       }
     })();
-    return () => {
-      capture.abort();
-    };
-  }, [accountId, organizationId, target]);
+  }, [accountId, active, identityKey, organizationId, target]);
 
   useEffect(() => {
     if (organizationId === null) {
@@ -86,8 +133,7 @@ export const useOrgGrant = (
       if (change.accountId !== accountId || change.organizationId !== organizationId) {
         return;
       }
-      setGrant(null);
-      setState('missing');
+      setResult({ grant: null, key: identityKey, state: 'missing' });
     };
     const local = onOrgSessionChange(target.environment, onChange);
     const relay = (event: MessageEvent): void => {
@@ -101,7 +147,7 @@ export const useOrgGrant = (
       local();
       changes.removeEventListener('message', relay);
     };
-  }, [accountId, organizationId, target.environment]);
+  }, [accountId, identityKey, organizationId, target.environment]);
 
   useEffect(
     () => () => {
@@ -114,10 +160,15 @@ export const useOrgGrant = (
     if (organizationId === null) {
       return;
     }
+    checkedKey.current = identityKey;
     operation.current?.abort();
     const capture = new AbortController();
     operation.current = capture;
-    setState('authorizing');
+    setResult(previous => ({
+      grant: previous.key === identityKey ? previous.grant : null,
+      key: identityKey,
+      state: 'authorizing',
+    }));
     void (async () => {
       try {
         const status = await signInUtsOrg(
@@ -138,17 +189,27 @@ export const useOrgGrant = (
         if (capture.signal.aborted) {
           return;
         }
-        if (status.kind === 'signedIn') {
-          setGrant({ grantId: status.grantId, subject: status.subject });
-        }
-        setState(stateAfterSignIn(status));
+        setResult(previous => ({
+          grant:
+            status.kind === 'signedIn'
+              ? { grantId: status.grantId, subject: status.subject }
+              : previous.key === identityKey
+                ? previous.grant
+                : null,
+          key: identityKey,
+          state: stateAfterSignIn(status),
+        }));
       } catch {
         if (!capture.signal.aborted) {
-          setState('failed');
+          setResult(previous => ({
+            grant: previous.key === identityKey ? previous.grant : null,
+            key: identityKey,
+            state: 'failed',
+          }));
         }
       }
     })();
-  }, [accountId, organizationId, personalGrantId, target]);
+  }, [accountId, identityKey, organizationId, personalGrantId, target]);
 
-  return { grant, onAuthorize, state };
+  return { grant: current.grant, onAuthorize, state: current.state };
 };

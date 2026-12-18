@@ -94,7 +94,6 @@ import type { ProviderStartupCommand } from '../sandbox-control/provider.js';
 import { EgressAuditRequestSchema, type GetEgressAuditInput } from '../shared/egress-audit.js';
 import { EgressAuditStore } from './egress-audit.js';
 import { nativeEgressAllowlistSchema } from '../sandbox-control/egress-policy.js';
-import { decodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
 import type { OutboundCredentialTarget } from '../sandbox-control/resolve-outbound-credential.js';
 import { nativeEgressPolicySchema, type NativeEgressPolicy } from './egress-policy.js';
 import type { NativeRuntimeImage } from '../sandbox-control/startup-selection.js';
@@ -790,32 +789,14 @@ export class SandboxContainers extends DurableObject<Env> {
     };
   }
 
-  /** The namespace that owns this container's outbound credential aliases. */
+  /**
+   * The namespace that owns this container's outbound credential aliases,
+   * recorded by the platform at launch. Legacy records have no recorded target
+   * and return null without inspecting the container.
+   */
   async outboundCredentialTarget(): Promise<OutboundCredentialTarget | null> {
-    return this.runExclusive(async () => {
-      const record = await this.readRecord();
-      if (record.credentialTarget !== undefined) return record.credentialTarget;
-      if (decodeCloudflareProviderRef(record.allocationRef) === null) return null;
-      // Pre-deploy records carry no target; the running main process identifies the kind.
-      const container = this.ctx.container;
-      if (!container) return null;
-      const observation = await this.observeMainProcess(
-        container,
-        undefined,
-        Date.now() + PROBE_TIMEOUT_MS
-      );
-      const target: OutboundCredentialTarget | null =
-        observation.identity === 'environment-builder'
-          ? 'environment-build'
-          : observation.identity === 'supervisor' ||
-              observation.identity === 'sleep' ||
-              observation.identity === 'startup'
-            ? 'sandbox'
-            : null;
-      if (target === null) return null;
-      await this.writeRecord({ ...record, credentialTarget: target });
-      return target;
-    });
+    const target = (await this.readRecord()).credentialTarget;
+    return target === 'sandbox' || target === 'environment-build' ? target : null;
   }
 
   async recordEgressRequest(input: unknown) {

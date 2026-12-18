@@ -107,7 +107,7 @@ describe('resolveOutboundCredential routing authentication', () => {
     expect(f.sandboxGetByName).not.toHaveBeenCalled();
   });
 
-  it('resolves a sandbox alias for a legacy container recorded as sandbox', async () => {
+  it('resolves a stale sandbox alias when the container record is sandbox', async () => {
     const f = fixture(undefined, 'sandbox');
     const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
 
@@ -161,15 +161,46 @@ describe('resolveOutboundCredential routing authentication', () => {
     expect(f.buildGetByName).not.toHaveBeenCalled();
   });
 
-  it('rejects a builder using a sandbox-shaped alias with its own physical container ID on legacy props', async () => {
-    const f = fixture(undefined, 'environment-build');
-    const physicalBuilderId = await builderSandboxId(ENVIRONMENT_ID);
-    const credential = createControlPlaneCredential(physicalBuilderId, 'secret');
+  it('rejects a stale sandbox alias when the container record has no target', async () => {
+    const f = fixture(undefined, null);
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
 
     await expect(
-      resolveOutboundCredential(f.env, requestFor(credential, `container:${physicalBuilderId}`))
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
     ).resolves.toBeNull();
     expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('rejects a stale sandbox alias when the recorded target is not recognized', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockResolvedValueOnce(
+      'unexpected' as unknown as OutboundCredentialTarget
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
+    ).resolves.toBeNull();
+    expect(f.containers.outboundCredentialTarget).toHaveBeenCalledOnce();
+    expect(f.sandboxGetByName).not.toHaveBeenCalled();
+    expect(f.resolveCredential).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes a container record lookup failure with its retryable flag', async () => {
+    const f = fixture();
+    f.containers.outboundCredentialTarget.mockRejectedValueOnce(
+      Object.assign(new Error('record unavailable'), { retryable: true })
+    );
+    const credential = createControlPlaneCredential(SANDBOX_ID, 'secret');
+
+    await expect(
+      resolveOutboundCredential(f.env, requestFor(credential, `container:${SANDBOX_ID}`))
+    ).rejects.toMatchObject({
+      message: 'Control-plane authorization unavailable',
+      retryable: true,
+    });
     expect(f.sandboxGetByName).not.toHaveBeenCalled();
     expect(f.resolveCredential).not.toHaveBeenCalled();
   });

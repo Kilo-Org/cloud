@@ -426,6 +426,74 @@ it('preserves cleanup after an account block', async () => {
   }
 });
 
+it.each(['UTS', 'PAT'] as const)(
+  'closes a running %s authorization after an account block unless the route is exempt',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    expect(await auth?.revalidate()).toBe(true);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    expect(await auth?.revalidate()).toBe(false);
+
+    const cleanup = await admit(bearer, undefined, 'POST /v1/sandboxes/:id/stop');
+    expect(await cleanup?.revalidate()).toBe(true);
+  }
+);
+
+it('closes a running workflow authorization after an account block', async () => {
+  liveGrant();
+  const auth = await admit(await workflow(), ORG_ID);
+  expect(await auth?.revalidate()).toBe(true);
+  mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+  expect(await auth?.revalidate()).toBe(false);
+});
+
+it.each(['UTS', 'PAT'] as const)(
+  'closes a running %s authorization when the account or pepper is missing',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    mocks.pepper.mockResolvedValue(null);
+    expect(await auth?.revalidate()).toBe(false);
+    mocks.pepper.mockResolvedValue({ pepper: null, blocked: false });
+    expect(await auth?.revalidate()).toBe(false);
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'reports %s stream and preview revalidation as unavailable when the account lookup fails',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    if (!auth) throw new Error('Missing authorization');
+    mocks.pepper.mockRejectedValue(new Error('database unavailable'));
+    await expect(auth.revalidate()).rejects.toMatchObject({
+      status: 503,
+      code: 'authentication_unavailable',
+    });
+    await expect(
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx)
+    ).rejects.toMatchObject({ status: 503, code: 'authentication_unavailable' });
+  }
+);
+
+it.each(['UTS', 'PAT'] as const)(
+  'denies preview revalidation after an account block or missing account for %s',
+  async kind => {
+    const bearer = kind === 'UTS' ? await interactive() : (await personalAccessToken()).token;
+    const auth = await admit(bearer);
+    if (!auth) throw new Error('Missing authorization');
+    const preview = () =>
+      revalidatePreviewCredential(env, auth.principal, auth.previewCredential, ctx);
+    mocks.pepper.mockResolvedValue({ pepper: 'fixture-pepper', blocked: true });
+    await expect(preview()).rejects.toMatchObject({ status: 403, code: 'account_blocked' });
+    mocks.pepper.mockResolvedValue(null);
+    expect(await preview()).toBe(false);
+    mocks.pepper.mockResolvedValue({ pepper: null, blocked: true });
+    expect(await preview()).toBe(false);
+  }
+);
+
 const SANDBOX_ID = crypto.randomUUID();
 const SANDBOX = `/v1/sandboxes/${SANDBOX_ID}`;
 const CHAT = '/v1/chats/chat-1';

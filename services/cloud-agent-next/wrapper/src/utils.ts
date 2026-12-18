@@ -25,6 +25,7 @@ export type ProcessOptions = {
   spawn?: ProcessSpawn;
   cwd?: string;
   stdinFd?: number;
+  stdin?: string | Buffer;
   env?: NodeJS.ProcessEnv;
   inheritEnv?: boolean;
   timeoutMs?: number;
@@ -161,8 +162,14 @@ export function runProcess(
       (opts?.spawn ?? spawn)(command, args, {
         ...options,
         detached: true,
-        stdio: [opts?.stdinFd ?? 'ignore', 'pipe', 'pipe'],
+        stdio: [opts?.stdin !== undefined ? 'pipe' : (opts?.stdinFd ?? 'ignore'), 'pipe', 'pipe'],
       });
+    if (opts?.stdin !== undefined) {
+      proc.stdin?.on('error', () => {
+        // A child that exits before reading its input can close the pipe early.
+      });
+      proc.stdin?.end(opts.stdin);
+    }
     const stdoutStream = proc.stdout;
     const stderrStream = proc.stderr;
     if (stdoutStream === null || stderrStream === null) {

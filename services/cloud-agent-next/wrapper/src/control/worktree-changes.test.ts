@@ -338,4 +338,145 @@ describe('scoped worktree capture', () => {
       content: { status: 'unavailable', reason: 'unsupported' },
     });
   });
+
+  it('batches snapshot git operations across many changed files', async () => {
+    const modified = Array.from(
+      { length: 30 },
+      (_, index) => `modified-${String(index).padStart(2, '0')}.txt`
+    );
+    for (const path of [...modified, 'committed.txt']) {
+      await writeFile(join(directory, path), 'base\n');
+    }
+    git('add', '--all');
+    git('commit', '-qm', 'fixture files');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+
+    await writeFile(join(directory, 'committed.txt'), 'committed\n');
+    git('add', 'committed.txt');
+    git('commit', '-qm', 'committed file');
+    for (const path of modified.slice(1)) {
+      await writeFile(join(directory, path), `changed ${path}\n`);
+    }
+    await rm(join(directory, modified[0]));
+    const untracked = Array.from({ length: 8 }, (_, index) => `untracked-${index}.txt`);
+    for (const path of untracked) {
+      await writeFile(join(directory, path), `content ${path}\nsecond line`);
+    }
+
+    const calls: string[][] = [];
+    const countingGit: typeof runGit = async (args, options) => {
+      calls.push(args);
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, countingGit);
+    expect(calls.length).toBeLessThanOrEqual(40);
+
+    expect(snapshot.files).toHaveLength(modified.length + 1 + untracked.length);
+    expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
+    expect(
+      snapshot.files.find(
+        file => file.path === modified[1] && file.scope === 'uncommitted'
+      )?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining(`+changed ${modified[1]}\n`),
+    });
+    expect(
+      snapshot.files.find(
+        file => file.path === modified[0] && file.scope === 'uncommitted'
+      )?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('deleted file mode 100644'),
+    });
+    expect(
+      snapshot.files.find(file => file.path === 'committed.txt')?.content
+    ).toEqual({
+      status: 'available',
+      source: 'current',
+      text: 'committed\n',
+    });
+
+    const recovery = snapshot.recovery;
+    expect(recovery?.files).toHaveLength(modified.length + 1 + untracked.length);
+    if (!recovery) throw new Error('Recovery was not captured');
+    for (const path of untracked) await rm(join(directory, path), { force: true });
+    git('checkout', '-qf', 'refs/remotes/origin/main');
+    const restored = await restoreWorktreeRecovery(
+      directory,
+      recovery,
+      env,
+      AbortSignal.timeout(10_000)
+    );
+    expect(restored).toMatchObject({ applied: recovery.files.length, skipped: 0 });
+    expect(await readFile(join(directory, modified[1]), 'utf8')).toBe(`changed ${modified[1]}\n`);
+    expect(await readFile(join(directory, 'committed.txt'), 'utf8')).toBe('committed\n');
+    expect(await readFile(join(directory, untracked[0]), 'utf8')).toBe(
+      `content ${untracked[0]}\nsecond line`
+    );
+    await expect(readFile(join(directory, modified[0]), 'utf8')).rejects.toThrow();
+  });
+
+  it('generates in-memory unified patches for untracked special names and deletions', async () => {
+    await rm(join(directory, 'same.txt'));
+    const files = {
+      'with space.txt': 'first\nsecond line without newline',
+      'tab\tname.txt': 'tabbed\n',
+      'unicode-é.txt': 'unicode\n',
+    };
+    for (const [path, content] of Object.entries(files)) {
+      await writeFile(join(directory, path), content);
+    }
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
+    expect(
+      snapshot.files.find(file => file.path === 'with space.txt')?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('\\ No newline at end of file\n'),
+    });
+    expect(snapshot.files.find(file => file.path === 'tab\tname.txt')?.diff).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('diff --git "a/tab\\tname.txt" "b/tab\\tname.txt"'),
+    });
+
+    const recovery = snapshot.recovery;
+    if (!recovery) throw new Error('Recovery was not captured');
+    for (const path of Object.keys(files)) await rm(join(directory, path), { force: true });
+    git('checkout', '-qf', 'refs/remotes/origin/main');
+    const restored = await restoreWorktreeRecovery(
+      directory,
+      recovery,
+      env,
+      AbortSignal.timeout(10_000)
+    );
+    expect(restored).toMatchObject({ applied: recovery.files.length, skipped: 0 });
+    for (const [path, content] of Object.entries(files)) {
+      expect(await readFile(join(directory, path), 'utf8')).toBe(content);
+    }
+    await expect(readFile(join(directory, 'same.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('isolates an oversized tracked patch from siblings in the same batch', async () => {
+    await writeFile(join(directory, 'a-small.txt'), 'base\n');
+    await writeFile(join(directory, 'z-large.txt'), 'base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'batch files');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await writeFile(join(directory, 'a-small.txt'), 'small change\n');
+    await writeFile(join(directory, 'z-large.txt'), `${'x'.repeat(600_000)}\n`);
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    expect(
+      snapshot.files.find(file => file.path === 'a-small.txt' && file.scope === 'uncommitted')
+        ?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base\n+small change\n'),
+    });
+    expect(
+      snapshot.files.find(file => file.path === 'z-large.txt' && file.scope === 'uncommitted')
+        ?.diff
+    ).toMatchObject({ status: 'omitted', reason: 'too_large' });
+  });
 });

@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { base64UrlEncode, computeHubMac, decodePairingKey } from './encoding';
 import { LOCAL_AGENT_ENDPOINT_STALE_MS, LOCAL_AGENT_ENDPOINTS_STORAGE_KEY } from './endpoints';
 import type { LoopbackSocketConnect, LoopbackSocketHandlers } from './loopback-transport';
-import { LOCAL_AGENT_CONTROLLERS_STORAGE_KEY, loadLocalAgentControllers } from './registry';
+import {
+  LOCAL_AGENT_CONTROLLERS_STORAGE_KEY,
+  loadLocalAgentControllers,
+  localAgentControllersSchema,
+} from './registry';
 import { loadPairingNotice } from './pairing-notice';
 import { LOCAL_AGENT_SETTINGS_STORAGE_KEY } from './settings';
 import type {
@@ -280,6 +284,34 @@ const seedEnabledWithEndpoint = (storage: MemoryStorage) => {
   });
 };
 
+const blockRegistryWrite = (
+  storage: MemoryStorage,
+  matches: (state: z.infer<typeof localAgentControllersSchema>) => boolean = () => true
+) => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const baseStorage: LocalAgentStorageArea = { ...storage };
+  const baseSetItem = (key: LocalAgentStorageKey, value: unknown) =>
+    baseStorage.setItem(key, value);
+  let blocked = false;
+
+  storage.setItem = async (key, value) => {
+    if (!blocked && key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
+      const parsed = localAgentControllersSchema.safeParse(value);
+
+      if (parsed.success && matches(parsed.data)) {
+        blocked = true;
+        started.resolve();
+        await release.promise;
+      }
+    }
+
+    return baseSetItem(key, value);
+  };
+
+  return { release, started };
+};
+
 const connectSocketIfNeeded = async (harness: ReturnType<typeof createHarness>) => {
   await vi.waitFor(() => {
     expect(harness.sockets).toHaveLength(1);
@@ -518,7 +550,7 @@ describe('local agents host over a loopback endpoint', () => {
     host.stop();
   });
 
-  it('reads the controller registry once for a steady-state session RPC', async () => {
+  it('serves steady-state session RPCs without rereading the controller registry', async () => {
     const harness = createHarness();
     seedEnabledWithEndpoint(harness.storage);
     let controllerReads = 0;
@@ -561,6 +593,58 @@ describe('local agents host over a loopback endpoint', () => {
     sendSnapshotCall(socket, 4, sessionHandle);
     await vi.waitFor(() => {
       expect(rpcWith(socket.sent, 'id', 4)).toBeDefined();
+    });
+    await flushTasks();
+    expect(controllerReads).toBe(0);
+    host.stop();
+  });
+
+  it('coalesces a concurrent controller burst into one registry registration', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let controllerReads = 0;
+    let tick = 0;
+    const baseStorage = { ...harness.storage };
+    harness.storage.getItem = key => {
+      if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
+        controllerReads += 1;
+      }
+
+      return baseStorage.getItem(key);
+    };
+    // Each "now()" call moves past the cache TTL, so coalescing keeps a burst to one load.
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      now: () => {
+        tick += 60_000;
+
+        return tick;
+      },
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+    });
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+    await completeHandshake(socket);
+
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+
+    for (let id = 2; id <= 5; id += 1) {
+      socket.handlers.onText(
+        JSON.stringify({
+          controllerId: CONTROLLER_ID,
+          message: { id, jsonrpc: '2.0', method: 'tools.list', params: {} },
+          type: 'rpc',
+        })
+      );
+    }
+
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 5)).toBeDefined();
     });
     await flushTasks();
     expect(controllerReads).toBe(1);
@@ -1411,6 +1495,259 @@ describe('disconnecting one CLI', () => {
       host.stop();
     }
   );
+});
+
+describe('controller registration races', () => {
+  it('keeps a controller another connection took over when the first connection drops', async () => {
+    const harness = createHarness();
+    harness.storage.items.set(LOCAL_AGENT_SETTINGS_STORAGE_KEY, { enabled: true });
+    harness.storage.items.set(LOCAL_AGENT_ENDPOINTS_STORAGE_KEY, {
+      endpoints: [
+        { hubId: HUB_ID, key: KEY, ws: WS },
+        { hubId: NEXT_HUB_ID, key: NEW_KEY, ws: NEW_WS },
+      ],
+    });
+    const host = startHost(harness);
+    await host.ready;
+
+    await vi.waitFor(() => {
+      expect(harness.sockets).toHaveLength(2);
+    });
+    const [first, second] = harness.sockets;
+
+    if (first === undefined || second === undefined) {
+      throw new Error('expected two loopback sockets');
+    }
+
+    await completeHandshake(first, KEY);
+    await completeHandshake(second, NEW_KEY);
+    openFrom(second, CONTROLLER_ID, 1);
+    await vi.waitFor(() => {
+      expect(rpcWith(second.sent, 'id', 1)).toBeDefined();
+    });
+    const sessionHandle = sessionHandleOf(messageOf(rpcWith(second.sent, 'id', 1)));
+
+    const blocked = blockRegistryWrite(harness.storage, state =>
+      state.controllers.some(controller => controller.controllerId === OTHER_CONTROLLER_ID)
+    );
+    second.handlers.onText(
+      JSON.stringify({ controllerId: OTHER_CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+
+    first.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await flushTasks();
+    first.handlers.onClose();
+    await flushTasks();
+
+    blocked.release.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    expect(harness.bridge.endSessions).not.toHaveBeenCalled();
+    const controllers = await loadLocalAgentControllers(harness.storage);
+    expect(controllers).toStrictEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          controllerId: CONTROLLER_ID,
+          sessions: [expect.objectContaining({ sessionHandle })],
+        }),
+      ])
+    );
+    host.stop();
+  });
+
+  it('does not resurrect a controller mapping when registration races controller.disconnected', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const blocked = blockRegistryWrite(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.disconnected' })
+    );
+    await flushTasks();
+
+    blocked.release.resolve();
+    await flushTasks();
+    await flushTasks();
+
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+    openFrom(socket, CONTROLLER_ID, 2);
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 2)).toBeDefined();
+    });
+    expect(sessionHandleOf(messageOf(rpcWith(socket.sent, 'id', 2)))).toBeTypeOf('string');
+    host.stop();
+  });
+
+  it('revokes a controller when registration races an explicit disconnect', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const blocked = blockRegistryWrite(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+
+    const sendResponse = vi.fn();
+
+    harness.listeners.message?.(
+      { controllerId: CONTROLLER_ID, kind: 'disconnect', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+      PANEL_SENDER,
+      sendResponse
+    );
+    await flushTasks();
+    blocked.release.resolve();
+    await vi.waitFor(() => {
+      expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    });
+    await flushTasks();
+
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+    openFrom(socket, CONTROLLER_ID, 2);
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 2)).toBeDefined();
+    });
+    expect(messageOf(rpcWith(socket.sent, 'id', 2))?.['error']).toStrictEqual({
+      code: -32_004,
+      message: 'The user disconnected this agent.',
+    });
+    host.stop();
+  });
+
+  it('clears controllers when registration races Stop all', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    const blocked = blockRegistryWrite(harness.storage);
+    const host = startHost(harness);
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+    await blocked.started.promise;
+
+    const sendResponse = vi.fn();
+
+    harness.listeners.message?.(
+      { kind: 'stop_all', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+      PANEL_SENDER,
+      sendResponse
+    );
+    await flushTasks();
+    blocked.release.resolve();
+    await vi.waitFor(() => {
+      expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    });
+    await flushTasks();
+
+    await expect(loadLocalAgentControllers(harness.storage)).resolves.toStrictEqual([]);
+    openFrom(socket, CONTROLLER_ID, 2);
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 2)).toBeDefined();
+    });
+    expect(sessionHandleOf(messageOf(rpcWith(socket.sent, 'id', 2)))).toBeTypeOf('string');
+    host.stop();
+  });
+
+  it('coalesces a revoked controller burst into one registry load', async () => {
+    const harness = createHarness();
+    seedEnabledWithEndpoint(harness.storage);
+    let tick = 0;
+    const host = startLocalAgentsHost({
+      ...harness.hostOptions,
+      alarms: harness.alarms,
+      commands: harness.commands,
+      now: () => {
+        tick += 60_000;
+
+        return tick;
+      },
+      runtime: harness.runtime,
+      tabs: harness.tabs,
+    });
+    await host.ready;
+    const socket = await connectSocketIfNeeded(harness);
+
+    await completeHandshake(socket);
+    const sessionHandle = sessionHandleOf(
+      await openSession(socket, { cliVersion: '1', cwd: '/tmp', title: 't' })
+    );
+    const sendResponse = vi.fn();
+
+    harness.listeners.message?.(
+      { controllerId: CONTROLLER_ID, kind: 'disconnect', type: LOCAL_AGENTS_COMMAND_MESSAGE },
+      PANEL_SENDER,
+      sendResponse
+    );
+    await vi.waitFor(() => {
+      expect(sendResponse).toHaveBeenCalledWith({ ok: true });
+    });
+    await flushTasks();
+    expect(sessionHandle).toBeTypeOf('string');
+
+    let controllerReads = 0;
+    let holdNextRead = true;
+    const loadStarted = Promise.withResolvers<void>();
+    const loadGate = Promise.withResolvers<void>();
+    const baseStorage = { ...harness.storage };
+
+    harness.storage.getItem = async key => {
+      if (key === LOCAL_AGENT_CONTROLLERS_STORAGE_KEY) {
+        controllerReads += 1;
+
+        if (holdNextRead) {
+          holdNextRead = false;
+          loadStarted.resolve();
+          await loadGate.promise;
+        }
+      }
+
+      return baseStorage.getItem(key);
+    };
+
+    socket.handlers.onText(
+      JSON.stringify({ controllerId: CONTROLLER_ID, type: 'controller.connected' })
+    );
+
+    for (let id = 2; id <= 5; id += 1) {
+      socket.handlers.onText(
+        JSON.stringify({
+          controllerId: CONTROLLER_ID,
+          message: { id, jsonrpc: '2.0', method: 'tools.list', params: {} },
+          type: 'rpc',
+        })
+      );
+    }
+
+    await loadStarted.promise;
+    await flushTasks();
+    loadGate.resolve();
+    await flushTasks();
+    await flushTasks();
+    await vi.waitFor(() => {
+      expect(rpcWith(socket.sent, 'id', 5)).toBeDefined();
+    });
+    expect(controllerReads).toBe(1);
+    host.stop();
+  });
 });
 
 describe('paired CLI state', () => {

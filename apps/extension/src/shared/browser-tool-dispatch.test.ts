@@ -116,6 +116,11 @@ describe('browser tool dispatch coverage', () => {
 
     expect(new Set(combined).size).toBe(combined.length);
     expect(combined).toHaveLength(BROWSER_TOOL_CONTRACT.length);
+    expect(READ_BROWSER_TOOL_NAMES.toSorted()).toStrictEqual(
+      BROWSER_TOOL_CONTRACT.filter(entry => entry.readOnly && entry.name !== 'browser_webmcp_list')
+        .map(entry => entry.name)
+        .toSorted()
+    );
     expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
     expect(PAGE_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');
   });

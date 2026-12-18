@@ -54,8 +54,10 @@ import {
 } from './browser-tool-redaction';
 
 /**
- * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`),
- * the whole safe-mode browser surface. Names are upstream names (no `kilo_`
+ * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
+ * implemented by the debugger read path. Safe mode also exposes the read-only
+ * `browser_webmcp_list`, which the page-actions family owns because of its
+ * discovery hook and origin scoping. Names are upstream names (no `kilo_`
  * prefix); the executor maps a model-facing `kilo_browser_*` call onto one.
  */
 export const READ_BROWSER_TOOL_NAMES = [

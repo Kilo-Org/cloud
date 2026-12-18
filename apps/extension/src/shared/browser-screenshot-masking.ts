@@ -91,59 +91,61 @@ const snapMaskBox = (box: ScreenshotBox, scale: number): SnappedMaskBox | undefi
 };
 
 const intersectsImage = (box: SnappedMaskBox, width: number, height: number): boolean =>
-  width > 0 &&
-  height > 0 &&
-  box.startX < width &&
-  box.startY < height &&
-  box.endX > 0 &&
-  box.endY > 0;
+  width > 0 && height > 0 && box.startX < width && box.startY < height;
 
 const PNG_DATA_URL_PREFIX = 'data:image/png;base64,';
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const PNG_IHDR_TYPE = [0x49, 0x48, 0x44, 0x52];
+const PNG_HEADER_BASE64_LENGTH = 32;
+const PNG_HEADER_BYTE_LENGTH = 24;
+const PNG_IHDR_LENGTH = 13;
+const PNG_MAX_DIMENSION = 2_147_483_647;
+const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
+const PNG_IHDR_TYPE = [73, 72, 68, 82];
 
-/** The image dimensions from a base64 PNG's signature and IHDR header, when they can be read. */
-const readPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
-  if (!dataUrl.startsWith(PNG_DATA_URL_PREFIX)) {
-    return undefined;
-  }
-
-  const payload = dataUrl.slice(PNG_DATA_URL_PREFIX.length);
-
-  if (payload.length < 32) {
-    return undefined;
-  }
-
-  let bytes: Uint8Array;
-
+const decodePngHeader = (headerBase64: string): Uint8Array | undefined => {
   try {
-    const binary = atob(payload.slice(0, 32));
-    bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return Uint8Array.from(atob(headerBase64), character => character.codePointAt(0) ?? 0);
   } catch {
     return undefined;
   }
+};
 
-  if (bytes.length < 24) {
+/** The image dimensions from a base64 PNG's signature and IHDR header, when they can be read. */
+const readPngDimensions = (dataUrl: string): { height: number; width: number } | undefined => {
+  if (
+    !dataUrl.startsWith(PNG_DATA_URL_PREFIX) ||
+    dataUrl.length < PNG_DATA_URL_PREFIX.length + PNG_HEADER_BASE64_LENGTH
+  ) {
     return undefined;
   }
 
-  for (let index = 0; index < PNG_SIGNATURE.length; index++) {
-    if (bytes[index] !== PNG_SIGNATURE[index]) {
-      return undefined;
-    }
+  const bytes = decodePngHeader(
+    dataUrl.slice(PNG_DATA_URL_PREFIX.length, PNG_DATA_URL_PREFIX.length + PNG_HEADER_BASE64_LENGTH)
+  );
+
+  if (bytes === undefined || bytes.length < PNG_HEADER_BYTE_LENGTH) {
+    return undefined;
   }
 
-  for (let index = 0; index < PNG_IHDR_TYPE.length; index++) {
-    if (bytes[12 + index] !== PNG_IHDR_TYPE[index]) {
-      return undefined;
-    }
+  if (PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte)) {
+    return undefined;
+  }
+
+  if (PNG_IHDR_TYPE.some((byte, index) => bytes[12 + index] !== byte)) {
+    return undefined;
   }
 
   const view = new DataView(bytes.buffer);
+
+  if (view.getUint32(8) !== PNG_IHDR_LENGTH) {
+    return undefined;
+  }
+
   const width = view.getUint32(16);
   const height = view.getUint32(20);
 
-  return width > 0 && height > 0 ? { height, width } : undefined;
+  return width > 0 && height > 0 && width <= PNG_MAX_DIMENSION && height <= PNG_MAX_DIMENSION
+    ? { height, width }
+    : undefined;
 };
 
 const paintMaskBox = (context: OffscreenCanvasRenderingContext2D, box: SnappedMaskBox): void => {

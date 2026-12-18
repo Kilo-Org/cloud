@@ -218,7 +218,8 @@ describe('isolated agent probe in the page', () => {
           }
 
           const root = host.attachShadow({ mode });
-          root.innerHTML = '<iframe id="frame"></iframe><input id="pw" type="password">';
+          root.innerHTML =
+            '<iframe id="frame" style="border:0;padding:0"></iframe><input id="pw" type="password">';
           return root;
         });
 
@@ -240,8 +241,18 @@ describe('isolated agent probe in the page', () => {
           { height: 20, left: 2, top: 10, width: 30 },
         ],
         owners: [
-          { box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 4 },
-          { box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 4 },
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 4,
+            transformed: false,
+          },
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 4,
+            transformed: false,
+          },
         ],
       });
     });
@@ -280,7 +291,7 @@ describe('isolated agent probe in the page', () => {
     it('masks the frame and the password field of an XHTML page, whose element names are lower case', () => {
       const xhtml =
         '<html xmlns="http://www.w3.org/1999/xhtml"><body>' +
-        '<iframe id="frame" src="https://pay.example.com/"></iframe>' +
+        '<iframe id="frame" src="https://pay.example.com/" style="border:0;padding:0"></iframe>' +
         '<input id="pw" type="password"/>' +
         '</body></html>';
 
@@ -292,11 +303,131 @@ describe('isolated agent probe in the page', () => {
         })
       ).toStrictEqual({
         fields: [{ height: 20, left: 2, top: 10, width: 30 }],
-        owners: [{ box: { height: 20, left: 5, top: 10, width: 30 }, frameId: 8 }],
+        owners: [
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 20, left: 5, top: 10, width: 30 },
+            frameId: 8,
+            transformed: false,
+          },
+        ],
       });
       expect(
         runInPage(xhtml, 'target', { contentType: 'application/xhtml+xml', selector: '#pw' })
       ).toStrictEqual({ probe: { fields: [{ kind: 'password' }], paymentFormSubmit: false } });
+    });
+
+    it('reports content boxes and transforms inherited through shadow hosts', () => {
+      expect(
+        runInPage('<iframe id="frame" style="border:2px solid;padding:3px"></iframe>', 'boxes', {
+          frameIdOf: () => 11,
+          setup: laidOut,
+        })
+      ).toMatchObject({
+        owners: [
+          {
+            box: { height: 20, left: 5, top: 10, width: 30 },
+            contentBox: { height: 10, left: 10, top: 15, width: 20 },
+            frameId: 11,
+            transformed: false,
+          },
+        ],
+      });
+
+      const transformedPage = '<div id="host"></div>';
+      const moved = runInPage(transformedPage, 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+
+          host.style.transform = 'matrix(1, 0, 0, 1, 10, 20)';
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+        },
+      });
+
+      expect(moved).toMatchObject({ owners: [{ transformed: false }] });
+
+      const scaled = runInPage(transformedPage, 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+
+          host.style.transform = 'matrix(2, 0, 0, 2, 0, 0)';
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<iframe id="frame"></iframe>';
+          laidOut(window);
+        },
+      });
+
+      expect(scaled).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('counts transforms on a slot wrapper for a slotted frame', () => {
+      const slotted = runInPage('<div id="host"><iframe id="frame"></iframe></div>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          const host = window.document.querySelector<HTMLElement>('#host')!;
+          const root = host.attachShadow({ mode: 'open' });
+
+          root.innerHTML = '<div style="transform: scale(0.5)"><slot></slot></div>';
+          const frame = window.document.querySelector<HTMLElement>('#frame')!;
+          const slot = root.querySelector('slot')!;
+
+          Object.defineProperty(frame, 'assignedSlot', { configurable: true, value: slot });
+          laidOut(window);
+        },
+      });
+
+      expect(slotted).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('fails closed on 3D perspective and translation offsets', () => {
+      const projected = runInPage(
+        '<div id="host" style="perspective: 500px"><iframe id="frame"></iframe></div>',
+        'boxes',
+        {
+          frameIdOf: () => 11,
+          setup: window => {
+            const frame = window.document.querySelector<HTMLElement>('#frame')!;
+
+            frame.style.transform = 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)';
+            laidOut(window);
+          },
+        }
+      );
+
+      expect(projected).toMatchObject({ owners: [{ transformed: true }] });
+
+      const translated = runInPage(
+        '<div id="host" style="perspective: 500px"><iframe id="frame" style="translate: 0 0 200px"></iframe></div>',
+        'boxes',
+        { frameIdOf: () => 11, setup: laidOut }
+      );
+
+      expect(translated).toMatchObject({ owners: [{ transformed: true }] });
+    });
+
+    it('parses scientific rotate angles and reports non-1 zoom as transformed', () => {
+      const scientific = runInPage('<iframe id="frame"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: window => {
+          window.document.querySelector<HTMLElement>('#frame')!.style.rotate = '1e0deg';
+          laidOut(window);
+        },
+      });
+
+      expect(scientific).toMatchObject({ owners: [{ transformed: true }] });
+
+      const zoom = runInPage('<iframe id="frame" style="zoom: 2"></iframe>', 'boxes', {
+        frameIdOf: () => 11,
+        setup: laidOut,
+      });
+
+      expect(zoom).toMatchObject({ owners: [{ transformed: true }] });
     });
   });
 
@@ -614,6 +745,34 @@ describe('isolated refs inside a child frame', () => {
     ).resolves.toStrictEqual({ class: 'act', ok: true, origin: PAY, targetOriginFrame: true });
   });
 
+  it('requires the main frame’s read grant for a screenshot targeting a child-frame ref', async () => {
+    const screenshot = (
+      authorized: readonly { readonly class: 'read'; readonly origin: string }[]
+    ) =>
+      preflightAgentCall({
+        args: { target: 'e3' },
+        authorized,
+        consumeStepToken: () => ({ ok: false }),
+        readWebMcpTools: noWebMcpTools,
+        session: framedSession({ pay: PLAIN, shop: PLAIN }),
+        sessionHandle: 'session-1',
+        stepTokens: [],
+        tabId: 7,
+        toolName: 'browser_take_screenshot',
+      });
+
+    await expect(screenshot([{ class: 'read', origin: PAY }])).resolves.toStrictEqual({
+      failure: { items: [{ class: 'read', origin: SHOP }], kind: 'needs_permission' },
+      ok: false,
+    });
+    await expect(
+      screenshot([
+        { class: 'read', origin: SHOP },
+        { class: 'read', origin: PAY },
+      ])
+    ).resolves.toStrictEqual({ class: 'read', ok: true, origin: PAY, targetOriginFrame: true });
+  });
+
   it('classifies a frame ref by the element in its frame, not the top document’s', async () => {
     await expect(
       classifyTargetElement(framedSession({ pay: PASSWORD, shop: PLAIN }), 'e3')
@@ -742,16 +901,32 @@ describe('isolated refs inside a child frame', () => {
 });
 
 describe('isolated screenshot mask', () => {
+  const SHOP = 'https://shop.example.com';
+  const PAY = 'https://pay.example.com';
+  const FIELDS = 'https://fields.example.com';
+  const MASK_ERROR =
+    'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.';
   const frames = [
-    { id: '0', origin: 'https://shop.example.com', url: 'https://shop.example.com/' },
-    { id: '12', origin: 'https://pay.example.com', parentId: '0', url: 'https://pay.example.com/' },
+    { id: '0', origin: SHOP, url: `${SHOP}/` },
+    { id: '12', origin: PAY, parentId: '0', url: `${PAY}/` },
   ];
-  const owner = { box: { height: 200, left: 10, top: 20, width: 300 }, frameId: 12 };
+  const box = { height: 200, left: 10, top: 20, width: 300 };
+  const frameOwner = (
+    ownerBox: typeof box,
+    frameId: number | null,
+    options: { readonly contentBox?: typeof box; readonly transformed?: boolean } = {}
+  ) => ({
+    box: ownerBox,
+    contentBox: options.contentBox ?? ownerBox,
+    frameId,
+    transformed: options.transformed ?? false,
+  });
+  const owner = frameOwner(box, 12);
 
   it('blacks out a frame the agent may not read', async () => {
     const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } });
 
-    await expect(readIsolatedScreenshotMask(probe, frames, [])).resolves.toStrictEqual({
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP])).resolves.toStrictEqual({
       boxes: [owner.box],
     });
   });
@@ -762,18 +937,107 @@ describe('isolated screenshot mask', () => {
       12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
     });
 
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [{ height: 10, left: 15, top: 26, width: 50 }],
+    });
+  });
+
+  it('translates child frames by content boxes and clips masks to them', async () => {
+    const insetOwner = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12, {
+      contentBox: { height: 190, left: 14, top: 24, width: 290 },
+    });
+    const withheld = frameOwner({ height: 8, left: -20, top: 1, width: 50 }, 99);
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [insetOwner] } },
+      12: {
+        boxes: {
+          fields: [
+            { height: 10, left: 5, top: 6, width: 50 },
+            { height: 4, left: -10, top: 0, width: 30 },
+          ],
+          owners: [withheld],
+        },
+      },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [
+        { height: 10, left: 19, top: 30, width: 50 },
+        { height: 4, left: 14, top: 24, width: 20 },
+        { height: 8, left: 14, top: 25, width: 30 },
+      ],
+    });
+  });
+
+  it('masks a transformed readable iframe whole when its subtree hides a sensitive field', async () => {
+    const transformedOwner = frameOwner(box, 12, {
+      contentBox: { height: 190, left: 14, top: 24, width: 290 },
+      transformed: true,
+    });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [{ height: 10, left: 5, top: 6, width: 50 }], owners: [] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [box],
+    });
+  });
+
+  it('leaves a clean transformed readable iframe unmasked', async () => {
+    const transformedOwner = frameOwner(box, 12, { transformed: true });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [], owners: [] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [],
+    });
+  });
+
+  it('masks a transformed readable iframe whole when it holds a withheld nested frame', async () => {
+    const transformedOwner = frameOwner(box, 12, { transformed: true });
+    const nested = frameOwner({ height: 20, left: 5, top: 6, width: 30 }, 24);
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [transformedOwner] } },
+      12: { boxes: { fields: [], owners: [nested] } },
+    });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [box],
+    });
+  });
+
+  it('clips a transformed readable iframe’s mask to its parent’s content box', async () => {
+    const outer = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12, {
+      contentBox: { height: 100, left: 14, top: 24, width: 120 },
+    });
+    const inner = frameOwner({ height: 80, left: 50, top: 10, width: 200 }, 24, {
+      transformed: true,
+    });
+    const probe = fakeProbe({
+      0: { boxes: { fields: [], owners: [outer] } },
+      12: { boxes: { fields: [], owners: [inner] } },
+      24: { boxes: { fields: [{ height: 5, left: 1, top: 2, width: 6 }], owners: [] } },
+    });
+
     await expect(
-      readIsolatedScreenshotMask(probe, frames, ['https://pay.example.com'])
-    ).resolves.toStrictEqual({ boxes: [{ height: 10, left: 15, top: 26, width: 50 }] });
+      readIsolatedScreenshotMask(
+        probe,
+        [...frames, { id: '24', origin: FIELDS, parentId: '12', url: `${FIELDS}/` }],
+        [SHOP, PAY, FIELDS]
+      )
+    ).resolves.toStrictEqual({ boxes: [{ height: 80, left: 64, top: 34, width: 70 }] });
   });
 
   it('blacks out a frame element whose document was never seen', async () => {
-    const unseen = { box: { height: 50, left: 0, top: 0, width: 50 }, frameId: null };
+    const unseen = frameOwner({ height: 50, left: 0, top: 0, width: 50 }, null);
     const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [unseen] } } });
 
-    await expect(
-      readIsolatedScreenshotMask(probe, frames, ['https://pay.example.com'])
-    ).resolves.toStrictEqual({ boxes: [unseen.box] });
+    await expect(readIsolatedScreenshotMask(probe, frames, [SHOP, PAY])).resolves.toStrictEqual({
+      boxes: [unseen.box],
+    });
   });
 
   it('returns no image when the page geometry cannot be read', async () => {
@@ -782,13 +1046,13 @@ describe('isolated screenshot mask', () => {
         capture: { ok: true, value: { dataUrl: 'data:image/png;base64,AAAA' } },
         frames,
         probe: fakeProbe({}),
-        readableOrigins: [],
+        readableOrigins: [SHOP],
       })
     ).resolves.toMatchObject({ ok: false });
   });
 
   it('probes only the main frame and readable frames', async () => {
-    const unreadableOwner = { box: { height: 40, left: 5, top: 7, width: 60 }, frameId: 13 };
+    const unreadableOwner = frameOwner({ height: 40, left: 5, top: 7, width: 60 }, 13);
     const probeCalls: (readonly number[] | undefined)[] = [];
     const delegate = fakeProbe({
       0: { boxes: { fields: [], owners: [owner, unreadableOwner] } },
@@ -813,7 +1077,7 @@ describe('isolated screenshot mask', () => {
             url: 'https://evil.example.com/',
           },
         ],
-        ['https://pay.example.com']
+        [SHOP, PAY]
       )
     ).resolves.toStrictEqual({
       boxes: [
@@ -825,8 +1089,8 @@ describe('isolated screenshot mask', () => {
   });
 
   it('probes nested readable frames and translates their fields by cumulative offsets', async () => {
-    const outerOwner = { box: { height: 200, left: 10, top: 20, width: 300 }, frameId: 12 };
-    const innerOwner = { box: { height: 100, left: 30, top: 40, width: 200 }, frameId: 24 };
+    const outerOwner = frameOwner({ height: 200, left: 10, top: 20, width: 300 }, 12);
+    const innerOwner = frameOwner({ height: 100, left: 30, top: 40, width: 200 }, 24);
     const probe = fakeProbe({
       0: { boxes: { fields: [], owners: [outerOwner] } },
       12: { boxes: { fields: [], owners: [innerOwner] } },
@@ -837,26 +1101,16 @@ describe('isolated screenshot mask', () => {
       readIsolatedScreenshotMask(
         probe,
         [
-          { id: '0', origin: 'https://shop.example.com', url: 'https://shop.example.com/' },
-          {
-            id: '12',
-            origin: 'https://pay.example.com',
-            parentId: '0',
-            url: 'https://pay.example.com/',
-          },
-          {
-            id: '24',
-            origin: 'https://fields.example.com',
-            parentId: '12',
-            url: 'https://fields.example.com/',
-          },
+          { id: '0', origin: SHOP, url: `${SHOP}/` },
+          { id: '12', origin: PAY, parentId: '0', url: `${PAY}/` },
+          { id: '24', origin: FIELDS, parentId: '12', url: `${FIELDS}/` },
         ],
-        ['https://pay.example.com', 'https://fields.example.com']
+        [SHOP, PAY, FIELDS]
       )
     ).resolves.toStrictEqual({ boxes: [{ height: 5, left: 41, top: 62, width: 6 }] });
   });
 
-  it('still probes the main frame when there are no frames', async () => {
+  it('fails closed when the main frame is absent from the frame list', async () => {
     const probeCalls: (readonly number[] | undefined)[] = [];
     const probe: IsolatedAgentProbe = (request, frameIds) => {
       probeCalls.push(frameIds);
@@ -864,8 +1118,18 @@ describe('isolated screenshot mask', () => {
       return fakeProbe({ 0: { boxes: { fields: [], owners: [] } } })(request, frameIds);
     };
 
-    await expect(readIsolatedScreenshotMask(probe, [], [])).resolves.toStrictEqual({ boxes: [] });
-    expect(probeCalls).toStrictEqual([[0]]);
+    await expect(readIsolatedScreenshotMask(probe, [], [SHOP])).resolves.toStrictEqual({
+      error: MASK_ERROR,
+    });
+    expect(probeCalls).toStrictEqual([]);
+  });
+
+  it('fails closed when the main frame’s origin is not readable', async () => {
+    const probe = fakeProbe({ 0: { boxes: { fields: [], owners: [] } } });
+
+    await expect(readIsolatedScreenshotMask(probe, frames, [PAY])).resolves.toStrictEqual({
+      error: MASK_ERROR,
+    });
   });
 
   it('fails closed when a readable frame has no geometry', async () => {
@@ -873,11 +1137,8 @@ describe('isolated screenshot mask', () => {
       readIsolatedScreenshotMask(
         fakeProbe({ 0: { boxes: { fields: [], owners: [owner] } } }),
         frames,
-        ['https://pay.example.com']
+        [SHOP, PAY]
       )
-    ).resolves.toStrictEqual({
-      error:
-        'The tab’s frames could not be read, so no screenshot was returned. Try again once the page has loaded.',
-    });
+    ).resolves.toStrictEqual({ error: MASK_ERROR });
   });
 });

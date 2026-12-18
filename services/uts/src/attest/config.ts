@@ -6,8 +6,9 @@ import { APPLE_APP_ATTEST_ROOT, type AppAttestSettings } from './app-attest';
 import {
   GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
   type PlayExpectation,
+  type PlayIntegrityAuth,
   type PlayIntegrityEndpoints,
-  type ServiceAccountKey,
+  type PlayIntegrityFederatedBinding,
   ServiceAccountKeySchema,
   parseCertificateDigest,
 } from './play-integrity';
@@ -46,7 +47,10 @@ export type AttestVarName =
   | typeof DEV_ENDPOINTS_VAR
   | typeof E2E_PUBLIC_KEY_VAR
   | typeof E2E_ALLOWED_ACCOUNTS_VAR;
-export type AttestEnv = Partial<Record<AttestVarName, string>>;
+export type AttestEnv = Partial<Record<AttestVarName, string>> & {
+  /** Production Cloudflare GCP Workload Identity Federation binding for Play Integrity. */
+  PLAY_INTEGRITY_GCP?: PlayIntegrityFederatedBinding;
+};
 /** A value a misconfigured attestation names: a var or the secret. */
 export type AttestProblem = AttestVarName | typeof KEY_SECRET;
 
@@ -68,7 +72,7 @@ export type E2eAttestationSettings = {
 export type AttestationSettings = {
   appAttest: AppAttestSettings;
   play: {
-    key: ServiceAccountKey;
+    auth: PlayIntegrityAuth;
     endpoints: PlayIntegrityEndpoints;
     expectation: PlayExpectation;
   };
@@ -205,12 +209,14 @@ export function readAttestationConfig(
     present(DEV_ENDPOINTS_VAR) ||
     present(E2E_PUBLIC_KEY_VAR) ||
     present(E2E_ALLOWED_ACCOUNTS_VAR);
+  const federatedBinding =
+    typeof env.PLAY_INTEGRITY_GCP?.fetch === 'function' ? env.PLAY_INTEGRITY_GCP : null;
   // The key as the read holds it; null when STS gave no usable bundle.
   const rawKey = secrets.status === 'read' ? (secrets.values[KEY_SECRET] ?? '').trim() : null;
   // The vars are the switch: with none of them set attestation is off, whatever the secret holds,
   // so a bundle that delivers the key cannot make an environment without attestation refuse.
   if (!varSet) return { status: 'off' };
-  if (rawKey === null) return { status: 'unavailable' };
+  if (federatedBinding === null && rawKey === null) return { status: 'unavailable' };
 
   const problems: AttestProblem[] = [];
   const check = <Output>(name: AttestVarName, schema: z.ZodType<Output, string>) => {
@@ -220,17 +226,24 @@ export function readAttestationConfig(
   };
   const teamId = check('ATTEST_APPLE_TEAM_ID', TeamIdSchema);
   const bundleId = check('ATTEST_APPLE_BUNDLE_ID', AppIdSchema);
-  const parsedKey = ServiceAccountKeyJsonSchema.safeParse(rawKey);
-  if (!parsedKey.success) problems.push(KEY_SECRET);
-  const key = parsedKey.data;
+  let playAuth: PlayIntegrityAuth | undefined;
+  if (federatedBinding !== null) {
+    playAuth = { kind: 'federated', binding: federatedBinding };
+  } else {
+    const parsedKey = ServiceAccountKeyJsonSchema.safeParse(rawKey);
+    if (!parsedKey.success) problems.push(KEY_SECRET);
+    else playAuth = { kind: 'service_account_key', key: parsedKey.data };
+  }
   const digests = check('ATTEST_PLAY_INTEGRITY_CERT_DIGESTS', DigestsSchema);
   const packageName = check('ATTEST_PLAY_INTEGRITY_PACKAGE_NAME', AppIdSchema);
 
-  // Stand-ins only in development: anywhere else the var alone refuses the client.
+  // Stand-ins only in development without a federated GCP binding: anywhere else the var alone
+  // refuses the client so federated GCP tokens are never sent to a stand-in origin.
   let endpoints: DevEndpoints | null = null;
   const devRaw = env[DEV_ENDPOINTS_VAR];
   if (devRaw !== undefined && devRaw.trim() !== '') {
-    endpoints = environment === 'development' ? devEndpoints(devRaw) : null;
+    endpoints =
+      environment === 'development' && federatedBinding === null ? devEndpoints(devRaw) : null;
     if (endpoints === null) problems.push(DEV_ENDPOINTS_VAR);
   }
 
@@ -250,7 +263,7 @@ export function readAttestationConfig(
     problems.length > 0 ||
     teamId === undefined ||
     bundleId === undefined ||
-    key === undefined ||
+    playAuth === undefined ||
     digests === undefined ||
     packageName === undefined
   ) {
@@ -266,7 +279,7 @@ export function readAttestationConfig(
           environment === 'development' ? ['production', 'development'] : ['production'],
       },
       play: {
-        key,
+        auth: playAuth,
         endpoints: endpoints?.play ?? GOOGLE_PLAY_INTEGRITY_ENDPOINTS,
         expectation: { packageName, certificateDigests: digests },
       },

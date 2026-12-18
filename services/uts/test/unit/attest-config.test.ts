@@ -213,4 +213,42 @@ describe('attestation policy', () => {
       problems: ['ATTEST_E2E_ED25519_PUBLIC_KEY', 'ATTEST_E2E_ALLOWED_ACCOUNT_IDS'],
     });
   });
+
+  it('uses PLAY_INTEGRITY_GCP federated binding without needing the STS service-account secret', () => {
+    const { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: _drop, ...vars } = complete;
+    const binding = { fetch: async () => new Response('{}') };
+    const result = attestationPolicy(
+      readAttestationConfig(
+        { ...vars, PLAY_INTEGRITY_GCP: binding },
+        { status: 'unavailable' },
+        'production'
+      ),
+      'production'
+    );
+    expect(result.kind).toBe('verified');
+    if (result.kind === 'verified') {
+      expect(result.settings.play.auth).toEqual({ kind: 'federated', binding });
+    }
+  });
+
+  it('refuses ATTEST_DEV_ENDPOINTS when PLAY_INTEGRITY_GCP federated binding is present', () => {
+    const { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: _drop, ...vars } = complete;
+    const binding = { fetch: async () => new Response('{}') };
+    const result = attestationPolicy(
+      readAttestationConfig(
+        {
+          ...vars,
+          PLAY_INTEGRITY_GCP: binding,
+          ATTEST_DEV_ENDPOINTS: JSON.stringify({
+            appleRootCertificate: Buffer.from('root').toString('base64'),
+            playIntegrityOrigin: 'http://127.0.0.1:9999',
+          }),
+        },
+        secretsOf(),
+        'development'
+      ),
+      'development'
+    );
+    expect(result).toEqual({ kind: 'refused', problems: ['ATTEST_DEV_ENDPOINTS'] });
+  });
 });

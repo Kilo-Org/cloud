@@ -189,7 +189,10 @@ async function verifiedAttestation(store: AttestationAccess, decode: PlayDecode)
   const settings: AttestationSettings = {
     appAttest: { appId: APP_ID, rootCertificate: ca.root, environments: ['production'] },
     play: {
-      key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      auth: {
+        kind: 'service_account_key',
+        key: { clientEmail: 'sa@example.com', privateKeyId: 'c'.repeat(40), privateKeyPem: '' },
+      },
       endpoints: { tokenUri: 'http://127.0.0.1:9/token', apiBase: 'http://127.0.0.1:9/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },
     },

@@ -8,6 +8,15 @@
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
+  "federated_credentials": [
+    {
+      "binding": "PLAY_INTEGRITY_GCP",
+      "provider": "gcp",
+      "workload_identity_provider": "projects/477580011579/locations/global/workloadIdentityPools/workers/providers/cloudflare",
+      "service_account": "kilo-uts-integrity@kilo-app-integrity.iam.gserviceaccount.com",
+      "scopes": ["https://www.googleapis.com/auth/playintegrity"],
+    },
+  ],
   // The fetch handler runs next to the identity store's primary in Frankfurt (AWS eu-central-1).
   // Placement covers fetch handlers only; the SignerKeys entrypoint (src/signer-keys.ts), which the
   // feed Worker calls for signer keys, runs where the feed Worker runs.

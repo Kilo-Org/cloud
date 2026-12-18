@@ -403,10 +403,13 @@ function attestationSettings(e2e: AttestationSettings['e2e'] = null): Attestatio
       environments: ['production'],
     },
     play: {
-      key: {
-        clientEmail: 'sa@example.com',
-        privateKeyId: 'c'.repeat(40),
-        privateKeyPem: '',
+      auth: {
+        kind: 'service_account_key',
+        key: {
+          clientEmail: 'sa@example.com',
+          privateKeyId: 'c'.repeat(40),
+          privateKeyPem: '',
+        },
       },
       endpoints: { tokenUri: 'https://example.com/token', apiBase: 'https://example.com/v1' },
       expectation: { packageName: PACKAGE, certificateDigests: [DIGEST] },

@@ -4,13 +4,21 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_EXTENSION_ORG_AGENT_SCOPES,
+  KILO_MCP_CATALOG_READ_SCOPE,
   TokenResponseSchema,
   UTS_ENDPOINTS,
   type UtsOrgsListResponse,
   type UtsSsoResolveResponse,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+import {
+  type GenerateKeyPairResult,
+  SignJWT,
+  calculateJwkThumbprint,
+  exportJWK,
+  generateKeyPair,
+  jwtVerify,
+} from 'jose';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -25,6 +33,7 @@ import {
   type IssueCodeInput,
   identityStoreGrants,
 } from '../../src/grants/store';
+import { handleAuthorize, type PendingAuthorization } from '../../src/oauth/authorize';
 import { tokenRefusalAccess } from '../../src/oauth/refusals';
 import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
@@ -3199,5 +3208,207 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     expect((await attempt()).outcome).toBe('issued');
     authorityFixture.connectionStatus(connectionId, 'inactive');
     expect((await attempt()).outcome).toBe('invalid_grant');
+  });
+});
+
+describe('RFC 9396 authorization details from /authorize to /token', () => {
+  const issuer = UTS_ENDPOINTS.development.issuer;
+  const redirect = 'https://client.example.com/callback';
+  const details = [
+    {
+      type: 'kilo_mcp_tool',
+      server: 'github',
+      actions: ['read_file', 'search_code'],
+      repo: 'Kilo-Org/cloud',
+      max_usd: 5,
+    },
+  ];
+  const config: TokenDeps['config'] = {
+    environment,
+    endpoints: UTS_ENDPOINTS.development,
+    jurisdiction: 'none',
+    relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
+  };
+  let signingKey: GenerateKeyPairResult;
+  beforeAll(async () => {
+    signingKey = await generateKeyPair('EdDSA');
+  });
+  const tokenDeps: TokenDeps = {
+    config,
+    grants: work => work(grants),
+    refusals: {
+      write: async () => undefined,
+      background: () => undefined,
+      windows: new Map(),
+      now: Date.now,
+    },
+    scopes: utsScopeEntry,
+    sign: async (_grant, claims) => ({
+      status: 'signed',
+      tokens: await Promise.all(
+        claims.map(claim =>
+          new SignJWT(claim)
+            .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt' })
+            .sign(signingKey.privateKey)
+        )
+      ),
+    }),
+    publish: async () => 'published',
+    deviceCodeGrant: async () => ({ status: 'off' }),
+    webClient: async () => null,
+    exchange: null,
+    homeWidgetGrant: async () => {
+      throw new Error('unexpected home-widget exchange');
+    },
+    attestation: async () => ({ kind: 'unavailable' }),
+  };
+  const tokenRequest = (fields: Record<string, string>) =>
+    handleToken(
+      new Request(`${issuer}/token`, { method: 'POST', body: new URLSearchParams(fields) }),
+      tokenDeps
+    );
+
+  /** Authorizes through `/authorize` with an approving hand-off, then redeems the code. */
+  async function authorizeAndRedeem(authorizationDetails?: string) {
+    const accountId = await insertAccount(owner);
+    const { clientId, consentId } = await thirdPartyConsent(
+      accountId,
+      `{${KILO_MCP_CATALOG_READ_SCOPE}}`
+    );
+    const verifier = token();
+    const url = new URL(`${issuer}/authorize`);
+    for (const [name, value] of Object.entries({
+      response_type: 'code',
+      client_id: clientId,
+      redirect_uri: redirect,
+      scope: KILO_MCP_CATALOG_READ_SCOPE,
+      code_challenge: sha256(verifier).toString('base64url'),
+      code_challenge_method: 'S256',
+      ...(authorizationDetails === undefined
+        ? {}
+        : { authorization_details: authorizationDetails }),
+    })) {
+      url.searchParams.set(name, value);
+    }
+    const handedOff: PendingAuthorization[] = [];
+    const authorized = await handleAuthorize(new Request(url), {
+      config,
+      grants: work => work(grants),
+      scopes: utsScopeEntry,
+      handoff: async (_request, pending) => {
+        handedOff.push(pending);
+        return {
+          status: 'approved',
+          approval: {
+            clientKind: 'third_party',
+            consentId,
+            accountId,
+            browserSessionId: null,
+            authTime: new Date(),
+            amr: ['passkey'],
+            orgId: null,
+          },
+        };
+      },
+      clients: async () => ({
+        kind: 'client',
+        client: {
+          clientId,
+          name: 'Example',
+          redirectUris: [redirect],
+          authorizationCode: true,
+          deviceGrant: false,
+        },
+      }),
+      web: { keys: async () => ({ status: 'unconfigured' as const }) },
+      attestation: { kind: 'refused' as const, problems: [] },
+    });
+    if (authorized.status !== 302) {
+      return { authorized, handedOff, clientId, accountId, exchanged: null };
+    }
+    const code = new URL(authorized.headers.get('Location') ?? '').searchParams.get('code') ?? '';
+    const exchanged = await tokenRequest({
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      code,
+      code_verifier: verifier,
+      redirect_uri: redirect,
+    });
+    return { authorized, handedOff, clientId, accountId, exchanged };
+  }
+
+  it('binds the details to the code, the token response, every token and every refresh', async () => {
+    const { handedOff, clientId, exchanged } = await authorizeAndRedeem(JSON.stringify(details));
+    expect(handedOff.map(pending => pending.authorizationDetails)).toEqual([details]);
+    if (exchanged === null) throw new Error('expected a code');
+    expect(exchanged.status).toBe(200);
+    const body = TokenResponseSchema.parse(await exchanged.json());
+    expect(body.authorization_details).toEqual(details);
+    const { payload } = await jwtVerify(body.access_token, signingKey.publicKey, {
+      audience: 'kilo-mcp',
+    });
+    expect(payload.authorization_details).toEqual(details);
+
+    const refreshed = await tokenRequest({
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      refresh_token: body.refresh_token ?? '',
+    });
+    expect(refreshed.status).toBe(200);
+    const renewed = TokenResponseSchema.parse(await refreshed.json());
+    expect(renewed.authorization_details).toEqual(details);
+    const { payload: renewedPayload } = await jwtVerify(
+      renewed.access_token,
+      signingKey.publicKey,
+      {
+        audience: 'kilo-mcp',
+      }
+    );
+    expect(renewedPayload.authorization_details).toEqual(details);
+
+    // Storage keeps only a bounded JSON array, whatever writes the row.
+    for (const table of ['authorization_codes', 'third_party_grant_families']) {
+      expect(
+        await sqlStateOf(() =>
+          owner.query(
+            `UPDATE uts.${table} SET authorization_details = '{"type":"kilo_mcp_tool"}'::jsonb
+             WHERE client_id = $1`,
+            [clientId]
+          )
+        )
+      ).toBe('23514');
+    }
+  });
+
+  it('keeps a scope-only grant free of the member and the claim', async () => {
+    const { handedOff, exchanged } = await authorizeAndRedeem();
+    expect(handedOff[0]).not.toHaveProperty('authorizationDetails');
+    if (exchanged === null) throw new Error('expected a code');
+    const body = TokenResponseSchema.parse(await exchanged.json());
+    expect(body).not.toHaveProperty('authorization_details');
+    const { payload } = await jwtVerify(body.access_token, signingKey.publicKey, {
+      audience: 'kilo-mcp',
+    });
+    expect(payload).not.toHaveProperty('authorization_details');
+  });
+
+  it('answers invalid_authorization_details before the hand-off and stores no code', async () => {
+    for (const value of [
+      '[{"type":"payment_initiation"}]',
+      '{"type":"kilo_mcp_tool"}',
+      '[{"type":"kilo_mcp_tool"',
+    ]) {
+      const { authorized, handedOff, accountId } = await authorizeAndRedeem(value);
+      expect(authorized.status).toBe(400);
+      expect(await authorized.json()).toMatchObject({ error: 'invalid_authorization_details' });
+      expect(handedOff).toEqual([]);
+      const { rows } = await owner.query(
+        'SELECT 1 FROM uts.authorization_codes WHERE account_id = $1',
+        [accountId]
+      );
+      expect(rows).toEqual([]);
+    }
   });
 });

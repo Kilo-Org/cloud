@@ -637,6 +637,20 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   `/authorize` error before the user acts in the hand-off is shown (400 JSON), never redirected;
   a denial or a later error, once the user signed in and consented or denied, goes back to the
   redirect URI.
+- **Rich Authorization Requests** (RFC 9396, `authorization-details.ts` in
+  `@kilocode/uts-contracts`): a third-party request may carry one `authorization_details` JSON
+  array of at most 4 objects in at most 1024 characters. Discovery lists the supported types in
+  `authorization_details_types_supported` (`kilo_mcp_tool`: optional `server`, `actions`, HTTPS
+  `locations`, `repo` and a cent-precise `max_usd`); every member is bounded and an unknown member
+  is refused. Malformed JSON, an unsupported type or a first-party client answers
+  `invalid_authorization_details` before the hand-off. The consent page lists the requested scopes
+  beside one line per detail, framed as the app's own description that does not limit the access
+  (no Kilo service enforces the details yet), and always asks: a stored consent never approves
+  details unseen, and `prompt=none` answers `consent_required`. The consent an approval writes is
+  marked `requires_review`, so it never approves a later request, with or without details,
+  silently. The code and its grant family store the details
+  (`authorization_details`), and every token response and access token of the grant, refreshes
+  included, carries them; a scope-only grant carries neither.
 - **Consent** (`consent.ts`): the sign-in hand-off sends a third-party request with a browser
   session to the consent screen. An active consent of the account, client and organization that
   covers the scopes approves at once. Otherwise the page shows the client name, the metadata URL,

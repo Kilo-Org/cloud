@@ -1566,6 +1566,71 @@ describe('the RFC 8707 resource set of a third-party authorization (CIMD section
   });
 });
 
+describe('RFC 9396 authorization details at /authorize', () => {
+  const detail = { type: 'kilo_mcp_tool', server: 'github', actions: ['read_file'], max_usd: 2.5 };
+
+  async function authorizeWith(details: readonly string[]) {
+    const handoff = vi.fn(
+      async (_request: Request, _pending: PendingAuthorization) => ({ status: 'denied' }) as const
+    );
+    const store = fakeStore({ readClient: async () => activeClient(true) });
+    const url = new URL(`${ORIGIN}/authorize`);
+    for (const [name, value] of Object.entries({
+      response_type: 'code',
+      client_id: CLIENT_ID,
+      redirect_uri: REDIRECT,
+      scope: KILO_MCP_CATALOG_READ_SCOPE,
+      code_challenge: 'A'.repeat(43),
+      code_challenge_method: 'S256',
+    })) {
+      url.searchParams.set(name, value);
+    }
+    for (const value of details) url.searchParams.append('authorization_details', value);
+    const response = await handleAuthorize(new Request(url), {
+      config,
+      grants: fakeGrants().access,
+      scopes: testScopes,
+      handoff,
+      clients: thirdPartyClients(resolverDeps(store.access, unexpectedMetadataFetch)),
+      web: { keys: async () => ({ status: 'unconfigured' as const }) },
+      attestation: { kind: 'refused' as const, problems: [] },
+    });
+    return { response, handoff };
+  }
+
+  it('hands the parsed details to the consent, and nothing without the parameter', async () => {
+    const detailed = await authorizeWith([JSON.stringify([detail])]);
+    expect(detailed.handoff.mock.calls[0]?.[1].authorizationDetails).toEqual([detail]);
+    const plain = await authorizeWith([]);
+    expect(plain.handoff.mock.calls[0]?.[1]).not.toHaveProperty('authorizationDetails');
+  });
+
+  it.each([
+    ['not JSON', '[{"type":"kilo_mcp_tool"'],
+    ['not an array', JSON.stringify(detail)],
+    ['an empty array', '[]'],
+    ['an unsupported type', '[{"type":"payment_initiation"}]'],
+    ['an unknown member', JSON.stringify([{ ...detail, creditorName: 'Merchant A' }])],
+    ['a non-HTTPS location', JSON.stringify([{ ...detail, locations: ['http://example.com'] }])],
+    ['a sub-cent cap', JSON.stringify([{ ...detail, max_usd: 0.001 }])],
+    ['too many details', JSON.stringify(Array.from({ length: 5 }, () => detail))],
+    ['an oversized value', JSON.stringify([{ ...detail, server: 'a' }]).padEnd(1025, ' ')],
+  ])('refuses %s with invalid_authorization_details before the hand-off', async (_case, value) => {
+    const { response, handoff } = await authorizeWith([value]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_authorization_details' });
+    expect(handoff).not.toHaveBeenCalled();
+  });
+
+  it('answers invalid_request for a repeated parameter', async () => {
+    const value = JSON.stringify([detail]);
+    const { response, handoff } = await authorizeWith([value, value]);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(handoff).not.toHaveBeenCalled();
+  });
+});
+
 describe('the consent screen', () => {
   const NOW = Date.parse('2026-12-09T12:00:00.000Z');
   const step = (store: ThirdPartyAccess, nowMs?: number) =>
@@ -1689,6 +1754,73 @@ describe('the consent screen', () => {
           orgId: null,
           scopes: [KILO_MCP_CATALOG_READ_SCOPE],
         },
+      },
+    ]);
+  });
+
+  it('shows RFC 9396 details, escaped, and never approves them from an earlier consent', async () => {
+    const detailed: PendingAuthorization = {
+      ...pending,
+      authorizationDetails: [
+        {
+          type: 'kilo_mcp_tool',
+          server: 'github',
+          actions: ['read_file', 'search_code'],
+          repo: 'Kilo-Org/cloud',
+          locations: ['https://example.com/a?b=1&c=2'],
+          max_usd: 2.5,
+        },
+        { type: 'kilo_mcp_tool' },
+      ],
+    };
+    // No `findConsent`: a remembered consent is never read, so it cannot approve these details.
+    const store = fakeStore({
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const shown = await step(store.access)(new Request(authorizeUrl), detailed, session);
+    if (shown.status !== 'interaction') throw new Error('expected the consent page, not a code');
+    const html = await shown.response.text();
+    // The full scope list stays beside the details, which read as the app's own description.
+    expect(html).toContain(
+      `<dt>Access requested</dt><dd><ul><li>${KILO_MCP_CATALOG_CONSENT_TEXT.replace("'", '&#39;')}</li></ul></dd>`
+    );
+    expect(html).toContain(
+      '<dt>How the app says it will use this access</dt><dd><ul id="consent-authorization-details"><li>MCP tool use: server github; tools read_file, search_code; repository Kilo-Org/cloud; locations https://example.com/a?b=1&amp;c=2; stated budget US$2.50.</li><li>MCP tool use, with no further details.</li></ul><p class="hint">The app sent these details. Kilo records them with the access but does not limit the access to them: allowing grants all the access requested above.</p></dd>'
+    );
+    expect(html).not.toContain('spending at most');
+    expect(
+      await step(store.access)(
+        new Request(authorizeUrl),
+        { ...detailed, oidc: { promptNone: true, nonce: null } },
+        session
+      )
+    ).toEqual({ status: 'refused', error: 'consent_required' });
+    // The confirm page's POST (no decision) shows the consent page again instead of approving.
+    const confirmed = await step(store.access)(
+      consentPost({ confirmation: confirmationOf(html) }),
+      detailed,
+      session
+    );
+    expect(confirmed.status).toBe('interaction');
+    const allowed = await step(store.access)(
+      consentPost({
+        decision: 'allow',
+        consent: KILO_MCP_CATALOG_READ_SCOPE,
+        confirmation: confirmationOf(html),
+      }),
+      detailed,
+      session
+    );
+    expect(allowed).toMatchObject({ status: 'approved', approval: { consentId: CONSENT_ID } });
+    expect(store.calls.map(call => call.method)).not.toContain('findConsent');
+    // The consent this approval writes is review-bound: it never approves a later request.
+    expect(store.calls.filter(call => call.method === 'grantConsent')).toEqual([
+      {
+        method: 'grantConsent',
+        input: expect.objectContaining({
+          scopes: [KILO_MCP_CATALOG_READ_SCOPE],
+          requiresReview: true,
+        }),
       },
     ]);
   });

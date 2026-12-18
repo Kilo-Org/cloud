@@ -360,14 +360,14 @@ function pinPageToSession(
  * session-ingest until the turn completes, so the persisted page lags the
  * live turn. A confirmed-running session resolves that empty page
  * immediately only when the page carries a usable event-log watermark: the
- * transport replays every stored event from that watermark, so the snapshot
- * (and the session switch) is not held for up to `ACTIVE_HISTORY_MAX_RETRIES`
- * seconds while the page stays empty for the whole turn. Without a watermark
- * there is no transport replay path, so the bounded history recovery keeps
- * reading until the page carries the persisted messages or the session stops
- * running. The liveness-grace recovery still runs for a session that is not
- * yet confirmed working and turns busy within the liveness window, where
- * persistence typically catches up quickly.
+ * transport seeds `fromId=0` and replays every stored event from the start,
+ * so the snapshot (and the session switch) is not held for up to
+ * `ACTIVE_HISTORY_MAX_RETRIES` seconds while the page stays empty for the
+ * whole turn. Without a watermark there is no transport replay path, so the
+ * bounded history recovery keeps reading until the page carries the persisted
+ * messages or the session stops running. The liveness-grace recovery still
+ * runs for a session that is not yet confirmed working and turns busy within
+ * the liveness window, where persistence typically catches up quickly.
  *
  * Both page outcomes forward the tRPC result's `watermarkEventId` (when the
  * server returned one) so the transport seeds its first WebSocket connect
@@ -426,12 +426,12 @@ async function fetchExtensionSessionSnapshotPage(
      *
      * A confirmed-working session resolves its empty page immediately only
      * when the page carries a usable event-log watermark: the transport
-     * seeds its first WebSocket connect from that watermark, so every stored
-     * event replays and the persisted transcript renders without the page
-     * retry. Without a watermark there is no replay path — the already
-     * persisted messages would stay invisible — so the bounded history
-     * recovery keeps reading until the page carries them or the session stops
-     * running.
+     * seeds its first WebSocket connect with `fromId=0`, so every stored
+     * event replays from the start and the persisted transcript renders
+     * without the page retry. Without a watermark there is no replay path —
+     * the already persisted messages would stay invisible — so the bounded
+     * history recovery keeps reading until the page carries them or the
+     * session stops running.
      *
      * A session that is not confirmed working gets the bounded liveness
      * probe: it re-checks `activeSessions.list` for a fixed number of reads
@@ -478,10 +478,10 @@ async function fetchExtensionSessionSnapshotPage(
 
   const history = pageHistory(result);
   /*
-   * Forward the event-log watermark from the tRPC result. The transport
-   * seeds its first WebSocket connect's `fromId` from the page watermark: a
-   * present watermark makes the DO replay every stored event, closing the
-   * gap between the page snapshot and the live stream when session-ingest
+   * Forward the event-log watermark from the tRPC result. A present
+   * watermark makes the transport seed its first WebSocket connect with
+   * `fromId=0` so the DO replays every stored event from the start, closing
+   * the gap between the page snapshot and the live stream when session-ingest
    * materialization lags a running turn. Dropping it here connects with
    * `replay=false`, and a reopened running session's already-persisted user
    * message never reaches the renderer even though the message API carries

@@ -255,7 +255,13 @@ export function UsageAnalyticsSidebar({
               ))}
             </SelectContent>
           </Select>
-          {showUsageControls && coverage !== undefined && <CoverageNote coverage={coverage} />}
+          {showUsageControls &&
+            coverage &&
+            Date.parse(coverage.endDate) < Date.parse(dateRange.endDate) && (
+              <p className="text-muted-foreground text-xs">
+                Usage after {formatUtcDateTime(coverage.endDate)} UTC may not appear yet.
+              </p>
+            )}
         </Section>
 
         {showUsageControls && (
@@ -402,25 +408,6 @@ export function UsageAnalyticsSidebar({
         )}
       </div>
     </aside>
-  );
-}
-
-function CoverageNote({ coverage }: { coverage: UsageCoverage | null }) {
-  if (!coverage) {
-    return <p className="text-muted-foreground text-xs">No usage history is available yet.</p>;
-  }
-  const start = formatUtcDateTime(coverage.startDate);
-  // Coverage ends after the current hour, unless usage is not processed that far yet.
-  if (Date.parse(coverage.endDate) > Date.now()) {
-    return (
-      <p className="text-muted-foreground text-xs">Usage history covers {start} UTC to now.</p>
-    );
-  }
-  const end = formatUtcDateTime(coverage.endDate);
-  return (
-    <p className="text-muted-foreground text-xs">
-      Usage history covers {start} to {end} UTC. More recent usage may not appear yet.
-    </p>
   );
 }
 

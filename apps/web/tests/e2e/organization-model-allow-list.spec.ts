@@ -341,7 +341,11 @@ test.describe('organization model allow list', () => {
       await keepDisabled.click();
       const input = await saveAndCaptureInput(page);
       expect(input.model_changes).toEqual({ enable: [], disable: [modelC] });
-      expect((await readSettings(id)).model_allow_list).toEqual([modelA]);
+      const settings = await readSettings(id);
+      expect(settings).not.toHaveProperty('model_allow_list');
+      expect(settings.model_deny_list?.toSorted()).toEqual([modelB, modelC]);
+      await expect(modelCheckbox(page, modelA)).toBeChecked();
+      await expect(modelCheckbox(page, modelC)).not.toBeChecked();
       await expect(keepDisabled).toHaveCount(0);
     });
   });

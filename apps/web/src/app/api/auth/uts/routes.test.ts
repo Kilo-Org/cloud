@@ -543,22 +543,29 @@ describe('UTS browser session routes', () => {
     expect(firstPair(response.headers.getSetCookie()[1] ?? '')).toMatch(/^kilo-web-binding-/);
   });
 
-  test('a loopback navigation through the Next dev bind starts at the registered Web origin', async () => {
-    const path = '/api/auth/uts/start?callbackPath=/profile';
-    const url = `http://0.0.0.0:3000${path}`;
-    const headers = {
-      host: 'localhost:3000',
-      'x-forwarded-host': 'localhost:3000',
-      'x-forwarded-proto': 'http',
-    };
-    const started = await start(navigation(url, headers));
-    expect(started.status).toBe(303);
-    const location = new URL(started.headers.get('Location') ?? '');
-    expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
-    expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
-    const cookies = started.headers.getSetCookie().map(firstPair);
-    expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
-  });
+  test.each(['0.0.0.0', '127.0.0.1'])(
+    'a navigation through the %s Next dev bind starts at the registered Web origin',
+    async bind => {
+      jest.replaceProperty(process, 'env', { ...process.env, NEXT_DEV_HOSTNAME: bind });
+      const path = '/api/auth/uts/start?callbackPath=/profile';
+      const url = `http://${bind}:3000${path}`;
+      const headers = {
+        host: 'localhost:3000',
+        'x-forwarded-host': 'localhost:3000',
+        'x-forwarded-proto': 'http',
+      };
+      const started = await start(navigation(url, headers));
+      expect(started.status).toBe(303);
+      const location = new URL(started.headers.get('Location') ?? '');
+      expect(`${location.origin}${location.pathname}`).toBe('http://localhost:8800/authorize');
+      expect(location.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+      const cookies = started.headers.getSetCookie().map(firstPair);
+      expect(cookies.some(pair => pair.startsWith('kilo-web-binding-'))).toBe(true);
+      expect((await start(navigation(url, { ...headers, host: '127.0.0.1:3000' }))).status).toBe(
+        403
+      );
+    }
+  );
 
   test('start refuses another origin and a conflicting forwarded host', async () => {
     expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);

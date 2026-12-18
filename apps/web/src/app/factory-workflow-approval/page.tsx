@@ -93,10 +93,10 @@ export default async function FactoryWorkflowApprovalPage({
       );
     }
 
-    const formFields = (
+    const formFields = (csrf: string) => (
       <>
         <input type="hidden" name="request" value={activation.data} />
-        <input type="hidden" name="csrf" value={approvalCsrf(setup, record, auth)} />
+        <input type="hidden" name="csrf" value={csrf} />
       </>
     );
     if (record.phase === 'revoked' || record.phase === 'denied' || record.phase === 'refused') {
@@ -126,7 +126,7 @@ export default async function FactoryWorkflowApprovalPage({
               : 'Return to Factory to check the activation status. You can withdraw this approval here.'}
           </p>
           <form method="post" action="/api/auth/factory/workflow-approval">
-            {formFields}
+            {formFields(approvalCsrf(setup, record, auth))}
             <Button type="submit" name="action" value="revoke" variant="destructive">
               {record.phase === 'revoking' ? 'Retry withdrawal' : 'Withdraw approval'}
             </Button>
@@ -139,7 +139,7 @@ export default async function FactoryWorkflowApprovalPage({
         <Frame title="Approval link expired">Return to Factory to start a new approval.</Frame>
       );
     }
-    const eligibility = await approvalEligibility(auth, record);
+    const eligibility = await approvalEligibility(auth, key, record);
     if (eligibility.status === 'sso_required') {
       return (
         <Frame title="Sign in with organization SSO">
@@ -213,7 +213,7 @@ export default async function FactoryWorkflowApprovalPage({
           action="/api/auth/factory/workflow-approval"
           className="flex flex-wrap gap-2"
         >
-          {formFields}
+          {formFields(approvalCsrf(setup, eligibility.approval, auth))}
           {canApprove && (
             <Button type="submit" name="action" value="approve">
               Approve workflow and spending

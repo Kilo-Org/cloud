@@ -266,6 +266,31 @@ function readLocalAppEnvFiles(): Record<string, string> {
   return vars;
 }
 
+export function localFactoryIdentityVars(
+  fileVars: Record<string, string> = readLocalAppEnvFiles(),
+  env: Record<string, string | undefined> = process.env
+): Record<string, string> {
+  const secret = env.FACTORY_IDENTITY_DEV_SECRET ?? fileVars.FACTORY_IDENTITY_DEV_SECRET;
+  if (!secret) return {};
+  const web = env.KILO_DEV_ORIGIN ?? fileVars.KILO_DEV_ORIGIN;
+  if (
+    !web ||
+    !/^http:\/\/localhost:[1-9]\d{0,4}$/.test(web) ||
+    ['APP_URL_OVERRIDE', 'NEXTAUTH_URL'].some(name => {
+      const configured = env[name] ?? fileVars[name];
+      return configured && configured !== web;
+    })
+  )
+    throw new Error('Factory requires the registered local Web origin');
+  return {
+    KILO_DEV_ORIGIN: web,
+    FACTORY_IDENTITY_DEV_SECRET: secret,
+    FACTORY_CLOUD_PORT: env.FACTORY_CLOUD_PORT ?? fileVars.FACTORY_CLOUD_PORT ?? '8788',
+    FACTORY_GITHUB_DEV_ORIGIN:
+      env.FACTORY_GITHUB_DEV_ORIGIN ?? fileVars.FACTORY_GITHUB_DEV_ORIGIN ?? '',
+  };
+}
+
 export function localGitHubAppIdentityVars(
   fileVars: Record<string, string> = readLocalAppEnvFiles(),
   env: Record<string, string | undefined> = process.env

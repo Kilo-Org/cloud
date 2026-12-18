@@ -235,6 +235,8 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     '/api/auth/uts/sso/initiate/',
     '/pages-auth',
     '/pages-auth/',
+    '/factory-auth',
+    '/factory-auth/?resume=fixture',
     '/api/auth/callback/google',
     '/api/auth/callback/google/',
     '/api/auth/callback',
@@ -287,14 +289,18 @@ describe('proxy CSP on self-contained UTS HTML routes', () => {
     }
   );
 
-  test.each(['/s/abc', '/s', '/auth/verify-magic-link'])(
-    'preserves no-referrer and SAMEORIGIN on %s',
-    async pathname => {
-      const response = await run(pathname);
-      expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
-      expect(response?.headers.get('referrer-policy')).toBe('no-referrer');
-    }
-  );
+  test.each([
+    '/s/abc',
+    '/s',
+    '/auth/verify-magic-link',
+    '/api/factory-auth/access',
+    '/api/factory-auth/exchange/',
+    '/api/factory-auth/ready',
+  ])('preserves no-referrer and SAMEORIGIN on %s', async pathname => {
+    const response = await run(pathname);
+    expect(response?.headers.get('x-frame-options')).toBe('SAMEORIGIN');
+    expect(response?.headers.get('referrer-policy')).toBe('no-referrer');
+  });
 
   test('preserves DENY framing on /app-shell/handoff/continue', async () => {
     const response = await run('/app-shell/handoff/continue');

@@ -36,12 +36,14 @@ import {
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { activeCanonicalGitHubInstallation } from '@/lib/integrations/db/predicates';
+import { liveFactoryRepositories } from '@kilocode/worker-utils/factory-dev-inventory';
 import {
   type Approval,
   type ApprovalBinding,
   type ApprovalRepository,
   canonicalUuid,
   deploymentId,
+  pinApprovalRepository,
   sameRepository,
 } from './approval-state';
 
@@ -77,7 +79,13 @@ export function factoryApprovalSetup(): FactoryApprovalSetup | null {
   const deployment = deploymentId.safeParse(process.env.FACTORY_WORKFLOW_DEV_DEPLOYMENT);
   const organizationId = canonicalUuid.safeParse(process.env.FACTORY_WORKFLOW_DEV_ORGANIZATION_ID);
   const secret = process.env.FACTORY_WORKFLOW_DEV_HANDOFF_SECRET;
-  if (!deployment.success || !organizationId.success || !secret || !/^[\w-]{43}$/.test(secret)) {
+  if (
+    !deployment.success ||
+    !organizationId.success ||
+    !secret ||
+    secret === process.env.FACTORY_IDENTITY_DEV_SECRET ||
+    !/^[\w-]{43}$/.test(secret)
+  ) {
     return null;
   }
   const decoded = Buffer.from(secret, 'base64url');
@@ -104,7 +112,13 @@ export function authenticatedFactoryRequest(setup: FactoryApprovalSetup, headers
   );
 }
 
-export async function currentRepository(binding: ApprovalBinding) {
+export async function currentRepository(
+  binding: ApprovalBinding,
+  previous?: ApprovalRepository | null
+) {
+  const liveInventory = !!process.env.FACTORY_IDENTITY_DEV_SECRET;
+  if (previous?.liveInventory && !liveInventory)
+    throw new Error('Inventory verification unavailable');
   const [member] = await db
     .select({
       payer: organizations.name,
@@ -128,6 +142,9 @@ export async function currentRepository(binding: ApprovalBinding) {
     .select({
       associationId: platform_integrations.id,
       installationId: github_app_installations.id,
+      externalId: github_app_installations.installation_id,
+      account: github_app_installations.account_login,
+      access: github_app_installations.repository_access,
       repositories: github_app_installations.repositories,
     })
     .from(platform_integrations)
@@ -140,6 +157,8 @@ export async function currentRepository(binding: ApprovalBinding) {
         eq(platform_integrations.owned_by_organization_id, binding.organizationId),
         eq(platform_integrations.integration_status, 'active'),
         isNull(platform_integrations.auth_invalid_at),
+        isNull(platform_integrations.owned_by_user_id),
+        eq(github_app_installations.account_type, 'Organization'),
         organizationWorkflowGitHubConnectionSql(),
         activeCanonicalGitHubInstallation(),
         inArray(github_app_installations.repository_access, ['all', 'selected'])
@@ -147,13 +166,37 @@ export async function currentRepository(binding: ApprovalBinding) {
     );
 
   const matches: ApprovalRepository[] = [];
-  for (const { associationId, installationId, repositories } of installations) {
-    for (const repo of repositories ?? []) {
+  for (const {
+    associationId,
+    installationId,
+    repositories,
+    externalId,
+    account,
+    access,
+  } of installations) {
+    let available: { id: string | number; full_name: string }[] = repositories ?? [];
+    if (liveInventory) {
+      const origin = process.env.FACTORY_GITHUB_DEV_ORIGIN;
+      if (!origin) throw new Error('Factory inventory not configured');
+      available =
+        (await liveFactoryRepositories(origin, {
+          id: externalId,
+          login: account,
+          access,
+          repositories,
+        })) ?? [];
+    }
+    for (const repo of available) {
       if (
         repo.full_name.toLowerCase() === binding.factory.repository &&
         /^[1-9][0-9]*$/.test(String(repo.id))
       ) {
-        matches.push({ associationId, installationId, repositoryId: String(repo.id) });
+        matches.push({
+          associationId,
+          installationId,
+          repositoryId: String(repo.id),
+          liveInventory: liveInventory ? true : undefined,
+        });
       }
     }
   }
@@ -176,7 +219,7 @@ export function isApprovalBrowser(
   );
 }
 
-export async function approvalEligibility(auth: FactoryBrowser, approval: Approval) {
+export async function approvalEligibility(auth: FactoryBrowser, key: string, approval: Approval) {
   try {
     await assertOrganizationSso(
       {
@@ -192,10 +235,12 @@ export async function approvalEligibility(auth: FactoryBrowser, approval: Approv
       return { status: 'sso_required' } as const;
     throw error;
   }
-  const current = await currentRepository(approval.binding);
-  return current && sameRepository(approval.repository, current.repository)
-    ? ({ status: 'eligible', payer: current.payer } as const)
-    : ({ status: 'ineligible' } as const);
+  const current = await currentRepository(approval.binding, approval.repository);
+  if (!current || !sameRepository(approval.repository, current.repository))
+    return { status: 'ineligible' } as const;
+  const verified = await pinApprovalRepository(key, approval, current.repository);
+  if (!verified) throw new Error('Approval changed during inventory verification');
+  return { status: 'eligible', payer: current.payer, approval: verified } as const;
 }
 
 export function approvalBrowserAuth(headers: Headers) {

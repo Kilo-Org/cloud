@@ -520,8 +520,8 @@ const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
  * Whether the request addressed `setup.appOrigin`. Its URL must name that origin exactly, and
  * every `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` it carries must agree with it: a
  * conflicting signal is refused, never substituted. One exception, in development only: `next dev`
- * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
- * counts when a host signal names the registered loopback host.
+ * builds the URL from its bind address (`0.0.0.0` by default or `127.0.0.1` when explicitly bound).
+ * The scheme and port must match, and a host signal must name the registered loopback host.
  */
 export function isAppOriginRequest(
   setup: BrowserSessionSetup,
@@ -533,7 +533,8 @@ export function isAppOriginRequest(
   const developmentBind =
     setup.environment === 'development' &&
     url.protocol === app.protocol &&
-    url.hostname === DEVELOPMENT_BIND_HOSTNAME &&
+    (url.hostname === DEVELOPMENT_BIND_HOSTNAME ||
+      (url.hostname === '127.0.0.1' && process.env.NEXT_DEV_HOSTNAME === '127.0.0.1')) &&
     url.port === app.port;
   if (!exact && !developmentBind) return false;
   const proto = request.headers.get('x-forwarded-proto');

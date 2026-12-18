@@ -66,6 +66,7 @@ const nextConfig = {
   // e.g. the final lines of the Terms paragraph. Hide it; compile and runtime
   // errors are still surfaced without the indicator.
   devIndicators: false,
+  logging: { incomingRequests: { ignore: [/factory-auth/i] } },
 
   // Matches the gateway routes' 1800s maxDuration. Next's default of 30s cuts off
   // AI gateway requests proxied to a local apps/ai-gateway. Vercel ignores this

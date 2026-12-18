@@ -255,6 +255,22 @@ export const WEB_API_TRPC_PARITY: Readonly<Record<string, WebApiParityEntry>> = 
     reason: 'metered_proxy',
     rationale: 'Metered, billable first-party user/org HTTP proxy to upstream Exa search API.',
   },
+  '/api/factory-auth/access': {
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale:
+      'Loopback-only Factory server call that rechecks a local login and organization access.',
+  },
+  '/api/factory-auth/exchange': {
+    status: 'excluded',
+    reason: 'sensitive_native_only',
+    rationale: 'Loopback-only exchange of a one-time browser handoff for a local Factory login.',
+  },
+  '/api/factory-auth/ready': {
+    status: 'excluded',
+    reason: 'internal_or_infra',
+    rationale: 'Authenticated loopback-only readiness probe for local Factory sign-in.',
+  },
   '/api/factory/instructions/[versionId]': {
     status: 'excluded',
     reason: 'binary_or_stream',

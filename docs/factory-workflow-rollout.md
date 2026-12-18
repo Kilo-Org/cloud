@@ -2,6 +2,56 @@
 
 The Cloud integration is for local qualification only. Keep hosted enrollment and dispatch disabled. The linked [Factory enrollment](https://github.com/Kilo-Org/factory/issues/177) and [executor](https://github.com/Kilo-Org/factory/issues/178) changes are separate. Factory's local Docker path does not use Kilo Web, STS, UTS, or Sandbox v1.
 
+## Local Factory sign-in and inventory
+
+Use an isolated development checkout, fresh synthetic data and the matching `kilo-dev` Factory client. No personal GitHub token, GitHub OAuth app, production account, Pages secret or Cloud Agent identity is required. Never enable shell tracing. Use a private shell or secret manager to supply matching values to the servers, never to Designer. Generate these **once** per run:
+
+```sh
+export FACTORY_IDENTITY_DEV_SECRET=$(node -p "require('node:crypto').randomBytes(32).toString('base64url')")
+export FACTORY_WORKFLOW_DEV_HANDOFF_SECRET=$(node -p "require('node:crypto').randomBytes(32).toString('base64url')")
+export FACTORY_CLOUD_PORT=8788
+export KILO_DEV_ORIGIN=http://localhost:3000
+export FACTORY_WORKFLOW_DEV_DEPLOYMENT=local-factory
+export FACTORY_WORKFLOW_DEV_ORGANIZATION_ID=11111111-1111-4111-8111-111111111111
+export FACTORY_IDENTITY_DEV_ORGANIZATION_IDS=$FACTORY_WORKFLOW_DEV_ORGANIZATION_ID
+export FACTORY_GITHUB_DEV_ORIGIN=http://127.0.0.1:4790
+export UTS_BROWSER_SESSIONS=on EMAIL_SIGNUPS_ENABLED=true
+```
+
+1. Follow [local setup](../DEVELOPMENT.md) with a disposable PostgreSQL and Redis. Run `pnpm dev:mock-github` in a separate terminal. Run `KILO_PORT_OFFSET=auto pnpm dev:env nextjs`, `pnpm test:db`, then set `KILO_DEV_ORIGIN` to the generated Web origin (including offset). Put the above settings in the worktree's ignored, mode-0600 `.env.development.local` **after** environment generation, without the `export` keyword, using the actual generated values, not shell expressions. Keep them out of tmux arguments. Use a fresh tmux server or ensure it has no conflicting environment. Run `KILO_PORT_OFFSET=auto pnpm dev:start nextjs`. Check `pnpm dev:status --json` for Web, Git Token Service and the [local identity stack](../DEVELOPMENT.md#local-identity-stack). The launcher pins Web and Git Token Service to loopback, rejects a conflicting Web origin, disables Web dev request traces for this session and writes only identity settings to Git Token Service's private dev vars. Use a trusted machine and dedicated browser profile: localhost cookies span ports, so Factory and UTS must be trusted local processes. Factory does not forward browser cookies to either adapter. Never use a tunnel or untrusted localhost service. Remove the added entries after testing.
+2. Prefer offset zero (Web 3000, Git Token Service 8802). With offset 400 use 3400 and 9202, respectively. UTS ports are fixed. For email sign-in the UTS Web resolver on localhost:3000 must reach this same Web instance; use zero offset or an isolated loopback forward from free port 3000 to the offset Web. Never use another worktree's resolver. Factory has its own port: the **only** callback is `http://localhost:8788/auth/callback`, or the same literal URL with `8788` replaced by the matching `FACTORY_CLOUD_PORT` on all three servers. Restart after changing settings.
+3. Sign in once at Web `/users/sign_in?uts=1` with a fresh synthetic email such as `factory-16084@example.test`. Use the local UTS development mailbox described in the identity guide to finish enrollment. Complete onboarding first. Obtain the verified subject from the new account's profile. In **this worktree's disposable database only**, set the psql variable `subject` to that ID and run:
+
+```sql
+BEGIN;
+INSERT INTO organizations (id, name) VALUES ('11111111-1111-4111-8111-111111111111', 'Dev Alpha');
+INSERT INTO organization_memberships (kilo_user_id, organization_id, role)
+VALUES (:'subject', '11111111-1111-4111-8111-111111111111', 'member');
+WITH app AS (
+  INSERT INTO github_app_installations
+    (github_app_type, installation_id, account_login, account_type, lifecycle_state, repository_access, repositories)
+  VALUES ('standard','1001','example-alpha','Organization','active','selected',
+    '[{"id":101,"name":"first","full_name":"example-alpha/first","private":true}]') RETURNING id
+)
+INSERT INTO platform_integrations (owned_by_organization_id, platform, integration_type, integration_status,
+  github_connection_role, github_app_type, platform_installation_id, github_installation_id)
+SELECT '11111111-1111-4111-8111-111111111111','github','app','active','workflow','standard','1001',id FROM app;
+COMMIT;
+```
+
+4. From Factory, install its pinned dependencies and run `FACTORY_CLOUD_IDENTITY=kilo-dev KILO_DEV_ORIGIN=http://localhost:3000 GIT_TOKEN_DEV_ORIGIN=http://localhost:8802 make start-cloud` with the same port, identity secret and workflow settings. The launcher probes Web `GET /api/factory-auth/ready` and Git Token Service `GET /factory/repositories/ready` with `Authorization: Bearer <FACTORY_IDENTITY_DEV_SECRET>`. Expect HTTP 200 and `{"contract":"factory-identity-v1","environment":"development"}` and `{"contract":"factory-repositories-v1","environment":"development"}` respectively. No fallback to fixture mode. Web exchanges a 60-second single-use S256 code. Server POSTs use the same bearer; Web access requires `loginId` and `kiloUserId`, inventory requires `X-Factory-Login-Id` and the exact verified subject, organization and integration. Never log login proofs or callback queries.
+5. Run `make stop-cloud` after the first migration. Use Factory's local D1 instructions, **not** the fixture database. Put the following in a private temporary SQL file, replacing `<subject>` with the exact verified ID. Run `node_modules/.bin/wrangler d1 execute DB --local --config deployment/cloud/wrangler.jsonc --persist-to .factory-cloud.local/kilo-dev --env-file /dev/null --file /path/to/private-seed.sql`. Sign-in never creates a workspace or grants ownership.
+
+```sql
+INSERT INTO hosted_workspaces (id, organization_id, name)
+VALUES ('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111','Dev Alpha');
+INSERT INTO hosted_memberships (workspace, kilo_user_id, role)
+VALUES ('33333333-3333-4333-8333-333333333333','<subject>','owner');
+```
+
+6. Repeat the start command, sign in with Kilo, select Dev Alpha and open Repositories. Only `example-alpha/first` should appear, never the unselected repo or installation 2002 (`example-beta/second`). For a second tenant repeat the Cloud seed with a distinct organization UUID, user, `2002`, `example-beta`, `202` and `second`; register both comma-separated UUIDs on Web. Remove the first user's Alpha membership in the disposable database and reload: access disappears. Sign out. This does not grant execution or spending authority. In this setup approved status additionally returns the verified `integrationId` after checking the live mock installation, including after sign-out. Never substitute an inventory login for workflow consent.
+7. Stop with `make stop-cloud`, `pnpm dev:stop` and stop the mock and any loopback forward. Remove the private seed and generated `.wrangler/dev-auth/git-token-service.dev.vars`, discard only the disposable test data, close the private shell and clear local browser state. Do not migrate or delete an existing user's Docker or fixture data.
+
 ## Local Consent Handoff
 
 Start the [local identity stack](../DEVELOPMENT.md#local-identity-stack) and run Web on loopback with `UTS_BROWSER_SESSIONS=on` and local Redis for approval state. Use a synthetic organization in the Sandbox allowlists and the local Factory workflow policy in UTS. Set `FACTORY_WORKFLOW_DEV_DEPLOYMENT`, `FACTORY_WORKFLOW_DEV_ORGANIZATION_ID`, and `FACTORY_WORKFLOW_DEV_HANDOFF_SECRET` on Web. Use a dedicated secret of 32 random bytes encoded as unpadded base64url. Share it with the local Factory **server** only, never with Designer or the browser. Do not use these settings to enable a Vercel deployment.

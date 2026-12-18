@@ -11,6 +11,7 @@ import {
   approvalPath,
   handoffRequestSchema,
   insertApproval,
+  pinApprovalRepository,
   readApproval,
   revokeApproval,
   sameBinding,
@@ -43,17 +44,25 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
       );
   }
 
-  const current = await currentRepository(record.binding);
+  const current = await currentRepository(record.binding, record.repository);
   if (!current || !sameRepository(record.repository, current.repository)) {
     return reportRevocation(
       await revokeApproval(key, record, row => revokeFactoryGrant(setup, row))
     );
   }
-  const grantId = await recoverFactoryGrant(setup, record);
-  const verifiedApproval =
-    grantId !== null && record.phase === 'issuing'
-      ? await transitionApproval(key, record, 'approved')
+  const pinned =
+    record.phase === 'approved'
+      ? await pinApprovalRepository(key, record, current.repository)
       : record;
+  const grantId = pinned ? await recoverFactoryGrant(setup, pinned) : null;
+  const recovered =
+    grantId !== null && record.phase === 'issuing'
+      ? await pinApprovalRepository(key, record, current.repository)
+      : pinned;
+  const verifiedApproval =
+    recovered?.phase === 'issuing' && grantId !== null
+      ? await transitionApproval(key, recovered, 'approved')
+      : recovered;
   const currentApproval = await readApproval(key);
   if (!currentApproval || !sameBinding(currentApproval.binding, record.binding)) {
     return reply({ status: 'unconfirmed' });
@@ -64,6 +73,7 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
     );
   }
   if (currentApproval.phase === 'revoked') return reply({ status: 'revoked' });
+  if (!pinned) return reply({ status: 'unconfirmed' });
   if (grantId === null) {
     const status =
       currentApproval.phase === 'refused'
@@ -85,7 +95,17 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
     return reply({ status: 'unconfirmed' });
   }
   const { organizationId, factory, workflowRevision } = record.binding;
-  return reply({ status: 'approved', grantId, organizationId, factory, workflowRevision });
+  const integrationId = current.repository.liveInventory
+    ? current.repository.associationId
+    : undefined;
+  return reply({
+    status: 'approved',
+    grantId,
+    organizationId,
+    integrationId,
+    factory,
+    workflowRevision,
+  });
 }
 
 export async function POST(request: Request) {
@@ -123,7 +143,7 @@ export async function POST(request: Request) {
 
     if (record && record.phase !== 'pending')
       return reply({ error: 'activation_already_used' }, 409);
-    const current = await currentRepository(binding);
+    const current = await currentRepository(binding, record?.repository);
     if (!current) return reply({ error: 'not_eligible' }, 403);
     record ??= await insertApproval(key, binding, current.repository);
     if (!sameBinding(record.binding, binding)) return reply({ error: 'binding_conflict' }, 409);
@@ -132,6 +152,8 @@ export async function POST(request: Request) {
     }
     if (!sameRepository(record.repository, current.repository))
       return reply({ error: 'repository_changed' }, 409);
+    if (!(await pinApprovalRepository(key, record, current.repository)))
+      return reply({ error: 'approval_unavailable' }, 503);
     return reply({
       status: 'pending',
       approvalUrl: new URL(approvalPath(activation), setup.browser.appOrigin).href,

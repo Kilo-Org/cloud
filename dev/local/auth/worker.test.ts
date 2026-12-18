@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
 import { localWorkloads } from './local-workloads.js';
+import { localFactoryIdentityVars } from './state.js';
 import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -88,6 +89,35 @@ void test('local Session Ingest receives the shared NextAuth secret its verifier
   const granted = localWorkloads['session-ingest']?.secrets ?? [];
   assert.ok(granted.includes('NEXTAUTH_SECRET'));
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
+});
+
+void test('local Factory inventory needs explicit registration and never receives approval credentials', () => {
+  const web = 'http://localhost:3400';
+  const settings = {
+    FACTORY_WORKFLOW_DEV_HANDOFF_SECRET: 'separate',
+    FACTORY_CLOUD_PORT: '9788',
+    KILO_DEV_ORIGIN: web,
+  };
+  assert.deepEqual(localFactoryIdentityVars(settings, {}), {});
+  assert.throws(() => localFactoryIdentityVars({}, { FACTORY_IDENTITY_DEV_SECRET: 'identity' }));
+  assert.throws(() =>
+    localFactoryIdentityVars(settings, {
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      APP_URL_OVERRIDE: 'http://localhost:3000',
+    })
+  );
+  assert.deepEqual(
+    localFactoryIdentityVars(settings, {
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      FACTORY_GITHUB_DEV_ORIGIN: 'http://127.0.0.1:4790',
+    }),
+    {
+      KILO_DEV_ORIGIN: web,
+      FACTORY_CLOUD_PORT: '9788',
+      FACTORY_IDENTITY_DEV_SECRET: 'identity',
+      FACTORY_GITHUB_DEV_ORIGIN: 'http://127.0.0.1:4790',
+    }
+  );
 });
 
 void test('local Git token service excludes production AWS federation', () => {

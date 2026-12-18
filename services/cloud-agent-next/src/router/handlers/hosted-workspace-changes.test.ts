@@ -289,6 +289,77 @@ describe('getHostedWorkspaceChanges', () => {
     });
   });
 
+  it('assigns nested repositories by longest path prefix while preserving output order', async () => {
+    const files = [
+      savedFile('web/packages/app/src/index.ts'),
+      savedFile('web/pages/docs.tsx'),
+      savedFile('web-other/readme.md'),
+      savedFile('src/app.ts'),
+    ];
+    const repositories: NonNullable<WorktreeChangesSnapshot['repositories']> = [
+      { path: 'web', repoFullName: 'acme/web', comparison, truncated: false },
+      { path: '', repoFullName: 'acme/mono', comparison, truncated: false },
+      { path: 'web/packages/app', repoFullName: 'acme/app', comparison, truncated: false },
+    ];
+    const saved = snapshot(files, { repositories });
+    const test = fixture({
+      stubs: {
+        [firstSession]: stub({
+          getWorktreeChangeStates: vi
+            .fn()
+            .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+        }),
+      },
+    });
+
+    const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+
+    expect(result.status).toBe('captured');
+    expect(
+      result.comparisons?.map(entry => ({
+        path: entry.repository?.path,
+        files: entry.files.map(file => file.path),
+      }))
+    ).toEqual([
+      { path: 'web', files: ['web/pages/docs.tsx'] },
+      { path: '', files: ['web-other/readme.md', 'src/app.ts'] },
+      { path: 'web/packages/app', files: ['web/packages/app/src/index.ts'] },
+    ]);
+  });
+
+  it('sorts repository matchers once outside the per-file loop', async () => {
+    const repositories: NonNullable<WorktreeChangesSnapshot['repositories']> = Array.from(
+      { length: 8 },
+      (_, index) => ({
+        path: index === 0 ? '' : `repo-${index}`,
+        repoFullName: `acme/repo-${index}`,
+        comparison,
+        truncated: false,
+      })
+    );
+    const files = Array.from({ length: 25 }, (_, index) =>
+      savedFile(index % 2 === 0 ? `repo-${1 + (index % 7)}/file-${index}.ts` : `src/file-${index}.ts`)
+    );
+    const saved = snapshot(files, { repositories });
+    const test = fixture({
+      stubs: {
+        [firstSession]: stub({
+          getWorktreeChangeStates: vi
+            .fn()
+            .mockResolvedValue({ snapshot: saved, states: statesFor(files) }),
+        }),
+      },
+    });
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    try {
+      const result = await test.caller.getHostedWorkspaceChanges({ workspaceId });
+      expect(result.status).toBe('captured');
+      expect(sortSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      sortSpy.mockRestore();
+    }
+  });
+
   it('preserves save-time truncation on every multi-repository comparison', async () => {
     const files = [savedFile('src/app.ts')];
     const saved = snapshot(files, {

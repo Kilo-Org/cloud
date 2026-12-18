@@ -5,7 +5,6 @@ import path from 'node:path';
 import type { ExecResult, ProcessOptions } from '../utils.js';
 import {
   closePinnedDescriptor,
-  linkPinnedFileToDirectory,
   openPinnedDirectory,
   openPinnedDirectoryAt,
   openPinnedFileAt,
@@ -22,6 +21,7 @@ const LOOSE_OBJECT = /^[0-9a-f]{38}$/;
 const SNAPSHOT_DIRECTORY_MODE = 0o750;
 const SNAPSHOT_FILE_MODE = 0o640;
 const SNAPSHOT_YIELD_INTERVAL = 64;
+const SNAPSHOT_MAX_ENTRIES = 10_000;
 
 type LocalSeed = {
   objects: string;
@@ -30,6 +30,21 @@ type LocalSeed = {
 
 function yieldSnapshot(): Promise<void> {
   return new Promise(resolve => setImmediate(resolve));
+}
+
+async function readSnapshotDirectory(fd: number): Promise<string[] | null> {
+  const directory = await fs.opendir(pinnedDescriptorPath(fd));
+  const entries: string[] = [];
+  try {
+    for (;;) {
+      const entry = await directory.read();
+      if (entry === null) return entries;
+      if (entries.length >= SNAPSHOT_MAX_ENTRIES) return null;
+      entries.push(entry.name);
+    }
+  } finally {
+    await directory.close();
+  }
 }
 
 async function createSnapshotDirectory(directory: string, gid: number): Promise<void> {
@@ -41,23 +56,18 @@ async function createSnapshotDirectory(directory: string, gid: number): Promise<
 async function placeSnapshotFile(
   sourceFd: number,
   destinationDirectory: string,
-  destinationDirectoryFd: number,
   name: string,
   gid: number
 ): Promise<void> {
-  if (linkPinnedFileToDirectory(sourceFd, destinationDirectoryFd, name)) return;
   const destination = path.join(destinationDirectory, name);
-  await fs.copyFile(
-    pinnedDescriptorPath(sourceFd),
-    destination,
-    fsConstants.COPYFILE_FICLONE
-  );
+  await fs.copyFile(pinnedDescriptorPath(sourceFd), destination, fsConstants.COPYFILE_FICLONE);
   await fs.chown(destination, -1, gid);
   await fs.chmod(destination, SNAPSHOT_FILE_MODE);
 }
 
 async function snapshotInfoDirectory(infoFd: number): Promise<boolean> {
-  const entries = await fs.readdir(pinnedDescriptorPath(infoFd));
+  const entries = await readSnapshotDirectory(infoFd);
+  if (entries === null) return false;
   return !entries.includes('alternates') && !entries.includes('http-alternates');
 }
 
@@ -67,30 +77,24 @@ async function snapshotPackDirectory(
   gid: number
 ): Promise<boolean> {
   await createSnapshotDirectory(destinationDirectory, gid);
-  const destination = await fs.open(
-    destinationDirectory,
-    fsConstants.O_RDONLY | fsConstants.O_DIRECTORY
-  );
-  try {
-    let processed = 0;
-    for (const entry of await fs.readdir(pinnedDescriptorPath(sourceFd))) {
-      if (entry.endsWith('.promisor')) return false;
-      const fileFd = openPinnedFileAt(sourceFd, entry);
-      if (fileFd === null) return false;
-      try {
-        const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-        if (!stat.isFile()) return false;
-        await placeSnapshotFile(fileFd, destinationDirectory, destination.fd, entry, gid);
-      } finally {
-        closePinnedDescriptor(fileFd);
-      }
-      processed += 1;
-      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
+  const entries = await readSnapshotDirectory(sourceFd);
+  if (entries === null) return false;
+  let processed = 0;
+  for (const entry of entries) {
+    if (entry.endsWith('.promisor')) return false;
+    const fileFd = openPinnedFileAt(sourceFd, entry);
+    if (fileFd === null) return false;
+    try {
+      const stat = await fs.stat(pinnedDescriptorPath(fileFd));
+      if (!stat.isFile()) return false;
+      await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
+    } finally {
+      closePinnedDescriptor(fileFd);
     }
-    return true;
-  } finally {
-    await destination.close();
+    processed += 1;
+    if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
   }
+  return true;
 }
 
 async function snapshotLooseDirectory(
@@ -104,31 +108,25 @@ async function snapshotLooseDirectory(
   try {
     const destinationDirectory = path.join(destinationObjects, name);
     await createSnapshotDirectory(destinationDirectory, gid);
-    const destination = await fs.open(
-      destinationDirectory,
-      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY
-    );
-    try {
-      let processed = 0;
-      for (const entry of await fs.readdir(pinnedDescriptorPath(sourceFd))) {
-        const fileFd = openPinnedFileAt(sourceFd, entry);
-        if (fileFd === null) return false;
-        try {
-          const stat = await fs.stat(pinnedDescriptorPath(fileFd));
-          if (!stat.isFile()) return false;
-          if (LOOSE_OBJECT.test(entry)) {
-            await placeSnapshotFile(fileFd, destinationDirectory, destination.fd, entry, gid);
-          }
-        } finally {
-          closePinnedDescriptor(fileFd);
+    const entries = await readSnapshotDirectory(sourceFd);
+    if (entries === null) return false;
+    let processed = 0;
+    for (const entry of entries) {
+      const fileFd = openPinnedFileAt(sourceFd, entry);
+      if (fileFd === null) return false;
+      try {
+        const stat = await fs.stat(pinnedDescriptorPath(fileFd));
+        if (!stat.isFile()) return false;
+        if (LOOSE_OBJECT.test(entry)) {
+          await placeSnapshotFile(fileFd, destinationDirectory, entry, gid);
         }
-        processed += 1;
-        if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
+      } finally {
+        closePinnedDescriptor(fileFd);
       }
-      return true;
-    } finally {
-      await destination.close();
+      processed += 1;
+      if (processed % SNAPSHOT_YIELD_INTERVAL === 0) await yieldSnapshot();
     }
+    return true;
   } finally {
     closePinnedDescriptor(sourceFd);
   }
@@ -152,7 +150,9 @@ async function snapshotObjectStore(
     let sawInfo = false;
     let sawPack = false;
     let processed = 0;
-    for (const entry of await fs.readdir(pinnedDescriptorPath(objectsFd))) {
+    const entries = await readSnapshotDirectory(objectsFd);
+    if (entries === null) return false;
+    for (const entry of entries) {
       if (entry === 'info') {
         const infoFd = openPinnedDirectoryAt(objectsFd, entry);
         if (infoFd === null) return false;

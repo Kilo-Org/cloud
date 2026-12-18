@@ -287,9 +287,17 @@ it('negotiates incremental isolated fetches without creating a bundle', async ()
           const alternates = (
             await fs.readFile(path.join(bare, 'objects', 'info', 'alternates'), 'utf8')
           ).trim();
-          expect(
-            path.relative(fixture.checkout, alternates).startsWith('..')
-          ).toBe(true);
+          expect(path.relative(fixture.checkout, alternates).startsWith('..')).toBe(true);
+          const objectPath = path.join(
+            fixture.oldRevision.slice(0, 2),
+            fixture.oldRevision.slice(2)
+          );
+          const sourceStat = await fs.stat(
+            path.join(fixture.checkout, '.git', 'objects', objectPath)
+          );
+          const snapshotStat = await fs.stat(path.join(alternates, objectPath));
+          expect(snapshotStat.ino).not.toBe(sourceStat.ino);
+          expect(snapshotStat.mode & 0o777).toBe(0o640);
           const counted = await git(['count-objects', '-v'], {
             cwd: bare,
             inheritEnv: false,
@@ -433,10 +441,7 @@ const fallbackCases = [
     mutate: async (checkout: string) => {
       const fanout = path.join(checkout, '.git', 'objects', 'ab');
       await fs.mkdir(fanout, { recursive: true });
-      await fs.symlink(
-        path.join(checkout, 'untrusted'),
-        path.join(fanout, 'c'.repeat(38))
-      );
+      await fs.symlink(path.join(checkout, 'untrusted'), path.join(fanout, 'c'.repeat(38)));
     },
   },
   {
@@ -446,6 +451,15 @@ const fallbackCases = [
         path.join(checkout, '.git', 'objects', 'info', 'http-alternates'),
         'https://example.test/objects\n'
       );
+    },
+  },
+  {
+    name: 'an oversized objects info directory',
+    mutate: async (checkout: string) => {
+      const info = path.join(checkout, '.git', 'objects', 'info');
+      for (let index = 0; index <= 10_000; index++) {
+        await fs.writeFile(path.join(info, `entry-${index}`), '');
+      }
     },
   },
   { name: 'a shallow clone', shallow: true, mutate: async () => {} },

@@ -449,32 +449,6 @@ export function openPinnedFileAt(parentFd: number, name: string): number | null 
   return fd >= 0 ? fd : null;
 }
 
-/**
- * Hardlinks a pinned file into a pinned destination directory. The source is
- * addressed through its descriptor (`/proc/self/fd`), so a swapped source path
- * cannot redirect the link. Returns false when the platform cannot link it.
- */
-export function linkPinnedFileToDirectory(
-  fileFd: number,
-  destinationDirFd: number,
-  name: string
-): boolean {
-  if (process.platform !== 'linux') return false;
-  const libc = loadLibc();
-  if (libc === null) return false;
-  const AT_FDCWD = -100;
-  const AT_SYMLINK_FOLLOW = 0x400;
-  return (
-    libc.linkat(
-      AT_FDCWD,
-      cstring(pinnedDescriptorPath(fileFd)),
-      destinationDirFd,
-      cstring(name),
-      AT_SYMLINK_FOLLOW
-    ) === 0
-  );
-}
-
 export function closePinnedDescriptor(fd: number): void {
   try {
     fs.closeSync(fd);

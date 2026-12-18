@@ -2733,11 +2733,14 @@ tunnel response, as on the Containers path.
   each HTTP stream, so at most 32 MiB for 128 streams. Fixed receive storage coalesces DATA frames;
   one-byte frames cannot retain one array per byte. Completed unread responses keep their slots
   through tunnel replacement and late resets until the browser drains or cancels them.
-  This is a receive-storage bound, not a total isolate-memory bound. It reads a request body only within the
-  wrapper's credit, and a waiting request holds no body bytes. On each side a body pump also holds
-  one source read while it waits for credit. WebSocket messages have no credit: each message is at
-  most 1 MiB, and the runtime send buffers hold the rest, so the WebSocket relay has no total
-  bound. A body that breaks after the head resets the stream, and the browser sees a broken body.
+  This is a receive-storage bound, not a total isolate-memory bound. It reads a request body only
+  within the wrapper's credit. While a stream's first attempt is unacknowledged, it keeps at most
+  one 256 KiB window of sent request bytes in a single coalesced buffer for replay, so many small
+  body chunks cannot retain one array per chunk; a request that has sent no bytes holds none. On
+  each side a body pump also holds one source read while it waits for credit. WebSocket messages
+  have no credit: each message is at most 1 MiB, and the runtime send buffers hold the rest, so the
+  WebSocket relay has no total bound. A body that breaks after the head resets the stream, and the
+  browser sees a broken body.
 - **Wrapper body memory (open limit).** The wrapper has no bound for request or response bodies.
   Bun's `fetch` reads the loopback response ahead of the DO's credit, and Bun's `node:http` client
   does the same. `fetch` also pulls a streamed request body before the dev server reads it, so the

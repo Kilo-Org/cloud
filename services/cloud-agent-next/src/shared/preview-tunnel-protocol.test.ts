@@ -7,10 +7,13 @@ import {
   decodeWorkerTunnelFrame,
   decodeWrapperTunnelFrame,
   encodePreviewTunnelFrame,
+  isValidPreviewTunnelOpen,
+  isValidPreviewTunnelWebSocketOpen,
   parsePreviewTunnelName,
   previewResponseHasNoBody,
   previewTunnelName,
   previewTunnelUrl,
+  setPreviewTunnelFrameStream,
   type PreviewTunnelFrame,
 } from './preview-tunnel-protocol.js';
 
@@ -131,6 +134,90 @@ describe('preview tunnel frame codec', () => {
   it('refuses an open for a port outside the preview range', () => {
     const open = { port: 80, method: 'GET', path: '/', headers: [] };
     expect(violation(decodeWorkerTunnelFrame(raw(1, 1, json(open))))).toBe(1008);
+  });
+
+  it('validates plain open payloads as the strict schemas do', () => {
+    const opens: unknown[] = [
+      { port: 5173, method: 'GET', path: '/', headers: [] },
+      { port: 3000, method: 'POST', path: '/a?b=1', headers: [['x', 'y']] },
+      { port: 80, method: 'GET', path: '/', headers: [] },
+      { port: 65536, method: 'GET', path: '/', headers: [] },
+      { port: 3000.5, method: 'GET', path: '/', headers: [] },
+      { port: '3000', method: 'GET', path: '/', headers: [] },
+      { port: 3000, method: '', path: '/', headers: [] },
+      { port: 3000, method: 'GET POST', path: '/', headers: [] },
+      { port: 3000, method: 'A'.repeat(17), path: '/', headers: [] },
+      { port: 3000, method: 'GET', path: 'relative', headers: [] },
+      { port: 3000, method: 'GET', path: '', headers: [] },
+      { port: 3000, method: 'GET', path: '/', headers: [['x']] },
+      { port: 3000, method: 'GET', path: '/', headers: [['x', 1]] },
+      { port: 3000, method: 'GET', path: '/', headers: 'x' },
+      { port: 3000, method: 'GET', path: '/', headers: [], extra: 1 },
+      { port: 3000, method: 'GET', path: '/', headers: [], extra: undefined },
+      { port: 3000, method: 'GET', path: '/', headers: [], extra: () => undefined },
+      { port: 3000, method: 'GET', path: '/', headers: [] },
+      null,
+      [],
+      'open',
+    ];
+    for (const open of opens) {
+      const result = decodeWorkerTunnelFrame(raw(1, 1, json(open)));
+      expect(isValidPreviewTunnelOpen(open)).toBe(result.ok);
+    }
+  });
+
+  it('validates plain WebSocket open payloads as the strict schemas do', () => {
+    const opens: unknown[] = [
+      { port: 5173, path: '/hmr', headers: [], protocols: ['vite-hmr'] },
+      { port: 5173, path: '/hmr', headers: [], protocols: [] },
+      { port: 5173, path: '/hmr', headers: [], protocols: Array(32).fill('p') },
+      { port: 5173, path: '/hmr', headers: [], protocols: Array(33).fill('p') },
+      { port: 5173, path: '/hmr', headers: [], protocols: [1] },
+      { port: 5173, path: '/hmr', headers: [], protocols: 'p' },
+      { port: 5173, path: '/hmr', headers: [], protocols: [], method: 'GET' },
+      { port: 5173, path: 'hmr', headers: [], protocols: [] },
+      { port: 5173, path: '/hmr', headers: [['x', 'y']], protocols: [] },
+      { port: 80, path: '/hmr', headers: [], protocols: [] },
+      null,
+    ];
+    for (const open of opens) {
+      const result = decodeWorkerTunnelFrame(raw(7, 1, json(open)));
+      expect(isValidPreviewTunnelWebSocketOpen(open)).toBe(result.ok);
+    }
+  });
+
+  it('rejects open payloads that are not plain JSON objects and arrays', () => {
+    const valid = { port: 5173, method: 'GET', path: '/', headers: [] };
+    const nonEnumerable = { ...valid };
+    Object.defineProperty(nonEnumerable, 'port', { value: 5173, enumerable: false });
+    expect(isValidPreviewTunnelOpen(nonEnumerable)).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, toJSON: () => valid })).toBe(false);
+    expect(isValidPreviewTunnelOpen({ ...valid, port: Object(5173) })).toBe(false);
+    expect(
+      isValidPreviewTunnelOpen({
+        ...valid,
+        headers: Object.assign([['x', 'y']], { toJSON: () => valid }),
+      })
+    ).toBe(false);
+  });
+
+  it('stamps a stream id into an encoded frame header without re-encoding', () => {
+    const encoded = encodePreviewTunnelFrame({
+      type: 'open',
+      stream: 0,
+      open: { port: 5173, method: 'GET', path: '/', headers: [] },
+    });
+    const copy = encoded.slice();
+    setPreviewTunnelFrameStream(copy, 42);
+    expect([...encoded.subarray(0, 5)]).toEqual([1, 0, 0, 0, 0]);
+    expect(decodeWorkerTunnelFrame(copy)).toEqual({
+      ok: true,
+      frame: {
+        type: 'open',
+        stream: 42,
+        open: { port: 5173, method: 'GET', path: '/', headers: [] },
+      },
+    });
   });
 
   it('will not encode a frame over its bound', () => {

@@ -1,10 +1,12 @@
 import {
+  PREVIEW_TUNNEL_DATA_MAX_BYTES,
+  PREVIEW_TUNNEL_WINDOW_BYTES,
   previewResponseHasNoBody,
   type PreviewTunnelFrame,
   type PreviewTunnelHead,
   type PreviewTunnelResetCode,
 } from '../shared/preview-tunnel-protocol.js';
-import { CreditGate, InboundBody, pumpBody } from '../shared/preview-tunnel-stream.js';
+import { CreditGate, InboundBody } from '../shared/preview-tunnel-stream.js';
 import { failureForReset, type PreviewTunnelFailure } from './failures.js';
 import { AckWait, type TunnelPort, type TunnelStream } from './tunnel-state.js';
 
@@ -15,6 +17,14 @@ export type HttpStreamHead =
 function streamClosed(): Error {
   return new Error('Preview stream closed');
 }
+
+type RequestBodySink = {
+  takeRequestCredit(bytes: number): Promise<void>;
+  sendRequestData(bytes: Uint8Array): boolean;
+  sendRequestEnd(): boolean;
+  /** Resets the stream and settles its acknowledgement immediately. */
+  failRequestBody(): void;
+};
 
 /**
  * One HTTP request on the tunnel. The request body goes out within the
@@ -70,22 +80,25 @@ export class HttpTunnelStream implements TunnelStream {
     }, ms);
   }
 
-  /** Sends the request body within the credit, then the end. */
-  async sendRequestBody(body: ReadableStream<Uint8Array> | null): Promise<void> {
+  takeRequestCredit(bytes: number): Promise<void> {
+    return this.gate.take(bytes);
+  }
+
+  sendRequestData(bytes: Uint8Array): boolean {
+    if (this.done) return false;
+    return this.tunnel.send({ type: 'data', stream: this.id, bytes });
+  }
+
+  sendRequestEnd(): boolean {
+    if (this.done) return false;
+    return this.tunnel.send({ type: 'end', stream: this.id });
+  }
+
+  failRequestBody(): void {
     if (this.done) return;
-    if (body !== null) {
-      try {
-        await pumpBody(body, this.gate, bytes => {
-          if (!this.tunnel.send({ type: 'data', stream: this.id, bytes })) throw streamClosed();
-        });
-      } catch {
-        if (this.done) return;
-        this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
-        this.failLocally('unavailable');
-        return;
-      }
-    }
-    if (!this.done) this.tunnel.send({ type: 'end', stream: this.id });
+    this.tunnel.send({ type: 'reset', stream: this.id, code: 'cancelled' });
+    this.ack.fail();
+    this.failLocally('unavailable');
   }
 
   onFrame(frame: PreviewTunnelFrame): string | null {
@@ -197,5 +210,235 @@ export class HttpTunnelStream implements TunnelStream {
     const release = this.releaseSlot;
     this.releaseSlot = null;
     release?.();
+  }
+}
+
+/**
+ * Pumps one HTTP request body over whichever stream attempt is currently
+ * attached. Data and end frames go out as soon as the initial receive window
+ * allows, before the wrapper's acknowledgement. While the first attempt is
+ * unacknowledged, at most one window of sent chunks is kept so a dead-tunnel
+ * retry can replay them without losing bytes.
+ */
+export class RequestBodyPipeline {
+  private started = false;
+  private sink: RequestBodySink | null = null;
+  private activeSink: RequestBodySink | null = null;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  private sinkWaiters: Array<() => void> = [];
+  /** Coalesced bytes sent before the first acknowledgement, capped at one window. */
+  private replay: Uint8Array | null = null;
+  private replayBytes = 0;
+  private buffering = true;
+  private endSent = false;
+  private aborted = false;
+  private errored = false;
+
+  constructor(private readonly body: ReadableStream<Uint8Array> | null) {}
+
+  attach(sink: RequestBodySink): void {
+    if (this.aborted || this.errored) {
+      sink.failRequestBody();
+      return;
+    }
+    if (!this.started) {
+      this.started = true;
+      this.activeSink = sink;
+      this.sink = sink;
+      void this.pump();
+      return;
+    }
+    const replay = this.replay;
+    const replayBytes = this.replayBytes;
+    const endSent = this.endSent;
+    this.clearReplay();
+    this.buffering = false;
+    this.activeSink = sink;
+    void this.replayAndAttach(sink, replay, replayBytes, endSent);
+  }
+
+  acknowledged(): void {
+    this.buffering = false;
+    this.clearReplay();
+  }
+
+  detach(): void {
+    this.sink = null;
+    this.activeSink = null;
+  }
+
+  abort(): void {
+    if (this.aborted) return;
+    this.aborted = true;
+    this.sink = null;
+    this.activeSink = null;
+    this.clearReplay();
+    this.wakeSinkWaiters();
+    const reader = this.reader;
+    if (reader !== null) void reader.cancel().catch(() => undefined);
+  }
+
+  private async pump(): Promise<void> {
+    if (this.body !== null) {
+      const reader = this.body.getReader();
+      this.reader = reader;
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (this.aborted || this.errored) return;
+          if (next.done) break;
+          const chunk = next.value;
+          for (let offset = 0; offset < chunk.byteLength; offset += PREVIEW_TUNNEL_DATA_MAX_BYTES) {
+            const part = chunk.subarray(
+              offset,
+              Math.min(offset + PREVIEW_TUNNEL_DATA_MAX_BYTES, chunk.byteLength)
+            );
+            if (!(await this.sendPart(part))) return;
+          }
+        }
+      } catch (error) {
+        await this.failBody(reader, error);
+        return;
+      } finally {
+        if (this.reader === reader) this.reader = null;
+        reader.releaseLock();
+      }
+    }
+    if (this.aborted || this.errored) return;
+    try {
+      await this.sendEnd();
+    } catch {
+      this.failSink();
+    }
+  }
+
+  private async failBody(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    error: unknown
+  ): Promise<void> {
+    if (this.aborted || this.errored) return;
+    this.errored = true;
+    const sink = this.activeSink ?? this.sink;
+    this.sink = null;
+    this.activeSink = null;
+    this.clearReplay();
+    sink?.failRequestBody();
+    await reader.cancel(error).catch(() => undefined);
+    this.wakeSinkWaiters();
+  }
+
+  private failSink(sink?: RequestBodySink | null): void {
+    if (this.aborted || this.errored) return;
+    this.errored = true;
+    const target = sink ?? this.activeSink ?? this.sink;
+    this.sink = null;
+    this.activeSink = null;
+    this.clearReplay();
+    target?.failRequestBody();
+    const reader = this.reader;
+    if (reader !== null) void reader.cancel().catch(() => undefined);
+    this.wakeSinkWaiters();
+  }
+
+  private async replayAndAttach(
+    sink: RequestBodySink,
+    replay: Uint8Array | null,
+    replayBytes: number,
+    endSent: boolean
+  ): Promise<void> {
+    try {
+      if (replay !== null) {
+        for (let offset = 0; offset < replayBytes; offset += PREVIEW_TUNNEL_DATA_MAX_BYTES) {
+          const part = replay.subarray(
+            offset,
+            Math.min(offset + PREVIEW_TUNNEL_DATA_MAX_BYTES, replayBytes)
+          );
+          await sink.takeRequestCredit(part.byteLength);
+          if (this.aborted || this.errored || this.activeSink !== sink) return;
+          if (!sink.sendRequestData(part)) throw streamClosed();
+        }
+      }
+      if (endSent) {
+        if (this.aborted || this.errored || this.activeSink !== sink) return;
+        if (!sink.sendRequestEnd()) throw streamClosed();
+      }
+    } catch {
+      if (!this.aborted && !this.errored && this.activeSink === sink) this.failSink(sink);
+      return;
+    }
+    if (this.aborted || this.errored || this.activeSink !== sink) return;
+    this.sink = sink;
+    this.wakeSinkWaiters();
+  }
+
+  private async sendPart(part: Uint8Array): Promise<boolean> {
+    for (;;) {
+      const sink = await this.waitForSink();
+      if (sink === null) return false;
+      try {
+        await sink.takeRequestCredit(part.byteLength);
+      } catch (error) {
+        if (this.sink !== sink) continue;
+        throw error;
+      }
+      if (this.aborted || this.errored) return false;
+      if (this.sink !== sink) continue;
+      if (!sink.sendRequestData(part)) throw streamClosed();
+      this.remember(part);
+      return true;
+    }
+  }
+
+  private async sendEnd(): Promise<void> {
+    for (;;) {
+      const sink = await this.waitForSink();
+      if (sink === null) return;
+      if (this.aborted || this.errored) return;
+      if (this.sink !== sink) continue;
+      if (!sink.sendRequestEnd()) {
+        this.failSink(sink);
+        return;
+      }
+      this.endSent = true;
+      return;
+    }
+  }
+
+  private async waitForSink(): Promise<RequestBodySink | null> {
+    while (this.sink === null) {
+      if (this.aborted || this.errored) return null;
+      await new Promise<void>(resolve => this.sinkWaiters.push(resolve));
+    }
+    return this.sink;
+  }
+
+  private remember(part: Uint8Array): void {
+    if (!this.buffering) return;
+    const total = this.replayBytes + part.byteLength;
+    if (total > PREVIEW_TUNNEL_WINDOW_BYTES) return;
+    let buffer = this.replay;
+    if (buffer === null || buffer.byteLength < total) {
+      const capacity = Math.min(
+        PREVIEW_TUNNEL_WINDOW_BYTES,
+        Math.max(total, (buffer?.byteLength ?? 0) * 2)
+      );
+      const next = new Uint8Array(capacity);
+      if (buffer !== null) next.set(buffer.subarray(0, this.replayBytes));
+      this.replay = next;
+      buffer = next;
+    }
+    buffer.set(part, this.replayBytes);
+    this.replayBytes = total;
+  }
+
+  private clearReplay(): void {
+    this.replay = null;
+    this.replayBytes = 0;
+  }
+
+  private wakeSinkWaiters(): void {
+    const waiters = this.sinkWaiters;
+    this.sinkWaiters = [];
+    for (const wake of waiters) wake();
   }
 }

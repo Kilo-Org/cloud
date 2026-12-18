@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNotNull, lt, or } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxProcessInventoryEntry } from '../../shared/control-plane-protocol.js';
 import { sandboxProcesses as sandboxProcessesTable } from './sqlite-schema.js';
@@ -8,7 +8,11 @@ export type SandboxProcessDatabase = ReturnType<typeof drizzle>;
 /** How long an admitted process may stay unreported before it is lost. */
 const STARTING_GRACE_MS = 60_000;
 const TERMINAL_RETENTION_MS = 24 * 60 * 60_000;
+const TERMINAL_PRUNE_INTERVAL_MS = 5 * 60_000;
 const LIVE_PROCESS_STATES = ['starting', 'running'];
+
+/** Last terminal-prune timestamp per database instance, so heartbeats do not rescan every time. */
+const terminalPrunedAt = new WeakMap<SandboxProcessDatabase, number>();
 
 export const SANDBOX_PROCESS_RECORD_STATES = ['starting', 'running', 'exited', 'lost'] as const;
 export type SandboxProcessRecordState = (typeof SANDBOX_PROCESS_RECORD_STATES)[number];
@@ -147,6 +151,43 @@ export function liveSandboxProcesses(db: SandboxProcessDatabase): SandboxProcess
     .map(toRecord);
 }
 
+/** Narrow live-process handles for callers that need only pid and allocation. */
+export function liveSandboxProcessHandles(
+  db: SandboxProcessDatabase
+): Array<{ pid: string; allocationGeneration: string | null }> {
+  return db
+    .select({
+      pid: sandboxProcessesTable.pid,
+      allocationGeneration: sandboxProcessesTable.allocation_generation,
+    })
+    .from(sandboxProcessesTable)
+    .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+    .all();
+}
+
+/** True when any starting or running process exists, without materializing records. */
+export function hasLiveSandboxProcesses(db: SandboxProcessDatabase): boolean {
+  return (
+    db
+      .select({ pid: sandboxProcessesTable.pid })
+      .from(sandboxProcessesTable)
+      .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+      .limit(1)
+      .get() !== undefined
+  );
+}
+
+/** Counts live processes without reading wide columns. */
+export function countLiveSandboxProcesses(db: SandboxProcessDatabase): number {
+  return (
+    db
+      .select({ count: count() })
+      .from(sandboxProcessesTable)
+      .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+      .get()?.count ?? 0
+  );
+}
+
 /** Processes with a signal awaiting acknowledgement. */
 export function pendingSandboxProcessSignals(db: SandboxProcessDatabase): SandboxProcessRecord[] {
   return db
@@ -155,6 +196,57 @@ export function pendingSandboxProcessSignals(db: SandboxProcessDatabase): Sandbo
     .where(isNotNull(sandboxProcessesTable.pending_signal))
     .all()
     .map(toRecord);
+}
+
+export type PendingSandboxProcessSignal = Pick<
+  SandboxProcessRecord,
+  | 'pid'
+  | 'status'
+  | 'allocationGeneration'
+  | 'pendingSignal'
+  | 'pendingSignalExpiresAt'
+  | 'pendingSignalRequestId'
+>;
+
+/** Pending signals without reading argv or other wide columns. */
+export function readPendingSandboxProcessSignals(
+  db: SandboxProcessDatabase
+): PendingSandboxProcessSignal[] {
+  return db
+    .select({
+      pid: sandboxProcessesTable.pid,
+      status: sandboxProcessesTable.status,
+      allocationGeneration: sandboxProcessesTable.allocation_generation,
+      pendingSignal: sandboxProcessesTable.pending_signal,
+      pendingSignalExpiresAt: sandboxProcessesTable.pending_signal_expires_at,
+      pendingSignalRequestId: sandboxProcessesTable.pending_signal_request_id,
+    })
+    .from(sandboxProcessesTable)
+    .where(isNotNull(sandboxProcessesTable.pending_signal))
+    .all()
+    .map(row => ({
+      ...row,
+      status: row.status as SandboxProcessRecordState,
+    }));
+}
+
+/** Earliest running-signal expiry; a null expiry defaults to a short retry window. */
+export function nextRunningSandboxProcessSignalAt(db: SandboxProcessDatabase): number | null {
+  const rows = db
+    .select({ expiresAt: sandboxProcessesTable.pending_signal_expires_at })
+    .from(sandboxProcessesTable)
+    .where(
+      and(
+        eq(sandboxProcessesTable.status, 'running'),
+        isNotNull(sandboxProcessesTable.pending_signal)
+      )
+    )
+    .all();
+  if (rows.length === 0) return null;
+  const expiries = rows
+    .map(row => row.expiresAt)
+    .filter((value): value is number => value !== null);
+  return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
 }
 
 /**
@@ -254,13 +346,12 @@ export function recordSandboxProcessOutput(
   db: SandboxProcessDatabase,
   input: { pid: string; seq: number }
 ): void {
-  const record = readSandboxProcess(db, input.pid);
-  if (record === null) return;
   const nextSeq = input.seq + 1;
-  if (nextSeq <= record.lastSeq) return;
   db.update(sandboxProcessesTable)
     .set({ last_seq: nextSeq, updated_at: Date.now() })
-    .where(eq(sandboxProcessesTable.pid, input.pid))
+    .where(
+      and(eq(sandboxProcessesTable.pid, input.pid), lt(sandboxProcessesTable.last_seq, nextSeq))
+    )
     .run();
 }
 
@@ -387,7 +478,13 @@ export function reconcileSandboxProcesses(
   const live = inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES);
   const known = new Map(
     db
-      .select()
+      .select({
+        pid: sandboxProcessesTable.pid,
+        status: sandboxProcessesTable.status,
+        allocationGeneration: sandboxProcessesTable.allocation_generation,
+        startedAt: sandboxProcessesTable.started_at,
+        updatedAt: sandboxProcessesTable.updated_at,
+      })
       .from(sandboxProcessesTable)
       .where(
         reported.size === 0
@@ -395,20 +492,34 @@ export function reconcileSandboxProcesses(
           : or(live, inArray(sandboxProcessesTable.pid, [...reported.keys()]))
       )
       .all()
-      .map(row => [row.pid, toRecord(row)])
+      .map(row => [row.pid, row] as const)
   );
   const adopted: string[] = [];
   const lost: string[] = [];
   const exited: string[] = [];
   for (const [pid, record] of known) {
-    if (record.status === 'exited') continue;
+    const currentStatus = record.status as SandboxProcessRecordState;
+    if (currentStatus === 'exited') continue;
     const stale =
       allocationId !== undefined &&
       record.allocationGeneration !== null &&
       record.allocationGeneration !== allocationId;
     const status = stale ? undefined : reported.get(pid);
     if (status === 'running') {
-      if (record.status !== 'running') markSandboxProcessRunning(db, pid, allocationId);
+      if (
+        currentStatus === 'starting' ||
+        (currentStatus === 'lost' && record.allocationGeneration === allocationId)
+      ) {
+        db.update(sandboxProcessesTable)
+          .set({
+            status: 'running',
+            started_at: record.startedAt ?? now,
+            ended_at: null,
+            updated_at: now,
+          })
+          .where(eq(sandboxProcessesTable.pid, pid))
+          .run();
+      }
       continue;
     }
     if (status === 'exited') {
@@ -419,9 +530,9 @@ export function reconcileSandboxProcesses(
         .run();
       continue;
     }
-    if (!isLiveSandboxProcess(record)) continue;
+    if (currentStatus !== 'starting' && currentStatus !== 'running') continue;
     // An empty inventory just after admission does not prove the start was lost.
-    if (!stale && record.status === 'starting' && now - record.updatedAt < STARTING_GRACE_MS)
+    if (!stale && currentStatus === 'starting' && now - record.updatedAt < STARTING_GRACE_MS)
       continue;
     lost.push(pid);
     db.update(sandboxProcessesTable)
@@ -454,11 +565,12 @@ export function reconcileSandboxProcesses(
       .onConflictDoNothing()
       .run();
   }
-  pruneTerminalSandboxProcesses(db, now);
+  pruneTerminalSandboxProcessesIfDue(db, now);
   return { adopted, lost, exited };
 }
 
 function pruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: number): void {
+  terminalPrunedAt.set(db, now);
   db.delete(sandboxProcessesTable)
     .where(
       and(
@@ -469,12 +581,22 @@ function pruneTerminalSandboxProcesses(db: SandboxProcessDatabase, now: number):
     .run();
 }
 
+function pruneTerminalSandboxProcessesIfDue(db: SandboxProcessDatabase, now: number): void {
+  const last = terminalPrunedAt.get(db);
+  if (last !== undefined && now >= last && now - last < TERMINAL_PRUNE_INTERVAL_MS) return;
+  pruneTerminalSandboxProcesses(db, now);
+}
+
 /** Marks every live process lost when the sandbox stops: the wrapper is gone. */
 export function abandonSandboxProcesses(
   db: SandboxProcessDatabase,
   now: number = Date.now()
 ): string[] {
-  const live = liveSandboxProcesses(db);
+  const live = db
+    .select({ pid: sandboxProcessesTable.pid })
+    .from(sandboxProcessesTable)
+    .where(inArray(sandboxProcessesTable.status, LIVE_PROCESS_STATES))
+    .all();
   if (live.length === 0) return [];
   const pids = live.map(record => record.pid);
   db.update(sandboxProcessesTable)
@@ -497,5 +619,6 @@ export function deleteSandboxProcess(db: SandboxProcessDatabase, pid: string): v
 }
 
 export function deleteSandboxProcesses(db: SandboxProcessDatabase): void {
+  terminalPrunedAt.delete(db);
   db.delete(sandboxProcessesTable).where(isNotNull(sandboxProcessesTable.pid)).run();
 }

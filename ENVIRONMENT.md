@@ -867,6 +867,7 @@ Cloud Agent Next uses binding identity for its scoped Session Ingest proxy and h
 | `CLOUD_WAKEUP_ORG_IDS` | `worker:cloud-agent-next-dev` | — | _empty_ | Cloudflare Worker Wrangler non-secret variable `CLOUD_WAKEUP_ORG_IDS`. |
 | `CODE_REVIEW_WORKER_URL` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `https://kilo-code-review-worker.engineering-e11.workers.dev` | Production non-secret Vercel config for CODE_REVIEW_WORKER_URL. |
 | `CODING_PLANS_PURCHASE_ENABLED` | `vercel:kilocode-ai-gateway`, `vercel:kilocode-app` | — | `true` | Production non-secret Vercel config for CODING_PLANS_PURCHASE_ENABLED. |
+| `CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS` | `worker:container-usage-meter` | — | _empty_ | Approved contract billing owner organization IDs for included managed compute. |
 | `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS` | `worker:container-usage-meter` | — | `9d278969-5453-4ae3-a51f-a8d2274a7b56` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`. |
 | `CONTAINER_BILLING_HEARTBEAT_SECONDS` | `worker:cloud-agent-next` | — | `300` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`. |
 | `CONTAINER_BILLING_HEARTBEAT_SECONDS_CLOUD_AGENT_NEXT_DEV` | `worker:cloud-agent-next-dev` (`CONTAINER_BILLING_HEARTBEAT_SECONDS`) | — | `60` | Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_HEARTBEAT_SECONDS`. |

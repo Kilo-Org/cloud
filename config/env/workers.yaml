@@ -235,6 +235,11 @@ vars:
     production: ''
     targets:
       - worker:cloud-agent-next-dev
+  CONTAINER_BILLING_CLOUD_AGENT_EXEMPT_ORG_IDS:
+    description: Approved contract billing owner organization IDs for included managed compute.
+    production: ''
+    targets:
+      - worker:container-usage-meter
   CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS:
     description: Cloudflare Worker Wrangler non-secret variable `CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS`.
     production: 9d278969-5453-4ae3-a51f-a8d2274a7b56

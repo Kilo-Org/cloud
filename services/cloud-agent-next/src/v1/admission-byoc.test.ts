@@ -118,7 +118,6 @@ describe('managed workspace admission', () => {
   it.each([
     { policy: 'charged', admitted: true },
     { policy: 'exempt', admitted: true },
-    { policy: 'shadow', admitted: true },
   ])('records a fresh admitted policy for %j', async admission => {
     const getBillingPolicy = vi.fn().mockResolvedValue(admission);
     await expect(
@@ -138,17 +137,20 @@ describe('managed workspace admission', () => {
     });
   });
 
-  it('denies a fresh shadow policy that is not admitted', async () => {
-    const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
-    await expect(
-      admitWorkspaceCompute({
-        env: managedEnv(getBillingPolicy),
-        owner: { userId: 'user-shadow', orgId: null },
-        providerBinding: binding,
-        allocation: 'cloudflare-containers-standard-3',
-      })
-    ).resolves.toEqual({ ok: false, reason: 'managed_compute_not_paid' });
-  });
+  it.each([true, false])(
+    'keeps managed access gated during rollout (admitted %s)',
+    async admitted => {
+      const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted });
+      await expect(
+        admitWorkspaceCompute({
+          env: managedEnv(getBillingPolicy),
+          owner: { userId: 'user-shadow', orgId: null },
+          providerBinding: binding,
+          allocation: 'cloudflare-containers-standard-3',
+        })
+      ).resolves.toEqual({ ok: false, reason: 'managed_compute_not_paid' });
+    }
+  );
 
   it('reuses a recorded admission without re-evaluating policy but keeps live checks', async () => {
     const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });

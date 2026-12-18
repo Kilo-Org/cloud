@@ -80,9 +80,9 @@ export const KILO_HOSTED_REVIEW_ALLOCATION_MESSAGE =
 export const CODE_REVIEW_CONTAINERS_BILLING_SERVICE =
   'cloud-agent-next-sandbox-containers-code-review';
 
-/** Whether a meter policy admits fresh managed compute. */
-export function isBillingPolicyAdmitted(admission: BillingPolicyAdmission): boolean {
-  return admission.admitted || admission.policy === 'charged' || admission.policy === 'exempt';
+/** Uncharged default runs do not grant access to selectable sizes or the managed API. */
+export function billingAllowsManagedSelection(admission: BillingPolicyAdmission): boolean {
+  return admission.admitted && admission.policy !== 'shadow';
 }
 
 export function sandboxAllocationProviderCapabilityReason(
@@ -194,7 +194,7 @@ export async function getSandboxSelectionCapabilities(
         capability !== 'review' &&
         !billingExemptFromContainers &&
         instance !== undefined &&
-        !isBillingPolicyAdmitted(
+        !billingAllowsManagedSelection(
           await billingPolicyForOwner(env, owner, containersBillingIdentity(instance).service)
         )
       ) {
@@ -250,7 +250,7 @@ async function reviewContainerAdmittedForOwner(
 ): Promise<boolean> {
   if (eligibility.orgId === undefined) return false;
   try {
-    return isBillingPolicyAdmitted(
+    return billingAllowsManagedSelection(
       await billingPolicyForOwner(
         env,
         { userId: eligibility.userId ?? '', orgId: eligibility.orgId },

@@ -43,7 +43,8 @@ beforeEach(() => {
 });
 
 describe('admitEnvironmentBuildTarget', () => {
-  it('refuses the free native builder', async () => {
+  it.each([true, false])('keeps free native builders gated (admitted %s)', async admitted => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'shadow', admitted });
     const error = await refusal(
       admitEnvironmentBuildTarget(env, principal('user-native-free'), {
         provider: 'cloudflare-containers',
@@ -69,28 +70,15 @@ describe('admitEnvironmentBuildTarget', () => {
     ).resolves.toEqual({ policy: 'charged', skipComputeBalance: false });
   });
 
-  it.each([
-    {
-      policy: { policy: 'exempt', admitted: true },
-      expected: { policy: 'exempt', skipComputeBalance: true },
-    },
-    {
-      policy: { policy: 'shadow', admitted: true },
-      expected: { policy: 'shadow', skipComputeBalance: true },
-    },
-  ])(
-    'reports when the managed builder skips the compute balance: %j',
-    async ({ policy, expected }) => {
-      billingPolicyForOwner.mockResolvedValue(policy);
-      await expect(
-        admitEnvironmentBuildTarget(env, principal('user-native-policy'), {
-          provider: 'cloudflare-containers',
-          instance: 'standard-3',
-        })
-      ).resolves.toEqual(expected);
-    }
-  );
-
+  it('skips the compute balance for an included builder', async () => {
+    billingPolicyForOwner.mockResolvedValue({ policy: 'exempt', admitted: true });
+    await expect(
+      admitEnvironmentBuildTarget(env, principal('user-native-policy'), {
+        provider: 'cloudflare-containers',
+        instance: 'standard-3',
+      })
+    ).resolves.toEqual({ policy: 'exempt', skipComputeBalance: true });
+  });
   it.each([
     {
       name: 'exempt',

@@ -14,7 +14,7 @@ import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spe
 import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
-import { billingPolicyForOwner, isBillingPolicyAdmitted } from '../sandbox-selection.js';
+import { billingPolicyForOwner, billingAllowsManagedSelection } from '../sandbox-selection.js';
 import { containersBillingIdentity } from '../container-usage-context.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
@@ -164,7 +164,7 @@ async function managedComputeAdmission(
       service
     );
     return {
-      admitted: isBillingPolicyAdmitted(admission),
+      admitted: billingAllowsManagedSelection(admission),
       policy: admission.policy,
       meterAdmitted: admission.admitted,
     };

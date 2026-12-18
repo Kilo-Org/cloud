@@ -10,7 +10,7 @@ import {
   organizations,
   type WorkerDb,
 } from '@kilocode/db';
-import { getOrganizationTrialEndDate } from '@kilocode/organization-entitlement';
+
 import { and, asc, desc, eq, gt, lt, lte, ne, sql } from 'drizzle-orm';
 import type {
   RecordHeartbeatInput,
@@ -19,6 +19,7 @@ import type {
   RecordStopInput,
   UsageContext,
   BillingSubject,
+  BillingPolicyAdmission,
 } from '@kilocode/container-usage';
 import { heartbeatIdempotencyKey } from '@kilocode/container-usage';
 import { computeMemberId } from '@kilocode/worker-utils/compute-member';
@@ -34,6 +35,7 @@ import {
 } from '@kilocode/worker-utils/organization-membership';
 import {
   billingModeFor,
+  isCloudAgentService,
   MINIMUM_REMAINING_MICRODOLLARS,
   SHADOW_ONLY_BILLING_CONFIG,
   type BillingConfig,
@@ -413,70 +415,6 @@ async function recoverMissingInterval(
   return existing;
 }
 
-// Enterprise contracts can lock in prices, so enterprise organizations are not
-// charged until their contract is reviewed and the organization is enrolled by
-// ID. Enterprise trials that have not started paying are still charged. Child
-// organizations use their live parent's plan, trial and subscription. The
-// hierarchy is one level deep.
-async function isUnreviewedEnterpriseOrganization(
-  tx: WorkerDb | Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
-  organizationId: string,
-  now: Date
-): Promise<boolean> {
-  const [row] = await tx
-    .select({
-      id: organizations.id,
-      plan: organizations.plan,
-      freeTrialEndAt: organizations.free_trial_end_at,
-      createdAt: organizations.created_at,
-      parentId: parentOrganizationsTable.id,
-      parentPlan: parentOrganizationsTable.plan,
-      parentFreeTrialEndAt: parentOrganizationsTable.free_trial_end_at,
-      parentCreatedAt: parentOrganizationsTable.created_at,
-    })
-    .from(organizations)
-    .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
-    .where(eq(organizations.id, organizationId))
-    .limit(1);
-  if (!row) return false;
-  if (row.plan !== 'enterprise' && row.parentPlan !== 'enterprise') return false;
-  const owner =
-    row.parentId && row.parentCreatedAt
-      ? {
-          id: row.parentId,
-          freeTrialEndAt: row.parentFreeTrialEndAt,
-          createdAt: row.parentCreatedAt,
-        }
-      : row;
-  if (getOrganizationTrialEndDate(owner.freeTrialEndAt, owner.createdAt) <= now) return true;
-
-  // A child organization can also hold its own subscription.
-  if (await hasStartedPayingForSeats(tx, row.id)) return true;
-  return owner.id !== row.id && hasStartedPayingForSeats(tx, owner.id);
-}
-
-// Unlike PAID_ORGANIZATION_SEAT_SUBSCRIPTION_STATUSES in
-// @kilocode/organization-entitlement, this excludes `trialing`: a trialing
-// subscription has not started paying, so it remains billable.
-const STARTED_PAYING_SEAT_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set([
-  'active',
-  'past_due',
-]);
-
-async function hasStartedPayingForSeats(
-  tx: WorkerDb | Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
-  organizationId: string
-): Promise<boolean> {
-  // Read the latest event, not any historical active subscription.
-  const [purchase] = await tx
-    .select({ status: organization_seats_purchases.subscription_status })
-    .from(organization_seats_purchases)
-    .where(eq(organization_seats_purchases.organization_id, organizationId))
-    .orderBy(desc(organization_seats_purchases.created_at))
-    .limit(1);
-  return purchase !== undefined && STARTED_PAYING_SEAT_SUBSCRIPTION_STATUSES.has(purchase.status);
-}
-
 export type ActivePaidSeatCoverage = {
   organizationId: string;
   subscriptionStripeId: string;
@@ -504,6 +442,16 @@ export async function getActivePaidSeatCoverage(
   billingOwnerOrganizationId: string,
   now: Date
 ): Promise<ActivePaidSeatCoverage | null> {
+  const coverage = await readSeatEvidence(database, billingOwnerOrganizationId, now);
+  return coverage === 'pending' ? null : coverage;
+}
+
+// Distinguish a delayed renewal from confirmed ineligibility.
+async function readSeatEvidence(
+  database: WorkerDb | Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
+  billingOwnerOrganizationId: string,
+  now: Date
+): Promise<ActivePaidSeatCoverage | null | 'pending'> {
   const [currentSubscription] = await database
     .select({
       subscriptionStripeId: organization_seats_purchases.subscription_stripe_id,
@@ -549,7 +497,25 @@ export async function getActivePaidSeatCoverage(
       asc(organization_paid_seat_coverage.invoice_stripe_id)
     );
   const primary = coverages[0];
-  if (!primary) return null;
+  if (!primary) {
+    if (!currentSubscription.subscriptionStripeId) return 'pending';
+    const [reviewed] = await database
+      .select({ status: organization_paid_seat_coverage.status })
+      .from(organization_paid_seat_coverage)
+      .where(
+        and(
+          eq(organization_paid_seat_coverage.organization_id, billingOwnerOrganizationId),
+          eq(
+            organization_paid_seat_coverage.subscription_stripe_id,
+            currentSubscription.subscriptionStripeId
+          ),
+          lte(organization_paid_seat_coverage.period_start, nowIso),
+          gt(organization_paid_seat_coverage.period_end, nowIso)
+        )
+      )
+      .limit(1);
+    return reviewed?.status === 'revoked' ? null : 'pending';
+  }
 
   let periodStartMs = new Date(primary.periodStart).getTime();
   let periodEndMs = new Date(primary.periodEnd).getTime();
@@ -572,24 +538,41 @@ export async function getActivePaidSeatCoverage(
   };
 }
 
-export async function resolveBillingMode(
+export async function resolveBillingPolicy(
   database: WorkerDb | Parameters<Parameters<WorkerDb['transaction']>[0]>[0],
-  billingConfig: BillingConfig,
+  config: BillingConfig,
   service: string,
   subject: BillingSubject,
   now: Date
-): Promise<'shadow' | 'paid'> {
-  const mode = billingModeFor(billingConfig, service, subject);
-  if (
-    mode === 'paid' &&
-    service.startsWith('cloud-agent-next-') &&
-    subject.type === 'org' &&
-    !billingConfig.cloudAgentOrgIds.has(subject.id) &&
-    (await isUnreviewedEnterpriseOrganization(database, subject.id, now))
-  ) {
-    return 'shadow';
+): Promise<BillingPolicyAdmission> {
+  const managed = isCloudAgentService(service);
+  if (managed && !config.cloudAgentConfigValid) return { policy: 'shadow', admitted: false };
+  if (billingModeFor(config, service, subject) === 'shadow') {
+    // Outside the pilot keep existing default sessions, builds and reviews uncharged.
+    return { policy: 'shadow', admitted: managed };
   }
-  return mode;
+  if (managed && subject.type === 'org') {
+    const [row] = await database
+      .select({
+        plan: organizations.plan,
+        parentId: parentOrganizationsTable.id,
+        parentPlan: parentOrganizationsTable.plan,
+      })
+      .from(organizations)
+      .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
+      .where(eq(organizations.id, subject.id))
+      .limit(1);
+    if (!row) throw new Error('Compute billing owner unavailable');
+    const owner = row.parentId ?? subject.id;
+    const plan = row.parentId ? row.parentPlan : row.plan;
+    if (config.cloudAgentExemptOrgIds.has(owner)) return { policy: 'exempt', admitted: true };
+    if (plan === 'enterprise' || plan === 'teams') {
+      const coverage = await readSeatEvidence(database, owner, now);
+      if (coverage === 'pending') throw new Error('Compute payment evidence pending');
+      if (coverage) return { policy: 'exempt', admitted: true };
+    }
+  }
+  return { policy: 'charged', admitted: true };
 }
 
 export async function applyStart(
@@ -664,13 +647,20 @@ export async function applyStartWithDb(
       };
     }
 
-    const billingMode = await resolveBillingMode(
+    const decision = await resolveBillingPolicy(
       tx,
       billingConfig,
       input.service,
       input.subject,
       new Date(receivedAtMs)
     );
+    if (!decision.admitted && isCloudAgentService(input.service))
+      return {
+        kind: 'rejected',
+        code: 'shadow_not_admitted',
+        message: 'Managed compute billing configuration unavailable',
+      };
+    const billingMode = decision.policy === 'charged' ? 'paid' : 'shadow';
     const [open] = await tx
       .select()
       .from(container_usage_interval)

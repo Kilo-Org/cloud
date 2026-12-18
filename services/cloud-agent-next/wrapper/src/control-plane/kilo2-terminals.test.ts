@@ -480,12 +480,14 @@ describe('Kilo v2 persistent terminals', () => {
     });
     const kilo2 = terminalsForApi(api, sessions);
     for (const owner of sessions) {
-      await kilo2.terminals.createPty({
-        sessionId: owner,
-        cwd: directory,
-        title: owner,
-        env: {},
-      });
+      for (let index = 0; index < 2; index += 1) {
+        await kilo2.terminals.createPty({
+          sessionId: owner,
+          cwd: directory,
+          title: `${owner}-${index}`,
+          env: {},
+        });
+      }
     }
 
     try {

@@ -109,11 +109,34 @@ export function createKilo2Terminals(options: {
     }
   }
 
+  let activeDeletes = 0;
+  const pendingDeletes: (() => void)[] = [];
+
+  async function acquireDeleteSlot(): Promise<void> {
+    if (activeDeletes < TERMINAL_CLEANUP_CONCURRENCY) {
+      activeDeletes += 1;
+      return;
+    }
+    await new Promise<void>(resolve => pendingDeletes.push(resolve));
+  }
+
+  function releaseDeleteSlot(): void {
+    const next = pendingDeletes.shift();
+    if (next) next();
+    else activeDeletes -= 1;
+  }
+
   async function remove(path: string, signal?: AbortSignal) {
+    await acquireDeleteSlot();
     try {
-      await api.request(path, { method: 'DELETE', signal });
-    } catch (error) {
-      if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
+      signal?.throwIfAborted();
+      try {
+        await api.request(path, { method: 'DELETE', signal });
+      } catch (error) {
+        if (!(error instanceof Kilo2HttpError && error.status === 404)) throw error;
+      }
+    } finally {
+      releaseDeleteSlot();
     }
   }
 

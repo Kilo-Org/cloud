@@ -1,6 +1,6 @@
 import * as z from 'zod';
 import { TRPCError } from '@trpc/server';
-import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt, or } from 'drizzle-orm';
 
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -27,6 +27,8 @@ const ReferralProductSchema = z.enum([
 const ReferralInvestigationInputSchema = z.object({
   search: z.string().trim().min(1),
   product: ReferralProductSchema.default(ImpactReferralProduct.KiloPass),
+  limit: z.number().int().min(1).max(200).default(50),
+  cursor: z.object({ createdAt: z.string(), id: z.string().uuid() }).optional(),
 });
 
 const NullableString = z.string().nullable();
@@ -34,6 +36,7 @@ const NullableString = z.string().nullable();
 const ReferralInvestigationOutputSchema = z.object({
   product: ReferralProductSchema,
   productLabel: z.string(),
+  nextCursor: z.object({ createdAt: z.string(), id: z.string().uuid() }).nullable(),
   referrer: z.object({
     id: z.string(),
     email: NullableString,
@@ -182,11 +185,35 @@ function normalizeTimestamp(value: string | null | undefined): string | null {
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
 }
 
-function listByConversionId<T extends { conversionId: string | null }>(
-  rows: T[],
-  conversionId: string
-): T[] {
-  return rows.filter(row => row.conversionId === conversionId);
+function groupByConversionId<T extends { conversionId: string | null }>(
+  rows: T[]
+): Map<string, T[]> {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    if (row.conversionId === null) continue;
+    const group = groups.get(row.conversionId);
+    if (group) {
+      group.push(row);
+    } else {
+      groups.set(row.conversionId, [row]);
+    }
+  }
+  return groups;
+}
+
+function indexFirstBy<T, K>(rows: T[], key: (row: T) => K): Map<K, T> {
+  const index = new Map<K, T>();
+  for (const row of rows) {
+    const rowKey = key(row);
+    if (!index.has(rowKey)) {
+      index.set(rowKey, row);
+    }
+  }
+  return index;
+}
+
+function queryIf<T>(enabled: boolean, run: () => PromiseLike<T[]>): Promise<T[]> {
+  return enabled ? Promise.resolve(run()) : Promise.resolve([]);
 }
 
 function getProductLabel(product: ImpactReferralProduct): string {
@@ -197,12 +224,6 @@ function getRewardKindForProduct(product: ImpactReferralProduct): ImpactReferral
   return product === ImpactReferralProduct.KiloPass
     ? ImpactReferralRewardKind.KiloPassBonus
     : ImpactReferralRewardKind.KiloClawFreeMonth;
-}
-
-function latestAttemptForParticipant<
-  T extends { participantId: string; createdAt: string | null | undefined },
->(attempts: T[], participantId: string): T | null {
-  return attempts.find(attempt => attempt.participantId === participantId) ?? null;
 }
 
 async function findReferrer(search: string) {
@@ -229,7 +250,8 @@ async function findReferrer(search: string) {
 
 async function investigateReferrer(
   search: string,
-  product: ImpactReferralProduct
+  product: ImpactReferralProduct,
+  options: { limit: number; cursor?: { createdAt: string; id: string } }
 ): Promise<ReferralInvestigationOutput> {
   const referrer = await findReferrer(search);
   if (!referrer) {
@@ -238,30 +260,83 @@ async function investigateReferrer(
 
   const productLabel = getProductLabel(product);
   const rewardKind = getRewardKindForProduct(product);
+  const { limit, cursor } = options;
 
-  const participantRows = await db
-    .select({
-      id: impact_advocate_participants.id,
-      programKey: impact_advocate_participants.program_key,
-      registrationState: impact_advocate_participants.registration_state,
-      registeredAt: impact_advocate_participants.registered_at,
-      lastRegistrationAttemptAt: impact_advocate_participants.last_registration_attempt_at,
-      lastErrorCode: impact_advocate_participants.last_error_code,
-      lastErrorMessage: impact_advocate_participants.last_error_message,
-    })
-    .from(impact_advocate_participants)
-    .where(
-      and(
-        eq(impact_advocate_participants.program_key, product),
-        eq(impact_advocate_participants.user_id, referrer.id)
+  const cursorFilter = cursor
+    ? or(
+        lt(impact_referrals.created_at, cursor.createdAt),
+        and(eq(impact_referrals.created_at, cursor.createdAt), lt(impact_referrals.id, cursor.id))
       )
-    )
-    .orderBy(desc(impact_advocate_participants.created_at));
+    : undefined;
+
+  const [participantRows, referralRowsWithExtra] = await Promise.all([
+    db
+      .select({
+        id: impact_advocate_participants.id,
+        programKey: impact_advocate_participants.program_key,
+        registrationState: impact_advocate_participants.registration_state,
+        registeredAt: impact_advocate_participants.registered_at,
+        lastRegistrationAttemptAt: impact_advocate_participants.last_registration_attempt_at,
+        lastErrorCode: impact_advocate_participants.last_error_code,
+        lastErrorMessage: impact_advocate_participants.last_error_message,
+      })
+      .from(impact_advocate_participants)
+      .where(
+        and(
+          eq(impact_advocate_participants.program_key, product),
+          eq(impact_advocate_participants.user_id, referrer.id)
+        )
+      )
+      .orderBy(desc(impact_advocate_participants.created_at))
+      .limit(50),
+    db
+      .select({
+        referralId: impact_referrals.id,
+        referralProduct: impact_referrals.product,
+        impactReferralId: impact_referrals.impact_referral_id,
+        referralCreatedAt: impact_referrals.created_at,
+        refereeId: kilocode_users.id,
+        refereeEmail: kilocode_users.google_user_email,
+        refereeName: kilocode_users.google_user_name,
+        touchId: impact_attribution_touches.id,
+        touchProvider: impact_attribution_touches.provider,
+        touchType: impact_attribution_touches.touch_type,
+        landingPath: impact_attribution_touches.landing_path,
+        rsCode: impact_attribution_touches.rs_code,
+        imRef: impact_attribution_touches.im_ref,
+        touchedAt: impact_attribution_touches.touched_at,
+        expiresAt: impact_attribution_touches.expires_at,
+      })
+      .from(impact_referrals)
+      .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referrals.referee_user_id))
+      .leftJoin(
+        impact_attribution_touches,
+        eq(impact_attribution_touches.id, impact_referrals.source_touch_id)
+      )
+      .where(
+        and(
+          eq(impact_referrals.product, product),
+          eq(impact_referrals.referrer_user_id, referrer.id),
+          cursorFilter
+        )
+      )
+      .orderBy(desc(impact_referrals.created_at), desc(impact_referrals.id))
+      .limit(limit + 1),
+  ]);
+  const hasMore = referralRowsWithExtra.length > limit;
+  const referralRows = hasMore ? referralRowsWithExtra.slice(0, limit) : referralRowsWithExtra;
+  const lastReferral = referralRows[referralRows.length - 1];
+  const nextCursor =
+    hasMore && lastReferral
+      ? { createdAt: lastReferral.referralCreatedAt, id: lastReferral.referralId }
+      : null;
 
   const participantIds = participantRows.map(participant => participant.id);
-  const participantAttempts = participantIds.length
-    ? await db
-        .select({
+  const refereeIds = referralRows.map(referral => referral.refereeId);
+  const [participantAttempts, conversions] = await Promise.all([
+    queryIf(participantIds.length > 0, () =>
+      db
+        .selectDistinctOn([impact_advocate_registration_attempts.participant_id], {
           participantId: impact_advocate_registration_attempts.participant_id,
           id: impact_advocate_registration_attempts.id,
           deliveryState: impact_advocate_registration_attempts.delivery_state,
@@ -276,62 +351,46 @@ async function investigateReferrer(
             inArray(impact_advocate_registration_attempts.participant_id, participantIds)
           )
         )
-        .orderBy(desc(impact_advocate_registration_attempts.created_at))
-    : [];
-
-  const referralRows = await db
-    .select({
-      referralId: impact_referrals.id,
-      referralProduct: impact_referrals.product,
-      impactReferralId: impact_referrals.impact_referral_id,
-      referralCreatedAt: impact_referrals.created_at,
-      refereeId: kilocode_users.id,
-      refereeEmail: kilocode_users.google_user_email,
-      refereeName: kilocode_users.google_user_name,
-      touchId: impact_attribution_touches.id,
-      touchProvider: impact_attribution_touches.provider,
-      touchType: impact_attribution_touches.touch_type,
-      landingPath: impact_attribution_touches.landing_path,
-      rsCode: impact_attribution_touches.rs_code,
-      imRef: impact_attribution_touches.im_ref,
-      touchedAt: impact_attribution_touches.touched_at,
-      expiresAt: impact_attribution_touches.expires_at,
-    })
-    .from(impact_referrals)
-    .innerJoin(kilocode_users, eq(kilocode_users.id, impact_referrals.referee_user_id))
-    .leftJoin(
-      impact_attribution_touches,
-      eq(impact_attribution_touches.id, impact_referrals.source_touch_id)
-    )
-    .where(
-      and(eq(impact_referrals.product, product), eq(impact_referrals.referrer_user_id, referrer.id))
-    )
-    .orderBy(desc(impact_referrals.created_at));
-
-  const conversions = await db
-    .select({
-      id: impact_referral_conversions.id,
-      product: impact_referral_conversions.product,
-      refereeUserId: impact_referral_conversions.referee_user_id,
-      paymentProvider: impact_referral_conversions.payment_provider,
-      winningTouchType: impact_referral_conversions.winning_touch_type,
-      sourcePaymentId: impact_referral_conversions.source_payment_id,
-      qualified: impact_referral_conversions.qualified,
-      disqualificationReason: impact_referral_conversions.disqualification_reason,
-      convertedAt: impact_referral_conversions.converted_at,
-    })
-    .from(impact_referral_conversions)
-    .where(
-      and(
-        eq(impact_referral_conversions.product, product),
-        eq(impact_referral_conversions.referrer_user_id, referrer.id)
-      )
-    )
-    .orderBy(desc(impact_referral_conversions.converted_at));
+        .orderBy(
+          asc(impact_advocate_registration_attempts.participant_id),
+          desc(impact_advocate_registration_attempts.created_at),
+          desc(impact_advocate_registration_attempts.id)
+        )
+    ),
+    queryIf(refereeIds.length > 0, () =>
+      db
+        .selectDistinctOn([impact_referral_conversions.referee_user_id], {
+          id: impact_referral_conversions.id,
+          product: impact_referral_conversions.product,
+          refereeUserId: impact_referral_conversions.referee_user_id,
+          paymentProvider: impact_referral_conversions.payment_provider,
+          winningTouchType: impact_referral_conversions.winning_touch_type,
+          sourcePaymentId: impact_referral_conversions.source_payment_id,
+          qualified: impact_referral_conversions.qualified,
+          disqualificationReason: impact_referral_conversions.disqualification_reason,
+          convertedAt: impact_referral_conversions.converted_at,
+        })
+        .from(impact_referral_conversions)
+        .where(
+          and(
+            eq(impact_referral_conversions.product, product),
+            eq(impact_referral_conversions.referrer_user_id, referrer.id),
+            inArray(impact_referral_conversions.referee_user_id, refereeIds)
+          )
+        )
+        .orderBy(
+          asc(impact_referral_conversions.referee_user_id),
+          desc(impact_referral_conversions.converted_at),
+          desc(impact_referral_conversions.id)
+        )
+    ),
+  ]);
 
   const conversionIds = conversions.map(conversion => conversion.id);
-  const rewardDecisions = conversionIds.length
-    ? await db
+  const hasConversions = conversionIds.length > 0;
+  const conversionChildRows = await Promise.all([
+    queryIf(hasConversions, () =>
+      db
         .select({
           conversionId: impact_referral_reward_decisions.conversion_id,
           id: impact_referral_reward_decisions.id,
@@ -356,9 +415,9 @@ async function investigateReferrer(
           )
         )
         .orderBy(desc(impact_referral_reward_decisions.created_at))
-    : [];
-  const rewards = conversionIds.length
-    ? await db
+    ),
+    queryIf(hasConversions, () =>
+      db
         .select({
           conversionId: impact_referral_rewards.conversion_id,
           id: impact_referral_rewards.id,
@@ -390,16 +449,17 @@ async function investigateReferrer(
           )
         )
         .orderBy(desc(impact_referral_rewards.created_at))
-    : [];
-  const rewardApplications = conversionIds.length
-    ? await db
+    ),
+    queryIf(hasConversions, () =>
+      db
         .select({
           conversionId: impact_referral_rewards.conversion_id,
           id: impact_referral_reward_applications.id,
           product: impact_referral_reward_applications.product,
           beneficiaryUserId: impact_referral_reward_applications.beneficiary_user_id,
           subscriptionId: impact_referral_reward_applications.subscription_id,
-          previousRenewalBoundary: impact_referral_reward_applications.previous_renewal_boundary,
+          previousRenewalBoundary:
+            impact_referral_reward_applications.previous_renewal_boundary,
           newRenewalBoundary: impact_referral_reward_applications.new_renewal_boundary,
           localOperationId: impact_referral_reward_applications.local_operation_id,
           stripeOperationId: impact_referral_reward_applications.stripe_operation_id,
@@ -419,9 +479,9 @@ async function investigateReferrer(
           )
         )
         .orderBy(desc(impact_referral_reward_applications.applied_at))
-    : [];
-  const impactReports = conversionIds.length
-    ? await db
+    ),
+    queryIf(hasConversions, () =>
+      db
         .select({
           conversionId: impact_conversion_reports.conversion_id,
           id: impact_conversion_reports.id,
@@ -435,9 +495,9 @@ async function investigateReferrer(
         .from(impact_conversion_reports)
         .where(inArray(impact_conversion_reports.conversion_id, conversionIds))
         .orderBy(desc(impact_conversion_reports.created_at))
-    : [];
-  const impactRewardRedemptions = conversionIds.length
-    ? await db
+    ),
+    queryIf(hasConversions, () =>
+      db
         .select({
           conversionId: impact_referral_rewards.conversion_id,
           id: impact_advocate_reward_redemptions.id,
@@ -462,18 +522,33 @@ async function investigateReferrer(
           )
         )
         .orderBy(desc(impact_advocate_reward_redemptions.created_at))
-    : [];
+    ),
+  ]);
+  const rewardDecisions = conversionChildRows[0];
+  const rewards = conversionChildRows[1];
+  const rewardApplications = conversionChildRows[2];
+  const impactReports = conversionChildRows[3];
+  const impactRewardRedemptions = conversionChildRows[4];
+
+  const attemptsByParticipant = indexFirstBy(participantAttempts, attempt => attempt.participantId);
+  const conversionsByReferee = indexFirstBy(conversions, conversion => conversion.refereeUserId);
+  const rewardDecisionsByConversionId = groupByConversionId(rewardDecisions);
+  const rewardsByConversionId = groupByConversionId(rewards);
+  const rewardApplicationsByConversionId = groupByConversionId(rewardApplications);
+  const impactReportsByConversionId = groupByConversionId(impactReports);
+  const impactRewardRedemptionsByConversionId = groupByConversionId(impactRewardRedemptions);
 
   return {
     product,
     productLabel,
+    nextCursor,
     referrer: {
       id: referrer.id,
       email: referrer.email,
       name: referrer.name,
     },
     participantRegistrations: participantRows.map(participant => {
-      const latestAttempt = latestAttemptForParticipant(participantAttempts, participant.id);
+      const latestAttempt = attemptsByParticipant.get(participant.id) ?? null;
       return {
         id: participant.id,
         programKey: participant.programKey,
@@ -494,7 +569,7 @@ async function investigateReferrer(
       };
     }),
     referrals: referralRows.map(referral => {
-      const conversion = conversions.find(row => row.refereeUserId === referral.refereeId) ?? null;
+      const conversion = conversionsByReferee.get(referral.refereeId) ?? null;
       const conversionId = conversion?.id ?? null;
 
       return {
@@ -535,7 +610,7 @@ async function investigateReferrer(
             }
           : null,
         rewardDecisions: conversionId
-          ? listByConversionId(rewardDecisions, conversionId).map(decision => ({
+          ? (rewardDecisionsByConversionId.get(conversionId) ?? []).map(decision => ({
               id: decision.id,
               product: decision.product,
               beneficiaryUserId: decision.beneficiaryUserId,
@@ -551,7 +626,7 @@ async function investigateReferrer(
             }))
           : [],
         rewards: conversionId
-          ? listByConversionId(rewards, conversionId).map(reward => ({
+          ? (rewardsByConversionId.get(conversionId) ?? []).map(reward => ({
               id: reward.id,
               product: reward.product,
               beneficiaryUserId: reward.beneficiaryUserId,
@@ -572,7 +647,7 @@ async function investigateReferrer(
             }))
           : [],
         rewardApplications: conversionId
-          ? listByConversionId(rewardApplications, conversionId).map(application => ({
+          ? (rewardApplicationsByConversionId.get(conversionId) ?? []).map(application => ({
               id: application.id,
               product: application.product,
               beneficiaryUserId: application.beneficiaryUserId,
@@ -589,7 +664,7 @@ async function investigateReferrer(
             }))
           : [],
         impactReports: conversionId
-          ? listByConversionId(impactReports, conversionId).map(report => ({
+          ? (impactReportsByConversionId.get(conversionId) ?? []).map(report => ({
               id: report.id,
               state: report.state,
               actionTrackerId: report.actionTrackerId,
@@ -600,7 +675,7 @@ async function investigateReferrer(
             }))
           : [],
         impactRewardRedemptions: conversionId
-          ? listByConversionId(impactRewardRedemptions, conversionId).map(redemption => ({
+          ? (impactRewardRedemptionsByConversionId.get(conversionId) ?? []).map(redemption => ({
               id: redemption.id,
               rewardId: redemption.rewardId,
               beneficiaryUserId: redemption.beneficiaryUserId,
@@ -621,6 +696,9 @@ export const adminImpactReferralsRouter = createTRPCRouter({
     .input(ReferralInvestigationInputSchema)
     .output(ReferralInvestigationOutputSchema)
     .query(async ({ input }) => {
-      return await investigateReferrer(input.search, input.product);
+      return await investigateReferrer(input.search, input.product, {
+        limit: input.limit,
+        cursor: input.cursor,
+      });
     }),
 });

@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
-/* eslint-disable capitalized-comments, id-length, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
+/* eslint-disable capitalized-comments, id-length, import/no-namespace, init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, no-unsafe-type-assertion, no-useless-undefined, require-await, sort-keys, vitest/no-hooks, vitest/prefer-import-in-mock -- The scripted runner fixture captures the workflow tool context across the panel's workflow-run effect. */
 /* eslint-disable import/first */
 import { createElement } from 'react';
 import { getDefaultStore } from 'jotai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
+import type * as AgentConversationStorageModule from './agent-conversation-storage';
 import type { AgentConversationEvent } from '@/src/shared/agent-conversation';
 import type { StoredAgentConversationStore } from '@/src/shared/agent-conversation-tabs';
 import type { AgentWorkflow } from '@/src/shared/agent-workflows';
@@ -53,7 +54,7 @@ vi.mock('./account-credential-context', () => ({
 }));
 
 vi.mock('./agent-conversation-storage', async importOriginal => {
-  const actual = await importOriginal<typeof import('./agent-conversation-storage')>();
+  const actual = await importOriginal<typeof AgentConversationStorageModule>();
 
   return {
     ...actual,
@@ -307,9 +308,7 @@ describe('panel workflow runs', () => {
     });
 
     const errorEvent = getConversationEvents().find(event => event.type === 'error');
-    expect(errorEvent?.type === 'error' ? errorEvent.title : undefined).toBe(
-      "Couldn't start the workflow."
-    );
+    expect(errorEvent).toMatchObject({ title: "Couldn't start the workflow." });
     expect(fixture.workflowToolCallArgs).toBeUndefined();
     expect(fixture.runAgentOptions).toBeUndefined();
   });

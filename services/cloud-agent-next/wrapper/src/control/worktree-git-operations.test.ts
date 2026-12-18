@@ -140,6 +140,67 @@ function remoteTip(fixture: Fixture, branch: string): string {
   )[0];
 }
 
+function gitInvocation(args: string[]): { subcommand: string; positional: string[] } {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index]!;
+    if (arg === '--no-pager') {
+      index += 1;
+      continue;
+    }
+    if (arg === '-c') {
+      index += 2;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return { subcommand: args[index] ?? '', positional: args.slice(index + 1) };
+}
+
+function fetchRefArguments(calls: readonly string[][]): string[][] {
+  return calls
+    .map(gitInvocation)
+    .filter(invocation => invocation.subcommand === 'fetch')
+    .map(invocation => {
+      const originIndex = invocation.positional.indexOf('origin');
+      return originIndex === -1 ? [] : invocation.positional.slice(originIndex + 1);
+    });
+}
+
+function commandCount(
+  calls: readonly string[][],
+  predicate: (invocation: ReturnType<typeof gitInvocation>) => boolean
+): number {
+  return calls.map(gitInvocation).filter(predicate).length;
+}
+
+function isAncestorPairs(calls: readonly string[][]): string[][] {
+  return calls
+    .map(gitInvocation)
+    .filter(
+      invocation =>
+        invocation.subcommand === 'merge-base' && invocation.positional[0] === '--is-ancestor'
+    )
+    .map(invocation => [invocation.positional[1] ?? '', invocation.positional[2] ?? '']);
+}
+
+function recordingExecutor(fixture: Fixture, directory: string) {
+  const calls: string[][] = [];
+  const executor = createWorktreeGitExecutor({
+    directory,
+    env: fixture.env,
+    runGit: async (args, options) => {
+      calls.push(args);
+      return git(args, options);
+    },
+  });
+  return { executor, calls };
+}
+
 describe('worktree Sync', () => {
   it('rebases unpushed local commits onto a newly fetched teammate commit using the durable ref', async () => {
     const fixture = await makeFixture();
@@ -1406,5 +1467,248 @@ describe('Sync effective base preservation', () => {
     expect(synced.status).toBe('unchanged');
     expect(synced.baseBranch).toBe('parent');
     expect(synced.baseSha).toBe(parentTip);
+  });
+});
+
+describe('worktree git work counts', () => {
+  it('batches own and base branch fetches in one subprocess when they differ', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, { baseBranch: 'main' });
+
+    expect(result.status).toBe('unchanged');
+    expect(result.baseBranch).toBe('main');
+    expect(result.baseSha).toBe(first);
+    expect(fetchRefArguments(calls)).toEqual([[branch, 'main']]);
+  });
+
+  it('deduplicates the fetch when the base branch is the current branch', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, { baseBranch: branch });
+
+    expect(result.status).toBe('unchanged');
+    expect(result.baseBranch).toBe(branch);
+    expect(result.baseSha).toBe(first);
+    expect(fetchRefArguments(calls)).toEqual([[branch]]);
+  });
+
+  it('falls back to individual fetches and the default base when the base branch is missing', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    run(
+      fixture.work,
+      ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main'],
+      fixture.env
+    );
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, { baseBranch: 'deleted-base' });
+
+    expect(result.status).toBe('unchanged');
+    expect(result.baseBranch).toBe('main');
+    expect(result.baseSha).toBe(first);
+    expect(fetchRefArguments(calls)).toEqual([
+      [branch, 'deleted-base'],
+      [branch],
+      ['deleted-base'],
+    ]);
+  });
+
+  it('refuses a missing own remote branch after batch fetch fallback', async () => {
+    const fixture = await makeFixture();
+    run(fixture.work, ['checkout', '-b', 'local-only'], fixture.env);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, { baseBranch: 'main' });
+
+    expect(result.status).toBe('refused');
+    if (result.status !== 'refused') throw new Error('expected refused');
+    expect(result.reason).toBe('remote_branch_missing');
+    expect(result.message).toContain('origin/local-only');
+    expect(fetchRefArguments(calls)).toEqual([['local-only', 'main'], ['local-only'], ['main']]);
+  });
+
+  it('reuses the ancestor result when seeding a missing durable ref', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const local = await commitFile(fixture.work, 'local.txt', 'local\n', 'local work', fixture.env);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, {});
+
+    expect(result.status).toBe('unchanged');
+    expect(result.branch).toBe(branch);
+    expect(result.headSha).toBe(local);
+    expect(isAncestorPairs(calls)).toEqual([[first, local]]);
+  });
+
+  it('short-circuits ancestor checks when the remote and local commits are equal', async () => {
+    const fixture = await makeFixture();
+    const { first } = pushFeature(fixture);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeSync(executor, {});
+
+    expect(result.status).toBe('unchanged');
+    expect(result.headSha).toBe(first);
+    expect(result.previousRemoteSha).toBe(first);
+    expect(isAncestorPairs(calls)).toEqual([]);
+  });
+
+  it('fetches only the current and base branches during restack', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: first,
+    });
+
+    expect(result.status).toBe('unchanged');
+    expect(fetchRefArguments(calls)).toEqual([[branch, 'main']]);
+  });
+
+  it('delegates unseen restack commits to sync without repeated preflight or fetches', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const teammate = clone(fixture, 'restack-delegate-teammate');
+    run(teammate, ['checkout', branch], fixture.env);
+    const remote = await commitFile(
+      teammate,
+      'remote.txt',
+      'remote\n',
+      'remote advance',
+      fixture.env
+    );
+    run(teammate, ['push', 'origin', branch], fixture.env);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: first,
+    });
+
+    expect(result.status).toBe('changed');
+    expect(result.operation).toBe('sync');
+    expect(result.headSha).toBe(remote);
+    expect(fetchRefArguments(calls)).toEqual([[branch, 'main']]);
+    expect(
+      commandCount(
+        calls,
+        invocation =>
+          invocation.subcommand === 'symbolic-ref' && invocation.positional.includes('--short')
+      )
+    ).toBe(1);
+    expect(commandCount(calls, invocation => invocation.subcommand === 'status')).toBe(1);
+    expect(
+      commandCount(
+        calls,
+        invocation =>
+          invocation.subcommand === 'rev-parse' && invocation.positional.includes('--git-path')
+      )
+    ).toBe(1);
+    expect(isAncestorPairs(calls)).not.toContainEqual([remote, first]);
+  });
+
+  it('refuses restack when the own remote branch is missing', async () => {
+    const fixture = await makeFixture();
+    run(fixture.work, ['checkout', '-b', 'feature'], fixture.env);
+    const original = head(fixture.work, fixture.env);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'main',
+      upstreamSha: original,
+    });
+
+    expect(result.status).toBe('refused');
+    if (result.status !== 'refused') throw new Error('expected refused');
+    expect(result.reason).toBe('remote_branch_missing');
+    expect(result.message).toContain('origin/feature');
+    expect(fetchRefArguments(calls)).toEqual([['feature', 'main'], ['feature'], ['main']]);
+  });
+
+  it('refuses restack when the requested base branch is missing', async () => {
+    const fixture = await makeFixture();
+    const { branch, first } = pushFeature(fixture);
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+
+    const result = await runWorktreeRestack(executor, {
+      baseBranch: 'deleted-base',
+      upstreamSha: first,
+    });
+
+    expect(result.status).toBe('refused');
+    if (result.status !== 'refused') throw new Error('expected refused');
+    expect(result.reason).toBe('remote_branch_missing');
+    expect(result.baseBranch).toBe('deleted-base');
+    expect(result.message).toContain('origin/deleted-base');
+    expect(fetchRefArguments(calls)).toEqual([
+      [branch, 'deleted-base'],
+      [branch],
+      ['deleted-base'],
+    ]);
+  });
+
+  it('resolves both rebase state paths with a single git-path command', async () => {
+    const fixture = await makeFixture();
+    const { executor, calls } = recordingExecutor(fixture, fixture.work);
+    const gitPathCalls = () =>
+      commandCount(
+        calls,
+        invocation =>
+          invocation.subcommand === 'rev-parse' && invocation.positional.includes('--git-path')
+      );
+
+    expect(await executor.rebaseInProgress()).toBe(false);
+    expect(gitPathCalls()).toBe(1);
+
+    await mkdir(path.join(fixture.work, '.git', 'rebase-apply'), { recursive: true });
+    expect(await executor.rebaseInProgress()).toBe(true);
+    expect(gitPathCalls()).toBe(2);
+  });
+
+  it('runs independent read-only preflight checks concurrently', async () => {
+    const fixture = await makeFixture();
+    run(fixture.work, ['checkout', '-b', 'feature'], fixture.env);
+    run(fixture.work, ['push', '-u', 'origin', 'feature'], fixture.env);
+    let active = 0;
+    let maxActive = 0;
+    const executor = createWorktreeGitExecutor({
+      directory: fixture.work,
+      env: fixture.env,
+      runGit: async (args, options) => {
+        const invocation = gitInvocation(args);
+        const isPreflight =
+          (invocation.subcommand === 'symbolic-ref' &&
+            invocation.positional.includes('--short')) ||
+          invocation.subcommand === 'status' ||
+          (invocation.subcommand === 'rev-parse' &&
+            invocation.positional.includes('--git-path')) ||
+          (invocation.subcommand === 'rev-parse' &&
+            invocation.positional.at(-1) === 'HEAD^{commit}');
+        if (isPreflight) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+        }
+        try {
+          if (isPreflight) await Promise.resolve();
+          return await git(args, options);
+        } finally {
+          if (isPreflight) active -= 1;
+        }
+      },
+    });
+
+    const result = await runWorktreeSync(executor, {});
+
+    expect(result.status).toBe('unchanged');
+    expect(maxActive).toBeGreaterThanOrEqual(4);
   });
 });

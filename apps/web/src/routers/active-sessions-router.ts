@@ -9,10 +9,21 @@ import {
   fetchWithinBudget,
   readJsonWithinBudget,
   readTextWithinBudget,
+  withinBudget,
 } from '@/lib/bounded-service-fetch';
 import { generateBoundedInternalServiceToken } from '@/lib/auth/kilo-token-signing';
 import { controlPlaneReadBudgetMs } from '@/lib/control-plane-read-budget';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+  NO_SSO_PROOF,
+  resolveEffectiveOrganizationSsoPolicies,
+  resolveEffectiveOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+  type SsoProof,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { loadEffectiveMembershipRowsForUser } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   KILO_MOBILE_CLIENT_ID,
@@ -192,12 +203,20 @@ async function mintWebTicket(
     deviceSessionId?: string;
     subscriptionOnly?: boolean;
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
+    /** Epoch-ms when the caller's shared upstream budget started. */
+    budgetStartedAt?: number;
+    /** Shared upstream budget for the mint and its body read. */
+    budgetMs?: number;
   } = {}
 ) {
   const { browser, subscriptionOnly = false, relayGrant } = lane;
   const workerUrl = sessionIngestWorkerUrl();
-  const budgetStart = Date.now();
-  const signal = browser ? AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS) : undefined;
+  const budgetMs = lane.budgetMs ?? CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  const budgetStartedAt = lane.budgetStartedAt ?? Date.now();
+  const remainingBudgetMs = () => budgetMs - (Date.now() - budgetStartedAt);
+  const signal = browser
+    ? AbortSignal.timeout(Math.max(0, Math.floor(remainingBudgetMs())))
+    : undefined;
   const scoped =
     browser && signal
       ? await mintSessionIngestBrowserToken(browser, SESSION_INGEST_LIVE_CONNECT_SCOPE, signal)
@@ -221,14 +240,13 @@ async function mintWebTicket(
         })
       : scoped.token;
   const url = `${workerUrl}/api/user/${subscriptionOnly ? 'web-subscription-ticket' : 'web-ticket'}`;
-  const startedAt = scoped === null ? Date.now() : budgetStart;
-  const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
 
   let response: Response;
   try {
     // Bounded: a worker that never answers rejects inside the budget with
     // `ServiceFetchTimeoutError`, which the catch below maps to
-    // SERVICE_UNAVAILABLE exactly as any other transport failure.
+    // SERVICE_UNAVAILABLE exactly as any other transport failure. The budget
+    // may already be partly spent by the authorization read before the mint.
     response = await fetchWithinBudget(
       url,
       {
@@ -236,7 +254,7 @@ async function mintWebTicket(
         headers: { Authorization: `Bearer ${token}` },
         ...(signal ? { signal, redirect: 'error' as const } : {}),
       },
-      scoped ? { budgetMs: Math.max(0, remainingBudgetMs()) } : undefined
+      { budgetMs: Math.max(0, remainingBudgetMs()) }
     );
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'web_ticket');
@@ -283,11 +301,7 @@ async function mintWebTicket(
 
   let raw: unknown;
   try {
-    raw = await readJsonWithinBudget(
-      response,
-      remainingBudgetMs(),
-      CONTROL_PLANE_UPSTREAM_BUDGET_MS
-    );
+    raw = await readJsonWithinBudget(response, remainingBudgetMs(), budgetMs);
   } catch (error) {
     if (error instanceof ServiceFetchTimeoutError) logUpstreamTimeout(error, 'web_ticket');
     throw bodyReadFailureError(error, 'Invalid ticket response from session ingest');
@@ -372,6 +386,196 @@ type SessionIngestBrowserContext = {
   utsBrowserSession?: RequestSessionMintSession;
 };
 
+type OrganizationSsoContext = {
+  userBearerFamily?: 'uts';
+  utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+  signedOrganizationId?: string;
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+};
+
+function organizationSsoProof(ctx: OrganizationSsoContext): SsoProof {
+  if (ctx.userBearerFamily === 'uts') {
+    // A UTS bearer never borrows browser-session proof; only an interactive UTS
+    // bearer carries SSO provenance, and its absence is no proof at all.
+    if (ctx.utsInteractiveSso === undefined) return NO_SSO_PROOF;
+    return interactiveSsoProof({
+      amr: ctx.utsInteractiveSso.amr,
+      tokenOrganizationId: ctx.signedOrganizationId,
+      workosOrganizationId: ctx.utsInteractiveSso.ssoOrganizationId,
+    });
+  }
+  if (ctx.browserSso !== undefined) {
+    return browserSsoProof({
+      kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+      workosOrganizationId: ctx.browserSso.workosOrganizationId,
+    });
+  }
+  return NO_SSO_PROOF;
+}
+
+const ORGANIZATION_SSO_UNAVAILABLE_MESSAGE = 'Organization SSO policy is unavailable';
+
+function organizationSsoUnavailable(cause?: unknown): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: ORGANIZATION_SSO_UNAVAILABLE_MESSAGE,
+    ...(cause === undefined ? {} : { cause }),
+  });
+}
+
+async function resolveSsoPolicies(
+  organizationIds: readonly string[]
+): Promise<Map<string, EffectiveOrganizationSsoPolicy>> {
+  const canonicalIds = [...new Set(organizationIds.map(id => id.toLowerCase()))];
+  if (canonicalIds.length === 0) return new Map<string, EffectiveOrganizationSsoPolicy>();
+  try {
+    return await resolveEffectiveOrganizationSsoPolicies(canonicalIds);
+  } catch {
+    throw organizationSsoUnavailable();
+  }
+}
+
+/**
+ * Runs one SSO authorization read inside the caller's remaining budget. A
+ * Postgres read cannot be cancelled, but the race settles when the budget
+ * expires so the procedure answers with the retryable SSO error instead of
+ * outliving its window.
+ */
+async function withSsoDeadline<T>(
+  deadlineAt: number | undefined,
+  read: () => Promise<T>
+): Promise<T> {
+  if (deadlineAt === undefined) return read();
+  const remainingMs = deadlineAt - Date.now();
+  if (remainingMs <= 0) throw organizationSsoUnavailable();
+  try {
+    return await withinBudget(read(), remainingMs);
+  } catch (error) {
+    if (error instanceof ServiceFetchTimeoutError) throw organizationSsoUnavailable(error);
+    throw error;
+  }
+}
+
+/**
+ * The upstream budget capped by what remains of a mobile caller's procedure
+ * window: authorization reads, a mint and the Worker fetch share it.
+ */
+function sharedUpstreamBudgetMs(clock: {
+  controlPlaneStartedAt?: number;
+  trpcPath?: string;
+}): number {
+  const mobileReadBudgetMs = controlPlaneReadBudgetMs(clock);
+  return Math.max(
+    0,
+    Math.floor(
+      mobileReadBudgetMs === null
+        ? CONTROL_PLANE_UPSTREAM_BUDGET_MS
+        : Math.min(CONTROL_PLANE_UPSTREAM_BUDGET_MS, mobileReadBudgetMs)
+    )
+  );
+}
+
+function organizationSsoRequired(): TRPCError {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'This organization requires SSO sign-in',
+  });
+}
+
+type AccountWideOrganizationSso = {
+  organizationIds: string[];
+  policies: Map<string, EffectiveOrganizationSsoPolicy>;
+};
+
+/**
+ * Enforces every effective organization's live SSO policy for an account-wide
+ * operation: no Session Ingest credential is minted or used when any
+ * organization the caller belongs to (directly or through a parent) requires
+ * SSO or has a misconfigured policy that the credential's SSO provenance does
+ * not satisfy. Returns the membership organization ids and the resolved policy
+ * map so a caller that also filters per-session organizations reuses them
+ * instead of resolving them a second time.
+ */
+async function assertAccountWideOrganizationSso(
+  ctx: OrganizationSsoContext & { user: { id: string } },
+  deadlineAt?: number
+): Promise<AccountWideOrganizationSso> {
+  const accountWide = await withSsoDeadline<AccountWideOrganizationSso>(deadlineAt, async () => {
+    let memberships: { organizationId: string }[];
+    try {
+      memberships = await loadEffectiveMembershipRowsForUser(ctx.user.id);
+    } catch {
+      throw organizationSsoUnavailable();
+    }
+    const organizationIds = [...new Set(memberships.map(row => row.organizationId))];
+    // A caller with no organization membership needs no policy read at all.
+    if (organizationIds.length === 0) {
+      return { organizationIds, policies: new Map<string, EffectiveOrganizationSsoPolicy>() };
+    }
+    return { organizationIds, policies: await resolveSsoPolicies(organizationIds) };
+  });
+  const proof = organizationSsoProof(ctx);
+  // Iterate the membership ids, not the policy map's keys: an organization
+  // omitted from the map must fail closed instead of being skipped.
+  for (const organizationId of accountWide.organizationIds) {
+    const policy = accountWide.policies.get(organizationId.toLowerCase());
+    if (policy === undefined || !admitsSsoPolicy(policy, proof)) {
+      throw organizationSsoRequired();
+    }
+  }
+  return accountWide;
+}
+
+/**
+ * Filters rows from an unfiltered active-session list against each referenced
+ * organization's live SSO policy. Personal rows stay untouched. Unenriched
+ * heartbeat rows carry no organization attribution, so they fail closed
+ * whenever the caller belongs to an organization whose SSO policy their
+ * credential does not satisfy.
+ */
+async function filterActiveSessionsByOrganizationSso(
+  ctx: OrganizationSsoContext & { user: { id: string } },
+  sessions: ActiveSession[],
+  deadlineAt?: number
+): Promise<ActiveSession[]> {
+  if (sessions.length === 0) return sessions;
+  let policies: Map<string, EffectiveOrganizationSsoPolicy> | null = null;
+  if (sessions.some(session => session.organizationId === undefined)) {
+    ({ policies } = await assertAccountWideOrganizationSso(ctx, deadlineAt));
+  }
+  const organizationIds = [
+    ...new Set(
+      sessions
+        .map(session => session.organizationId)
+        .filter((organizationId): organizationId is string => typeof organizationId === 'string')
+        .map(organizationId => organizationId.toLowerCase())
+    ),
+  ];
+  if (organizationIds.length === 0) return sessions;
+  // Reuse the account-wide membership policies; resolve only organizations the
+  // membership read did not already cover.
+  const missingOrganizationIds = organizationIds.filter(
+    organizationId => policies?.has(organizationId) !== true
+  );
+  if (missingOrganizationIds.length > 0) {
+    const resolved = await withSsoDeadline(deadlineAt, () =>
+      resolveSsoPolicies(missingOrganizationIds)
+    );
+    if (policies === null) {
+      policies = resolved;
+    } else {
+      for (const [organizationId, policy] of resolved) policies.set(organizationId, policy);
+    }
+  }
+  const resolvedPolicies = policies ?? new Map<string, EffectiveOrganizationSsoPolicy>();
+  const proof = organizationSsoProof(ctx);
+  return sessions.filter(session => {
+    if (typeof session.organizationId !== 'string') return true;
+    const policy = resolvedPolicies.get(session.organizationId.toLowerCase());
+    return policy !== undefined && admitsSsoPolicy(policy, proof);
+  });
+}
+
 /** Mints a relay or tenant-roster scope from the current revocable browser session. */
 async function mintSessionIngestBrowserToken(
   ctx: SessionIngestBrowserContext,
@@ -432,19 +636,28 @@ async function mintSessionIngestBrowserToken(
   return { token: mint.token, sid: ctx.webSessionId, exp: mint.claims.exp };
 }
 
-function mintRelayTicket(
+async function mintRelayTicket(
   ctx: SessionIngestBrowserContext & {
     interactiveUtsBrowser?: boolean;
     deviceSessionId?: string;
     userBearerFamily?: 'uts';
+    utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+    browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
     utsVerifiedScope?: string;
     utsGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
     signedOrganizationId?: string;
     utsSignedOrganizationId?: string;
     utsPersonalScopeOnly?: true;
+    controlPlaneStartedAt?: number;
+    trpcPath?: string;
   }
 ) {
   assertSignedOrganizationScope(ctx, undefined);
+  // One upstream budget covers the account-wide SSO authorization and the mint
+  // it guards, so a slow authorization read cannot add a second window.
+  const budgetMs = sharedUpstreamBudgetMs(ctx);
+  const budgetStartedAt = Date.now();
+  await assertAccountWideOrganizationSso(ctx, budgetStartedAt + budgetMs);
   // A verified UTS user bearer's grant travels with the mint, for both ticket kinds. A UTS
   // bearer without a grant is refused here: it never falls back to an unbound legacy ticket.
   // The relay claim carries only the grant's revocation fields; the wider caller context also
@@ -462,13 +675,16 @@ function mintRelayTicket(
     throw new TRPCError({ code: 'FORBIDDEN', message: 'A relay ticket needs a revocable grant' });
   }
   // A read-only UTS caller gets a ticket whose socket may subscribe but never command.
+  const budget = { budgetStartedAt, budgetMs };
   if (ctx.utsVerifiedScope === KILO_API_UTS_SCOPES.cloudAgentSessionsRead) {
-    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant });
+    return mintWebTicket(ctx.user.id, { subscriptionOnly: true, relayGrant, ...budget });
   }
   const selected = ctx.interactiveUtsBrowser;
   return mintWebTicket(
     ctx.user.id,
-    selected ? { browser: ctx } : { relayGrant, deviceSessionId: ctx.deviceSessionId }
+    selected
+      ? { browser: ctx, ...budget }
+      : { relayGrant, deviceSessionId: ctx.deviceSessionId, ...budget }
   );
 }
 
@@ -660,15 +876,18 @@ export const activeSessionsRouter = createTRPCRouter({
           ...(deadlineAt === undefined ? {} : { deadlineAt }),
         });
       }
-      if (organizationId !== undefined && ctx.interactiveUtsBrowser === true) {
-        if (organizationId !== null) {
-          assertSignedOrganizationTarget(ctx, organizationId);
-          await ensureMemberOrganizationAccess(ctx.user, organizationId);
-          await assertOrganizationSso(ctx, organizationId);
+      if (ctx.interactiveUtsBrowser === true) {
+        // An omitted organization on an interactive UTS browser read is the
+        // caller's personal scope, never the account-wide roster.
+        const rosterOrganizationId = organizationId ?? null;
+        if (rosterOrganizationId !== null) {
+          assertSignedOrganizationTarget(ctx, rosterOrganizationId);
+          await ensureMemberOrganizationAccess(ctx.user, rosterOrganizationId);
+          await assertOrganizationSso(ctx, rosterOrganizationId);
         }
         const { sessions } = await listScopedRoster(
           ctx,
-          organizationId,
+          rosterOrganizationId,
           AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS)
         );
         return {
@@ -693,13 +912,22 @@ export const activeSessionsRouter = createTRPCRouter({
         assertSignedOrganizationTarget(ctx, organizationId);
         await ensureOrganizationAccess(ctx, organizationId);
       }
-      return listActiveSessions({
+      const result = await listActiveSessions({
         userId: ctx.user.id,
         organizationId,
         includeCloudAgentSessions,
         signal,
         ...(deadlineAt === undefined ? {} : { deadlineAt }),
       });
+      if (organizationId !== undefined) return result;
+      return {
+        sessions: await filterActiveSessionsByOrganizationSso(
+          ctx,
+          result.sessions,
+          // Keep the filtering read inside the caller's remaining read window.
+          deadlineAt ?? Date.now() + sharedUpstreamBudgetMs(ctx)
+        ),
+      };
     }),
 
   /** Foreground JS consumers use normal user auth; native background reads use the dedicated widget route. */
@@ -752,14 +980,17 @@ export const activeSessionsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
     .query(async ({ ctx }) => {
       assertSignedOrganizationScope(ctx, undefined);
-      const workerUrl = sessionIngestWorkerUrl();
       const utsArm = ctx.interactiveUtsBrowser === true;
-      // One budget covers the authorization work, the Worker fetch and the body read: a slow mint
-      // must not add a second upstream window to the poll.
+      // One budget covers the authorization work, the Worker fetch and the body read: a slow
+      // authorization read or mint must not add a second upstream window to the poll, and a
+      // mobile caller's remaining procedure window caps the same budget.
+      const budgetMs = sharedUpstreamBudgetMs(ctx);
       const startedAt = Date.now();
-      const budgetSignal = AbortSignal.timeout(CONTROL_PLANE_UPSTREAM_BUDGET_MS);
+      const budgetSignal = AbortSignal.timeout(budgetMs);
       // What is left of the one budget: a worker that stalls mid-body cannot hold the poll open.
-      const remainingBudgetMs = () => CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt);
+      const remainingBudgetMs = () => budgetMs - (Date.now() - startedAt);
+      await assertAccountWideOrganizationSso(ctx, startedAt + budgetMs);
+      const workerUrl = sessionIngestWorkerUrl();
       const token = utsArm
         ? (
             await mintSessionIngestBrowserToken(

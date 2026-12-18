@@ -3,6 +3,7 @@ import { Effect, Layer } from 'effect';
 import { expect, it } from 'vitest';
 import { SessionStore, StoreError, type SessionStoreService } from '../../core/storage.js';
 import { expoDriver, type ExpoDatabase } from './expo.js';
+import type { SqlDriver } from './driver.js';
 import { layerSqliteStore } from './sqlite.js';
 import { probeTable, standIn } from './expo-fixture.js';
 import { textOf } from '../../core/turn.js';
@@ -28,6 +29,58 @@ const use = <A, E>(
     )
   );
 
+const fillPools = async (driver: SqlDriver, sql: (i: number) => string): Promise<void> => {
+  await Promise.all(Array.from({ length: 64 }, (_, i) => driver(sql(i), [], 'all')));
+};
+const checkLruEviction = async (
+  driver: SqlDriver,
+  sql: (i: number) => string,
+  prepared: (holding: string) => number
+): Promise<void> => {
+  const cached = prepared('-- [0]');
+  await driver(sql(0), [], 'all');
+  await driver(sql(64), [], 'all');
+  await driver(sql(0), [], 'all');
+  expect(prepared('-- [0]')).toBe(cached);
+  const before = prepared('-- [1]');
+  await driver(sql(1), [], 'all');
+  expect(prepared('-- [1]')).toBeGreaterThan(before);
+};
+const closeAndDrain = async (driver: SqlDriver, open: () => number): Promise<void> => {
+  await driver.close?.();
+  expect(open()).toBe(0);
+};
+const checkInflightEviction = async (
+  driver: SqlDriver,
+  parked: { readonly reached: Promise<void>; readonly release: () => void },
+  inflight: Promise<{ readonly rows: unknown[] }>
+): Promise<void> => {
+  await parked.reached;
+  await fillPools(driver, i => `SELECT a FROM probe -- [${i}]`);
+  parked.release();
+  const result = await inflight;
+  expect(result.rows).toEqual([[1]]);
+};
+const trackingDatabase = (database: ExpoDatabase, finalized: string[]): ExpoDatabase => {
+  let refused = false;
+  return {
+    prepareAsync: async sql => {
+      const statement = await database.prepareAsync(sql);
+      return {
+        executeAsync: params => statement.executeAsync(params),
+        executeForRawResultAsync: params => statement.executeForRawResultAsync(params),
+        finalizeAsync: async () => {
+          finalized.push(sql);
+          await statement.finalizeAsync();
+          if (!refused && sql.includes('-- [target]')) {
+            refused = true;
+            throw new Error('finalize failed');
+          }
+        },
+      };
+    },
+  };
+};
 const oneTurn = (id: string, body: string, prompted: number) => ({
   sessionId: id,
   turns: [
@@ -138,6 +191,46 @@ it('keeps at most four idle statements for one SQL text', async () => {
   expect(open() - opened).toBe(4);
   await driver.close?.();
   expect(open()).toBe(0);
+});
+
+it('bounds the pools to sixty-four SQL texts and evicts the least recently used', async () => {
+  const { database, open, prepared } = standIn({ probe: true });
+  const driver = expoDriver(database);
+  const sql = (i: number) => `SELECT a FROM probe -- [${i}]`;
+
+  await fillPools(driver, sql);
+  expect(open()).toBe(64);
+  await checkLruEviction(driver, sql, prepared);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
+});
+
+it('finalizes an in-flight statement when its pool is evicted', async () => {
+  const { database, open, parkReads } = standIn({ probe: true });
+  const driver = expoDriver(database);
+  const parked = parkReads();
+  const inflight = driver('SELECT a FROM probe -- [inflight]', [], 'all');
+
+  await checkInflightEviction(driver, parked, inflight);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
+});
+
+it('finalizes the rest of an evicted pool when one statement refuses to finalize', async () => {
+  const { database, open } = standIn({ probe: true });
+  const finalized: string[] = [];
+  const driver = expoDriver(trackingDatabase(database, finalized));
+  const target = 'SELECT a FROM probe -- [target]';
+
+  await Promise.all(Array.from({ length: 4 }, () => driver(target, [], 'all')));
+  await Promise.all(
+    Array.from({ length: 63 }, (_, i) => driver(`SELECT a FROM probe -- [${i}]`, [], 'all'))
+  );
+  await driver('SELECT a FROM probe -- [after]', [], 'all');
+
+  expect(finalized.filter(sql => sql.includes('-- [target]'))).toHaveLength(4);
+  expect(open()).toBe(64);
+  await closeAndDrain(driver, open);
 });
 
 it('drops a statement that threw, and prepares another for the next call', async () => {

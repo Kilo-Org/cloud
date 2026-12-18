@@ -8,7 +8,6 @@ import {
   caughtMessage,
   describeUnsupportedFilename,
   readPageBoolean,
-  readPageString,
   readPageTimeOrigin,
   renderBrowserAriaSnapshotLine,
   resolveTargetBackendNodeId,
@@ -54,8 +53,10 @@ import {
 } from './browser-tool-redaction';
 
 /**
- * The eight upstream Playwright MCP read-only tools (`readOnlyHint: true`),
- * the whole safe-mode browser surface. Names are upstream names (no `kilo_`
+ * The seven upstream Playwright MCP read-only tools (`readOnlyHint: true`)
+ * implemented by the debugger read path. Safe mode also exposes the read-only
+ * `browser_webmcp_list`, which the page-actions family owns because of its
+ * discovery hook and origin scoping. Names are upstream names (no `kilo_`
  * prefix); the executor maps a model-facing `kilo_browser_*` call onto one.
  */
 export const READ_BROWSER_TOOL_NAMES = [
@@ -66,7 +67,6 @@ export const READ_BROWSER_TOOL_NAMES = [
   'browser_snapshot',
   'browser_take_screenshot',
   'browser_wait_for',
-  'browser_webmcp_list',
 ] as const;
 
 export type ReadBrowserToolName = (typeof READ_BROWSER_TOOL_NAMES)[number];
@@ -193,8 +193,6 @@ const browserNetworkRequestArgumentsSchema = z.object({
   part: z.enum(ALL_NETWORK_REQUEST_PARTS).optional(),
   requestId: z.string().optional(),
 });
-const browserWebMcpListArgumentsSchema = z.object({});
-
 const screenshotDataSchema = z.object({ data: z.string() });
 const boxModelSchema = z.object({
   model: z
@@ -216,15 +214,6 @@ const elementClipSchema = z.object({
 const responseBodySchema = z.object({
   base64Encoded: z.boolean().optional(),
   body: z.string().optional(),
-});
-const webMcpListResultSchema = z.object({
-  tools: z.array(
-    z.object({
-      description: z.string().optional(),
-      name: z.string().optional(),
-      title: z.string().optional(),
-    })
-  ),
 });
 
 const fail = (error: string): EvalTabResult => ({ error, ok: false });
@@ -1392,60 +1381,6 @@ const browserNetworkRequestHandler: BrowserReadActionHandler = async (arguments_
   return done(boundBrowserToolText(`${text}${filenameNote(parsed.data.filename)}`));
 };
 
-/**
- * Page-injected WebMCP discovery, following the injected page-helper contract:
- * a self-contained function string evaluated in the page and returning JSON.
- * It reads the main frame only; cross-frame discovery needs the scripting path.
- */
-const DOM_WEB_MCP_LIST_FUNCTION = `(async function () {
-  var ctx = document.modelContext;
-  if (!ctx || typeof ctx.getTools !== 'function') { return JSON.stringify({ tools: [] }); }
-  var tools = await ctx.getTools();
-  if (!Array.isArray(tools)) { return JSON.stringify({ tools: [] }); }
-  var out = [];
-  for (var index = 0; index < tools.length && index < 128; index++) {
-    var tool = tools[index] || {};
-    out.push({
-      description: String(tool.description || ''),
-      name: String(tool.name || ''),
-      title: String(tool.title || '')
-    });
-  }
-  return JSON.stringify({ tools: out });
-})()`;
-
-const browserWebMcpListHandler: BrowserReadActionHandler = async (arguments_, deps) => {
-  const parsed = browserWebMcpListArgumentsSchema.safeParse(arguments_);
-
-  if (!parsed.success) {
-    return invalidArguments('browser_webmcp_list', parsed.error);
-  }
-
-  const raw = await readPageString(deps.session, DOM_WEB_MCP_LIST_FUNCTION);
-  const listed = webMcpListResultSchema.safeParse(raw === undefined ? undefined : JSON.parse(raw));
-
-  if (!listed.success) {
-    return fail('The page did not return a WebMCP tool list.');
-  }
-
-  if (listed.data.tools.length === 0) {
-    return done('No WebMCP tools.');
-  }
-
-  const lines = listed.data.tools.map((tool, index) => {
-    const name = tool.name ?? '(unnamed)';
-    const title = tool.title === undefined || tool.title === '' ? '' : ` — ${tool.title}`;
-    const description =
-      tool.description === undefined || tool.description === '' ? '' : `: ${tool.description}`;
-
-    return `${String(index + 1)}. ${name}${title}${description}`;
-  });
-
-  return done(
-    boundBrowserToolText(`WebMCP tools (${String(listed.data.tools.length)}):\n${lines.join('\n')}`)
-  );
-};
-
 export const BROWSER_READ_ACTION_HANDLERS = {
   browser_console_messages: browserConsoleMessagesHandler,
   browser_find: browserFindHandler,
@@ -1454,7 +1389,6 @@ export const BROWSER_READ_ACTION_HANDLERS = {
   browser_snapshot: browserSnapshotHandler,
   browser_take_screenshot: browserTakeScreenshotHandler,
   browser_wait_for: browserWaitForHandler,
-  browser_webmcp_list: browserWebMcpListHandler,
 } satisfies Record<ReadBrowserToolName, BrowserReadActionHandler>;
 
 /**

@@ -30,11 +30,11 @@ import type { WebMcpToolCallEvent } from './agent-conversation';
 import { buildWebMcpToolDefinitions, readableWebMcpTools } from './web-mcp-tools';
 
 /**
- * The ten upstream Playwright MCP page and lifecycle tools the debugger
+ * The eleven upstream Playwright MCP page and lifecycle tools the debugger
  * backend implements. Names are upstream names (no `kilo_` prefix); the
  * executor maps a model-facing `kilo_browser_*` call onto one of these.
- * `browser_webmcp_list` is also handled by the read-only module; both read the
- * same page registration.
+ * `browser_webmcp_list` lives only here, so its discovery hook and origin
+ * scoping apply to every caller.
  */
 export const PAGE_BROWSER_TOOL_NAMES = [
   'browser_close',

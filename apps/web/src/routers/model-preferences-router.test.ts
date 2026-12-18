@@ -208,6 +208,21 @@ describe('modelPreferences', () => {
       ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
+    it('does not build the org catalog when the member has no saved preferences', async () => {
+      mockedGetEnhancedOpenRouterModels.mockClear();
+      const organization = await createTestOrganization(
+        'Model Preferences Empty Org',
+        testUser.id,
+        0
+      );
+
+      const caller = await createCallerForUser(testUser.id);
+      const result = await caller.modelPreferences.get({ organizationId: organization.id });
+
+      expect(result).toEqual({ favorites: [], lastSelected: null });
+      expect(mockedGetEnhancedOpenRouterModels).not.toHaveBeenCalled();
+    });
+
     it('drops favorites that are not available in the given org', async () => {
       mockedGetEnhancedOpenRouterModels.mockResolvedValue({
         data: [makeOpenRouterModel('anthropic/claude-3.5-sonnet')],

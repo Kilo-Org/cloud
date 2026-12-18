@@ -61,6 +61,8 @@ import { getPreferredProviderOrderConfig } from '@kilocode/web-shared/lib/ai-gat
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
 import type * as LatestAliasTargetsModule from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
 import { getLatestAliasTargets } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
+import { getTerminalBenchSummaries } from '@kilocode/web-shared/lib/model-stats/terminal-bench';
+import { getEnkryptBenchmarks } from '@kilocode/web-shared/lib/model-stats/enkrypt';
 
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
@@ -118,6 +120,18 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVerc
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/vercel-only-models', () => ({
   getVercelOnlyCatalogModels: jest.fn(() => Promise.resolve([])),
+}));
+
+jest.mock('@kilocode/web-shared/lib/model-stats/terminal-bench', () => ({
+  getTerminalBenchSummaries: jest.fn(async () => new Map()),
+  terminalBenchFor: jest.fn(() => undefined),
+}));
+
+jest.mock('@kilocode/web-shared/lib/model-stats/enkrypt', () => ({
+  getEnkryptBenchmarks: jest.fn(async () => null),
+  publishEnkryptModels: jest.fn(
+    <T extends { id: string; enkrypt?: unknown }>(models: readonly T[]) => models
+  ),
 }));
 
 jest.mock(
@@ -325,6 +339,27 @@ describe('auto models', () => {
     const models = await getEnhancedOpenRouterModels({ countryCode: null });
 
     expect(models.data.some(model => model.id === KILO_AUTO_EFFICIENT_MODEL.id)).toBe(true);
+  });
+
+  it('skips TerminalBench and Enkrypt benchmark reads when includeBenchmarks is false', async () => {
+    jest.mocked(getTerminalBenchSummaries).mockClear();
+    jest.mocked(getEnkryptBenchmarks).mockClear();
+    global.fetch = jest.fn(() =>
+      Promise.resolve(
+        createMockResponse({
+          jsonData: cataloguePayload([buildModel({ id: 'vendor/model' })]),
+        })
+      )
+    ) as unknown as typeof fetch;
+
+    const response = await getEnhancedOpenRouterModels({
+      countryCode: null,
+      includeBenchmarks: false,
+    });
+
+    expect(response.data.some(model => model.id === 'vendor/model')).toBe(true);
+    expect(getTerminalBenchSummaries).not.toHaveBeenCalled();
+    expect(getEnkryptBenchmarks).not.toHaveBeenCalled();
   });
 
   it('caches authenticated catalog requests in memory and bypasses the framework data cache', async () => {

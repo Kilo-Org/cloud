@@ -600,6 +600,47 @@ describe('organization model producer publication', () => {
     expect(mockCustom).toHaveBeenCalledWith('fixture-org', ['fixture-group'], 'CU');
   });
 
+  it('evaluates only candidate model ids and skips benchmark reads when filtering preferences', async () => {
+    mockAutoEnabled = true;
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const { db } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/drizzle');
+    getEnhancedOpenRouterModels.mockClear();
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        candidateModelIds: [
+          'provider/allowed',
+          'kilo-auto/org',
+          'morph-byok/private',
+          'kilo-internal/private',
+        ],
+        includeEnkryptBenchmarks: false,
+      }
+    );
+
+    expect(getEnhancedOpenRouterModels).toHaveBeenCalledWith({
+      countryCode: null,
+      fromDb: db,
+      includeBenchmarks: false,
+    });
+    expect(result.data.map(model => model.id)).toEqual([
+      'provider/allowed',
+      'kilo-auto/org',
+      'morph-byok/private',
+      'kilo-internal/private',
+    ]);
+    expect(mockDecision.mock.calls.map(([, id]) => id)).toEqual(['provider/allowed']);
+    expect(mockReadRows).not.toHaveBeenCalled();
+    expect(mockReplicaRows).not.toHaveBeenCalled();
+    for (const model of result.data) expect(model).not.toHaveProperty('enkrypt');
+  });
+
   it('does not freshen new score content with an old mismatched verification', async () => {
     await primeAnnotatedCatalog();
     cache.invalidateModelStatsCache();

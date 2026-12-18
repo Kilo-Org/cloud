@@ -264,6 +264,37 @@ describe('enkryptFor', () => {
     expect(enkryptFor(await getEnkryptBenchmarks(), 'openai/model')).toBeUndefined();
   });
 
+  it('keeps the first duplicate id and indexes snapshot entries once across lookups', () => {
+    const first = { ...benchmark, risk_score: 11 };
+    const rows = [
+      row({ benchmarks: { enkrypt: first } }),
+      row({ benchmarks: { enkrypt: { ...benchmark, risk_score: 22 } } }),
+    ];
+    for (let index = 0; index < 50; index++) {
+      rows.push(row({ openrouterId: `vendor/model-${index}`, benchmarks: undefined }));
+    }
+    let indexReads = 0;
+    const entries = new Proxy(rows, {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) indexReads += 1;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+    const snapshot = {
+      entries,
+      observedAt: Date.now(),
+      generation: 0,
+      customLlmIds: new Set<string>(),
+    };
+
+    expect(enkryptFor(snapshot, 'openai/model')).toEqual({ ...published, risk_score: 11 });
+    for (let index = 0; index < 50; index++) {
+      expect(enkryptFor(snapshot, `vendor/model-${index}`)).toBeUndefined();
+    }
+
+    expect(indexReads).toBe(rows.length);
+  });
+
   it.each([
     'kilo/special-model',
     'kilocode/openai/model',

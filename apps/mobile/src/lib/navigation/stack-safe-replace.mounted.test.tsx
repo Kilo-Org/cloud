@@ -10,10 +10,15 @@ type State = { routes: Route[]; index: number };
 const pushMock = vi.hoisted(() => vi.fn());
 const replaceMock = vi.hoisted(() => vi.fn());
 const resetMock = vi.hoisted(() => vi.fn());
+const platform = vi.hoisted(() => ({ OS: 'android' as 'android' | 'ios' }));
 
 type Nav = { state: State; transitionEnd: (() => void) | undefined };
 
 const nav = vi.hoisted<Nav>(() => ({ state: { routes: [], index: 0 }, transitionEnd: undefined }));
+
+vi.mock('react-native', () => ({
+  Platform: platform,
+}));
 
 vi.mock('expo-router', () => {
   // Real expo-router returns the same router and navigator objects on every
@@ -79,6 +84,7 @@ function unmount(renderer: TestRenderer.ReactTestRenderer) {
 
 describe('useStackSafeReplace', () => {
   beforeEach(() => {
+    platform.OS = 'android';
     pushMock.mockReset();
     replaceMock.mockReset();
     resetMock.mockReset();
@@ -338,6 +344,23 @@ describe('useStackSafeReplace', () => {
     // The memoised object still replaces the way it did before.
     latestRouter?.replace('/(app)/agent-chat/ses_1');
     expect(pushMock).toHaveBeenCalledExactlyOnceWith('/(app)/agent-chat/ses_1');
+
+    unmount(renderer);
+  });
+
+  it('uses native router.replace on iOS so hand-offs from a modal never stack page sheets', () => {
+    platform.OS = 'ios';
+    setStack([TABS, r('tour-1', 'tour')], 1);
+    const renderer = mount();
+
+    latestReplace?.('/(app)/agent-chat/new?preselectRunOn=cloud');
+
+    expect(replaceMock).toHaveBeenCalledExactlyOnceWith(
+      '/(app)/agent-chat/new?preselectRunOn=cloud'
+    );
+    expect(pushMock).not.toHaveBeenCalled();
+    expect(nav.transitionEnd).toBeUndefined();
+    expect(resetMock).not.toHaveBeenCalled();
 
     unmount(renderer);
   });

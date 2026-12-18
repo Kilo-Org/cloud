@@ -1,16 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import {
   initialAllocationState,
   type AllocationEvent,
   type AllocationState,
 } from './allocation.js';
 import { deleteRoute, listRoutes } from './routes.js';
+import { abandonSandboxProcesses } from './sandbox-processes.js';
 import {
   createWorkspaceTeardownState,
   deleteWorktree,
   reconcileRetainedWorkspaceRelease,
+  type WorkspaceTeardownState,
 } from './workspace-teardown.js';
-import { readWorkspaceSpec } from './workspace-spec.js';
+import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
+import { dropWorkspaceScmGrant } from './workspace-scm.js';
+import {
+  isSandboxV1Workspace,
+  markWorkspaceDeleted,
+  readWorkspaceSpec,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 import { WorktreeDeletionIncompleteError } from './worktree-deletion.js';
 
 vi.mock('../../sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
@@ -77,7 +87,7 @@ function createPlatform(
       return options?.onDispatch?.(event, current) ?? current;
     }),
     reschedule: vi.fn(async () => {}),
-    armBy: vi.fn(async () => {}),
+    armBy: vi.fn(async (_retryAt: number) => {}),
   };
 }
 
@@ -99,6 +109,7 @@ function createKv() {
         values.set(key, value);
       },
       delete: async (key: string) => values.delete(key),
+      transactionSync: <T>(fn: () => T): T => fn(),
     } as unknown as DurableObjectStorage,
   };
 }
@@ -812,5 +823,267 @@ describe('workspace teardown queue progress', () => {
     await release;
     expect(destroy).not.toHaveBeenCalled();
     expect(teardown.release()).toEqual(fresh);
+  });
+});
+
+function adoptedWorkspace(
+  desiredState: WorkspaceSpecRecord['desiredState'] = 'stopped'
+): WorkspaceSpecRecord {
+  return {
+    workspaceId: WORKTREE_ID,
+    contract: 'sandbox_v1',
+    desiredState,
+    spec: { owner: { userId: 'user-1', orgId: null } },
+  } as unknown as WorkspaceSpecRecord;
+}
+
+function createTeardownOwners(options: {
+  allocation: AllocationState;
+  teardown: WorkspaceTeardownState;
+  claimOwner?: () => Promise<void>;
+  stopConfirmed?: () => Promise<boolean>;
+}) {
+  const claimOwner = vi.fn(options.claimOwner ?? (async () => {}));
+  const retire = vi.fn();
+  const fence = vi.fn();
+  const stopConfirmed = vi.fn(options.stopConfirmed ?? (async () => true));
+  const adapter = {};
+  const owners = {
+    sessions: { claimOwner, retire },
+    snapshots: { fence },
+    status: { broadcast: vi.fn() },
+    wrapper: { bound: vi.fn(() => null) },
+    allocation: { read: vi.fn(async () => options.allocation) },
+    provider: {
+      adapter: vi.fn(() => adapter),
+      kind: vi.fn(() => 'aws-ec2'),
+      stopConfirmed,
+    },
+    worktreeChanges: { purge: vi.fn() },
+    artifacts: {},
+    teardown: options.teardown,
+  } as never;
+  return { owners, claimOwner, retire, fence, stopConfirmed };
+}
+
+describe('workspace teardown adopted workspace tombstone', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(readWorkspaceSpec).mockReturnValue(null);
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(false);
+    vi.mocked(listRoutes).mockResolvedValue([]);
+    vi.mocked(deleteRoute).mockResolvedValue(undefined);
+  });
+
+  it('tombstones an adopted sandbox_v1 workspace and revokes credentials when provider teardown fails transiently', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace());
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'stopped',
+      allocationId: ALLOCATION_ID,
+      unconfirmedProviderRef: 'provider-ref-1',
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const now = Date.now();
+    teardown.putRelease({
+      generation: GENERATION,
+      allocationId: ALLOCATION_ID,
+      scheduledAt: now,
+      dueAt: now,
+      retryAt: now,
+    });
+    teardown.markInteractive();
+    teardown.writeResetMarker({ graceMs: 60_000 });
+    const { owners, claimOwner, fence, stopConfirmed } = createTeardownOwners({
+      allocation,
+      teardown,
+      stopConfirmed: async () => false,
+    });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toBeInstanceOf(WorktreeDeletionIncompleteError);
+
+    expect(claimOwner).toHaveBeenCalledWith('user-1');
+    expect(stopConfirmed).toHaveBeenCalled();
+    expect(markWorkspaceDeleted).toHaveBeenCalledTimes(1);
+    expect(abandonSandboxProcesses).toHaveBeenCalledTimes(1);
+    expect(dropWorkspacePrepareGrants).toHaveBeenCalledWith(expect.anything(), WORKTREE_ID);
+    expect(dropWorkspaceScmGrant).toHaveBeenCalledWith(
+      platform,
+      expect.anything(),
+      'workspace_deleted'
+    );
+    expect(fence).toHaveBeenCalledWith('workspace_deleted');
+    expect(platform.armBy).toHaveBeenCalledTimes(1);
+    expect(teardown.retryAt()).toBe(platform.armBy.mock.calls[0]?.[0]);
+    expect(platform.armBy.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(markWorkspaceDeleted).mock.invocationCallOrder[0]!
+    );
+    expect(teardown.release()).toBeUndefined();
+    expect(teardown.interactive()).toBe(false);
+    expect(teardown.resetMarker()).toBeUndefined();
+  });
+
+  it('refuses to tombstone or arm a retry when owner admission fails', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace());
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const { owners, fence } = createTeardownOwners({
+      allocation,
+      teardown,
+      claimOwner: async () => {
+        throw new Error('not the sandbox owner');
+      },
+    });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toThrow('not the sandbox owner');
+
+    expect(platform.armBy).not.toHaveBeenCalled();
+    expect(teardown.retryAt()).toBeUndefined();
+    expect(markWorkspaceDeleted).not.toHaveBeenCalled();
+    expect(abandonSandboxProcesses).not.toHaveBeenCalled();
+    expect(dropWorkspacePrepareGrants).not.toHaveBeenCalled();
+    expect(dropWorkspaceScmGrant).not.toHaveBeenCalled();
+    expect(fence).not.toHaveBeenCalled();
+  });
+
+  it('refuses to tombstone or arm a retry when the workspace binding mismatches', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue({
+      ...adoptedWorkspace(),
+      workspaceId: 'worktree_22222222-2222-4222-8222-222222222222',
+    });
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    const { owners, fence } = createTeardownOwners({ allocation, teardown });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).rejects.toThrow('Sandbox workspace binding does not match the deleted worktree');
+
+    expect(platform.armBy).not.toHaveBeenCalled();
+    expect(teardown.retryAt()).toBeUndefined();
+    expect(markWorkspaceDeleted).not.toHaveBeenCalled();
+    expect(abandonSandboxProcesses).not.toHaveBeenCalled();
+    expect(dropWorkspacePrepareGrants).not.toHaveBeenCalled();
+    expect(dropWorkspaceScmGrant).not.toHaveBeenCalled();
+    expect(fence).not.toHaveBeenCalled();
+  });
+
+  it('treats a tombstoned sandbox_v1 workspace as owning all routes and clears its retry on completion', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace());
+    const sessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    vi.mocked(listRoutes).mockResolvedValue([
+      {
+        sessionId,
+        state: 'ready',
+        credentialSource: { scopeId: 'worktree_other' },
+        spec: { sessionId, kiloSessionId: sessionId },
+      },
+    ] as never);
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'connected',
+      allocationId: ALLOCATION_ID,
+      providerRef: 'provider-ref-1',
+    };
+    const { kv, storage } = createKv();
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(Date.now() + 60_000);
+    const { owners, retire, stopConfirmed } = createTeardownOwners({ allocation, teardown });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).resolves.toEqual({ deleted: true, sessionIds: [] });
+
+    expect(stopConfirmed).toHaveBeenCalledWith('provider-ref-1', ALLOCATION_ID);
+    expect(retire).toHaveBeenCalledWith(sessionId);
+    expect(teardown.retryAt()).toBeUndefined();
+    expect(platform.reschedule).toHaveBeenCalled();
+    expect(await storage.get(`worktree_deletion/${WORKTREE_ID}`)).toMatchObject({
+      destroyed: true,
+      exclusiveTeardown: true,
+    });
+  });
+
+  it('replays an already-deleted workspace without re-arming retry or duplicating diagnostics', async () => {
+    vi.mocked(isSandboxV1Workspace).mockReturnValue(true);
+    vi.mocked(readWorkspaceSpec).mockReturnValue(adoptedWorkspace('deleted'));
+    const { values, kv, storage } = createKv();
+    values.set(`worktree_deletion/${WORKTREE_ID}`, {
+      sessionIds: [],
+      resourcesCleaned: true,
+      destroyed: true,
+      completed: false,
+      exclusiveTeardown: true,
+    });
+    const allocation: AllocationState = {
+      ...initialAllocationState(),
+      allocationId: ALLOCATION_ID,
+    };
+    const teardown = createWorkspaceTeardownState(kv);
+    teardown.scheduleRetry(Date.now() + 60_000);
+    const { owners, claimOwner } = createTeardownOwners({ allocation, teardown });
+    const platform = createPlatform(allocation);
+
+    await expect(
+      deleteWorktree(platform, storage, {} as never, owners, {
+        worktreeId: WORKTREE_ID,
+        kiloUserId: 'user-1',
+        location: { sandboxId: platform.sandboxId, provider: 'aws' },
+        sessionIds: [],
+      })
+    ).resolves.toEqual({ deleted: true, sessionIds: [] });
+
+    expect(claimOwner).toHaveBeenCalledWith('user-1');
+    expect(platform.armBy).not.toHaveBeenCalled();
+    expect(markWorkspaceDeleted).not.toHaveBeenCalled();
+    expect(abandonSandboxProcesses).not.toHaveBeenCalled();
+    expect(dropWorkspacePrepareGrants).not.toHaveBeenCalled();
+    expect(dropWorkspaceScmGrant).not.toHaveBeenCalled();
+    expect(logControlDiagnostic).not.toHaveBeenCalledWith(
+      'sandbox_v1_workspace_delete_started',
+      expect.anything()
+    );
+    expect(teardown.retryAt()).toBeUndefined();
   });
 });

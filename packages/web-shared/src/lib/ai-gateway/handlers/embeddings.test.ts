@@ -714,12 +714,10 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
 
   it('enforces a mixed-model restriction even when both caller and organization allow collection', async () => {
     setUserAuth({ data_collection: 'allow' });
-    jest
-      .mocked(withOpenRouterTrainingPolicy)
-      .mockImplementationOnce(async (_, preferences) => ({
-        ...preferences,
-        data_collection: 'deny',
-      }));
+    jest.mocked(withOpenRouterTrainingPolicy).mockImplementationOnce(async (_, preferences) => ({
+      ...preferences,
+      data_collection: 'deny',
+    }));
     const { handleEmbeddingsRequest } = await import('./embeddings');
     const response = await handleEmbeddingsRequest(
       makeRequest({ provider: { data_collection: 'allow', zdr: true, sort: 'latency' } })

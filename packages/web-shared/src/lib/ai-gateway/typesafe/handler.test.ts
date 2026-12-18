@@ -715,12 +715,10 @@ describe('handleSystemOneRequest', () => {
   );
 
   it('applies the training restriction to the resolved OpenRouter model', async () => {
-    jest
-      .mocked(withOpenRouterTrainingPolicy)
-      .mockImplementationOnce(async (_, preferences) => ({
-        ...preferences,
-        data_collection: 'deny',
-      }));
+    jest.mocked(withOpenRouterTrainingPolicy).mockImplementationOnce(async (_, preferences) => ({
+      ...preferences,
+      data_collection: 'deny',
+    }));
     const provider = { data_collection: 'allow', zdr: true } as const;
     const response = await handleSystemOneRequest(
       makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS, provider })

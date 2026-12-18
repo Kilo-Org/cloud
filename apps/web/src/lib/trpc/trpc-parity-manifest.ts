@@ -664,7 +664,8 @@ export const WORKER_API_TRPC_PARITY: Readonly<Record<string, WorkerApiParityEntr
     routes: ['POST /token', 'GET /repositories'],
     status: 'excluded',
     reason: 'sensitive_native_only',
-    rationale: 'Issues scoped git provider credentials for runtimes; credential proxy stays out of MCP.',
+    rationale:
+      'Issues scoped git provider credentials for runtimes; credential proxy stays out of MCP.',
   },
   'kilo-chat/conversations-and-messages': {
     service: 'kilo-chat',
@@ -809,7 +810,8 @@ export const INTERNAL_ONLY_WORKERS: Readonly<Record<string, string>> = {
   'auto-routing-benchmark': 'Internal offline benchmark worker for auto-routing evaluation.',
   'code-review-infra': 'Internal code review infrastructure runner.',
   'gmail-push': 'Inbound Google Pub/Sub Gmail push webhook receiver.',
-  'internal-read-proxy': 'Internal STS-authenticated read proxy for Axiom, Sentry, PostHog, and DB.',
+  'internal-read-proxy':
+    'Internal STS-authenticated read proxy for Axiom, Sentry, PostHog, and DB.',
   'latency-ingest': 'Internal latency telemetry ingestion worker.',
   'model-eval-ingest': 'Internal model evaluation ingestion worker.',
   o11y: 'Internal observability ingestion worker.',

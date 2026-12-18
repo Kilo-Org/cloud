@@ -64,7 +64,8 @@ function walkRouteFiles(root: string): string[] {
     if (AUTO_EXCLUDED_WEB_API_PREFIXES.some(prefix => relativePosix.startsWith(prefix))) {
       continue;
     }
-    const routeSuffix = relativePosix === 'route.ts' ? '' : `/${relativePosix.slice(0, -'/route.ts'.length)}`;
+    const routeSuffix =
+      relativePosix === 'route.ts' ? '' : `/${relativePosix.slice(0, -'/route.ts'.length)}`;
     results.push(`/api${routeSuffix}`);
   }
   return results.sort();

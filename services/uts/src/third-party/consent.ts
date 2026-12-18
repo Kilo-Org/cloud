@@ -5,6 +5,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_SIGNIN_CHOICE_PARAM,
+  type UtsAuthorizationDetail,
   isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { IdentityStoreError } from '../db/client';
@@ -107,6 +108,25 @@ export function consentLines(
   return lines;
 }
 
+/**
+ * One consent-page line per RFC 9396 authorization detail, in request order. The lines repeat what
+ * the app says it will do; no Kilo service enforces them yet, so they never read as a limit.
+ */
+export function authorizationDetailLines(details: readonly UtsAuthorizationDetail[]): string[] {
+  return details.map(detail => {
+    const parts = [
+      ...(detail.server === undefined ? [] : [`server ${detail.server}`]),
+      ...(detail.actions === undefined ? [] : [`tools ${detail.actions.join(', ')}`]),
+      ...(detail.repo === undefined ? [] : [`repository ${detail.repo}`]),
+      ...(detail.locations === undefined ? [] : [`locations ${detail.locations.join(', ')}`]),
+      ...(detail.max_usd === undefined ? [] : [`stated budget US$${detail.max_usd.toFixed(2)}`]),
+    ];
+    return parts.length === 0
+      ? 'MCP tool use, with no further details.'
+      : `MCP tool use: ${parts.join('; ')}.`;
+  });
+}
+
 function interaction(response: Response): HandoffResult {
   return { status: 'interaction', response };
 }
@@ -141,6 +161,13 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     }
     const client = pending.client;
     const preregistered = isPreregisteredThirdPartyClientId(client.clientId);
+    // RFC 9396 details are not part of a stored consent, so the user reviews every request that
+    // carries them, as for a pre-registered client: an earlier consent never approves them unseen.
+    const reviewEach = preregistered || pending.authorizationDetails !== undefined;
+    const detailLines =
+      pending.authorizationDetails === undefined
+        ? undefined
+        : authorizationDetailLines(pending.authorizationDetails);
     // Every consent and confirm page is bound to the browser session that rendered it, so a form
     // from another account's tab cannot approve this request under the signed-in account.
     const requestUrl = new URL(request.url);
@@ -230,6 +257,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             clientName: client.name,
             clientId: client.clientId,
             lines,
+            ...(detailLines === undefined ? {} : { authorizationDetails: detailLines }),
             orgId: effectivePicker === undefined ? pending.orgHint : null,
             picker: effectivePicker,
             ...(warning === undefined ? {} : { warning }),
@@ -324,7 +352,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
      * account that is signed in now reviews it under its own session.
      */
     const fresh = async (): Promise<HandoffResult> => {
-      if (preregistered) return await view('ask');
+      if (reviewEach) return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -338,7 +366,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     // OIDC Core 3.1.2.6 `prompt=none`: never a page. Only a consent the account already holds,
     // returning over HTTPS without the confirm page's POST, approves; anything else is an error.
     if (pending.oidc?.promptNone === true) {
-      if (preregistered) return { status: 'refused', error: 'consent_required' };
+      if (reviewEach) return { status: 'refused', error: 'consent_required' };
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -372,7 +400,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               : z.uuid().safeParse(retryOrgRaw).data;
         return await view('ask', retrySubmitted);
       }
-      if (preregistered) return await view('ask');
+      if (reviewEach) return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -415,7 +443,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
     if (decision.status === 'absent') {
-      if (preregistered) return await view('ask');
+      if (reviewEach) return await view('ask');
       // The confirm page's POST: it approves only under a consent the account already holds.
       let consentId: string | null;
       try {
@@ -633,6 +661,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           scopes: pending.scopes,
           serviceAccountId,
           ...(pending.resources !== undefined && { resources: pending.resources }),
+          ...(pending.authorizationDetails !== undefined && { requiresReview: true }),
         })
       );
     } catch (error) {

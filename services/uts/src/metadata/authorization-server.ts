@@ -2,6 +2,7 @@ import {
   type AuthorizationServerMetadata,
   OIDC_WIRE_SCOPES,
   type OpenIdProviderMetadata,
+  UTS_AUTHORIZATION_DETAILS_TYPES,
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_END_SESSION_PATH,
@@ -87,6 +88,8 @@ export function authorizationServerMetadata(
     authorization_response_iss_parameter_supported: true,
     client_id_metadata_document_supported: true,
     service_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+    // RFC 9396 section 10: third-party clients may send `authorization_details` of these types.
+    authorization_details_types_supported: [...UTS_AUTHORIZATION_DETAILS_TYPES],
   };
 }
 

@@ -41,6 +41,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   client_id_metadata_document_supported: z.boolean().optional(),
   /** RFC 8414, section 2: human-readable developer documentation URL. */
   service_documentation: z.url().optional(),
+  /** RFC 9396, section 10: the `authorization_details` types `/authorize` accepts. */
+  authorization_details_types_supported: z.array(z.string().min(1)).min(1).optional(),
 });
 export type AuthorizationServerMetadata = z.infer<typeof AuthorizationServerMetadataSchema>;
 

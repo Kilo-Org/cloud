@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildBuiltinAgentEntries } from './runtime-profile-config.js';
 import { RuntimeBuiltinAgentsSchema } from './runtime-profile.js';
 import {
@@ -709,6 +709,103 @@ describe('narrowProfileAgents', () => {
 
   it('returns the agents unchanged for a session without a policy', () => {
     expect(narrowProfileAgents({}, [agent])).toEqual([agent]);
+  });
+});
+
+describe('glob coverage edge cases', () => {
+  it('treats equivalent patterns with single-character wildcards as covering each other', () => {
+    // `*?` and `?*` both match every non-empty command, so the session's later
+    // allow covers the refusal and the refusal is dropped.
+    expect(
+      narrowProfilePermission(
+        { bash: { '??': 'allow', '*?': 'deny', '?*': 'allow' } },
+        { bash: { '??': 'allow' } }
+      )
+    ).toEqual({ bash: { '??': 'allow' } });
+  });
+
+  it('does not treat differently ordered single-character wildcards as covering', () => {
+    // `a?b*c` matches `aXbc`, which `a*b?c` cannot match, so the refusal stays.
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*c': 'allow', 'a?b*c': 'deny', 'a*b?c': 'allow' } },
+        { bash: { 'a*c': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*c': 'allow', 'a?b*c': 'deny' } });
+  });
+
+  it('handles patterns longer than a 64-bit mask', () => {
+    const refusal = `a${'x'.repeat(68)}zb`;
+    const coveringAllow = `a${'?'.repeat(68)}*b`;
+    expect(
+      narrowProfilePermission(
+        { bash: { 'a*b': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' } },
+        { bash: { 'a*b': 'allow' } }
+      )
+    ).toEqual({ bash: { 'a*b': 'allow' } });
+  });
+
+  it('composes multi-agent profiles against a full command-guard policy', () => {
+    const session: PermissionMap = {
+      bash: buildCommandGuardBashPermissions(getCommandGuardPolicy('code-review', 'github')!),
+    };
+    const agents = [
+      {
+        slug: 'reviewer',
+        name: 'Reviewer',
+        config: {
+          mode: 'primary' as const,
+          permission: { edit: 'allow' as const, bash: { 'git *': 'ask' as const } },
+        },
+      },
+      {
+        slug: 'finder',
+        name: 'Finder',
+        config: {
+          mode: 'primary' as const,
+          permission: { bash: { 'find *': 'allow' as const } },
+        },
+      },
+    ];
+    const [reviewer, finder] = narrowProfileAgents(session, agents);
+    const reviewerPermission = reviewer!.config.permission as PermissionMap;
+    const finderPermission = finder!.config.permission as PermissionMap;
+    expect(reviewerPermission['edit']).toBe('allow');
+    expect(resolve(session, reviewerPermission, 'bash', 'git log --oneline')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'git status')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'git diff')).toBe('ask');
+    expect(resolve(session, reviewerPermission, 'bash', 'rm -rf /')).toBe('deny');
+    expect(resolve(session, finderPermission, 'bash', 'find . -name x')).toBe('allow');
+    expect(resolve(session, finderPermission, 'bash', 'find . -name x -delete')).toBe('deny');
+  });
+
+  it('composes multi-wildcard profiles across agents with bounded glob-state work', () => {
+    const base = 'b*?*?a???b??**?*??*b??????????***???';
+    const refusal = base.slice(0, 28);
+    let coveringAllow = '*';
+    for (const char of refusal) coveringAllow += `${char}*`;
+    const session: PermissionMap = {
+      bash: { '*': 'allow', [refusal]: 'deny', [coveringAllow]: 'allow' },
+    };
+    const agents = Array.from({ length: 2 }, (_, index) => ({
+      slug: `agent-${index}`,
+      name: `Agent ${index}`,
+      config: { mode: 'primary' as const, permission: { bash: { '*': 'allow' as const } } },
+    }));
+    // Determinising both globs in a powerset exploration records millions of
+    // state writes in Set instances for this pair; the NFA-by-DFA walk does not
+    // allocate those sets at all. Count the structural work rather than time it.
+    const addSpy = vi.spyOn(Set.prototype, 'add');
+    let narrowed: ReturnType<typeof narrowProfileAgents> | undefined;
+    try {
+      narrowed = narrowProfileAgents(session, agents);
+    } finally {
+      addSpy.mockRestore();
+    }
+    expect(narrowed!.map(agent => agent.config.permission)).toEqual(
+      agents.map(() => ({ bash: { '*': 'allow' } }))
+    );
+    expect(addSpy.mock.calls.length).toBeLessThan(1000);
   });
 });
 

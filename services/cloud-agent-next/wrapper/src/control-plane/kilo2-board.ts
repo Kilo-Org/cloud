@@ -29,6 +29,15 @@ type PluginPoll = {
 
 const pluginPolls = new WeakMap<Kilo2Api, Map<string, PluginPoll>>();
 const boardUnavailableCache = new WeakMap<Kilo2Api, Map<string, { expiresAt: number }>>();
+const boardCacheGenerations = new WeakMap<Kilo2Api, number>();
+
+function boardCacheGeneration(api: Kilo2Api) {
+  return boardCacheGenerations.get(api) ?? 0;
+}
+
+function invalidateBoardCache(api: Kilo2Api) {
+  boardCacheGenerations.set(api, boardCacheGeneration(api) + 1);
+}
 
 function detachPluginPoll(api: Kilo2Api, query: string, entry: PluginPoll) {
   const polls = pluginPolls.get(api);
@@ -89,7 +98,8 @@ function isBoardUnavailableCached(api: Kilo2Api, query: string) {
   return false;
 }
 
-function cacheBoardUnavailable(api: Kilo2Api, query: string) {
+function cacheBoardUnavailable(api: Kilo2Api, query: string, generation: number) {
+  if (boardCacheGeneration(api) !== generation) return;
   const now = Date.now();
   let entries = boardUnavailableCache.get(api);
   if (!entries) {
@@ -107,6 +117,7 @@ function cacheBoardUnavailable(api: Kilo2Api, query: string) {
 }
 
 function invalidateBoardUnavailableCache(api: Kilo2Api, query: string) {
+  invalidateBoardCache(api);
   const entries = boardUnavailableCache.get(api);
   if (!entries) return;
   entries.delete(query);
@@ -115,6 +126,7 @@ function invalidateBoardUnavailableCache(api: Kilo2Api, query: string) {
 
 export function invalidateKilo2BoardCache(api: Kilo2Api, directory?: string) {
   if (directory === undefined) {
+    invalidateBoardCache(api);
     boardUnavailableCache.delete(api);
     return;
   }
@@ -141,16 +153,7 @@ async function waitForLocationPlugins(api: Kilo2Api, query: string, signal: Abor
   signal.throwIfAborted();
   const entry = getOrStartPluginPoll(api, query);
   await new Promise<void>((resolve, reject) => {
-    let waiter: PluginWaiter;
-    const onAbort = () => {
-      if (!entry.waiters.delete(waiter)) return;
-      signal.removeEventListener('abort', onAbort);
-      if (entry.waiters.size === 0 && settlePluginPoll(api, query, entry)) {
-        entry.controller.abort();
-      }
-      reject(signal.reason);
-    };
-    waiter = {
+    const waiter: PluginWaiter = {
       resolve() {
         signal.removeEventListener('abort', onAbort);
         resolve();
@@ -159,6 +162,14 @@ async function waitForLocationPlugins(api: Kilo2Api, query: string, signal: Abor
         signal.removeEventListener('abort', onAbort);
         reject(error);
       },
+    };
+    const onAbort = () => {
+      if (!entry.waiters.delete(waiter)) return;
+      signal.removeEventListener('abort', onAbort);
+      if (entry.waiters.size === 0 && settlePluginPoll(api, query, entry)) {
+        entry.controller.abort();
+      }
+      reject(signal.reason);
     };
     entry.waiters.add(waiter);
     if (signal.aborted) {
@@ -180,7 +191,18 @@ export async function readKilo2AgentBoard(
 ) {
   signal.throwIfAborted();
   const query = kilo2LocationQuery(directory);
-  if (isBoardUnavailableCached(api, query)) throw new UnsupportedOperationError();
+  if (isBoardUnavailableCached(api, query)) {
+    const cachedStarted = performance.now();
+    emitControlDiagnostic(onDiagnostic, 'control.request', {
+      phase: 'completed',
+      boardRead: 'unsupported',
+      elapsedMs: Math.round(performance.now() - cachedStarted),
+      kiloSessionId: sessionID,
+      statusCode: 400,
+    });
+    throw new UnsupportedOperationError();
+  }
+  const cacheGeneration = boardCacheGeneration(api);
   async function read(requestSignal: AbortSignal, onDiscriminatorAbort?: () => void) {
     const result = boardResultSchema.parse(
       await api.request(`/api/rpc/kilocode.board/get?${query}`, {
@@ -254,7 +276,7 @@ export async function readKilo2AgentBoard(
     return board;
   } catch (error) {
     if (!startupSignal.aborted && isRpcUnavailable(error)) {
-      cacheBoardUnavailable(api, query);
+      cacheBoardUnavailable(api, query, cacheGeneration);
       report('unsupported', 'completed', error.status);
       throw new UnsupportedOperationError();
     }

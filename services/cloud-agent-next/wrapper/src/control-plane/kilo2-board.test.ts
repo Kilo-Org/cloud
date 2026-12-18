@@ -129,7 +129,14 @@ function native(...responses: Array<(signal: AbortSignal) => Response | Promise<
     timeoutMs?: number,
     targetDirectory = directory
   ) =>
-    readKilo2AgentBoard(api, board.ownerSessionID, targetDirectory, signal, onDiagnostic, timeoutMs);
+    readKilo2AgentBoard(
+      api,
+      board.ownerSessionID,
+      targetDirectory,
+      signal,
+      onDiagnostic,
+      timeoutMs
+    );
   return { read, requests, diagnostics, onDiagnostic, api };
 }
 
@@ -506,17 +513,57 @@ test('aborting the final waiter aborts and cleans up the shared poll', async () 
 });
 
 test('caches confirmed board RPC unavailability per api and location', async () => {
-  const { read, requests } = native(unavailable, ready, unavailable);
+  const { read, requests, diagnostics } = native(unavailable, ready, unavailable);
   expect(await rejected(read())).toBeInstanceOf(UnsupportedOperationError);
   expect(requests.map(request => request.path)).toEqual([boardPath, pluginPath, boardPath]);
 
   expect(await rejected(read())).toBeInstanceOf(UnsupportedOperationError);
   expect(requests).toHaveLength(3);
+  expect(diagnostics).toEqual([
+    startupRetry,
+    diagnostic({ phase: 'completed', boardRead: 'unsupported', statusCode: 400 }),
+    diagnostic({ phase: 'completed', boardRead: 'unsupported', statusCode: 400 }),
+  ]);
 
   const aborted = new AbortController();
   aborted.abort();
   expect(await rejected(read(aborted.signal))).toHaveProperty('name', 'AbortError');
   expect(requests).toHaveLength(3);
+  expect(diagnostics).toHaveLength(3);
+});
+
+test('a stale unavailable result does not overwrite a concurrent successful read', async () => {
+  let retryStarted!: () => void;
+  const retryRequested = new Promise<void>(resolve => {
+    retryStarted = resolve;
+  });
+  let releaseRetry!: () => void;
+  const retryGate = new Promise<void>(resolve => {
+    releaseRetry = resolve;
+  });
+  const { read, requests } = native(
+    unavailable,
+    ready,
+    () => {
+      retryStarted();
+      return retryGate.then(() => unavailable());
+    },
+    () => Response.json({ output: emptyBoard }),
+    () => Response.json({ output: emptyBoard })
+  );
+  const stale = read();
+  await retryRequested;
+  expect(await read()).toEqual(emptyBoard);
+  releaseRetry();
+  expect(await rejected(stale)).toBeInstanceOf(UnsupportedOperationError);
+  expect(await read()).toEqual(emptyBoard);
+  expect(requests.map(request => request.path)).toEqual([
+    boardPath,
+    pluginPath,
+    boardPath,
+    boardPath,
+    boardPath,
+  ]);
 });
 
 test('a successful board read self-invalidates cached unavailability', async () => {

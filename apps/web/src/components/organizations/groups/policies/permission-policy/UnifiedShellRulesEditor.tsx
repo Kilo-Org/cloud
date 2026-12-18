@@ -128,6 +128,7 @@ export function UnifiedShellRulesEditor({
         <PermissionPatternRulesTable
           name="Shell commands"
           noun="command"
+          createRule={() => ({ pattern: '', action: 'ask' })}
           rules={rows}
           order={patternOrder}
           filter={filter}

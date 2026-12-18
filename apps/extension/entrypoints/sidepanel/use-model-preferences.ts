@@ -47,9 +47,11 @@ export interface UseModelPreferencesResult {
 
 export const useModelPreferences = ({
   auth,
+  enabled = true,
   organizationId,
 }: {
   readonly auth: SignedInAccount;
+  readonly enabled?: boolean;
   readonly organizationId: string | undefined;
 }): UseModelPreferencesResult => {
   const queryClient = useQueryClient();
@@ -68,6 +70,7 @@ export const useModelPreferences = ({
   const chainRef = useRef(createSerialAsyncChain());
 
   const query = useQuery({
+    enabled: enabled && auth.identity !== '',
     queryFn: async ({ signal }) =>
       fetchModelPreferences({
         apiBaseUrl: credential.apiBaseUrl,
@@ -77,6 +80,7 @@ export const useModelPreferences = ({
         token: await credential.tokenFor('kilo-api:model-preferences.read'),
       }),
     queryKey,
+    staleTime: 5 * 60_000,
   });
 
   useLayoutEffect(() => {

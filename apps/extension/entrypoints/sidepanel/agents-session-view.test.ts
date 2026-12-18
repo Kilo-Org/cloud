@@ -1159,6 +1159,7 @@ describe('agents session view integration', () => {
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Retrying did not help');
     });
+    expect(container.textContent?.match(/Retrying did not help/g)).toHaveLength(1);
     const labels = [...container.querySelectorAll('button')].map(button => button.textContent);
     expect(labels).not.toContain('Retry');
     expect(labels).toContain('Dismiss');
@@ -1534,6 +1535,20 @@ describe('agents session view integration', () => {
     expect(container.textContent).toContain('Dismiss');
   });
 
+  it('shows Add credits instead of Retry and suppresses failed-prompt banner for credits errors', async () => {
+    storedAtomValues['error'] = 'Insufficient credits. Please add at least $1 to continue.';
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+
+    expect(container.textContent).toContain('Add credits');
+    expect(container.textContent).not.toContain('Message failed to send');
+    expect([...container.querySelectorAll('button')].every(b => b.textContent !== 'Retry')).toBe(
+      true
+    );
+  });
+
   it('suppresses error atom Retry while failed-prompt recovery is active', async () => {
     storedAtomValues['error'] = 'Connection lost. Please retry in a moment.';
     storedAtomValues['failedPrompt'] = 'hello world';
@@ -1633,6 +1648,37 @@ describe('agents session view integration', () => {
         mode: 'code',
         model: 'gpt-4',
       },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for composer send', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['canSend'] = true;
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const textarea = container.querySelector('textarea');
+    fireEvent.change(textarea!, { target: { value: 'hello' } });
+    fireEvent.click(
+      [...container.querySelectorAll('button')].find(b => b.textContent === 'Send message')!
+    );
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello', mode: 'code', model: '' },
+    });
+  });
+
+  it('normalizes a missing sessionConfig for failed-prompt retry', async () => {
+    storedAtomValues['sessionConfig'] = null;
+    storedAtomValues['failedPrompt'] = 'hello world';
+    storedAtomValues['isStreaming'] = false;
+
+    const { container } = await renderView();
+    const retryBtn = [...container.querySelectorAll('button')].find(b => b.textContent === 'Retry');
+    fireEvent.click(retryBtn!);
+
+    expect(mockManager.send).toHaveBeenLastCalledWith({
+      payload: { type: 'prompt', prompt: 'hello world', mode: 'code', model: '' },
     });
   });
 

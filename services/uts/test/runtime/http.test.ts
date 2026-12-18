@@ -4,6 +4,8 @@ import {
   KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
   UTS_BOT_RUNTIME_ISSUE_PATH,
   UTS_RUNTIME_DELEGATION_PATHS,
   UTS_WORK_GRANT_REVOKE_PATH,
@@ -65,6 +67,7 @@ describe('authorization-server metadata', () => {
       jwks_uri: 'http://localhost:8801/.well-known/jwks.json',
       response_types_supported: ['code'],
       response_modes_supported: ['query'],
+      acr_values_supported: [UTS_ACR_AAL1, UTS_ACR_AAL2],
     });
     // RFC 8414 section 3.2: a zero-element array is omitted.
     expect(Object.values(z.record(z.string(), z.unknown()).parse(body))).not.toContainEqual([]);

@@ -1,10 +1,12 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   DeviceAuthorizationResponseSchema,
+  KILO_API_UTS_SCOPES,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   TicketRedemptionSchema,
   TicketResponseSchema,
   TokenResponseSchema,
+  UTS_ACR_AAL2,
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_SCOPE_REGISTRY,
 } from '@kilocode/uts-contracts';
@@ -20,7 +22,7 @@ import { deviceCodeGrant } from '../../src/signin/device/grant';
 import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
-import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
+import { CLI_ORG_SSO_CONTINUATION, cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
 import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
@@ -377,6 +379,77 @@ describe('sign-in hand-off', () => {
       });
     }
   );
+
+  it('sends a session below a step-up level to sign in again, and lets a passkey session or a newer sign-in through to /authorize', async () => {
+    const afterMs = Date.now() - 1_000;
+    let live: BrowserSession = { ...session(5), amr: ['oauth'] };
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+    const web: PendingAuthorization = {
+      ...pending(),
+      client: { kind: 'confidential_web', clientId: 'kilo-web', name: 'Kilo web app' },
+      redirectUri: 'https://app.kilo.ai/api/auth/uts/callback',
+      scopes: ['uts:browser-session.read'],
+      audiences: ['uts'],
+      stepUp: { acr: UTS_ACR_AAL2, afterMs },
+    };
+    const shown = await handoff(withCookie(authorizeUrl), web);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(await shown.response.text()).toContain('Sign in with a passkey');
+    // OIDC Core 3.1.2.6: `prompt=none` answers instead of showing the page.
+    expect(
+      await handoff(withCookie(authorizeUrl), {
+        ...web,
+        oidc: { promptNone: true, nonce: null },
+      })
+    ).toEqual({ status: 'refused', error: 'login_required' });
+
+    // A passkey proof reaches the level, however old the session.
+    live = { ...session(60), amr: ['oauth', 'passkey'] };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth', 'passkey'] },
+    });
+
+    // A sign-in after the stamp is not sent back again: `/authorize` answers it instead.
+    live = { ...session(0), amr: ['oauth'], authTime: new Date(afterMs + 1) };
+    expect(await handoff(withCookie(authorizeUrl), web)).toMatchObject({
+      status: 'approved',
+      approval: { accountId: live.accountId, amr: ['oauth'] },
+    });
+  });
+
+  it('sends a resumed CLI organization SSO return that needs a step-up to sign in without its spent continuation', async () => {
+    const orgId = crypto.randomUUID();
+    const original = `/authorize?${new URLSearchParams({
+      client_id: 'kilo-cli',
+      org: orgId,
+      scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+      state: 'cli-state',
+    }).toString()}`;
+    const resumed = cliOrgSsoReturnTo(original, COOKIE, 'verified');
+    expect(resumed).toContain(`${CLI_ORG_SSO_CONTINUATION}=verified.`);
+    const live: BrowserSession = { ...session(5), amr: ['sso'] };
+    const handoff = signInHandoff(
+      fakeSignIn({
+        cliOrgPreflight: async () => ({ kind: 'eligible', session: live, hasSelectedProof: true }),
+      }).deps,
+      null
+    );
+    const cli: PendingAuthorization = {
+      ...pending(),
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      audiences: ['kilo-api'],
+      orgHint: orgId,
+      stepUp: { acr: UTS_ACR_AAL2, afterMs: Date.now() - 1_000 },
+    };
+    const shown = await handoff(withCookie(`${config.endpoints.issuer}${resumed}`), cli);
+    if (shown.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await shown.response.text();
+    expect(html).toContain('Sign in with a passkey');
+    // The continuation is bound to the session token the new sign-in replaces.
+    expect(html).not.toContain(CLI_ORG_SSO_CONTINUATION);
+    expect(html).toContain(`data-return-to="${original.replaceAll('&', '&amp;')}"`);
+  });
 
   it('denies a third-party client when no consent screen is wired, and runs no statement', async () => {
     const store = fakeSignIn();

@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   MAX_KILO_CONFIG_BYTES,
   parseKiloPermissions,
@@ -113,7 +114,7 @@ export function KiloPermissionsImport<T>({
     if (!pending) return;
     const current = currentDocument();
     if (!current.ok) {
-      setImportError('Fix the current policy in Raw JSON before importing.');
+      setImportError('Fix the current policy in JSON before importing.');
       onRawError(current.error);
       return;
     }
@@ -148,18 +149,25 @@ export function KiloPermissionsImport<T>({
           }}
         />
         <Popover open={importPickerOpen} onOpenChange={setImportPickerOpen}>
-          <PopoverTrigger asChild>
-            <Button
-              ref={importButton}
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={busy || reading}
-            >
-              <Upload aria-hidden="true" />
-              {reading ? 'Reading file...' : 'Import permissions'}
-            </Button>
-          </PopoverTrigger>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <PopoverTrigger asChild>
+                <Button
+                  ref={importButton}
+                  type="button"
+                  variant="outline"
+                  size="icon-sm"
+                  aria-label={reading ? 'Reading permissions file' : 'Import permissions'}
+                  disabled={busy || reading}
+                >
+                  <Upload aria-hidden="true" />
+                </Button>
+              </PopoverTrigger>
+            </TooltipTrigger>
+            <TooltipContent sideOffset={5} className="z-[80]">
+              Import permissions
+            </TooltipContent>
+          </Tooltip>
           <PopoverContent
             align="end"
             aria-label="Import permissions options"

@@ -136,7 +136,6 @@ async function auditCounts(): Promise<Record<string, number>> {
 /**
  * Runs one case and logs the audit rows it wrote by type. The exchange-statements field is always
  * zero: `exchange_delegated_token` was dropped, so the function-statistics query matches no rows.
- * A closed connection flushes its statistics, so the count waits a moment after the case.
  */
 async function measured<Result>(name: string, work: () => Promise<Result>): Promise<Result> {
   const callsBefore = await exchangeCalls();

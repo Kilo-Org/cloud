@@ -17,6 +17,7 @@ import {
 import { fenceDirectoryOperations } from './worktree-operations';
 import { directoryForSession, forgetAttachedRoot } from './session-directories';
 import { sessionChildSchema, type SessionChild } from './session-child-schema';
+import { invalidateChangesRemoteRefreshCache } from './worktree-git-operations';
 
 type CleanupSession = SessionChild;
 
@@ -241,8 +242,12 @@ export async function prepareWorktreeDeletion(
   };
   try {
     validateWorktreeDirectory(input);
+    invalidateChangesRemoteRefreshCache(input.directory);
     timing.setStage('deletion_fence');
     await fenceDirectoryOperations(input.directory);
+    // Fence completion does not stop a capture that already entered its refresh;
+    // evict anything cached while draining so no entry survives deletion.
+    invalidateChangesRemoteRefreshCache(input.directory);
     timing.setStage('directory_validation');
     await (deps.assertDirectory ?? assertNoSymlinks)(input.directory);
     const clients = uniqueClients(deps.clients);

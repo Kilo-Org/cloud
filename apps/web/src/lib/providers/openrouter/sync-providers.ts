@@ -206,6 +206,45 @@ export async function fetchProviderModelData(
   );
 }
 
+/** Apply policy to the cloned cards before merging Vercel's guarantees, and index routing restrictions. */
+function applyOpenRouterPolicies(
+  providerModelData: ProviderModelData,
+  openRouterModels: GatewayModelMap,
+  zdrRoutes: ZdrRoutes | null
+) {
+  const mixedProvidersByModel = new Map<string, string[]>();
+  for (const data of providerModelData) {
+    const { provider, models } = data;
+    const mixed = new Set<string>();
+    for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
+      const { restricted, retention } = openRouterModelPolicy(
+        id,
+        cards,
+        provider,
+        openRouterModels,
+        zdrRoutes
+      );
+      if (restricted) {
+        mixed.add(id);
+        const slugs = mixedProvidersByModel.get(id) ?? [];
+        slugs.push(provider.slug);
+        mixedProvidersByModel.set(id, slugs);
+      }
+      for (const { endpoint } of cards) {
+        if (!endpoint) continue;
+        delete endpoint.provider_slug;
+        if (restricted) endpoint.provider_display_name = provider.displayName;
+        endpoint.data_policy = {
+          training: restricted ? false : endpoint.data_policy?.training,
+          ...retention,
+        };
+      }
+    }
+    data.mixedTrainingModelIds = mixed;
+  }
+  return mixedProvidersByModel;
+}
+
 /**
  * The snapshot the given alias targets produce. The injection helpers below rewrite the fan-out in
  * place, so every call works on its own copy: a refused promotion re-renders the snapshot from the
@@ -233,37 +272,11 @@ export async function renderProviders(params: {
     providerModelData,
     unavailableModelIds
   );
-
-  const mixedProvidersByModel = new Map<string, string[]>();
-  for (const data of providerModelData) {
-    const { provider, models } = data;
-    const mixed = new Set<string>();
-    for (const [id, cards] of Map.groupBy(models, getSnapshotModelVariantId)) {
-      const { restricted, retention } = openRouterModelPolicy(
-        id,
-        cards,
-        provider,
-        openRouterModels,
-        params.zdrRoutes
-      );
-      if (restricted) {
-        mixed.add(id);
-        const slugs = mixedProvidersByModel.get(id) ?? [];
-        slugs.push(provider.slug);
-        mixedProvidersByModel.set(id, slugs);
-      }
-      for (const { endpoint } of cards) {
-        if (!endpoint) continue;
-        delete endpoint.provider_slug;
-        if (restricted) endpoint.provider_display_name = provider.displayName;
-        endpoint.data_policy = {
-          training: restricted ? false : endpoint.data_policy?.training,
-          ...retention,
-        };
-      }
-    }
-    data.mixedTrainingModelIds = mixed;
-  }
+  const mixedProvidersByModel = applyOpenRouterPolicies(
+    providerModelData,
+    openRouterModels,
+    params.zdrRoutes
+  );
 
   await injectVercelModels({
     vercelModels,

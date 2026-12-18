@@ -57,9 +57,12 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
       ...mutationCallbacks,
       onSuccess: async () => {
         // The Models tab reads the rewritten lists from the organization, not gateway settings.
-        await queryClient.invalidateQueries({
-          queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
-        });
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.organizations.withMembers.queryKey({ organizationId }),
+          }),
+          queryClient.invalidateQueries({ queryKey: ['organization-defaults', organizationId] }),
+        ]);
         await mutationCallbacks.onSuccess();
       },
     })

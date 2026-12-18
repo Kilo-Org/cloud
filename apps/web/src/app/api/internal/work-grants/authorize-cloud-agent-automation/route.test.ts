@@ -457,6 +457,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
       sql`UPDATE organizations SET deleted_at = '2024-01-01T00:00:00Z' WHERE id = ${organization.id}`
     );
     expect((await postAdmission(body)).status).toBe(403);
+    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   } finally {
     await db.execute(sql`UPDATE organizations SET deleted_at = NULL WHERE id = ${organization.id}`);
   }
@@ -475,6 +476,7 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
       })
     ).status
   ).toBe(403);
+  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -709,6 +711,7 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     blocked_reason: null,
   });
   expect((await postAdmission(await admission(admin.id))).status).toBe(403);
+  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,

@@ -55,7 +55,7 @@ type RuntimeAdmission = z.infer<typeof AutomationRuntimeAdmissionSchema>;
 
 function repositoryNotExcluded(root: SQLWrapper, repositoryId: SQLWrapper) {
   return sql`NOT COALESCE((
-    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> ${root}
+    ${agent_configs.runtime_state} -> 'uts_work_grant_removed_repository_ids' -> (${root})
   ) ? (${repositoryId}), false)`;
 }
 
@@ -300,8 +300,8 @@ export async function activeReview(
                     AND ${kilocode_users.blocked_at} IS NULL
                     AND ${kilocode_users.blocked_reason} IS NULL
                 )`,
-                sql`(${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> ${root} IS NULL
-                  OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> ${root} = ${runtime.source.subject})`
+                sql`(${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) IS NULL
+                  OR ${agent_configs.runtime_state} -> 'uts_work_grant_authorizers' ->> (${root}) = ${runtime.source.subject})`
               ),
         eq(reviews.trigger_source, 'webhook'),
         isNotNull(reviews.provider_repository_id),

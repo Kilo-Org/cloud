@@ -423,6 +423,12 @@ it('enforces runtime organization membership, authorizer matching, and unblocked
     cloudAgentSessionId: `workspace_${randomUUID()}` as `workspace_${string}`,
     phase: 'lease' as const,
   };
+  const reviewLinkWithoutRoot = {
+    grant_id: reviewGrantId,
+    org,
+    target: reviewLink.target,
+    scope: reviewLink.scope,
+  };
   const [reviewConfig] = await db
     .select({ runtime_state: agent_configs.runtime_state })
     .from(agent_configs)
@@ -439,6 +445,7 @@ it('enforces runtime organization membership, authorizer matching, and unblocked
   };
 
   expect(await activeReview(reviewLink, runtime)).toBe(true);
+  expect(await activeReview(reviewLinkWithoutRoot, runtime)).toBe(true);
   expect(await activeFinding(findingLink, findingRuntime)).toBe(true);
   expect(await activeReview(reviewLink, nonMemberRuntime)).toBe(false);
   expect(
@@ -459,12 +466,14 @@ it('enforces runtime organization membership, authorizer matching, and unblocked
       })
       .where(reviewConfigRow);
     expect(await activeReview(reviewLink, runtime)).toBe(false);
+    expect(await activeReview(reviewLinkWithoutRoot, runtime)).toBe(false);
 
     await db
       .update(agent_configs)
       .set({ runtime_state: reviewConfig?.runtime_state ?? {} })
       .where(reviewConfigRow);
     expect(await activeReview(reviewLink, runtime)).toBe(true);
+    expect(await activeReview(reviewLinkWithoutRoot, runtime)).toBe(true);
 
     await db.update(kilocode_users).set({ blocked_at: '2024-01-01T00:00:00Z' }).where(userRow);
     expect(await activeReview(reviewLink, runtime)).toBe(false);

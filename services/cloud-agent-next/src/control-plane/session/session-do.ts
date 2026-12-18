@@ -3981,7 +3981,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private async admitMessage(parsed: ControlPlanePromptPayload): Promise<'ok' | 'queue-full'> {
     const now = Date.now();
-    let reduction = queueMessage(this.messages, parsed, now);
+    const intent: ControlPlanePromptPayload = { ...parsed };
+    delete intent.initialPrompt;
+    let reduction = queueMessage(this.messages, intent, now);
     if (reduction.rejected === 'queue-full') return 'queue-full';
     const pass = this.transportPass();
     if (
@@ -3994,7 +3996,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         await this.applyView(view, pass);
       }
       // Reconciliation can cancel queued work; rebuild against the current set.
-      reduction = queueMessage(this.messages, parsed, now);
+      reduction = queueMessage(this.messages, intent, now);
       if (reduction.rejected === 'queue-full') return 'queue-full';
     }
     if (reduction.changed.length > 0) {
@@ -7412,6 +7414,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.worktreePreparationGeneration = undefined;
   }
 
+  private initialPromptMessageId(): string | undefined {
+    const stored = this.metadata?.initialMessage?.id;
+    if (stored !== undefined) return stored;
+    const anchor = readReportAnchor(this.ctx.storage);
+    if (anchor === undefined) return undefined;
+    const first = this.messages[0];
+    return first?.messageId === anchor.initialMessageId && first.createdAt === anchor.createdAt
+      ? anchor.initialMessageId
+      : undefined;
+  }
+
   private async deliverQueued(pass = this.transportPass()): Promise<void> {
     // The bot stop read is a storage round trip, so keep it off the non-bot path:
     // the post-attach capture is scheduled beside this delivery and must not win.
@@ -7432,16 +7445,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       wakeup?.state === 'pending' && this.cloudWakeupEnabled()
         ? cloudWakeupInstruction(wakeup)
         : null;
+    const initialPromptMessageId = this.initialPromptMessageId();
     let result: ControlPlaneDeliverResult;
     try {
       result = await withCallScope({ deadlineAt: pass.deadlineAt }, () =>
         (this.sandboxPeer(pass.deadlineAt) ?? peer).deliver({
           sessionId: this.sessionId,
           messages: queued.map(message => {
-            if (wakeup === null) return message.intent;
+            const proof =
+              message.messageId === initialPromptMessageId
+                ? { initialPrompt: true as const }
+                : undefined;
+            if (wakeup === null)
+              return proof === undefined ? message.intent : { ...message.intent, ...proof };
             const firing = this.wakeups.isWakeupMessage(message.messageId);
             return {
               ...message.intent,
+              ...proof,
               wakeup: {
                 instruction:
                   message.messageId === pendingWakeupMessageId ? null : wakeupInstruction,

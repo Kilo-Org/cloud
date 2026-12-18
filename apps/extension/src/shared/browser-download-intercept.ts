@@ -1,19 +1,10 @@
 /**
- * The response that would become a download, read where a tab can still stop it.
- *
- * A tab cannot command the download domain through `chrome.debugger`, but it
- * can pause the response that Chrome would turn into a file and fail it before
- * any byte is written. The interceptor is scoped to `Document` responses: every
- * stoppable download measured on real Chrome is a document load — a navigate, a
- * link click, or a hidden iframe — and a catch-all pattern would pause every
- * image, script and font on the tab for a user who declined the optional
- * `downloads` permission.
- *
- * What the pause can tell this predicate is the response head: its headers and
- * its url. Chrome turns a document response into a download when its
- * `Content-Disposition` is an attachment, or when its media type is one Chrome
- * cannot render (an `application/octet-stream` body has no document to show).
- * `application/pdf` is rendered, so it is a page, not a file.
+ * The response that would become a download, read where a tab can still stop it. A tab cannot command the download
+ * domain through `chrome.debugger`, but it can pause the response Chrome would turn into a file and fail it before
+ * any byte is written. The interceptor is scoped to `Document` responses — every stoppable download measured on
+ * real Chrome is a document load, and a catch-all would pause every image, script and font on the tab. Chrome
+ * turns a document response into a download when its `Content-Disposition` is an attachment, or when its media
+ * type is one it cannot render; `application/pdf` is rendered, so it is a page, not a file.
  */
 import { z } from 'zod';
 
@@ -26,12 +17,9 @@ export const DOWNLOAD_RESPONSE_PATTERNS = [
 export const DOWNLOAD_FAIL_REASON = 'Aborted';
 
 /**
- * How long a call's settle waits for its own Document pauses after the tool answered. A link click's attachment
- * response arrives a few milliseconds after the click returns — measured at 9 ms on real Chrome — so a call that
- * answered before its Document was paused would report nothing for a file the browser was about to save.
- *
- * This bounds only the call's poll wait: the Fetch interceptor itself stays armed on the tab until its session ends
- * or another caller or guard takes it over.
+ * How long a call's settle waits for its own Document pauses after the tool answered: a link click's attachment
+ * response arrives a few milliseconds after the click returns (measured at 9 ms), so settling earlier would report
+ * nothing for a file about to be saved. This bounds only the poll wait; the interceptor stays armed on the tab.
  */
 export const INTERCEPT_WAIT_MS = 1500;
 
@@ -54,15 +42,9 @@ export interface InterceptWaitReading {
 export type InterceptWaitState =
   /** The settle has just begun: the step's own Document request can be recorded after the tool already answered. */
   | { readonly kind: 'entered'; readonly since: number }
-  /**
-   * A Document this call started has no answer yet: the call keeps polling until the interceptor answers it or
-   * `deadline` passes. The response that becomes a file is one of these, and its pause arrives after the tool returned.
-   */
+  /** A Document this call started has no answer yet: poll until the interceptor answers it or `deadline` passes. */
   | { readonly deadline: number; readonly kind: 'owed' }
-  /**
-   * Every one of the call's Documents is answered, or the bound is spent: this call's poll wait is over. The tab's
-   * Fetch interceptor stays armed for late responses and navigations until disarmed explicitly.
-   */
+  /** Every Document is answered or the bound is spent: this call's poll wait is over; the interceptor stays armed. */
   | { readonly kind: 'settled' };
 
 /** One step of the settle: whether this call keeps polling, and the state it waits in. */
@@ -72,10 +54,9 @@ export interface InterceptWaitStep {
 }
 
 /**
- * The sign is a Document the call started that the interceptor has not answered yet. A plain click's `element.click()`
- * starts none — nothing on the fixture page is an attachment — so such a call settles after one confirming poll. A
- * link click on an attachment starts one, and its pause arrives a few milliseconds later; settling there would end
- * the call's poll wait before the interceptor failed the response, so the call would report no download.
+ * The sign is a Document the call started that the interceptor has not answered yet. A plain click starts none, so
+ * it settles after one confirming poll; a link click's pause arrives milliseconds later, and settling before the
+ * interceptor failed that response would report no download for the file.
  */
 export const interceptWait = (
   state: InterceptWaitState,
@@ -105,20 +86,11 @@ export const interceptWait = (
 };
 
 /** Media types Chrome shows as a document instead of saving; anything else with a body is a file. */
-const RENDERED_CONTENT_TYPES = new Set([
-  'application/javascript',
-  'application/json',
-  'application/pdf',
-  'application/xhtml+xml',
-  'application/xml',
-  'text/css',
-  'text/csv',
-  'text/html',
-  'text/javascript',
-  'text/markdown',
-  'text/plain',
-  'text/xml',
-]);
+const RENDERED_CONTENT_TYPES = new Set(
+  'application/javascript application/json application/pdf application/xhtml+xml application/xml text/css text/csv text/html text/javascript text/markdown text/plain text/xml'.split(
+    ' '
+  )
+);
 
 /** Media type stems Chrome hands to a viewer (an image or a media document), never to the save prompt. */
 const RENDERED_TYPE_STEMS: readonly string[] = ['audio/', 'font/', 'image/', 'text/', 'video/'];

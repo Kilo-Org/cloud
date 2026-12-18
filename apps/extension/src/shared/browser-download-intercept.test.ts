@@ -63,6 +63,37 @@ describe('the response pause', () => {
   });
 
   /**
+   * The full rendered set, pinned: dropping one entry would fail that page as a download, and adding a file type
+   * Would continue a response Chrome saves, letting the file land unguarded.
+   */
+  it('continues every media type Chrome renders instead of saving', () => {
+    const rendered = [
+      'application/javascript',
+      'application/json',
+      'application/pdf',
+      'application/xhtml+xml',
+      'application/xml',
+      'text/css',
+      'text/csv',
+      'text/html',
+      'text/javascript',
+      'text/markdown',
+      'text/plain',
+      'text/xml',
+    ];
+
+    for (const mediaType of rendered) {
+      const page = pausedOf({
+        documentURL: 'https://app.example/dashboard',
+        requestId: `r-${mediaType}`,
+        responseHeaders: [{ name: 'Content-Type', value: mediaType }],
+      });
+
+      expect(isDownloadResponse(page)).toBe(false);
+    }
+  });
+
+  /**
    * The defect this covers: the check searched the whole header for the word, so `inline; filename="attachment-1.pdf"`
    * matched and an ordinary page load was failed as a download.
    */

@@ -204,11 +204,26 @@ describe('fresh workflow run tab resolution', () => {
     });
   });
 
-  it('returns undefined when the fresh snapshot cannot be resolved', async () => {
+  it('rejects when the fresh snapshot cannot be fetched', async () => {
     fixture.sendMessage.mockReset().mockRejectedValue(new Error('tab lookup failed'));
     fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
 
-    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).resolves.toBeUndefined();
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).rejects.toThrow(
+      'tab lookup failed'
+    );
+  });
+
+  it('rejects when the background rejects the tab snapshot request', async () => {
+    fixture.sendMessage.mockReset().mockResolvedValue({
+      error: 'tabs unavailable',
+      ok: false,
+      type: LIST_INSPECTABLE_TABS_MESSAGE,
+    });
+    fixture.query.mockReset().mockResolvedValue([{ id: 2 }]);
+
+    await expect(resolveFreshWorkflowRunTab({ selectedTabId: 2 })).rejects.toThrow(
+      'tabs unavailable'
+    );
   });
 });
 

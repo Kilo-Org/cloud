@@ -2405,6 +2405,7 @@ describe('createPreparationManager', () => {
         route: 'managed',
         termination: 'nonzero_exit',
         httpStatus: 404,
+        errorClass: 'repository_not_found',
       },
     });
     // A 4xx stays outside the retry budget: exactly one clone attempt.
@@ -2466,6 +2467,7 @@ describe('createPreparationManager', () => {
         operation: 'checkout',
         route: 'managed',
         termination: 'nonzero_exit',
+        errorClass: 'local_worktree',
       },
     });
     for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);

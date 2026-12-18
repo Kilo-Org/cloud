@@ -3886,7 +3886,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           operation: 'clone',
           route: 'managed',
           termination: 'nonzero_exit',
-          httpStatus: 502,
+          errorClass: 'repository_not_found',
+          httpStatus: 404,
         },
       });
       await waitFor(() =>
@@ -3906,7 +3907,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
           gitOperation: 'clone',
           gitRoute: 'managed',
           gitTermination: 'nonzero_exit',
-          httpStatus: 502,
+          gitErrorClass: 'repository_not_found',
+          httpStatus: 404,
         })
       );
     } finally {

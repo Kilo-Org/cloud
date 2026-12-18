@@ -1766,6 +1766,15 @@ export const CONTROL_PLANE_GIT_FAILURE_BRANCHES = [
   'checkout_conflict',
   'unmatched',
 ] as const;
+/** Bounded text class of an unmatched clone or checkout refusal. */
+export const CONTROL_PLANE_GIT_FAILURE_CLASSES = [
+  'repository_not_found',
+  'tls_or_handshake',
+  'transport',
+  'local_worktree',
+  'other',
+] as const;
+export type ControlPlaneGitFailureClass = (typeof CONTROL_PLANE_GIT_FAILURE_CLASSES)[number];
 
 /**
  * The wrapper git classifier's closed decision for a failure frame. Every value
@@ -1784,6 +1793,8 @@ export const controlPlaneGitFailureSchema = z
     termination: z.enum(CONTROL_PLANE_GIT_FAILURE_TERMINATIONS),
     /** Parsed from "The requested URL returned error: NNN". */
     httpStatus: z.number().int().min(100).max(599).optional(),
+    /** Bounded text class of the unmatched output; absent from older wrappers. */
+    errorClass: z.enum(CONTROL_PLANE_GIT_FAILURE_CLASSES).optional(),
   })
   .strict();
 export type ControlPlaneGitFailure = z.infer<typeof controlPlaneGitFailureSchema>;

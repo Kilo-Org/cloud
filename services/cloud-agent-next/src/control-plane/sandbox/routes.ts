@@ -950,6 +950,9 @@ export async function onRouteFailed(
           gitOperation: wrapperFailure.gitFailure.operation,
           gitRoute: wrapperFailure.gitFailure.route,
           gitTermination: wrapperFailure.gitFailure.termination,
+          ...(wrapperFailure.gitFailure.errorClass === undefined
+            ? {}
+            : { gitErrorClass: wrapperFailure.gitFailure.errorClass }),
           ...(wrapperFailure.gitFailure.httpStatus === undefined
             ? {}
             : { httpStatus: wrapperFailure.gitFailure.httpStatus }),

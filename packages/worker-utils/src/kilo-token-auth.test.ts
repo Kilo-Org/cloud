@@ -1,16 +1,53 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
+import { getWorkerDb } from '@kilocode/db/client';
 
 import { clearSecretCacheForTest } from './cached-secret';
 import { KILO_TOKEN_MAX_LIFETIME_SECONDS, signKiloToken } from './kilo-token';
 import {
+  findKiloUserPepper,
   verifyKiloBearerAgainstCurrentPepper,
   verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
   type KiloUserPepperResult,
 } from './kilo-token-auth';
 import { signModernKiloToken } from './kilo-token-policy';
 
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
+
+describe('findKiloUserPepper', () => {
+  beforeEach(() => {
+    vi.mocked(getWorkerDb).mockReset();
+  });
+
+  function fakeDb(rows: unknown[] | Error) {
+    const limit = vi.fn(async () => {
+      if (rows instanceof Error) throw rows;
+      return rows;
+    });
+    const select = vi.fn(() => ({
+      from: () => ({ where: () => ({ limit }) }),
+    }));
+    return { db: { select }, limit };
+  }
+
+  it('bounds connection and query time for the account lookup', async () => {
+    const { db } = fakeDb([
+      { api_token_pepper: 'pepper-current', blocked_at: null, blocked_reason: null },
+    ]);
+    vi.mocked(getWorkerDb).mockReturnValue(db as unknown as ReturnType<typeof getWorkerDb>);
+
+    await expect(findKiloUserPepper('fixture-connection', 'fixture-user')).resolves.toEqual({
+      pepper: 'pepper-current',
+      blocked: false,
+    });
+    expect(getWorkerDb).toHaveBeenCalledExactlyOnceWith('fixture-connection', {
+      connectionTimeoutMillis: 2_000,
+      query_timeout: 2_000,
+    });
+  });
+});
 
 const userResultByUserId = new Map<string, KiloUserPepperResult>();
 

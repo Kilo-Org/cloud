@@ -64,6 +64,9 @@ export type V1Auth = {
 );
 
 const AUDIENCE = 'cloud-agent-next';
+/** Short bounded cache so repeated revalidation does not query Postgres on every check. */
+export const ACCOUNT_REVALIDATION_CACHE_TTL_MS = 2_000;
+export const ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES = 256;
 
 type GateEnv = UserBearerEnv & {
   workerEnv: Env;
@@ -340,6 +343,87 @@ async function revalidateOrg(
   return decision === 'admitted';
 }
 
+type AccountRevalidation = 'ok' | 'blocked' | 'missing';
+
+type CachedAccountRevalidation = {
+  result: AccountRevalidation;
+  expiresAt: number;
+};
+
+const accountRevalidationCache = new Map<string, CachedAccountRevalidation>();
+const accountRevalidationInflight = new Map<string, Promise<AccountRevalidation>>();
+
+export function clearAccountRevalidationCache(): void {
+  accountRevalidationCache.clear();
+  accountRevalidationInflight.clear();
+}
+
+function accountRevalidationKey(env: Env, userId: string): string {
+  return JSON.stringify([env.HYPERDRIVE.connectionString, userId]);
+}
+
+function readCachedAccountRevalidation(key: string): AccountRevalidation | undefined {
+  const entry = accountRevalidationCache.get(key);
+  if (entry === undefined) return undefined;
+  if (entry.expiresAt <= Date.now()) {
+    accountRevalidationCache.delete(key);
+    return undefined;
+  }
+  accountRevalidationCache.delete(key);
+  accountRevalidationCache.set(key, entry);
+  return entry.result;
+}
+
+function writeCachedAccountRevalidation(key: string, result: AccountRevalidation): void {
+  const now = Date.now();
+  accountRevalidationCache.delete(key);
+  while (accountRevalidationCache.size >= ACCOUNT_REVALIDATION_CACHE_MAX_ENTRIES) {
+    const oldest = accountRevalidationCache.keys().next().value;
+    if (oldest === undefined) break;
+    accountRevalidationCache.delete(oldest);
+  }
+  accountRevalidationCache.set(key, {
+    result,
+    expiresAt: now + ACCOUNT_REVALIDATION_CACHE_TTL_MS,
+  });
+}
+
+async function revalidateAccount(env: Env, userId: string): Promise<AccountRevalidation> {
+  const key = accountRevalidationKey(env, userId);
+  const cached = readCachedAccountRevalidation(key);
+  if (cached !== undefined) return cached;
+  const inflight = accountRevalidationInflight.get(key);
+  if (inflight !== undefined) return inflight;
+  const lookup = (async (): Promise<AccountRevalidation> => {
+    let account: Awaited<ReturnType<typeof findKiloUserPepper>>;
+    try {
+      account = await findKiloUserPepper(env.HYPERDRIVE.connectionString, userId);
+    } catch {
+      throw authenticationUnavailable();
+    }
+    const result: AccountRevalidation =
+      !account || account.pepper === null ? 'missing' : account.blocked ? 'blocked' : 'ok';
+    writeCachedAccountRevalidation(key, result);
+    return result;
+  })();
+  accountRevalidationInflight.set(key, lookup);
+  lookup
+    .finally(() => {
+      if (accountRevalidationInflight.get(key) === lookup) accountRevalidationInflight.delete(key);
+    })
+    .catch(() => {});
+  return lookup;
+}
+
+async function accountAllowsRevalidation(
+  env: Env,
+  userId: string,
+  routeId: V1RouteId
+): Promise<boolean> {
+  const account = await revalidateAccount(env, userId);
+  return account === 'ok' || (account === 'blocked' && V1_ENTITLEMENT_EXEMPT_ROUTES.has(routeId));
+}
+
 /**
  * The `/v1` admission entry point. Returns `null` for a public route and throws a `V1Failure`
  * for every refusal. The returned caller is the only identity a handler reads.
@@ -409,7 +493,8 @@ export async function authenticateV1(
           if (again.status === 503) throw authenticationUnavailable();
           return false;
         }
-        return revalidateOrg(gateEnv, userId, orgId, patProof);
+        if (!(await revalidateOrg(gateEnv, userId, orgId, patProof))) return false;
+        return accountAllowsRevalidation(env, userId, routeId);
       },
     };
   }
@@ -461,15 +546,21 @@ export async function authenticateV1(
           binding.repository === factory.repository &&
           binding.workspaceId === factory.workspaceId &&
           binding.workflowId === factory.workflowId &&
-          Math.floor(Date.now() / 1000) < claims.exp
+          Math.floor(Date.now() / 1000) < claims.exp &&
+          (await accountAllowsRevalidation(env, userId, routeId))
         );
       }
-      return revalidateOrg(gateEnv, userId, orgId, {
-        kind: 'interactive',
-        amr: claims.amr,
-        tokenOrganizationId: orgId,
-        ssoOrganizationId: claims.sso_org ?? null,
-      });
+      if (
+        !(await revalidateOrg(gateEnv, userId, orgId, {
+          kind: 'interactive',
+          amr: claims.amr,
+          tokenOrganizationId: orgId,
+          ssoOrganizationId: claims.sso_org ?? null,
+        }))
+      ) {
+        return false;
+      }
+      return accountAllowsRevalidation(env, userId, routeId);
     },
   };
   if (factory !== undefined) {
@@ -541,6 +632,11 @@ export async function revalidatePreviewCredential(
     throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
+  const account = await revalidateAccount(env, principal.userId);
+  if (account === 'missing') return false;
+  if (account === 'blocked') {
+    throw forbidden('account_blocked', 'The account cannot use sandbox compute');
+  }
   if (principal.orgId !== null) {
     const proof: UtsAuthOrgProof =
       credential.kind === 'pat'

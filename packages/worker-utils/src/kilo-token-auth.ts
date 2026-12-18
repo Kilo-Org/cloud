@@ -51,7 +51,10 @@ export async function findKiloUserPepper(
   connectionString: string,
   userId: string
 ): Promise<KiloUserPepperResult | null | undefined> {
-  const db = getWorkerDb(connectionString);
+  const db = getWorkerDb(connectionString, {
+    connectionTimeoutMillis: 2_000,
+    query_timeout: 2_000,
+  });
   const rows = await db
     .select({
       api_token_pepper: kilocode_users.api_token_pepper,

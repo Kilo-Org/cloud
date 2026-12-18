@@ -61,6 +61,12 @@ export const OpenIdProviderMetadataSchema = AuthorizationServerMetadataSchema.ex
   request_parameter_supported: z.literal(false),
   request_uri_parameter_supported: z.literal(false),
   claims_parameter_supported: z.literal(false),
+  /** OIDC RP-Initiated Logout 1.0 section 2.1. Optional so a reader accepts an older document. */
+  end_session_endpoint: z.url().optional(),
+  /** OIDC Back-Channel Logout 1.0 section 2.1. */
+  backchannel_logout_supported: z.boolean().optional(),
+  /** OIDC Back-Channel Logout 1.0 section 2.1: Logout Tokens carry `sid`. */
+  backchannel_logout_session_supported: z.boolean().optional(),
 });
 export type OpenIdProviderMetadata = z.infer<typeof OpenIdProviderMetadataSchema>;
 

@@ -1,6 +1,6 @@
 import { reasonAllowed, UTS_BOT_KEY_FLAGGED_GRACE_HOURS } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
-import { writeAuditEvent } from '../audit/write';
+import { writeAuditEvent, writeAuditEvents } from '../audit/write';
 import {
   endBrowserSessionsOf,
   endDeviceGrantsOf,
@@ -41,6 +41,22 @@ import { recordOperation, repeatedOperation } from './operation-receipts';
 import type { OperationInput, OperationRow } from './store';
 
 type Reason = NonNullable<typeof personalAccessTokens.$inferSelect.revokeReason>;
+
+/**
+ * The OpenID Shared Signals receiver (src/ssf/) ends a subject's sessions under its own workload
+ * and reason. The `/internal/` routes admit the `web` workload alone, so no HTTPS caller can name
+ * this workload, and the reason is in no `UTS_SUBJECT_OPERATIONS` list, so no outbox can send it.
+ */
+export const SSF_SIGNAL = { workload: 'ssf', reason: 'ssf_signal', actor: 'system:ssf' } as const;
+
+function operationAllowed({ workload, operation, reason }: OperationInput): boolean {
+  if (workload !== SSF_SIGNAL.workload) return reasonAllowed(operation, reason);
+  return (
+    reason === SSF_SIGNAL.reason &&
+    (operation === 'end-browser-sessions' || operation === 'end-device-sessions')
+  );
+}
+
 const now = sql`now()`;
 const emailAmr = sql`ARRAY['email_link', 'email_code']::uts.auth_method[]`;
 
@@ -125,15 +141,16 @@ export async function revokePats(
     )
     .returning({ id: p.id, hash: p.tokenHash });
   if (ended.length)
-    await tx.execute(sql`
-    INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+    await tx.execute(
+      sql`INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
     SELECT 'pat', id, now() + interval '15 minutes'
     FROM unnest(${sql.param(ended.map(row => row.id))}::text[]) AS ids(id)
-    ON CONFLICT (kind, subject_id) DO NOTHING
-  `);
-  if (environment !== undefined) {
-    for (const { id, hash } of ended) {
-      await writeAuditEvent(tx, {
+    ON CONFLICT (kind, subject_id) DO NOTHING`
+    );
+  if (environment !== undefined && ended.length)
+    await writeAuditEvents(
+      tx,
+      ended.map(({ id, hash }) => ({
         environment,
         accountId: subject,
         type: 'ai.kilo.uts.pat.revoked',
@@ -147,9 +164,8 @@ export async function revokePats(
           reason,
           ...(orgId === undefined ? {} : { org: orgId }),
         },
-      });
-    }
-  }
+      }))
+    );
   return ended.length;
 }
 
@@ -176,13 +192,16 @@ export async function flagBotKeys(
         proof === 'email' ? emailProvenPass(keys.gatePassId) : undefined
       )
     )
-    .returning({ id: keys.id, org: keys.orgId, tokenHash: keys.tokenHash });
+    .returning({
+      id: keys.id,
+      org: keys.orgId,
+      tokenHash: keys.tokenHash,
+      stopsAt: botKeyStopsAt,
+    });
   if (!flagged.length) return 0;
-  const {
-    rows: [{ stops_at: stopsAt }],
-  } = await tx.execute<{ stops_at: string }>(sql`SELECT ${botKeyStopsAt} AS stops_at`);
-  for (const { id, org, tokenHash } of flagged) {
-    await writeAuditEvent(tx, {
+  await writeAuditEvents(
+    tx,
+    flagged.map(({ id, org, tokenHash, stopsAt }) => ({
       environment,
       accountId: subject,
       type: 'ai.kilo.uts.bot_key.flagged',
@@ -197,8 +216,8 @@ export async function flagBotKeys(
         reason,
         stopsAt,
       },
-    });
-  }
+    }))
+  );
   return flagged.length;
 }
 
@@ -582,12 +601,14 @@ async function applyUnheld(
       classUid = 3002;
       activityId = 2;
       const browserReason =
-        reason === 'sign_out' ||
-        reason === 'workos_relink' ||
-        reason === 'scim_mailbox_move' ||
-        reason === 'apple_consent_revoked'
-          ? reason
-          : 'staff_signout';
+        reason === SSF_SIGNAL.reason
+          ? 'session_ended'
+          : reason === 'sign_out' ||
+              reason === 'workos_relink' ||
+              reason === 'scim_mailbox_move' ||
+              reason === 'apple_consent_revoked'
+            ? reason
+            : 'staff_signout';
       const count = await endBrowserSessionsOf(tx, subject, browserReason, feedMode);
       counts = { browserSessions: count };
       changed = count > 0;
@@ -597,7 +618,12 @@ async function applyUnheld(
       event = 'device_sessions.ended';
       classUid = 3002;
       activityId = 2;
-      const ended = await endDeviceGrantsOf(tx, subject, 'apple_consent_revoked', feedMode);
+      const ended = await endDeviceGrantsOf(
+        tx,
+        subject,
+        reason === SSF_SIGNAL.reason ? 'session_ended' : 'apple_consent_revoked',
+        feedMode
+      );
       counts = ended;
       changed = ended.deviceGrants > 0 || ended.deviceCodes > 0 || ended.authorizationCodes > 0;
       break;
@@ -646,7 +672,7 @@ export async function applySubjectOperation(
   input: OperationInput,
   feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
-  if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
+  if (!operationAllowed(input)) rejectAuthorityEffect('22023');
   // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
   // those identities are provisioned and retired by their own flows, not by a Web mirror.
   if (

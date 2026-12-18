@@ -153,6 +153,8 @@ export type TokenDeps = {
   homeWidgetGrant: HomeWidgetGrant;
   /** Optional Workload OIDC token exchange handler (RFC 8693 id_token/jwt with service_account_id). */
   workloadOidcGrant?: HomeWidgetGrant;
+  /** Optional RFC 7523 JWT bearer grant of an ID-JAG (src/oidc-exchange/id-jag.ts). */
+  idJagGrant?: HomeWidgetGrant;
   /**
    * Device attestation of a client that needs it (src/attest/gate.ts), read on first use in the
    * request: `verified` runs the attestation step before the exchange statement;
@@ -413,10 +415,11 @@ export function multipleClientAuthentication(authorization: string | null = null
 }
 
 /**
- * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`,
- * `/revoke`, `/introspect`) that authenticates other than by `client_id` alone (RFC 6749 sections
- * 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521 section 4.2.1). HTTP Basic (alone or
- * beside body credentials) answers 401 with a `Basic` challenge; another `Authorization` header
+ * Refuses a public client's request (`authorization_code`, `refresh_token`, `device_code`, the
+ * ID-JAG `jwt-bearer` grant, `/revoke`, `/introspect`) that authenticates other than by
+ * `client_id` alone (RFC 6749 sections 2.3 and 5.2, OAuth 2.1 sections 2.4 and 3.2.4, RFC 7521
+ * section 4.2.1). HTTP Basic (alone or beside body credentials) answers 401 with a `Basic`
+ * challenge; another `Authorization` header
  * beside body credentials, a `client_secret` (every public client, first-party or CIMD, is
  * `none`), or a client assertion answers 400. Null when the request may go on. The RFC 8693
  * exchanges carry their caller's `Authorization: Bearer` and never come here.
@@ -1011,7 +1014,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
     const publicClient =
       grantType.value === UTS_GRANT_TYPES.authorizationCode ||
       grantType.value === UTS_GRANT_TYPES.refreshToken ||
-      grantType.value === UTS_GRANT_TYPES.deviceCode;
+      grantType.value === UTS_GRANT_TYPES.deviceCode ||
+      grantType.value === UTS_GRANT_TYPES.jwtBearer;
     const refused =
       web === null && publicClient
         ? (publicClientAuthRefusal(request, form.params) ??
@@ -1088,6 +1092,11 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
           }
           break;
         }
+        case UTS_GRANT_TYPES.jwtBearer:
+          response = deps.idJagGrant
+            ? await deps.idJagGrant(request, form.params)
+            : oauthError('unsupported_grant_type', 400);
+          break;
         default:
           response = oauthError('unsupported_grant_type', 400);
       }

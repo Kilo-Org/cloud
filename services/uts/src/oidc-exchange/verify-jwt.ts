@@ -3,7 +3,14 @@
  * `services/uts/src/signin/providers/exchange.ts`.
  */
 
-import { createLocalJWKSet, decodeJwt, jwtVerify, type JSONWebKeySet, type JWTPayload } from 'jose';
+import {
+  createLocalJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  jwtVerify,
+  type JSONWebKeySet,
+  type JWTPayload,
+} from 'jose';
 import type { JwksDocument } from './ssrf-jwks';
 
 export type VerifiedOidcJwt = {
@@ -17,7 +24,8 @@ export type VerifiedOidcJwt = {
 };
 
 const CLOCK_SKEW_SECONDS = 30;
-const SUPPORTED_ALGS = [
+/** The asymmetric JWS algorithms an external issuer may sign with; never `none` or an HMAC. */
+export const SUPPORTED_ALGS = [
   'RS256',
   'RS384',
   'RS512',
@@ -46,6 +54,32 @@ export function decodeUnverifiedOidcIssuer(token: string): string | null {
   }
 }
 
+/**
+ * The unverified payload, or null for a malformed token. Used strictly to pick a refusal before
+ * cryptographic verification; a decision on a claim reads the verified payload.
+ */
+export function decodeUnverifiedJwtPayload(token: string): JWTPayload | null {
+  try {
+    return decodeJwt(token);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The unverified `typ` header, lowercased without an `application/` prefix (RFC 8725 section
+ * 3.11, the comparison `jwtVerify` makes), or null for a malformed token or a missing `typ`. Used
+ * strictly to refuse a token of another type before any policy read or JWKS fetch.
+ */
+export function decodeUnverifiedJwtType(token: string): string | null {
+  try {
+    const { typ } = decodeProtectedHeader(token);
+    return typeof typ === 'string' ? typ.toLowerCase().replace(/^application\//, '') : null;
+  } catch {
+    return null;
+  }
+}
+
 export type VerifyOidcJwtOutcome =
   | { ok: true; jwt: VerifiedOidcJwt }
   | { ok: false; refreshable: boolean };
@@ -53,13 +87,15 @@ export type VerifyOidcJwtOutcome =
 /**
  * What the verified JWT must carry. `requireIat` holds an OIDC ID Token (`subject_token_type`
  * `urn:ietf:params:oauth:token-type:id_token`) to OIDC Core section 2, where `iat` is REQUIRED; a
- * plain `urn:ietf:params:oauth:token-type:jwt` subject (RFC 7523) may omit it.
+ * plain `urn:ietf:params:oauth:token-type:jwt` subject (RFC 7523) may omit it. `typ` pins the
+ * JWT's `typ` header, as an ID-JAG's `oauth-id-jag+jwt`.
  */
 export type ExpectedOidcJwt = {
   issuer: string;
   audience: string;
   nowSeconds?: number;
   requireIat?: boolean;
+  typ?: string;
 };
 
 const REFRESHABLE_JOSE_ERROR_CODES = new Set([
@@ -81,6 +117,7 @@ export async function verifyExternalOidcJwtDetailed(
       issuer: [normalizedExpectedIssuer, `${normalizedExpectedIssuer}/`],
       audience: expected.audience,
       clockTolerance: CLOCK_SKEW_SECONDS,
+      ...(expected.typ !== undefined ? { typ: expected.typ } : {}),
       ...(expected.nowSeconds !== undefined
         ? { currentDate: new Date(expected.nowSeconds * 1000) }
         : {}),

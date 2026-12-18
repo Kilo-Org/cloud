@@ -190,23 +190,24 @@ export type BotKeyRead =
   | { outcome: 'invalid_session' }
   | { outcome: 'org_sso_required' };
 
+/** What a session validation answered: live under a matching SSO proof, or its refusal. */
+export type OrgSessionCheck =
+  | { outcome: 'valid' }
+  | { outcome: 'invalid_session' }
+  | { outcome: 'org_sso_required' };
+
 /**
- * The live organization bot keys of the caller's organization. The caller's own session proves
- * the request: a revoked or expired session, or a blocked account, is refused here, and an
- * organization whose live policy requires SSO refuses a session that does not carry its proof.
- * The caller's live organization role is checked before this statement (`account/store.ts`).
+ * Whether the caller's session is live, its original WorkOS connection is still live, and an
+ * organization whose live policy requires SSO receives a session that carries its proof. Read-only:
+ * callers that only need authorization (OIDC policies) pay for one session lookup, without locking
+ * session rows or reading the organization's bot keys.
  */
-export async function readBotKeys(
+export async function validateOrgSession(
   db: UtsDb,
-  input: AccountSession & { orgId: string },
+  input: AccountSession,
   authority: OrgAuthority | null,
   sessionSso?: OrgAuthority | null
-): Promise<BotKeyRead> {
-  // Lock the authorizing session for the transaction, and read the holder only under that
-  // lock: a revocation either commits before the lock (the holder read refuses) or waits
-  // for this transaction, so the live-session check and the bot-key query below cannot be
-  // split by a concurrent sign-out.
-  await lockAccountSession(db, input);
+): Promise<OrgSessionCheck> {
   const [holder] = await accountSession(db, input).limit(1);
   if (holder === undefined) return { outcome: 'invalid_session' };
   if (
@@ -224,6 +225,28 @@ export async function readBotKeys(
     })
   )
     return { outcome: 'org_sso_required' };
+  return { outcome: 'valid' };
+}
+
+/**
+ * The live organization bot keys of the caller's organization. The caller's own session proves
+ * the request: a revoked or expired session, or a blocked account, is refused here, and an
+ * organization whose live policy requires SSO refuses a session that does not carry its proof.
+ * The caller's live organization role is checked before this statement (`account/store.ts`).
+ */
+export async function readBotKeys(
+  db: UtsDb,
+  input: AccountSession & { orgId: string },
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
+): Promise<BotKeyRead> {
+  // Lock the authorizing session for the transaction, and read the holder only under that
+  // lock: a revocation either commits before the lock (the holder read refuses) or waits
+  // for this transaction, so the live-session check and the bot-key query below cannot be
+  // split by a concurrent sign-out.
+  await lockAccountSession(db, input);
+  const check = await validateOrgSession(db, input, authority, sessionSso);
+  if (check.outcome !== 'valid') return check;
   const keys = orgBotKeys;
   const live = and(
     eq(keys.orgId, input.orgId),

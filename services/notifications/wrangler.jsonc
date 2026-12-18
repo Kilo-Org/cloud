@@ -46,10 +46,6 @@
     "APNS_TOPIC": "com.kilocode.kiloapp",
     "APNS_TEAM_ID": "X96D76J65Z",
     "APNS_KEY_ID": "KRYMZL626P",
-    // The bearer families the user routes accept. `legacy-and-uts` keeps every
-    // legacy bearer admitted and adds UTS access tokens for the routes whose
-    // contract names a scope (src/auth.ts). The feed binding below is what
-    // verifies them.
   },
 
   "routes": [

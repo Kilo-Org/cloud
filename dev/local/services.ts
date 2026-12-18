@@ -720,9 +720,6 @@ function buildServiceDefs(): ServiceDef[] {
           `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
           `O11Y_SERVICE_URL=${o11yOrigin}`,
           'STS_LOCAL_WORKLOAD=ai-gateway',
-          // The local benchmark Worker mints its catalog tokens at UTS; the gateway verifies
-          // them under this selector (`packages/web-shared/.../bot-catalog-auth.ts`).
-          'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
           'pnpm',
           'run',
           'dev',

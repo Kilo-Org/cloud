@@ -215,7 +215,6 @@ test('runs the AI gateway app with the core services', () => {
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
     'STS_LOCAL_WORKLOAD=ai-gateway',
-    'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
     'pnpm',
     'run',
     'dev',

@@ -2,6 +2,8 @@ import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
+const CAPACITY_WAIT_TIMEOUT_MS = 30_000;
+
 export function streamExec(
   control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput'>,
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
@@ -22,11 +24,40 @@ export function streamExec(
       const send = (frame: unknown) => {
         if (!cancelled) controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`));
       };
+      let from = 0;
+      let lastCheck = Date.now();
+      const authorized = async () => {
+        if (cancelled) return false;
+        if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
+          lastCheck = Date.now();
+          if (!(await auth.revalidate().catch(() => false))) {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'exec', reason: 'credential_revoked' },
+              'warn'
+            );
+            send({ type: 'exit', exitCode: null, error: 'unauthorized' });
+            return false;
+          }
+        }
+        return !cancelled;
+      };
       // The producer waits for the client to take a frame before paging more output, so a
       // client that stops reading cannot grow the Worker's buffer without bound.
       const waitForCapacity = async (): Promise<boolean> => {
+        const startedAt = Date.now();
         while (!cancelled) {
           if (hasCapacity()) return true;
+          if (!(await authorized())) return false;
+          if (Date.now() - startedAt >= CAPACITY_WAIT_TIMEOUT_MS) {
+            logControlDiagnostic(
+              'cloud_agent_sandbox_v1_stream_terminated',
+              { route: 'exec', reason: 'client_stalled' },
+              'warn'
+            );
+            send({ type: 'exit', exitCode: null, error: 'stream_unavailable' });
+            return false;
+          }
           await new Promise(resolve => setTimeout(resolve, 50));
         }
         return false;
@@ -38,25 +69,8 @@ export function streamExec(
         if (hasCapacity()) send({ type: 'heartbeat' });
       }, 15_000);
       try {
-        let from = 0;
-        let lastCheck = Date.now();
-        const authorized = async () => {
-          if (cancelled) return false;
-          if (Date.now() - lastCheck >= 5_000 || Date.now() >= auth.previewCredential.exp * 1000) {
-            lastCheck = Date.now();
-            if (!(await auth.revalidate().catch(() => false))) {
-              logControlDiagnostic(
-                'cloud_agent_sandbox_v1_stream_terminated',
-                { route: 'exec', reason: 'credential_revoked' },
-                'warn'
-              );
-              send({ type: 'exit', exitCode: null, error: 'unauthorized' });
-              return false;
-            }
-          }
-          return !cancelled;
-        };
         const drain = async () => {
+          if (!(await waitForCapacity())) return null;
           const output = await control.readWorkspaceProcessOutput({
             processId: pid,
             fromSeq: from,

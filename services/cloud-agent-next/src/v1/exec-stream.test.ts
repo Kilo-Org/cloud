@@ -21,6 +21,17 @@ const frames = async (response: Response) =>
     .trim()
     .split('\n')
     .map(line => JSON.parse(line) as unknown);
+const readStalledFrame = async (reader: ReadableStreamDefaultReader<Uint8Array>) => {
+  let result: ReadableStreamReadResult<Uint8Array> | undefined;
+  void reader.read().then(next => {
+    result = next;
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await Promise.resolve();
+  if (result === undefined) throw new Error('stream did not deliver a frame while stalled');
+  if (result.done) return null;
+  return JSON.parse(new TextDecoder().decode(result.value)) as unknown;
+};
 
 it('decodes each output chunk once and emits the exit tail before the exit frame', async () => {
   const readWorkspaceProcessOutput = vi
@@ -203,6 +214,107 @@ it.each([
   ]);
 });
 
+it('terminates a stream stalled without client reads after the capacity timeout', async () => {
+  vi.useFakeTimers();
+  try {
+    const readWorkspaceProcessOutput = vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+      ok: true as const,
+      chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
+      process: process('running'),
+    }));
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 120),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+      expect(await readStalledFrame(reader)).toEqual({
+        type: 'exit',
+        exitCode: null,
+        error: 'stream_unavailable',
+      });
+      expect(await readStalledFrame(reader)).toBeNull();
+      expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['revocation', 'expiry'])(
+  'closes a stalled stream on credential %s without client reads',
+  async reason => {
+    vi.useFakeTimers();
+    try {
+      const readWorkspaceProcessOutput = vi.fn(async () => ({
+        ok: true as const,
+        chunks: [],
+        process: process('running'),
+      }));
+      const revalidate = vi.fn(async () => false);
+      const activeFor = reason === 'expiry' ? 1 : 120;
+      const response = streamExec(
+        { readWorkspaceProcessOutput },
+        credentials(Date.now() / 1000 + activeFor, revalidate),
+        pid
+      );
+      const reader = response.body?.getReader();
+      if (reader === undefined) throw new Error('expected a stream body');
+      try {
+        await vi.advanceTimersByTimeAsync(activeFor === 1 ? 1_000 : 5_000);
+        expect(await readStalledFrame(reader)).toEqual({ type: 'start', pid });
+        expect(await readStalledFrame(reader)).toEqual({
+          type: 'exit',
+          exitCode: null,
+          error: 'unauthorized',
+        });
+        expect(await readStalledFrame(reader)).toBeNull();
+        expect(revalidate).toHaveBeenCalledTimes(1);
+      } finally {
+        await reader.cancel();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
+
+it('does not page output until the client takes the start frame', async () => {
+  vi.useFakeTimers();
+  try {
+    const readWorkspaceProcessOutput = vi.fn(async ({ fromSeq }: { fromSeq: number }) => ({
+      ok: true as const,
+      chunks: [{ seq: fromSeq, stream: 'stdout' as const, data: btoa('page') }],
+      process: process('running'),
+    }));
+    const response = streamExec(
+      { readWorkspaceProcessOutput },
+      credentials(Date.now() / 1000 + 60),
+      pid
+    );
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error('expected a stream body');
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(readWorkspaceProcessOutput).not.toHaveBeenCalled();
+      const first = await reader.read();
+      expect(JSON.parse(new TextDecoder().decode(first.value)).type).toBe('start');
+      await vi.advanceTimersByTimeAsync(50);
+      expect(readWorkspaceProcessOutput).toHaveBeenCalledTimes(1);
+    } finally {
+      await reader.cancel();
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('drains active output pages continuously without a poll sleep', async () => {
   vi.useFakeTimers();
   const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
@@ -226,7 +338,7 @@ it('drains active output pages continuously without a poll sleep', async () => {
       });
     const control = { readWorkspaceProcessOutput };
     const reading = frames(streamExec(control, credentials(Date.now() / 1000 + 30), pid));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
     const pollSleeps = setTimeoutSpy.mock.calls.filter(([, delay]) => delay === 250);
     if (pollSleeps.length > 0) {
       // Let the mutated implementation finish so no work is left pending.

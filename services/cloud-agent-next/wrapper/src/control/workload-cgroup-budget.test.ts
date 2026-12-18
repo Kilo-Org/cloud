@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
   applyManagedWorkloadLimits,
   computeWorkloadBudget,
+  CONTROL_WORKLOAD_CGROUP_ENV,
+  CONTROL_WORKLOAD_LIMIT_MB_ENV,
   DEFAULT_CONTROL_RESERVE_BYTES,
+  initializeControlWorkload,
   KILO_SERVER_MIN_BYTES,
 } from './workload-cgroup.js';
 
@@ -124,5 +127,115 @@ describe('applyManagedWorkloadLimits', () => {
 
     expect(applied.serverProtection).toEqual({ ok: false, failure: 'write_failed' });
     expect(readFileSync(path.join(tools, 'memory.max'), 'utf8')).toBe(String(5632 * MiB));
+  });
+});
+
+describe('initializeControlWorkload', () => {
+  function fixture(membership: string, env: Record<string, string> = {}) {
+    const root = mkdtempSync(path.join(tmpdir(), 'workload-cgroup-'));
+    directories.push(root);
+    const cgroupRoot = path.join(root, 'cgroup');
+    const procRoot = path.join(root, 'proc');
+    mkdirSync(path.join(procRoot, 'self'), { recursive: true });
+    mkdirSync(cgroupRoot, { recursive: true });
+    const selfCgroupFile = path.join(procRoot, 'self', 'cgroup');
+    writeFileSync(selfCgroupFile, `0::${membership}\n`);
+    const dir = (relative: string) => {
+      const directory = path.join(cgroupRoot, relative);
+      mkdirSync(directory, { recursive: true });
+      return directory;
+    };
+    const write = (relative: string, file: string, value: string) => {
+      writeFileSync(path.join(dir(relative), file), value);
+    };
+    const options = {
+      env,
+      cgroupRoot,
+      selfCgroupFile,
+      procRoot,
+      isCgroupMount: () => true,
+      handlePath: (_descriptor: number, directory: string) => directory,
+    };
+    return { cgroupRoot, dir, write, options };
+  }
+
+  it('never places workloads in an ancestor above an undelegated systemd unit', () => {
+    const { cgroupRoot, write, options } = fixture('/system.slice/kilo-sandbox.service');
+    write('/system.slice', 'cgroup.subtree_control', 'memory cpu\n');
+    write('/system.slice/kilo-sandbox.service', 'cgroup.subtree_control', '');
+    write('/system.slice/kilo-sandbox.service', 'memory.max', String(8 * GiB));
+
+    const result = initializeControlWorkload(options);
+
+    expect(result).toEqual({ enabled: true, failure: 'not_delegated' });
+    expect(existsSync(path.join(cgroupRoot, 'system.slice/kilo-workloads'))).toBe(false);
+    expect(
+      existsSync(path.join(cgroupRoot, 'system.slice/kilo-sandbox.service/kilo-workloads'))
+    ).toBe(false);
+  });
+
+  it('places workloads inside the owning unit for a delegated kilo-runtime subgroup', () => {
+    const { cgroupRoot, write, options } = fixture(
+      '/system.slice/kilo-sandbox.service/kilo-runtime'
+    );
+    write('/system.slice', 'cgroup.subtree_control', 'memory cpu\n');
+    write('/system.slice/kilo-sandbox.service', 'cgroup.subtree_control', '');
+    write('/system.slice/kilo-sandbox.service', 'memory.max', String(8 * GiB));
+    write('/system.slice/kilo-sandbox.service/kilo-runtime', 'cgroup.subtree_control', '');
+
+    const result = initializeControlWorkload(options);
+    const unit = path.join(cgroupRoot, 'system.slice/kilo-sandbox.service');
+
+    expect(result.enabled).toBe(true);
+    expect(result.failure).toBeUndefined();
+    expect(result.placement?.parentDirectory).toBe(path.join(unit, 'kilo-workloads'));
+    expect(result.placement?.limitSource).toBe('cgroup');
+    expect(result.placement?.containerLimitBytes).toBe(8 * GiB);
+    expect(readFileSync(path.join(unit, 'cgroup.subtree_control'), 'utf8')).toContain('memory');
+    expect(existsSync(path.join(cgroupRoot, 'system.slice/kilo-workloads'))).toBe(false);
+  });
+
+  it('keeps container root and kilo-runtime restart behavior inside the mount root', () => {
+    const rootFixture = fixture('/', { [CONTROL_WORKLOAD_LIMIT_MB_ENV]: '8192' });
+    rootFixture.write('/', 'cgroup.subtree_control', '');
+
+    const rootResult = initializeControlWorkload(rootFixture.options);
+
+    expect(rootResult.placement?.parentDirectory).toBe(
+      path.join(rootFixture.cgroupRoot, 'kilo-workloads')
+    );
+    expect(
+      readFileSync(path.join(rootFixture.cgroupRoot, 'cgroup.subtree_control'), 'utf8')
+    ).toContain('memory');
+
+    const restartFixture = fixture('/kilo-runtime');
+    restartFixture.write('/', 'cgroup.subtree_control', 'memory cpu\n');
+    restartFixture.write('/', 'memory.max', String(16 * GiB));
+    restartFixture.write('/kilo-runtime', 'cgroup.subtree_control', '');
+
+    const restartResult = initializeControlWorkload(restartFixture.options);
+
+    expect(restartResult.placement?.parentDirectory).toBe(
+      path.join(restartFixture.cgroupRoot, 'kilo-workloads')
+    );
+  });
+
+  it('neutralizes only the allowed parent when the workload cgroup is disabled', () => {
+    const { cgroupRoot, write, options } = fixture('/system.slice/kilo-sandbox.service', {
+      [CONTROL_WORKLOAD_CGROUP_ENV]: '0',
+    });
+    write('/system.slice/kilo-workloads/tools', 'memory.max', '123');
+    write('/system.slice/kilo-sandbox.service/kilo-workloads/tools', 'memory.max', '456');
+
+    expect(initializeControlWorkload(options)).toEqual({ enabled: false });
+    expect(
+      readFileSync(
+        path.join(cgroupRoot, 'system.slice/kilo-sandbox.service/kilo-workloads/tools/memory.max'),
+        'utf8'
+      )
+    ).toBe('max');
+    expect(
+      readFileSync(path.join(cgroupRoot, 'system.slice/kilo-workloads/tools/memory.max'), 'utf8')
+    ).toBe('123');
   });
 });

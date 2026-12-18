@@ -589,8 +589,17 @@ type AncestorLookup =
   | { ok: true; relative: string; directory: string }
   | { ok: false; failure: 'not_delegated' | 'unavailable' };
 
-function workloadCgroupCandidates(membership: string): string[] {
-  return [membership, ...workloadAncestors(membership)];
+/**
+ * Cgroups this wrapper may create or reset workload directories in. A delegated runtime
+ * subgroup may use its enclosing owner, but an ordinary membership never climbs into an
+ * arbitrary ancestor (for example `/system.slice` from `kilo-sandbox.service`).
+ */
+function workloadParentCandidates(membership: string): string[] {
+  const parent = path.posix.dirname(membership);
+  if (path.posix.basename(membership) === WORKLOAD_RUNTIME_NAME && parent !== membership) {
+    return [membership, parent];
+  }
+  return [membership];
 }
 
 function candidateDirectory(cgroupRoot: string, relative: string): string {
@@ -610,17 +619,29 @@ function scanDelegatingCgroup(cgroupRoot: string, candidates: string[]): Ancesto
   return { ok: false, failure: 'not_delegated' };
 }
 
-function enableMountRootControllers(cgroupRoot: string): void {
-  const controlPath = path.join(cgroupRoot, 'cgroup.subtree_control');
+function enableSubtreeControllers(directory: string): void {
+  const controlPath = path.join(directory, 'cgroup.subtree_control');
   try {
     const enabled = new Set(readFileSync(controlPath, 'utf8').trim().split(/\s+/).filter(Boolean));
     const missing = ['memory', 'cpu'].filter(controller => !enabled.has(controller));
-    if (missing.length > 0) {
+    if (missing.length === 0) return;
+    try {
       writeFileSync(controlPath, missing.map(controller => `+${controller}`).join(' '));
+    } catch {
+      if (!missing.includes('memory')) return;
+      try {
+        writeFileSync(controlPath, '+memory');
+      } catch {
+        // The caller's rescan reports whether memory became available.
+      }
     }
   } catch {
     return;
   }
+}
+
+function enableMountRootControllers(cgroupRoot: string): void {
+  enableSubtreeControllers(cgroupRoot);
 }
 
 function readPids(pathname: string): number[] | undefined {
@@ -684,16 +705,21 @@ function evacuateMountRoot(cgroupRoot: string): boolean {
 }
 
 function findUsableParent(cgroupRoot: string, membership: string): AncestorLookup {
-  const delegatedAncestor = scanDelegatingCgroup(cgroupRoot, workloadAncestors(membership));
-  if (delegatedAncestor.ok || delegatedAncestor.failure === 'unavailable') return delegatedAncestor;
+  const candidates = workloadParentCandidates(membership);
+  const direct = scanDelegatingCgroup(cgroupRoot, candidates);
+  if (direct.ok || direct.failure === 'unavailable') return direct;
 
-  enableMountRootControllers(cgroupRoot);
+  // Only an owning parent of a delegated runtime subgroup may have controllers enabled.
+  const owner = candidates.length > 1 ? candidates[1] : membership === '/' ? '/' : undefined;
+  if (owner !== undefined) {
+    enableSubtreeControllers(candidateDirectory(cgroupRoot, owner));
+  }
 
-  const selfEnabled = scanDelegatingCgroup(cgroupRoot, workloadCgroupCandidates(membership));
-  if (selfEnabled.ok || selfEnabled.failure === 'unavailable') return selfEnabled;
-  if (membership !== '/') return selfEnabled;
+  const enabled = scanDelegatingCgroup(cgroupRoot, candidates);
+  if (enabled.ok || enabled.failure === 'unavailable') return enabled;
+  if (membership !== '/') return enabled;
 
-  if (!evacuateMountRoot(cgroupRoot)) return selfEnabled;
+  if (!evacuateMountRoot(cgroupRoot)) return enabled;
 
   enableMountRootControllers(cgroupRoot);
   return scanDelegatingCgroup(cgroupRoot, ['/']);
@@ -898,7 +924,7 @@ function neutralizeControlWorkload(input: {
   report?: ControlDiagnosticReporter;
 }): void {
   const reporter = createWorkloadReporter(input.report);
-  for (const relative of workloadCgroupCandidates(input.membership)) {
+  for (const relative of workloadParentCandidates(input.membership)) {
     const candidate = path.join(
       candidateDirectory(input.cgroupRoot, relative),
       WORKLOAD_PARENT_NAME

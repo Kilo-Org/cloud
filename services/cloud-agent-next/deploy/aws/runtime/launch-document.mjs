@@ -1,5 +1,5 @@
 import { createHash, X509Certificate } from 'node:crypto';
-import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -213,6 +213,50 @@ export async function loadLaunchFromProxy(input = {}) {
   }
 }
 
+function unitCgroupRoot(membership) {
+  const segments = membership.split('/').filter(Boolean);
+  const unitIndex = segments.findLastIndex(segment => /\.(?:service|scope)$/.test(segment));
+  if (unitIndex >= 0) return '/' + segments.slice(0, unitIndex + 1).join('/');
+  // A delegated runtime subgroup under a non-systemd cgroup still drains its owner.
+  if (segments.at(-1) === 'kilo-runtime') {
+    const owner = segments.slice(0, -1);
+    return '/' + owner.join('/');
+  }
+  return membership;
+}
+
+function isMissingCgroupError(error) {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error.code === 'ENOENT' || error.code === 'ENODEV')
+  );
+}
+
+async function collectCgroupPids(directory, self, pids, root = true) {
+  let entries;
+  try {
+    entries = await readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if (root || !isMissingCgroupError(error)) throw error;
+    return;
+  }
+  try {
+    for (const line of (await readFile(`${directory}/cgroup.procs`, 'utf8')).split('\n')) {
+      if (!line) continue;
+      const pid = Number(line);
+      if (Number.isSafeInteger(pid) && pid > 0 && pid !== self) pids.add(pid);
+    }
+  } catch (error) {
+    if (root || !isMissingCgroupError(error)) throw error;
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory() && !entry.isSymbolicLink()) {
+      await collectCgroupPids(join(directory, entry.name), self, pids, false);
+    }
+  }
+}
+
 /** Waits until this process is the last one in its systemd unit, sending SIGTERM to the others. */
 export async function drainUnitProcesses(input = {}) {
   const procRoot = input.procRoot ?? '/proc';
@@ -224,15 +268,13 @@ export async function drainUnitProcesses(input = {}) {
     .split('\n')
     .find(line => line.startsWith('0::/'));
   if (!entry) throw new Error('Unit cgroup unavailable');
+  const root = cgroupRoot + unitCgroupRoot(entry.slice(3));
   const signalled = new Set();
   for (;;) {
-    const others = (await readFile(`${cgroupRoot}${entry.slice(3)}/cgroup.procs`, 'utf8'))
-      .split('\n')
-      .filter(Boolean)
-      .map(Number)
-      .filter(pid => pid !== self);
-    if (others.length === 0) return;
-    for (const pid of others) {
+    const pids = new Set();
+    await collectCgroupPids(root, self, pids);
+    if (pids.size === 0) return;
+    for (const pid of pids) {
       if (signalled.has(pid)) continue;
       signalled.add(pid);
       try {

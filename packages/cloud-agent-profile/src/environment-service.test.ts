@@ -277,6 +277,74 @@ describe('environment service statement work', () => {
     );
   });
 
+  test('public createEnvironment locks the owning organization exactly once', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),
+      insert: ({ table }) => (table === cloud_agent_environments ? [{ id: ENV_ID }] : undefined),
+    });
+
+    await createEnvironment(fake.db, publicKeyBase64, {
+      owner: ORG_OWNER,
+      createdByUserId: 'user-1',
+      name: 'org-env',
+      platform: 'github',
+      repoFullName: 'acme/widgets',
+    });
+
+    const organizationLocks = fake.state.statements.filter(
+      statement =>
+        statement.kind === 'select' &&
+        statement.table === organizations &&
+        statement.forStrength === 'share'
+    );
+    expect(organizationLocks).toHaveLength(1);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environments &&
+          statement.forStrength === 'update'
+      )
+    ).toEqual([]);
+  });
+
+  test('public updateEnvironment locks the organization and environment exactly once', async () => {
+    const fake = createFakeDatabase({
+      select: ({ table }) => {
+        if (table === organizations) return [{ id: ORG_ID, deletedAt: null }];
+        if (table === cloud_agent_environments) {
+          return [environmentRow({ owned_by_user_id: null, owned_by_organization_id: ORG_ID })];
+        }
+        return [];
+      },
+      update: ({ table }) =>
+        table === cloud_agent_environments ? [{ configurationRevision: 2 }] : undefined,
+    });
+
+    await updateEnvironment(fake.db, publicKeyBase64, {
+      owner: ORG_OWNER,
+      environmentId: ENV_ID,
+      name: 'Renamed',
+    });
+
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === organizations &&
+          statement.forStrength === 'share'
+      )
+    ).toHaveLength(1);
+    expect(
+      fake.state.statements.filter(
+        statement =>
+          statement.kind === 'select' &&
+          statement.table === cloud_agent_environments &&
+          statement.forStrength === 'update'
+      )
+    ).toHaveLength(1);
+  });
+
   test('createEnvironment runs AWS SSM writes before locking the organization', async () => {
     const fake = createFakeDatabase({
       select: ({ table }) => (table === organizations ? [{ id: ORG_ID, deletedAt: null }] : []),

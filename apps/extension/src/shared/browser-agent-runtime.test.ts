@@ -111,6 +111,8 @@ const originChangedResultOf = (outcome: BrowserToolRunOutcome): EvalTabResult | 
 interface FakeCdp {
   /** Records the ordered CDP method names. */
   readonly commands: () => readonly string[];
+  /** Tabs this fake detached from, in order. */
+  readonly detachedTabs: () => readonly number[];
   /** Every command with the tab it went to, its params and the url it named, in dispatch order. */
   readonly sent: () => readonly {
     readonly method: string;
@@ -175,6 +177,7 @@ const frameTreePayload = (mainUrl: string): Record<string, unknown> => ({
 
 const createFakeCdp = (): FakeCdp => {
   const commands: string[] = [];
+  const detachedTabs: number[] = [];
   /** Every command with the tab it went to, its params and the url it named, so a test can tell one tab's call from another's. */
   const sent: {
     method: string;
@@ -317,7 +320,9 @@ const createFakeCdp = (): FakeCdp => {
 
   const api: ChromeDebuggerApi = {
     attach: async () => {},
-    detach: async () => {},
+    detach: async target => {
+      detachedTabs.push(target.tabId);
+    },
     getTargets: async () => [],
     onDetach: { addListener: () => {}, removeListener: () => {} },
     onEvent: {
@@ -361,6 +366,7 @@ const createFakeCdp = (): FakeCdp => {
   return {
     api,
     commands: () => commands,
+    detachedTabs: () => detachedTabs,
     downloadsDenied: () => denied,
     downloadsRestored: () => restored,
     emit: (method, params) => {
@@ -2467,6 +2473,70 @@ describe('agent browser calls', () => {
     }
   });
 
+  it('continues a redirect response whose headers look like a file and fails the followed response', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+
+    cdp.setHandlers({
+      'Page.navigate': () => {
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/start`,
+          networkId: 'net-redirect-attachment',
+          requestId: 'redirect-attachment-1',
+          responseHeaders: [
+            { name: 'Content-Disposition', value: 'attachment; filename="redirect-hop.pdf"' },
+            { name: 'Content-Type', value: 'application/octet-stream' },
+            { name: 'Location', value: `${MAIN_ORIGIN}/final.pdf` },
+          ],
+          responseStatusCode: 302,
+        });
+        cdp.emit('Fetch.requestPaused', {
+          documentURL: `${MAIN_ORIGIN}/final.pdf`,
+          networkId: 'net-redirect-attachment',
+          requestId: 'redirect-attachment-2',
+          responseHeaders: [
+            { name: 'Content-Disposition', value: 'attachment; filename="final.pdf"' },
+            { name: 'Content-Type', value: 'application/pdf' },
+          ],
+          responseStatusCode: 200,
+        });
+
+        return { errorText: 'net::ERR_ABORTED' };
+      },
+    });
+
+    const outcome = await runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/redirect` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    expect(
+      cdp
+        .sent()
+        .filter(
+          command =>
+            command.method === 'Fetch.failRequest' || command.method === 'Fetch.continueResponse'
+        )
+        .map(command => [command.method, command.params?.['requestId']])
+    ).toStrictEqual([
+      ['Fetch.continueResponse', 'redirect-attachment-1'],
+      ['Fetch.failRequest', 'redirect-attachment-2'],
+    ]);
+    expect(outcome).toMatchObject({
+      afterAction: true,
+      items: [{ class: 'sensitive', origin: MAIN_ORIGIN, reason: SENSITIVE_REASON.download }],
+      kind: 'needs_permission',
+      result: { ok: false },
+    });
+    const error =
+      outcome.kind === 'needs_permission' && !outcome.result.ok ? outcome.result.error : '';
+
+    expect(error).toContain('final.pdf');
+    expect(error).not.toContain('redirect-hop.pdf');
+  });
+
   it('names every download stopped while no intercept call was active', async () => {
     const { cdp, runtime } = await createHarness({ downloadsGranted: false });
 
@@ -2681,9 +2751,14 @@ describe('agent browser calls', () => {
     // The session closes while the call is parked before armTabInterceptor: the snapshot misses the interceptor.
     await runtime.closeSession({ sessionHandle: 'session-1' });
     preflightGate.resolve();
-    await pending;
+    const outcome = await pending;
 
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
     expect(cdp.commands()).not.toContain('Fetch.enable');
+    expect(cdp.commands()).not.toContain('Page.navigate');
 
     cdp.emit('Fetch.requestPaused', {
       documentURL: `${MAIN_ORIGIN}/closed.pdf`,
@@ -2743,9 +2818,14 @@ describe('agent browser calls', () => {
     await preflightReached.promise;
     runtime.disposeCaller(caller);
     preflightGate.resolve();
-    await pending;
+    const outcome = await pending;
 
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
     expect(cdp.commands()).not.toContain('Fetch.enable');
+    expect(cdp.commands()).not.toContain('Page.navigate');
 
     cdp.emit('Fetch.requestPaused', {
       documentURL: `${MAIN_ORIGIN}/disposed.pdf`,
@@ -2768,6 +2848,136 @@ describe('agent browser calls', () => {
         )
         .map(command => command.params?.['requestId'])
     ).not.toContain('disposed-session');
+  });
+
+  it('aborts a call whose session closes while its interceptor is being enabled', async () => {
+    const { cdp, runtime } = await createHarness({ downloadsGranted: false });
+    const enableGate = Promise.withResolvers<void>();
+    const enableReached = Promise.withResolvers<void>();
+
+    cdp.setHandlers({
+      'Fetch.enable': async () => {
+        enableReached.resolve();
+        await enableGate.promise;
+
+        return {};
+      },
+    });
+
+    const pending = runtime.runTool({
+      agent: { authorized: [readGrant, actGrant, { class: 'navigate', origin: MAIN_ORIGIN }] },
+      arguments: { url: `${MAIN_ORIGIN}/dashboard` },
+      caller: agent(),
+      tabId: TAB_ID,
+      toolName: 'browser_navigate',
+    });
+
+    await enableReached.promise;
+    const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+    enableGate.resolve();
+    const outcome = await pending;
+
+    await closing;
+
+    expect(outcome).toMatchObject({
+      kind: 'result',
+      result: { error: TAB_TAKEN_ERROR, ok: false },
+    });
+    expect(cdp.commands()).not.toContain('Page.navigate');
+    expect(cdp.commands()).toContain('Fetch.disable');
+  });
+
+  it('releases the stale debugger when its session closes during restore', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {},
+    });
+    const tab: BrowserTabInfo = {
+      id: TAB_ID,
+      title: 'Example',
+      url: `${MAIN_ORIGIN}/dashboard`,
+    };
+    const tabGate = Promise.withResolvers<void>();
+    const tabReached = Promise.withResolvers<void>();
+    let parked = false;
+    const tabsApi: BrowserTabsApi = {
+      get: async tabId => {
+        if (tabId === TAB_ID && !parked) {
+          parked = true;
+          tabReached.resolve();
+          await tabGate.promise;
+        }
+
+        return tabId === TAB_ID ? tab : undefined;
+      },
+      query: async () => [tab],
+    };
+    const { cdp, runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+      tabsApi,
+    });
+
+    await tabReached.promise;
+    const closing = runtime.closeSession({ sessionHandle: 'session-1' });
+    tabGate.resolve();
+    await closing;
+
+    expect(cdp.detachedTabs()).toContain(TAB_ID);
+    expect(cdp.commands()).not.toContain('Fetch.enable');
+  });
+
+  it('keeps the stored interceptor record when hydration cannot read it', async () => {
+    let writes = 0;
+    const persistence: ResponseInterceptPersistence = {
+      read: async () => {
+        throw new Error('storage read failed');
+      },
+      write: async () => {
+        writes += 1;
+      },
+    };
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await runtime.suspend();
+
+    expect(writes).toBe(0);
+  });
+
+  it('keeps the stored interceptor record when restoring it fails', async () => {
+    const { persistence, store } = createInterceptPersistence();
+    const stored = {
+      armed: [{ ownerSession: 'session-1', tabId: TAB_ID }],
+      late: {
+        'session-1': [{ filename: 'deferred.pdf', url: `${MAIN_ORIGIN}/deferred.pdf` }],
+      },
+    };
+    store.set(RESPONSE_INTERCEPT_STATE_KEY, stored);
+    let permissionReads = 0;
+    const { runtime } = await createHarness({
+      downloadsGranted: false,
+      downloadsResolver: () => {
+        permissionReads += 1;
+
+        if (permissionReads === 1) {
+          throw new Error('permission read failed');
+        }
+
+        return undefined;
+      },
+      responseInterceptPersistence: persistence,
+      share: false,
+    });
+
+    await runtime.suspend();
+
+    expect(store.get(RESPONSE_INTERCEPT_STATE_KEY)).toStrictEqual(stored);
   });
 
   it('restores an armed interceptor after a worker restart and reports its delayed stop', async () => {

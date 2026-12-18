@@ -1043,7 +1043,8 @@ const createTabResponseInterceptor = (
     pause.networkId === undefined ? [pause.requestId] : [pause.requestId, pause.networkId];
 
   const answer = async (pause: DownloadResponsePause): Promise<void> => {
-    const failed = isDownloadResponse(pause);
+    // A redirect's headers describe the hop, not the followed response: only a terminal response can be a file.
+    const failed = pause.redirect !== true && isDownloadResponse(pause);
 
     if (failed) {
       const stop = { filename: downloadResponseName(pause), url: pause.url };
@@ -1094,7 +1095,7 @@ const createTabResponseInterceptor = (
     inFlightIds.add(pause.requestId);
     rememberIn(answeredPauseIds, [pause.requestId]);
     // A redirect reuses its network id for the followed request: only a terminal answer settles the Document.
-    const terminal = isDownloadResponse(pause) || pause.redirect !== true;
+    const terminal = pause.redirect !== true;
     rememberIn(answeredIds, terminal ? pauseIds(pause) : [pause.requestId]);
 
     void trackAnswer(pause);
@@ -1879,6 +1880,8 @@ export const createBrowserRuntime = ({
   const lateInterceptedDownloads = new Map<string, InterceptedStop[]>();
   /** Whether the persisted interceptor record has been read and its tabs restored. */
   let interceptStateHydrated = false;
+  /** Whether hydration failed, so no partial snapshot may replace the record the next worker restores. */
+  let interceptHydrationFailed = false;
   /** Tabs explicitly disarmed before the record was read, so a late restore cannot arm them again. */
   const disarmedTabsBeforeHydration = new Set<number>();
   const interceptHydration = Promise.withResolvers<void>();
@@ -1891,6 +1894,35 @@ export const createBrowserRuntime = ({
   const chains = new Map<number, Promise<void>>();
   // The abort hook of the call currently running in the tab, keyed by tab.
   const inFlight = new Map<number, () => void>();
+  // The agent session each active call belongs to, so closing a session keeps its tab's interceptor until the call ends.
+  const activeCallSessions = new Map<number, string | undefined>();
+  // In-flight agent calls by session, aborted when the session closes so none dispatches a tool or keeps guarding after.
+  const sessionCallAborts = new Map<string, Set<() => void>>();
+  const registerSessionCallAbort = (session: string, abort: () => void): (() => void) => {
+    const aborts = sessionCallAborts.get(session) ?? new Set<() => void>();
+
+    aborts.add(abort);
+    sessionCallAborts.set(session, aborts);
+
+    return () => {
+      aborts.delete(abort);
+
+      if (aborts.size === 0) {
+        sessionCallAborts.delete(session);
+      }
+    };
+  };
+  const abortSessionCalls = (session: string): void => {
+    const aborts = sessionCallAborts.get(session);
+
+    if (aborts === undefined) {
+      return;
+    }
+
+    for (const abort of [...aborts]) {
+      abort();
+    }
+  };
   // The linger a finished call left armed on a tab: the next download-capable call on that tab ends it before it
   // Can act on what that call starts. A read leaves it on duty, and the records below survive it either way.
   const lingers = new Map<number, () => void>();
@@ -1968,7 +2000,7 @@ export const createBrowserRuntime = ({
 
   /** Queues one whole-record write after hydration, so a write never replaces a record this worker has not read. */
   const persistInterceptState = (): void => {
-    if (responseInterceptPersistence === undefined) {
+    if (responseInterceptPersistence === undefined || interceptHydrationFailed) {
       return;
     }
 
@@ -1980,7 +2012,10 @@ export const createBrowserRuntime = ({
       try {
         await previous;
         await interceptHydration.promise;
-        await responseInterceptPersistence.write(snapshotInterceptState());
+
+        if (!interceptHydrationFailed) {
+          await responseInterceptPersistence.write(snapshotInterceptState());
+        }
       } catch {
         // A write that fails leaves the previous record: a later change retries the whole record.
       } finally {
@@ -2275,6 +2310,7 @@ export const createBrowserRuntime = ({
     }
 
     closedSessions.add(session);
+    abortSessionCalls(session);
 
     // Bounded: an old handle that is reused is reopened explicitly, and only the live ones can hold a record.
     while (closedSessions.size > CLOSED_SESSION_LIMIT) {
@@ -3177,8 +3213,30 @@ export const createBrowserRuntime = ({
       return;
     }
 
-    if (await persistedTabExists(tabId)) {
-      await armTabInterceptor(tabId, ownerSession, false);
+    const tabExists = await persistedTabExists(tabId);
+
+    // The session may have closed or the tab been disarmed while the tab read was pending: release the stale debugger
+    // instead of leaving it attached with no watcher.
+    if (
+      (ownerSession !== undefined && closedSessions.has(ownerSession)) ||
+      disarmedTabsBeforeHydration.has(tabId)
+    ) {
+      await releaseStaleResponseInterceptor(tabId);
+      return;
+    }
+
+    if (!tabExists) {
+      return;
+    }
+
+    const restored = await armTabInterceptor(tabId, ownerSession, false);
+
+    if (
+      restored === undefined &&
+      ((ownerSession !== undefined && closedSessions.has(ownerSession)) ||
+        disarmedTabsBeforeHydration.has(tabId))
+    ) {
+      await releaseStaleResponseInterceptor(tabId);
     }
   };
 
@@ -3187,6 +3245,8 @@ export const createBrowserRuntime = ({
    * pauses. Called once when the runtime is built, before a tool call reads the late queue.
    */
   const hydrateResponseInterceptState = async (): Promise<void> => {
+    let hydrated = false;
+
     try {
       const stored =
         responseInterceptPersistence === undefined
@@ -3203,13 +3263,19 @@ export const createBrowserRuntime = ({
           await restorePersistedInterceptor(armed, permissionGranted);
         }
       }
+
+      hydrated = true;
     } catch {
-      // A record that cannot be applied leaves the live interceptors; fewer tabs are guarded, never more.
+      // A failed read or restore keeps the stored record untouched: a partial snapshot must not replace it.
+      interceptHydrationFailed = true;
     } finally {
       interceptStateHydrated = true;
       disarmedTabsBeforeHydration.clear();
       interceptHydration.resolve();
-      persistInterceptState();
+
+      if (hydrated) {
+        persistInterceptState();
+      }
     }
   };
 
@@ -3231,7 +3297,9 @@ export const createBrowserRuntime = ({
       }
     }
 
-    await Promise.all([...tabs].map(tabId => disarmTabInterceptor(tabId)));
+    const disarmable = [...tabs].filter(tabId => activeCallSessions.get(tabId) !== session);
+
+    await Promise.all(disarmable.map(tabId => disarmTabInterceptor(tabId)));
   };
 
   void hydrateResponseInterceptState();
@@ -3822,6 +3890,10 @@ export const createBrowserRuntime = ({
       await interceptHydration.promise;
     }
 
+    if (caller.kind === 'agent' && closedSessions.has(caller.sessionHandle)) {
+      return { kind: 'result', result: { error: TAB_TAKEN_ERROR, ok: false } };
+    }
+
     // A safe-mode caller has only the read-only tools, so its modal state says the dialog is the user's to answer.
     const dialogReading = (
       dialog: BrowserToolDialog,
@@ -3867,6 +3939,25 @@ export const createBrowserRuntime = ({
     }
 
     return runExclusive(tabId, async () => {
+      const callerSession = caller.kind === 'agent' ? caller.sessionHandle : undefined;
+      const sessionClosed = (): boolean =>
+        callerSession !== undefined && closedSessions.has(callerSession);
+      const closedOutcome = (): BrowserToolRunOutcome => ({
+        kind: 'result',
+        result: { error: TAB_TAKEN_ERROR, ok: false },
+      });
+
+      if (sessionClosed()) {
+        return closedOutcome();
+      }
+
+      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
+      let taken = false;
+      const callerHook = (): void => {
+        taken = true;
+        markTaken();
+      };
+
       // A non-agent caller owns the tab now, and an agent call with the optional permission runs under an item guard:
       // Either way a leftover response interceptor must not keep failing that caller's own approved downloads.
       // Serialized with any in-flight agent call that may still be arming the interceptor for this tab.
@@ -3876,6 +3967,11 @@ export const createBrowserRuntime = ({
         // The optional permission is extension-wide: release stale interceptors on every tab, not only this one.
         await disarmAllTabInterceptors();
       }
+
+      if (sessionClosed()) {
+        return closedOutcome();
+      }
+
       // A download an earlier call left for this session — stopped, kept, or only announced — has no result of its
       // Own to be reported on: this call reports it before it runs, whatever tool it is, and its token binds the step
       // That started the file. The search here stops a file whose own guard never saw it, so nothing lands silently.
@@ -3889,6 +3985,10 @@ export const createBrowserRuntime = ({
 
         const owed = lateDownloadRefusal(await collectDownloadReports(caller.sessionHandle));
 
+        if (sessionClosed()) {
+          return closedOutcome();
+        }
+
         if (owed !== undefined) {
           return owed;
         }
@@ -3896,12 +3996,14 @@ export const createBrowserRuntime = ({
 
       const unreachable = await reachable(tabId);
 
+      if (sessionClosed()) {
+        return closedOutcome();
+      }
+
       if (unreachable !== undefined) {
         return { kind: 'result', result: unreachable };
       }
 
-      const { promise: takenAway, resolve: markTaken } = Promise.withResolvers<void>();
-      let taken = false;
       // The tab this call ends up driving: the caller's, or the one its step opened. Read by the cleanup below.
       let drivenTabId = tabId;
       // The in-flight hook and the exclusive-chain gate this call installed on the driven tab, so the cleanup can
@@ -3928,12 +4030,18 @@ export const createBrowserRuntime = ({
       let settleState: DownloadSettle | null = null;
       const drivenChain = Promise.withResolvers<void>();
 
-      const callerHook = (): void => {
-        taken = true;
-        markTaken();
-      };
+      // Closing the session aborts this call just like a panel taking its tab.
+      const unregisterSessionAbort =
+        callerSession === undefined
+          ? undefined
+          : registerSessionCallAbort(callerSession, callerHook);
+
+      if (sessionClosed()) {
+        callerHook();
+      }
 
       inFlight.set(tabId, callerHook);
+      activeCallSessions.set(tabId, callerSession);
 
       // A taken call stops issuing commands instead of interleaving them with the panel's.
       // The guard is read before every command this call sends.
@@ -4059,6 +4167,10 @@ export const createBrowserRuntime = ({
           }
         }
 
+        if (taken) {
+          return closedOutcome();
+        }
+
         const preflight =
           agentContext === undefined
             ? undefined
@@ -4077,6 +4189,11 @@ export const createBrowserRuntime = ({
                 tabId,
                 toolName,
               });
+
+        if (taken) {
+          return closedOutcome();
+        }
+
         const openedDuringPreflight = session.pendingDialog();
 
         // A dialog that opened while the preflight read the page blocked those reads.
@@ -4368,6 +4485,7 @@ export const createBrowserRuntime = ({
         // Driven tab's hook is installed only once this call really owns it (below).
         if (runTabId !== tabId) {
           inFlight.delete(tabId);
+          activeCallSessions.delete(tabId);
         }
 
         // A reused step tab may be held by a panel: refuse rather than wait, so the call cannot park for half a
@@ -4406,6 +4524,7 @@ export const createBrowserRuntime = ({
           };
 
           inFlight.set(runTabId, hook);
+          activeCallSessions.set(runTabId, callerSession);
           drivenHook = hook;
         }
 
@@ -4489,6 +4608,14 @@ export const createBrowserRuntime = ({
           }
 
           await ensureFrameAutoAttach(runSession, runTabId);
+
+          if (taken) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            return closedOutcome();
+          }
         }
 
         // Read the optional permission at call time: it can be granted or revoked while this worker lives.
@@ -4497,6 +4624,14 @@ export const createBrowserRuntime = ({
         // The hold attributes a download to a tab by the page it is on, read for the same reason and at the same moment.
         const holdTab = holdGuards ? await guardTabOf(tabsApi, runTabId) : undefined;
         const holdPage = holdTab?.url;
+
+        if (taken) {
+          if (openedForStep !== undefined) {
+            await closeOpenedTab(openedForStep.tabId);
+          }
+
+          return closedOutcome();
+        }
 
         // The tabs this call owns: its own plus any it opens (`browser_tabs new`, a link with a target).
         // The session's other tabs belong to the user or to another call, so a download there is not this call's.
@@ -4798,6 +4933,14 @@ export const createBrowserRuntime = ({
         const webMcpExecute = options?.webMcpExecute ?? runtimeWebMcpHooks.webMcpExecute;
 
         try {
+          if (taken) {
+            if (openedForStep !== undefined) {
+              await closeOpenedTab(openedForStep.tabId);
+            }
+
+            return closedOutcome();
+          }
+
           dispatched = true;
 
           const call = runKiloBrowserTool({
@@ -5345,6 +5488,10 @@ export const createBrowserRuntime = ({
           await closeOpenedTab(stepOpenedTab);
         }
 
+        if (taken) {
+          return closedOutcome();
+        }
+
         // A dialog that opened while the call's checks read the page stopped those reads.
         // The caller is told to answer the dialog, not handed a transport failure.
         const blocking = session.pendingDialog();
@@ -5369,14 +5516,22 @@ export const createBrowserRuntime = ({
         throw error;
       } finally {
         activeResponseInterceptor.current?.endCall();
+        unregisterSessionAbort?.();
         // Only this call's own hook goes on the caller tab too: a concurrent call that replaced it must keep its own.
         if (inFlight.get(tabId) === callerHook) {
           inFlight.delete(tabId);
+          activeCallSessions.delete(tabId);
         }
 
         // Only this call's own hook goes: another holder's hook on the driven tab is not this call's to remove.
         if (drivenHook !== null && inFlight.get(drivenTabId) === drivenHook) {
           inFlight.delete(drivenTabId);
+          activeCallSessions.delete(drivenTabId);
+        }
+
+        // A close that found this call active kept its interceptor armed until the call settled; release it now.
+        if (callerSession !== undefined && closedSessions.has(callerSession)) {
+          await disarmSessionInterceptors(callerSession);
         }
 
         // The guard has settled by now (its own finally ran first), so the next call on the driven tab may start.

@@ -245,14 +245,14 @@ function extractFileRouteInfo(code: string): FileRouteInfo {
     }
   }
 
-  // OAuthProvider `apiRoute: '/mcp'` whose `apiHandler` calls a handler enforcing `request.method !== 'POST'`.
+  // OAuthProvider `apiRoute: '/mcp'` paired with `apiHandler` and `handleMcp` enforcing `request.method !== 'POST'`.
   for (const match of code.matchAll(
-    /\bapiRoute\s*:\s*['"]([^'"]+)['"][\s\S]{0,160}\bapiHandler\s*:/g
+    /\bapiRoute\s*:\s*['"]([^'"]+)['"][\s\S]{0,80}\bapiHandler\b/g
   )) {
     const routePath = match[1];
     if (
       routePath &&
-      /handleMcpRequest[\s\S]{0,1200}request\.method\s*!==\s*['"]POST['"]/.test(code)
+      /function\s+handleMcp\b[\s\S]{0,400}request\.method\s*!==\s*['"]POST['"]/.test(code)
     ) {
       addReceiverRoute(byReceiver, '*', `POST ${routePath}`);
     }

@@ -934,9 +934,7 @@ describe('/api/auto-routing/custom-routers', () => {
         .from(auto_routing_custom_routers)
         .where(eq(auto_routing_custom_routers.slug, 'coding'));
       expect(row?.name).toBe('Coding');
-      expect(
-        (await getRouter(request('/org/team'), params('org', 'team'))).status
-      ).toBe(200);
+      expect((await getRouter(request('/org/team'), params('org', 'team'))).status).toBe(200);
     });
 
     test('a legacy organization-bound bearer token validates its tenant selector and edit rights', async () => {
@@ -944,7 +942,10 @@ describe('/api/auto-routing/custom-routers', () => {
       const other = await createTestOrganization('Other', user.id, 0);
       const member = await insertTestUser();
       await addUserToOrganization(organization.id, member.id, 'member');
-      await create(routerBody({ scope: 'org', slug: 'team' }), `?organizationId=${organization.id}`);
+      await create(
+        routerBody({ scope: 'org', slug: 'team' }),
+        `?organizationId=${organization.id}`
+      );
       signIn(member);
       await create(routerBody());
       signIn(member, organization.id, organization.id);
@@ -960,9 +961,9 @@ describe('/api/auto-routing/custom-routers', () => {
       expect(
         await errorOf(await listRouters(request(`?organizationId=${other.id}`)))
       ).toMatchObject({ status: 403, body: { error: { code: 'forbidden' } } });
-      expect(
-        await errorOf(await listRouters(request('?organizationId=not-a-uuid')))
-      ).toMatchObject({ status: 400, body: { error: { code: 'invalid_request' } } });
+      expect(await errorOf(await listRouters(request('?organizationId=not-a-uuid')))).toMatchObject(
+        { status: 400, body: { error: { code: 'invalid_request' } } }
+      );
     });
   });
 

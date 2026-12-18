@@ -33,7 +33,7 @@ import {
   emptyRevocationList,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { buildModernKiloTokenPayload } from '@kilocode/worker-utils/kilo-token-policy';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { GET as getPlatformMeasurements } from '../platform-measurements/route';
@@ -326,11 +326,8 @@ test('isolates a legacy organization-bound bearer token from personal routers', 
     routers: [expect.objectContaining({ slug: 'organization' })],
   });
   expect(
-    (
-      await listRouters(
-        request('GET', routers, token, `?organizationId=${otherOrganizationId}`)
-      )
-    ).status
+    (await listRouters(request('GET', routers, token, `?organizationId=${otherOrganizationId}`)))
+      .status
   ).toBe(403);
   expect(
     (await listRouters(request('GET', routers, token, '?organizationId=not-a-uuid'))).status
@@ -340,18 +337,19 @@ test('isolates a legacy organization-bound bearer token from personal routers', 
   const context = { params: Promise.resolve({ scope: 'user', slug: 'personal' }) };
   expect((await getRouter(request('GET', item, token), context)).status).toBe(404);
   expect(
-    (
-      await updateRouter(
-        request('PATCH', item, token, '', undefined, { name: 'Stolen' }),
-        context
-      )
-    ).status
+    (await updateRouter(request('PATCH', item, token, '', undefined, { name: 'Stolen' }), context))
+      .status
   ).toBe(404);
   expect((await deleteRouter(request('DELETE', item, token), context)).status).toBe(404);
   const [personal] = await db
     .select()
     .from(auto_routing_custom_routers)
-    .where(eq(auto_routing_custom_routers.slug, 'personal'));
+    .where(
+      and(
+        eq(auto_routing_custom_routers.slug, 'personal'),
+        eq(auto_routing_custom_routers.owned_by_user_id, user.id)
+      )
+    );
   expect(personal?.name).toBe('Personal fixture');
 });
 

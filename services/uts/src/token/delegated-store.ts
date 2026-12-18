@@ -4,7 +4,7 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type UtsDb } from '../db/client';
@@ -67,14 +67,22 @@ function versionFencedSql(input: DelegatedExchangeInput, authority: OrgAuthority
   )`;
 }
 
-function revokedSql(input: DelegatedExchangeInput) {
-  return sql<boolean>`exists (
-    select 1 from ${revocations}
-    where (${revocations.kind} = 'subject'
-        and ${revocations.subjectId} = ${input.accountId}
-        and date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz)
-      or (${revocations.kind} = 'kid' and ${revocations.subjectId} = ${input.subjectKid})
-  )`;
+async function subjectRevoked(tx: UtsDb, input: DelegatedExchangeInput): Promise<boolean> {
+  const [revoked] = await tx
+    .select({ id: revocations.id })
+    .from(revocations)
+    .where(
+      or(
+        and(
+          eq(revocations.kind, 'subject'),
+          eq(revocations.subjectId, input.accountId),
+          sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+        ),
+        and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+      )
+    )
+    .limit(1);
+  return revoked !== undefined;
 }
 
 async function firstParty(
@@ -96,7 +104,6 @@ async function firstParty(
       organization: grantRow.selectedSsoOrganization,
       authorityHeld: authorityHeldSql(input),
       versionFenced: versionFencedSql(input, authority),
-      revoked: revokedSql(input),
     })
     .from(grantRow)
     .innerJoin(deviceSessions, eq(deviceSessions.id, grantRow.deviceSessionId))
@@ -132,7 +139,6 @@ async function thirdParty(
       organization: familyRow.selectedSsoOrganization,
       authorityHeld: authorityHeldSql(input),
       versionFenced: versionFencedSql(input, authority),
-      revoked: revokedSql(input),
     })
     .from(familyRow)
     .innerJoin(consent, eq(consent.id, familyRow.consentId))
@@ -161,7 +167,6 @@ type DelegatedGrantState = {
   organization: string | null;
   authorityHeld: boolean;
   versionFenced: boolean;
-  revoked: boolean;
 };
 
 export async function exchangeDelegated(
@@ -258,7 +263,10 @@ export async function exchangeDelegated(
         // organization authority re-check above.
         refusal = 'invalid_grant';
       } else {
-        if (grantState.revoked) refusal = 'invalid_grant';
+        // The revocation check is its own statement after the row lock: a locking SELECT fixes
+        // its snapshot before waiting on the row lock, so revocations committed while waiting
+        // (kid revocations take no subject advisory lock) are only visible to a fresh statement.
+        if (await subjectRevoked(tx, input)) refusal = 'invalid_grant';
         else if (
           !grantState.held ||
           !grantState.consented ||

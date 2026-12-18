@@ -67,6 +67,7 @@ const isGrantSelect = (query: Query) =>
   query.text.includes('from "uts"."refresh_grants" "grant_row"');
 const isFamilySelect = (query: Query) =>
   query.text.includes('from "uts"."third_party_grant_families" "family"');
+const isRevocations = (query: Query) => query.text.includes('from "uts"."revocations"');
 const isSubjectOperations = (query: Query) =>
   query.text.includes('from "uts"."subject_operations"');
 const isBrowserSession = (query: Query) => query.text.includes('from "uts"."browser_sessions"');
@@ -83,7 +84,6 @@ type GrantState = {
   organization: string | null;
   authorityHeld: boolean;
   versionFenced: boolean;
-  revoked: boolean;
 };
 
 const liveGrant: GrantState = {
@@ -95,7 +95,6 @@ const liveGrant: GrantState = {
   organization: null,
   authorityHeld: false,
   versionFenced: false,
-  revoked: false,
 };
 
 function grantRows(row: GrantState) {
@@ -109,7 +108,6 @@ function grantRows(row: GrantState) {
       row.organization,
       row.authorityHeld,
       row.versionFenced,
-      row.revoked,
     ],
   ];
 }
@@ -129,7 +127,6 @@ const liveFamily: FamilyState = {
   organization: null,
   authorityHeld: false,
   versionFenced: false,
-  revoked: false,
 };
 
 function familyRows(row: FamilyState) {
@@ -144,7 +141,6 @@ function familyRows(row: FamilyState) {
       row.organization,
       row.authorityHeld,
       row.versionFenced,
-      row.revoked,
     ],
   ];
 }
@@ -156,28 +152,29 @@ function auditDetail(query: Query): string | undefined {
 }
 
 describe('delegated exchange statements', () => {
-  it('issues an organization-bound first-party grant in three statements with a single row lock', async () => {
+  it('issues an organization-bound first-party grant in four statements with a single row lock', async () => {
     const { db, queries } = database(query =>
       isGrantSelect(query) ? grantRows(liveGrant) : undefined
     );
     await expect(exchangeDelegated(db, input, authority)).resolves.toMatchObject({
       outcome: 'issued',
     });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
     expect(isLock(queries[0])).toBe(true);
     expect(isGrantSelect(queries[1])).toBe(true);
-    expect(isAudit(queries[2])).toBe(true);
+    expect(isRevocations(queries[2])).toBe(true);
+    expect(isAudit(queries[3])).toBe(true);
 
     const select = queries[1].text;
     expect(select.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"grant_row"');
     expect(select.match(/for update/g)).toHaveLength(1);
     expect(select).toContain('from "uts"."authority_holds"');
     expect(select).toContain('from "uts"."subject_operations"');
-    expect(select).toContain('from "uts"."revocations"');
-    expect(select).toContain("date_trunc('second'");
+    expect(select).not.toContain('from "uts"."revocations"');
+    expect(queries[2].text).toContain("date_trunc('second'");
   });
 
-  it('issues a third-party grant in three statements and locks only the family row', async () => {
+  it('issues a third-party grant in four statements and locks only the family row', async () => {
     const { db, queries } = database(query =>
       isFamilySelect(query) ? familyRows(liveFamily) : undefined
     );
@@ -188,10 +185,11 @@ describe('delegated exchange statements', () => {
         authority
       )
     ).resolves.toMatchObject({ outcome: 'issued' });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
     expect(isLock(queries[0])).toBe(true);
     expect(isFamilySelect(queries[1])).toBe(true);
-    expect(isAudit(queries[2])).toBe(true);
+    expect(isRevocations(queries[2])).toBe(true);
+    expect(isAudit(queries[3])).toBe(true);
     expect(queries[1].text.match(/for update of ([^ ]+)\s*$/)?.[1]).toBe('"family"');
   });
 
@@ -202,11 +200,12 @@ describe('delegated exchange statements', () => {
     await expect(
       exchangeDelegated(db, { ...input, orgId: null }, authority)
     ).resolves.toMatchObject({ outcome: 'issued' });
-    expect(queries).toHaveLength(3);
+    expect(queries).toHaveLength(4);
     const select = queries[1].text;
     expect(select).not.toContain('from "uts"."authority_holds"');
     expect(select).not.toContain('from "uts"."subject_operations"');
-    expect(select).toContain('from "uts"."revocations"');
+    expect(select).not.toContain('from "uts"."revocations"');
+    expect(isRevocations(queries[2])).toBe(true);
   });
 });
 
@@ -252,17 +251,19 @@ describe('delegated exchange organization fence', () => {
   });
 
   it('returns invalid_grant for a missing grant without throwing', async () => {
-    const { db, queries } = database(query => (isClaim(query) ? [[input.grantId]] : undefined));
+    const { db, queries } = database(query => (isClaim(query) ? [] : undefined));
     await expect(exchangeDelegated(db, input, authority)).resolves.toEqual({
       outcome: 'invalid_grant',
     });
-    expect(queries.some(isAudit)).toBe(true);
+    expect(queries.some(isClaim)).toBe(true);
+    expect(queries.some(isAudit)).toBe(false);
   });
 
   it('returns invalid_grant rather than invalid_scope when the subject is revoked', async () => {
     const { db, queries } = database(query => {
       if (isGrantSelect(query))
-        return grantRows({ ...liveGrant, held: false, consented: false, revoked: true });
+        return grantRows({ ...liveGrant, held: false, consented: false });
+      if (isRevocations(query)) return [['revocation-1']];
       if (isClaim(query)) return [[input.grantId]];
       return undefined;
     });

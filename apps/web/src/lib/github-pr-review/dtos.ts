@@ -243,6 +243,17 @@ export const CHECKS_PAGE_SIZE = 100;
 export const CHECKS_MAX_PAGES = 5;
 export const REVIEW_THREADS_PAGE_SIZE = 50;
 export const REVIEW_THREAD_COMMENTS_PAGE_SIZE = 50;
+// Follow-up pagination for one review thread: the initial inline page arrives
+// with the thread list and counts as page 1, so at most
+// REVIEW_THREAD_COMMENTS_MAX_PAGES - 1 follow-up pages are fetched per thread.
+export const REVIEW_THREAD_COMMENTS_MAX_PAGES = 5;
+// Concurrent follow-up thread-comment chains within one listReviewThreads page.
+export const REVIEW_THREAD_COMMENTS_CONCURRENCY = 5;
+// Shared UTF-8 byte ceiling across conversation comments, initial inline thread
+// comments/diffHunks, and follow-up thread-comment pages.
+export const REVIEW_THREADS_MAX_BYTES = 4 * 1024 * 1024;
+// Wall-clock ceiling for one listReviewThreads read for every caller.
+export const REVIEW_THREADS_READ_TIMEOUT_MS = 30_000;
 // Conversation (issue) comments on the first listReviewThreads page only.
 // Page size 100, at most 5 pages — same ceiling spirit as bot review-comment
 // pagination (bot/platforms/github.ts). Past the cap, the result carries

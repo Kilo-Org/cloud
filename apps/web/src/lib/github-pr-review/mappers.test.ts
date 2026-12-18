@@ -704,4 +704,17 @@ describe('buildReviewThreadsResult', () => {
       'truncated'
     );
   });
+
+  it('carries a generic truncated flag onto the result only when true', () => {
+    const args = {
+      page: 1,
+      hasNextPage: false,
+      endCursor: null,
+      threads: [],
+      conversation: [],
+    };
+
+    expect(buildReviewThreadsResult({ ...args, truncated: true }).truncated).toBe(true);
+    expect(buildReviewThreadsResult({ ...args, truncated: false })).not.toHaveProperty('truncated');
+  });
 });

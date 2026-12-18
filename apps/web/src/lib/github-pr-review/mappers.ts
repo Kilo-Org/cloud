@@ -461,6 +461,11 @@ export function buildReviewThreadsResult(args: {
    * the shape it always had.
    */
   conversationTruncated?: boolean;
+  /**
+   * Whether any part of the listing was truncated (thread comment pages or the
+   * shared byte budget). Only `true` reaches the result.
+   */
+  truncated?: boolean;
 }): GitHubPrReviewReviewThreadsResult {
   const { threads, conversation, page, hasNextPage, endCursor, conversationTruncated } = args;
   const dtos: GitHubPrReviewReviewThread[] = threads.map(t => {
@@ -491,7 +496,7 @@ export function buildReviewThreadsResult(args: {
     nextCursor,
   };
   return GitHubPrReviewReviewThreadsResultSchema.parse(
-    conversationTruncated ? { ...base, truncated: true } : base
+    conversationTruncated || args.truncated ? { ...base, truncated: true } : base
   );
 }
 

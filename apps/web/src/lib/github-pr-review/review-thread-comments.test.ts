@@ -6,6 +6,10 @@ import {
   fetchAllThreadComments,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST,
 } from '@/routers/github-pr-review-router';
+import {
+  REVIEW_THREAD_COMMENTS_MAX_PAGES,
+  REVIEW_THREADS_MAX_BYTES,
+} from '@/lib/github-pr-review/dtos';
 
 function commentNode(
   id: number,
@@ -96,7 +100,7 @@ describe('fetchAllThreadComments', () => {
 
     const octokit = { request } as never;
 
-    const comments = await fetchAllThreadComments({
+    const { comments, truncated } = await fetchAllThreadComments({
       octokit,
       threadId: 'thread_1',
       initialConnection: {
@@ -106,6 +110,7 @@ describe('fetchAllThreadComments', () => {
     });
 
     // All three pages aggregated to completion — no silent truncation.
+    expect(truncated).toBe(false);
     expect(comments.map(c => c.databaseId)).toEqual([1, 2, 3]);
     // Zero-count reactionGroups are dropped; DTO reactions stay empty.
     expect(comments.map(c => c.reactions)).toEqual([[], [], []]);
@@ -143,8 +148,148 @@ describe('fetchAllThreadComments', () => {
     expect(CONVERSATION_COMMENTS_QUERY_FOR_TEST).not.toMatch(/reactors\s*\{/);
   });
 
+  it('caps follow-up pages at REVIEW_THREAD_COMMENTS_MAX_PAGES total pages and marks truncated', async () => {
+    const request = jest.fn(async () => ({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: true, endCursor: 'next' },
+              nodes: [commentNode(99)],
+            },
+          },
+        },
+      },
+    }));
+    const octokit = { request } as never;
+
+    const { comments, truncated } = await fetchAllThreadComments({
+      octokit,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [commentNode(1)],
+      },
+    });
+
+    // The initial inline page counts as page 1, so at most MAX_PAGES - 1
+    // follow-up requests are issued even when GitHub keeps reporting more.
+    expect(request).toHaveBeenCalledTimes(REVIEW_THREAD_COMMENTS_MAX_PAGES - 1);
+    expect(comments).toHaveLength(REVIEW_THREAD_COMMENTS_MAX_PAGES);
+    expect(truncated).toBe(true);
+  });
+
+  it('stops on the shared byte budget and marks the result truncated', async () => {
+    const request = jest.fn();
+    const octokit = { request } as never;
+
+    const { comments, truncated } = await fetchAllThreadComments({
+      octokit,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: false, endCursor: null },
+        nodes: [
+          {
+            ...commentNode(1),
+            body: 'x'.repeat(REVIEW_THREADS_MAX_BYTES),
+          },
+        ],
+      },
+    });
+
+    expect(comments).toEqual([]);
+    expect(truncated).toBe(true);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('latches budget exhaustion so later calls append nothing and fetch no follow-up pages', async () => {
+    const request = jest.fn();
+    const octokit = { request } as never;
+    const budget = { remainingBytes: 1000 };
+
+    const first = await fetchAllThreadComments({
+      octokit,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [{ ...commentNode(1), body: 'x'.repeat(2000) }],
+      },
+      budget,
+    });
+    expect(first).toEqual({ comments: [], truncated: true });
+    expect(budget.remainingBytes).toBe(0);
+
+    const second = await fetchAllThreadComments({
+      octokit,
+      threadId: 'thread_2',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [commentNode(2)],
+      },
+      budget,
+    });
+    expect(second).toEqual({ comments: [], truncated: true });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('forwards the abort signal to each follow-up GraphQL request', async () => {
+    const controller = new AbortController();
+    const request = jest.fn(async () => ({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [commentNode(2)],
+            },
+          },
+        },
+      },
+    }));
+    const octokit = { request } as never;
+
+    const { comments, truncated } = await fetchAllThreadComments({
+      octokit,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [commentNode(1)],
+      },
+      signal: controller.signal,
+    });
+
+    expect(comments.map(c => c.databaseId)).toEqual([1, 2]);
+    expect(truncated).toBe(false);
+    const [, args] = request.mock.calls[0] as unknown as [
+      string,
+      { request?: { signal?: AbortSignal } },
+    ];
+    expect(args.request?.signal).toBe(controller.signal);
+  });
+
+  it('stops before a follow-up request when the signal is already aborted', async () => {
+    const controller = new AbortController();
+    const reason = new Error('stop');
+    controller.abort(reason);
+    const request = jest.fn();
+    const octokit = { request } as never;
+
+    await expect(
+      fetchAllThreadComments({
+        octokit,
+        threadId: 'thread_1',
+        initialConnection: {
+          pageInfo: { hasNextPage: true, endCursor: 'c1' },
+          nodes: [commentNode(1)],
+        },
+        signal: controller.signal,
+      })
+    ).rejects.toBe(reason);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('keeps only reactionGroups with totalCount > 0 in the DTO shape', async () => {
-    const comments = await fetchAllThreadComments({
+    const { comments } = await fetchAllThreadComments({
       octokit: { request: jest.fn() } as never,
       threadId: 'thread_1',
       initialConnection: {

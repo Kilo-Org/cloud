@@ -14,6 +14,115 @@ const NETWORK_GIT_TIMEOUT_MS = 120_000;
 const MISSING_REMOTE_REF =
   /(?:couldn't find remote ref|remote ref .* not found|no such remote ref|fatal: couldn't find remote ref)/i;
 
+export const CHANGES_REMOTE_REFRESH_TTL_MS = 15_000;
+export const CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES = 64;
+
+type ChangesRemoteResolution = { kind: 'ok' } | { kind: 'fallback'; branch: string };
+
+type ChangesRemoteCacheEntry = {
+  directory: string;
+  branch: string;
+  resolution: ChangesRemoteResolution;
+  expiresAt: number;
+};
+
+type ChangesRemoteInFlight = {
+  directory: string;
+  branch: string;
+  coalescable: boolean;
+  invalidated: boolean;
+  resolution: Promise<ChangesRemoteResolution>;
+};
+
+const changesRemoteCache = new Map<string, ChangesRemoteCacheEntry>();
+const changesRemoteInFlight = new Map<string, ChangesRemoteInFlight[]>();
+
+function canonicalDirectory(directory: string): string {
+  return path.resolve(directory);
+}
+
+function changesRemoteCacheKey(directory: string, branch: string): string {
+  return `${directory}\0${branch}`;
+}
+
+function addInFlightChangesRemote(key: string, entry: ChangesRemoteInFlight): void {
+  const entries = changesRemoteInFlight.get(key);
+  if (entries === undefined) {
+    changesRemoteInFlight.set(key, [entry]);
+    return;
+  }
+  entries.push(entry);
+}
+
+function removeInFlightChangesRemote(key: string, entry: ChangesRemoteInFlight): void {
+  const entries = changesRemoteInFlight.get(key);
+  if (entries === undefined) return;
+  const index = entries.indexOf(entry);
+  if (index === -1) return;
+  entries.splice(index, 1);
+  if (entries.length === 0) changesRemoteInFlight.delete(key);
+}
+
+function readChangesRemoteCache(key: string, now: number): ChangesRemoteResolution | undefined {
+  const entry = changesRemoteCache.get(key);
+  if (entry === undefined) return undefined;
+  if (now >= entry.expiresAt) {
+    changesRemoteCache.delete(key);
+    return undefined;
+  }
+  // Refresh recency so the least recently used entry is evicted first.
+  changesRemoteCache.delete(key);
+  changesRemoteCache.set(key, entry);
+  return entry.resolution;
+}
+
+function writeChangesRemoteCache(
+  directory: string,
+  branch: string,
+  key: string,
+  resolution: ChangesRemoteResolution,
+  now: number
+): void {
+  changesRemoteCache.delete(key);
+  changesRemoteCache.set(key, {
+    directory,
+    branch,
+    resolution,
+    expiresAt: now + CHANGES_REMOTE_REFRESH_TTL_MS,
+  });
+  if (changesRemoteCache.size <= CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES) return;
+  for (const [entryKey, entry] of changesRemoteCache) {
+    if (now >= entry.expiresAt) changesRemoteCache.delete(entryKey);
+  }
+  while (changesRemoteCache.size > CHANGES_REMOTE_REFRESH_CACHE_MAX_ENTRIES) {
+    const oldest = changesRemoteCache.keys().next().value;
+    if (oldest === undefined) break;
+    changesRemoteCache.delete(oldest);
+  }
+}
+
+/**
+ * Evict cached base-refresh outcomes for a directory and/or branch, and fence
+ * any matching in-flight fetch so it cannot repopulate stale cache entries or
+ * coalesce with post-invalidation callers.
+ */
+export function invalidateChangesRemoteRefreshCache(directory?: string, branch?: string): void {
+  const targetDirectory = directory === undefined ? undefined : canonicalDirectory(directory);
+  const matches = (entryDirectory: string, entryBranch: string): boolean =>
+    (targetDirectory === undefined || entryDirectory === targetDirectory) &&
+    (branch === undefined || entryBranch === branch);
+  for (const [key, entry] of changesRemoteCache) {
+    if (matches(entry.directory, entry.branch)) changesRemoteCache.delete(key);
+  }
+  for (const [key, entries] of changesRemoteInFlight) {
+    const first = entries[0];
+    if (first === undefined) continue;
+    if (!matches(first.directory, first.branch)) continue;
+    for (const entry of entries) entry.invalidated = true;
+    changesRemoteInFlight.delete(key);
+  }
+}
+
 export class WorktreeGitError extends Error {
   constructor(
     message: string,
@@ -33,6 +142,8 @@ export type WorktreeGitOptions = {
   configArgs?: readonly string[];
   runGit?: (args: string[], options?: ProcessOptions) => Promise<ExecResult>;
   signal?: AbortSignal;
+  /** Clock used for bounded cache expiry; defaults to the current time. */
+  now?: () => number;
 };
 
 export type WorktreeGitExecutor = ReturnType<typeof createWorktreeGitExecutor>;
@@ -57,6 +168,8 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
   const runGit = options.runGit ?? git;
   const prefix = ['--no-pager', '-c', 'color.ui=false', ...(options.configArgs ?? [])];
   const baseEnv = options.env;
+  const directory = canonicalDirectory(options.directory);
+  const now = options.now ?? (() => Date.now());
 
   async function exec(args: string[], limitMs = DEFAULT_GIT_TIMEOUT_MS): Promise<ExecResult> {
     return runGit([...prefix, ...args], {
@@ -229,6 +342,10 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     const remote = await tryResolve(`refs/remotes/origin/${remoteBranch}`);
     const value = remote ?? (await head());
     await writeLastKnownRemote(branch, value);
+    // A stacked worktree compares against this branch from a different
+    // directory, so evict every cached resolution for the branch.
+    invalidateChangesRemoteRefreshCache(undefined, branch);
+    if (remoteBranch !== branch) invalidateChangesRemoteRefreshCache(undefined, remoteBranch);
     return value;
   }
 
@@ -252,6 +369,9 @@ export function createWorktreeGitExecutor(options: WorktreeGitOptions) {
     defaultRemoteBranch,
     seedLastKnownRemoteFromOrigin,
     rememberPushedRemote,
+    directory,
+    signal: options.signal,
+    now,
   };
 }
 
@@ -384,6 +504,19 @@ export type SyncOptions = {
 };
 
 export async function runWorktreeSync(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseBranch?: string; upstreamSha?: string },
+  options: SyncOptions = {}
+): Promise<WorktreeBranchOperationResult> {
+  invalidateChangesRemoteRefreshCache(executor.directory);
+  try {
+    return await runWorktreeSyncBody(executor, request, options);
+  } finally {
+    invalidateChangesRemoteRefreshCache(executor.directory);
+  }
+}
+
+async function runWorktreeSyncBody(
   executor: WorktreeGitExecutorInternal,
   request: { baseBranch?: string; upstreamSha?: string },
   options: SyncOptions = {}
@@ -593,6 +726,19 @@ function leaseRejected(output: string): boolean {
 }
 
 export async function runWorktreeRestack(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseBranch?: string; upstreamSha?: string },
+  options: RestackOptions = {}
+): Promise<WorktreeBranchOperationResult> {
+  invalidateChangesRemoteRefreshCache(executor.directory);
+  try {
+    return await runWorktreeRestackBody(executor, request, options);
+  } finally {
+    invalidateChangesRemoteRefreshCache(executor.directory);
+  }
+}
+
+async function runWorktreeRestackBody(
   executor: WorktreeGitExecutorInternal,
   request: { baseBranch?: string; upstreamSha?: string },
   options: RestackOptions = {}
@@ -822,20 +968,11 @@ function remoteBranchFromRef(ref: string): string | null {
  * Refresh the base branch the Changes panel compares. A missing base branch
  * falls back to the default branch; other fetch failures are retryable errors.
  */
-export async function refreshChangesRemotes(
+async function resolveChangesRemoteRefresh(
   executor: WorktreeGitExecutorInternal,
-  request: { baseRef?: string }
-): Promise<ChangesRemoteRefresh> {
-  if (request.baseRef === undefined) {
-    return { request };
-  }
-  const baseBranch = remoteBranchFromRef(request.baseRef);
-  if (baseBranch === null || baseBranch === 'HEAD') {
-    return { request };
-  }
+  baseBranch: string
+): Promise<ChangesRemoteResolution> {
   const base = await executor.fetchBranch(baseBranch);
-  let effectiveBaseRef = request.baseRef;
-  let baseRefFallback: ChangesRemoteRefresh['baseRefFallback'];
   if (base.kind === 'failed') {
     throw new WorktreeGitError(
       `git fetch origin ${baseBranch} failed: ${base.message}`,
@@ -852,13 +989,66 @@ export async function refreshChangesRemotes(
         true
       );
     }
-    effectiveBaseRef = `refs/remotes/origin/${fallback}`;
-    baseRefFallback = { requested: request.baseRef, used: effectiveBaseRef };
+    return { kind: 'fallback', branch: fallback };
   }
-  return {
-    request: { ...request, baseRef: effectiveBaseRef },
-    ...(baseRefFallback === undefined ? {} : { baseRefFallback }),
-  };
+  return { kind: 'ok' };
+}
+
+export async function refreshChangesRemotes(
+  executor: WorktreeGitExecutorInternal,
+  request: { baseRef?: string }
+): Promise<ChangesRemoteRefresh> {
+  if (request.baseRef === undefined) {
+    return { request };
+  }
+  const baseBranch = remoteBranchFromRef(request.baseRef);
+  if (baseBranch === null || baseBranch === 'HEAD') {
+    return { request };
+  }
+  assertBranch(baseBranch);
+  const directory = canonicalDirectory(executor.directory);
+  const key = changesRemoteCacheKey(directory, baseBranch);
+  const cached = readChangesRemoteCache(key, executor.now());
+  let resolution: ChangesRemoteResolution;
+  if (cached !== undefined) {
+    resolution = cached;
+  } else {
+    const coalescable = executor.signal === undefined;
+    const existing = coalescable ? changesRemoteInFlight.get(key) : undefined;
+    const inFlight = existing?.find(entry => entry.coalescable && !entry.invalidated);
+    if (inFlight !== undefined) {
+      resolution = await inFlight.resolution;
+    } else {
+      const entry: ChangesRemoteInFlight = {
+        directory,
+        branch: baseBranch,
+        coalescable,
+        invalidated: false,
+        resolution: Promise.resolve({ kind: 'ok' }),
+      };
+      addInFlightChangesRemote(key, entry);
+      entry.resolution = (async () => {
+        try {
+          const result = await resolveChangesRemoteRefresh(executor, baseBranch);
+          if (!entry.invalidated) {
+            writeChangesRemoteCache(directory, baseBranch, key, result, executor.now());
+          }
+          return result;
+        } finally {
+          removeInFlightChangesRemote(key, entry);
+        }
+      })();
+      resolution = await entry.resolution;
+    }
+  }
+  if (resolution.kind === 'fallback') {
+    const effectiveBaseRef = `refs/remotes/origin/${resolution.branch}`;
+    return {
+      request: { ...request, baseRef: effectiveBaseRef },
+      baseRefFallback: { requested: request.baseRef, used: effectiveBaseRef },
+    };
+  }
+  return { request: { ...request, baseRef: request.baseRef } };
 }
 
 /** Auto-commit's safe classification of a rejected push. */

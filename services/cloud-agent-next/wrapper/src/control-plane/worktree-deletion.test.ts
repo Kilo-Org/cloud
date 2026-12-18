@@ -9,6 +9,7 @@ import type {
 import {
   createWorktreeKiloCleanupClient,
   deleteWorktree,
+  prepareWorktreeDeletion,
   type WorktreeKiloCleanupClient,
 } from '../control/delete-worktree.js';
 import {
@@ -17,7 +18,15 @@ import {
   rememberSessionObligations,
 } from '../kilo-api.js';
 import { resetSessionDirectoryState } from '../control/session-directories.js';
-import { resetDirectoryOperationState } from '../control/worktree-operations.js';
+import {
+  resetDirectoryOperationState,
+  runDirectoryOperation,
+} from '../control/worktree-operations.js';
+import {
+  createWorktreeGitExecutor,
+  invalidateChangesRemoteRefreshCache,
+  refreshChangesRemotes,
+} from '../control/worktree-git-operations.js';
 import {
   controlDiagnosticFieldsSchema,
   type ControlDiagnosticFields,
@@ -42,6 +51,7 @@ function deletionRequest(
 afterEach(() => {
   resetDirectoryOperationState();
   resetSessionDirectoryState();
+  invalidateChangesRemoteRefreshCache(directory);
 });
 
 function fixture() {
@@ -82,6 +92,42 @@ function harness(overrides: Partial<ControlPlaneWorktreeDeletionDeps> = {}) {
 function deferred() {
   return Promise.withResolvers<void>();
 }
+
+describe('worktree changes refresh cache invalidation', () => {
+  test('evicts entries cached while the deletion fence was draining', async () => {
+    const f = fixture();
+    const entered = deferred();
+    const gate = deferred();
+    const active = runDirectoryOperation(directory, async () => {
+      entered.resolve();
+      await gate.promise;
+    });
+    await entered.promise;
+
+    let fetchCalls = 0;
+    const executor = createWorktreeGitExecutor({
+      directory,
+      runGit: async args => {
+        if (!args.includes('fetch')) throw new Error(`unexpected git ${args.join(' ')}`);
+        fetchCalls += 1;
+        return { stdout: '', stderr: '', exitCode: 0 };
+      },
+    });
+
+    const preparation = prepareWorktreeDeletion(
+      { worktreeId, directory, sessionIds: [] },
+      { clients: [f.client], assertDirectory: async () => undefined }
+    );
+    await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+    expect(fetchCalls).toBe(1);
+
+    gate.resolve();
+    await active;
+    await preparation;
+    await refreshChangesRemotes(executor, { baseRef: 'origin/main' });
+    expect(fetchCalls).toBe(2);
+  });
+});
 
 describe('worktree cleanup timing', () => {
   test.each([false, true])('retains aggregate timing fields on failure=%s', async fail => {

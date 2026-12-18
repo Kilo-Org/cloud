@@ -1,8 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import type * as NodeCrypto from 'node:crypto';
+import {
+  createPrivateKey,
+  createPublicKey,
+  generateKeyPairSync,
+  privateDecrypt,
+} from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  EncryptionConfigurationError,
+  EncryptionFormatError,
+  encryptWithPublicKey,
+} from '@kilocode/encryption';
 import { networkSecretFixture } from '../../test/helpers/network-secrets.js';
-import { admitNetworkSecretCredential } from './admission.js';
+import {
+  admitNetworkSecretCredential,
+  clearNetworkSecretDecryptCache,
+  NETWORK_SECRET_DECRYPT_CACHE_TTL_MS,
+  NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX,
+} from './admission.js';
 import { prepareCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { buildFrameEnv } from '../control-plane/sandbox/frame-env.js';
+
+vi.mock('node:crypto', async importOriginal => {
+  const actual = await importOriginal<typeof NodeCrypto>();
+  return {
+    ...actual,
+    createPrivateKey: vi.fn(actual.createPrivateKey),
+    privateDecrypt: vi.fn(actual.privateDecrypt),
+  };
+});
+
+beforeEach(() => {
+  clearNetworkSecretDecryptCache();
+  vi.mocked(createPrivateKey).mockClear();
+  vi.mocked(privateDecrypt).mockClear();
+});
 
 describe('network secret admission', () => {
   it('checks the host before attempting decryption', async () => {
@@ -130,4 +162,165 @@ describe('network secret admission', () => {
       )
     ).resolves.toEqual({ type: 'network-denied', key: 'SERVICE_TOKEN', reason: 'policy_denied' });
   });
+  it('reuses the cached key and DEK across admissions and reads the context once per grant check', async () => {
+    const fixture = await networkSecretFixture();
+    const readContext = vi.fn(fixture.deps.readContext);
+    const deps = { ...fixture.deps, readContext };
+    for (let index = 0; index < 3; index++) {
+      await expect(
+        admitNetworkSecretCredential(
+          fixture.alias,
+          deps,
+          fixture.privateKeyPem,
+          [],
+          'https://api.example.com/'
+        )
+      ).resolves.toMatchObject({ type: 'network', key: 'SERVICE_TOKEN', value: fixture.value });
+    }
+    expect(readContext).toHaveBeenCalledTimes(6);
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+  });
+  it('expires cached decryptions after the TTL using the injected clock', async () => {
+    const fixture = await networkSecretFixture();
+    let now = fixture.deps.now?.() ?? Date.now();
+    const deps = { ...fixture.deps, now: () => now };
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+    now += NETWORK_SECRET_DECRYPT_CACHE_TTL_MS - 1;
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+    now += 1;
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
+  });
+  it('evicts the oldest cached DEK when the cache is full', async () => {
+    const fixture = await networkSecretFixture();
+    const secret = fixture.grant.networkSecrets?.[0];
+    if (!secret || !('envelope' in secret)) throw new Error('Missing envelope fixture');
+    const publicKeyPem = createPublicKeyPem(fixture.privateKeyPem);
+    const envelopes = Array.from({ length: NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX + 1 }, () =>
+      encryptWithPublicKey(fixture.value, publicKeyPem)
+    );
+    for (const envelope of envelopes) {
+      secret.envelope = envelope;
+      await admitNetworkSecretCredential(
+        fixture.alias,
+        fixture.deps,
+        fixture.privateKeyPem,
+        [],
+        'https://api.example.com/'
+      );
+    }
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(
+      NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX + 1
+    );
+    secret.envelope = envelopes[0];
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      fixture.deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(
+      NETWORK_SECRET_DECRYPT_DEK_CACHE_MAX + 2
+    );
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(1);
+  });
+  it('clears cached decryptions on explicit invalidation', async () => {
+    const fixture = await networkSecretFixture();
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      fixture.deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(1);
+    clearNetworkSecretDecryptCache();
+    await admitNetworkSecretCredential(
+      fixture.alias,
+      fixture.deps,
+      fixture.privateKeyPem,
+      [],
+      'https://api.example.com/'
+    );
+    expect(vi.mocked(privateDecrypt)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(createPrivateKey)).toHaveBeenCalledTimes(2);
+  });
+  it('rejects a different private key even when the DEK is cached', async () => {
+    const fixture = await networkSecretFixture();
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        fixture.deps,
+        fixture.privateKeyPem,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toMatchObject({ type: 'network', value: fixture.value });
+    const otherPrivateKeyPem = generateKeyPairSync('rsa', { modulusLength: 2048 })
+      .privateKey.export({ type: 'pkcs8', format: 'pem' })
+      .toString();
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        fixture.deps,
+        otherPrivateKeyPem,
+        [],
+        'https://api.example.com/'
+      )
+    ).rejects.toBeInstanceOf(EncryptionConfigurationError);
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        fixture.deps,
+        fixture.privateKeyPem,
+        [],
+        'https://api.example.com/'
+      )
+    ).resolves.toMatchObject({ type: 'network', value: fixture.value });
+  });
+  it('validates the envelope format before using the cache', async () => {
+    const fixture = await networkSecretFixture();
+    const secret = fixture.grant.networkSecrets?.[0];
+    if (!secret || !('envelope' in secret)) throw new Error('Missing envelope fixture');
+    secret.envelope = {
+      ...secret.envelope,
+      algorithm: 'unsupported',
+    } as unknown as typeof secret.envelope;
+    await expect(
+      admitNetworkSecretCredential(
+        fixture.alias,
+        fixture.deps,
+        fixture.privateKeyPem,
+        [],
+        'https://api.example.com/'
+      )
+    ).rejects.toBeInstanceOf(EncryptionFormatError);
+  });
 });
+
+function createPublicKeyPem(privateKeyPem: string): string {
+  return createPublicKey(privateKeyPem).export({ type: 'spki', format: 'pem' }).toString();
+}

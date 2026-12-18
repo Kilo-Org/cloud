@@ -545,11 +545,22 @@ export class PreviewTunnel extends DurableObject<Env> {
     if (stream !== undefined) return stream.onFrame(frame);
     if (tunnel.recent.has(frame.stream)) return null;
     if (isPreviewTunnelWebSocketId(frame.stream)) {
-      const browser = this.browsersByStream.get(frame.stream);
-      if (browser !== undefined && this.browserMeta.get(browser)?.tunnelSeq === tunnel.seq)
-        return this.relayToBrowser(tunnel, browser, frame);
+      const browser = this.findBrowser(tunnel, frame.stream);
+      if (browser !== undefined) return this.relayToBrowser(tunnel, browser, frame);
     }
     return 'Preview tunnel frame names a stream that is not open';
+  }
+
+  private findBrowser(tunnel: TunnelState, stream: number): WebSocket | undefined {
+    const cached = this.browsersByStream.get(stream);
+    if (cached !== undefined) {
+      return this.browserMeta.get(cached)?.tunnelSeq === tunnel.seq ? cached : undefined;
+    }
+    // Wake restoration forgets browser sockets that were not OPEN; a late frame
+    // for one is dropped by `browserMayRelay` instead of dropping the tunnel.
+    return this.ctx
+      .getWebSockets(streamTag(stream))
+      .find(candidate => readTunnelSeq(candidate) === tunnel.seq);
   }
 
   private async relayToBrowser(

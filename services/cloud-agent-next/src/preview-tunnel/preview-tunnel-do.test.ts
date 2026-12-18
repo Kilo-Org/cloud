@@ -78,6 +78,7 @@ function setup(
   options: {
     expiresAtMs?: number;
     browserAttachment?: Record<string, unknown>;
+    browserReadyState?: number;
   } = {}
 ) {
   const tunnel = new FakeSocket([TUNNEL_TAG]);
@@ -86,6 +87,7 @@ function setup(
   browser.serializeAttachment(
     options.browserAttachment ?? { tunnelSeq: 7, expiresAtMs: options.expiresAtMs }
   );
+  if (options.browserReadyState !== undefined) browser.readyState = options.browserReadyState;
   const ctx = new FakeContext([
     { socket: tunnel, tags: tunnel.tags },
     { socket: browser, tags: browser.tags },
@@ -215,5 +217,18 @@ describe('PreviewTunnel relay hot path', () => {
     expect(browser.deserializeCalls).toBe(0);
     expect(ctx.getTagsCalls).toBe(0);
     expect(ctx.getWebSocketsCalls).toBe(0);
+  });
+
+  it('drops a late frame for a browser socket that closed before wake without dropping the tunnel', async () => {
+    const { instance, tunnel, browser, ctx } = setup({ browserReadyState: 3 });
+    const tunnelClose = vi.spyOn(tunnel, 'close');
+    const { message } = binaryFrame([9]);
+
+    await instance.webSocketMessage(tunnel as unknown as WebSocket, message);
+
+    expect(browser.sent).toHaveLength(0);
+    expect(tunnelClose).not.toHaveBeenCalled();
+    expect(tunnel.readyState).toBe(1);
+    expect(ctx.getWebSocketsCalls).toBe(1);
   });
 });

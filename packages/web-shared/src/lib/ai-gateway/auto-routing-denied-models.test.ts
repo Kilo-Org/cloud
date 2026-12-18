@@ -296,6 +296,28 @@ describe('collectDeniedAutoRoutingModelIds', () => {
     expect(getDecision).toHaveBeenCalledTimes(denied.length);
   });
 
+  it('prefilters inherited off-table denials without overriding selected model or provider grants', async () => {
+    jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
+    jest
+      .mocked(getProviderSlugsForModel)
+      .mockImplementation(async id => new Set([id === 'other/granted' ? 'other' : 'openai']));
+    const selected = policy({
+      requireModelInCurrentSnapshot: true,
+      organizationModelDenyList: ['openai/blocked', 'openai/granted', 'other/granted'],
+      memberGrant: {
+        mode: 'selected',
+        includeOrganizationBaseline: true,
+        modelAllowList: new Set(['openai/granted']),
+        providerAllowList: new Set(['other']),
+      },
+    });
+
+    await expect(collectDeniedAutoRoutingModelIds(selected, 'efficient')).resolves.toEqual([
+      'openai/blocked',
+    ]);
+    expect(getModelNonTrainingProviderSlugsIndex).not.toHaveBeenCalled();
+  });
+
   it('checks off-table exclusions for selected grants that inherit the pin', async () => {
     jest.mocked(getCachedRoutingTable).mockResolvedValue(null);
     jest.mocked(getModelNonTrainingProviderSlugsIndex).mockResolvedValueOnce(

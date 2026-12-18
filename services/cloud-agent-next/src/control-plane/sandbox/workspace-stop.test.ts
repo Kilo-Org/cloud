@@ -1,16 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import type * as SandboxProcessesModule from './sandbox-processes.js';
+import type * as WorkspaceSnapshotModule from './workspace-snapshot.js';
 import type * as WorkspaceSpecModule from './workspace-spec.js';
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import {
   beginWorkspaceLeaseStop,
   createWorkspaceStopState,
   forceWorkspaceLeaseStop,
+  startWorkspaceStop,
   stopGate,
   workspaceLeaseStopAt,
+  workspaceReconnectAt,
 } from './workspace-stop.js';
 
 const workspaceRecord = vi.hoisted(() => ({ current: null as unknown, mutable: true }));
+const snapshotRecord = vi.hoisted(() => ({ current: null as unknown }));
 
 vi.mock('./workspace-spec.js', async importOriginal => ({
   ...(await importOriginal<typeof WorkspaceSpecModule>()),
@@ -23,6 +28,11 @@ vi.mock('./workspace-spec.js', async importOriginal => ({
 vi.mock('./sandbox-processes.js', async importOriginal => ({
   ...(await importOriginal<typeof SandboxProcessesModule>()),
   abandonSandboxProcesses: vi.fn(),
+  liveSandboxProcesses: () => [],
+}));
+vi.mock('./workspace-snapshot.js', async importOriginal => ({
+  ...(await importOriginal<typeof WorkspaceSnapshotModule>()),
+  readWorkspaceSnapshotAllocation: () => snapshotRecord.current,
 }));
 
 type Facts = Parameters<typeof stopGate>[0];
@@ -450,5 +460,273 @@ describe('forceWorkspaceLeaseStop', () => {
       unconfirmedProviderRef: 'i-1',
     };
     expect(workspaceLeaseStopAt(owners as never, stopped)).toBe(123);
+  });
+});
+
+describe('startWorkspaceStop reconnect verification', () => {
+  function harness(options: {
+    state?: AllocationState;
+    verify?: (ref: string) => Promise<boolean>;
+    ladder?: readonly number[];
+    reconnectMs?: number;
+    idleTimeoutMs?: number;
+  } = {}) {
+    const entries = new Map<string, unknown>();
+    const storage = {
+      kv: {
+        get: <T>(key: string) => entries.get(key) as T | undefined,
+        put: (key: string, value: unknown) => entries.set(key, value),
+        delete: (key: string) => entries.delete(key),
+      },
+      get: async <T>(key: string) => entries.get(key) as T | undefined,
+      put: async (key: string, value: unknown) => {
+        entries.set(key, value);
+      },
+      delete: async (key: string) => {
+        entries.delete(key);
+      },
+    } as unknown as DurableObjectStorage;
+    workspaceRecord.current = {
+      contract: 'sandbox_v1',
+      desiredState: 'ready',
+      workspaceId: WORKSPACE_ID,
+      lastError: null,
+      spec: { directory: DIRECTORY },
+    };
+    workspaceRecord.mutable = true;
+    snapshotRecord.current = {
+      allocationId: 'alloc-1',
+      runtimeIdentity: 'runtime-1',
+      owner: {
+        sandboxId: 'sbx-test',
+        workspaceId: WORKSPACE_ID,
+        directory: DIRECTORY,
+        userId: 'user-1',
+        orgId: null,
+      },
+      invalidationGeneration: 0,
+      lastMutationAt: 0,
+      idleConnectionId: 'conn-1',
+    };
+    const state = options.state ?? { ...disconnected, lastFrameAt: NOW - RECONNECT_MS };
+    const clearLastFrame = vi.fn(async () => {});
+    const abortCapture = vi.fn();
+    const dispatch = vi.fn(async () => state);
+    const reschedule = vi.fn(async () => {});
+    const reconnectMs = options.reconnectMs ?? RECONNECT_MS;
+    const verify = options.verify ?? (async () => false);
+    const stop = createWorkspaceStopState(storage);
+    const owners = {
+      stop,
+      allocation: { read: vi.fn(async () => state), clearLastFrame },
+      wrapper: {
+        bound: () => null,
+        send: () => false,
+        capturesWorkspace: () => false,
+        runsTerminals: () => false,
+      },
+      routes: { dispatch: vi.fn(async () => ({ ok: true })) },
+      pending: { requests: () => 0, uploads: () => 0 },
+      provider: {
+        adapter: () => ({
+          retainedWorkspace: {
+            verifyCurrentDisk: verify,
+            stopVerified: vi.fn(async () => 'terminal' as const),
+          },
+        }),
+        durable: () => true,
+        pin: () => null,
+      },
+      snapshots: { abortCapture },
+      workspace: { idleTimeoutMs: () => options.idleTimeoutMs ?? 600_000 },
+    };
+    const platform = {
+      sandboxId: 'sbx-test',
+      env: () => ({}),
+      timers: () => ({
+        reconnectMs,
+        providerStopLadderMs: options.ladder ?? [5_000, 10_000],
+        providerStopAttemptMs: 5_000,
+      }),
+      waitUntil: vi.fn((work: Promise<unknown>) => {
+        void work;
+      }),
+      enqueue: vi.fn(async (task: () => Promise<unknown> | unknown) => await task()),
+      dispatch,
+      reschedule,
+      armBy: vi.fn(async () => {}),
+    };
+    return { owners, platform, storage, state, stop, clearLastFrame, abortCapture, dispatch };
+  }
+
+  it('schedules a slower periodic retry without clearing lastFrameAt after a non-retryable failure', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness({ ladder: [5_000, 10_000] });
+      await expect(
+        startWorkspaceStop(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          { kind: 'reconnect', expired: h.state }
+        )
+      ).resolves.toBe(false);
+      expect(h.clearLastFrame).not.toHaveBeenCalled();
+      expect(h.abortCapture).not.toHaveBeenCalled();
+      expect(h.dispatch).not.toHaveBeenCalled();
+      const retry = h.stop.reconnectRetry(h.state);
+      expect(retry).toEqual({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 1,
+        nextAt: NOW + RECONNECT_MS,
+      });
+      expect(workspaceReconnectAt(h.platform as never, h.owners as never, h.state)).toBe(
+        NOW + RECONNECT_MS
+      );
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('retries transient verification failures along the provider stop ladder', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness({
+        ladder: [5_000, 10_000],
+        verify: async () => {
+          throw new AwsRequestError(503, 'ServiceUnavailable');
+        },
+      });
+      await expect(
+        startWorkspaceStop(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          { kind: 'reconnect', expired: h.state }
+        )
+      ).resolves.toBe(false);
+      expect(h.clearLastFrame).not.toHaveBeenCalled();
+      expect(h.dispatch).not.toHaveBeenCalled();
+      expect(h.stop.reconnectRetry(h.state)).toEqual({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 1,
+        nextAt: NOW + 5_000,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('uses the slower periodic retry once the transient ladder is exhausted', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness({
+        ladder: [5_000],
+        verify: async () => {
+          throw new AwsRequestError(503, 'ServiceUnavailable');
+        },
+      });
+      h.stop.setReconnectRetry({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 1,
+        nextAt: NOW - 1,
+      });
+      await expect(
+        startWorkspaceStop(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          { kind: 'reconnect', expired: h.state }
+        )
+      ).resolves.toBe(false);
+      expect(h.clearLastFrame).not.toHaveBeenCalled();
+      expect(h.dispatch).not.toHaveBeenCalled();
+      expect(h.stop.reconnectRetry(h.state)).toEqual({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 2,
+        nextAt: NOW + RECONNECT_MS,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('clamps a transient retry to the bounded hold deadline', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const lastFrameAt = NOW - RECONNECT_MS - 590_000;
+      const h = harness({
+        state: { ...disconnected, lastFrameAt },
+        ladder: [60_000],
+        verify: async () => {
+          throw new AwsRequestError(503, 'ServiceUnavailable');
+        },
+      });
+      await expect(
+        startWorkspaceStop(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          { kind: 'reconnect', expired: h.state }
+        )
+      ).resolves.toBe(false);
+      expect(h.stop.reconnectRetry(h.state)?.nextAt).toBe(NOW + 10_000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('releases disconnected durable compute once the bounded hold deadline expires', async () => {
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(NOW);
+    try {
+      const h = harness({
+        state: {
+          ...disconnected,
+          lastFrameAt: NOW - RECONNECT_MS - 600_000,
+        },
+      });
+      h.stop.setReconnectRetry({
+        allocationId: 'alloc-1',
+        providerRef: 'i-1',
+        connectionId: 'conn-1',
+        lastFrameAt: h.state.lastFrameAt,
+        retries: 3,
+        nextAt: NOW,
+      });
+      await expect(
+        startWorkspaceStop(
+          h.platform as never,
+          {} as never,
+          h.owners as never,
+          { kind: 'reconnect', expired: h.state }
+        )
+      ).resolves.toBe(false);
+      expect(h.clearLastFrame).not.toHaveBeenCalled();
+      expect(h.stop.reconnectRetry(h.state)).toBeUndefined();
+      expect(h.abortCapture).toHaveBeenCalled();
+      expect(h.dispatch).toHaveBeenCalledWith({
+        type: 'stop-requested',
+        at: NOW,
+        reason: 'sandbox_stopped',
+      });
+      await expect(h.storage.get('control_plane_workspace_stop')).resolves.toEqual({
+        epoch: 1,
+        at: NOW,
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

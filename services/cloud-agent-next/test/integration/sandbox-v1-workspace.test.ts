@@ -4324,33 +4324,48 @@ describe('sandbox v1 lifecycle and eviction', () => {
       return { descriptor, expired };
     });
     await alarmAt(stub);
+    const retryOf = () =>
+      runInDurableObject(
+        stub,
+        (_instance, state) =>
+          state.storage.kv.get<{ nextAt: number; lastFrameAt: number; retries: number }>(retryKey)
+      );
+    let exhaustedRetryAt: number | undefined;
     if (exhausted) {
       expect(checks).toBe(1);
-      const retryAt = await runInDurableObject(
-        stub,
-        (_instance, state) => state.storage.kv.get<{ nextAt: number }>(retryKey)!.nextAt
-      );
-      expect(retryAt).toBeGreaterThan(expired.lastFrameAt! + reconnectMs);
-      await alarmAt(stub, retryAt);
+      exhaustedRetryAt = (await retryOf())!.nextAt;
+      expect(exhaustedRetryAt).toBeGreaterThan(expired.lastFrameAt! + reconnectMs);
+      await alarmAt(stub, exhaustedRetryAt);
     }
     await runInDurableObject(stub, (_instance, state) => {
       expect(
         readWorkspaceSnapshot(drizzle(state.storage, { logger: false }), WORKSPACE_ID)
       ).toEqual(descriptor);
     });
+    const held = !safe && !reconnected && !replaced;
     if (!safe) {
       const latest = await stub.getAllocationState();
-      // The expired reconnect leaves no verification retry behind.
-      expect(
-        await runInDurableObject(stub, (_instance, state) => state.storage.kv.get(retryKey))
-      ).toBeUndefined();
-      if (reconnected) expect(latest.connectionId).toBe('connection-fixture');
-      else if (replaced) expect(latest.allocationId).not.toBe(allocationId);
-      else {
+      const retry = await retryOf();
+      if (held) {
+        // A failed reconnect verification keeps its deadline and retries without spinning.
+        expect(retry).toMatchObject({
+          lastFrameAt: expired.lastFrameAt,
+          retries: exhausted ? 2 : 1,
+        });
+        expect(retry!.nextAt).toBeGreaterThan(
+          exhausted ? exhaustedRetryAt! : expired.lastFrameAt! + reconnectMs
+        );
         expect(latest.allocationId).toBe(allocationId);
-        expect(latest.lastFrameAt).toBeNull();
-        // The consumed reconnect deadline starts no second stop.
+        expect(latest.lastFrameAt).toBe(expired.lastFrameAt);
+        const checksBefore = checks;
+        // The next alarm before the retry time starts no second stop.
         await alarmAt(stub);
+        expect(checks).toBe(checksBefore);
+      } else {
+        // A reconnect or replacement leaves no verification retry behind.
+        expect(retry).toBeUndefined();
+        if (reconnected) expect(latest.connectionId).toBe('connection-fixture');
+        else expect(latest.allocationId).not.toBe(allocationId);
       }
     }
     expect(checks).toBe(managed ? 0 : exhausted ? 2 : 1);

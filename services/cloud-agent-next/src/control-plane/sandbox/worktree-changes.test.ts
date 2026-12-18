@@ -75,10 +75,7 @@ function record(path: string, revision: number): WorktreeFileRecord {
   };
 }
 
-function savedInput(
-  snapshotValue: WorktreeChangesSnapshot,
-  files: WorktreeFileRecord[]
-) {
+function savedInput(snapshotValue: WorktreeChangesSnapshot, files: WorktreeFileRecord[]) {
   return { context, saved: { snapshot: snapshotValue, files } };
 }
 
@@ -108,10 +105,12 @@ function fakeStorage(seed: Record<string, unknown> = {}) {
   };
 }
 
-function fixture(options: {
-  seed?: Record<string, unknown>;
-  capture?: () => Promise<ControlPlaneControlResult>;
-} = {}) {
+function fixture(
+  options: {
+    seed?: Record<string, unknown>;
+    capture?: () => Promise<ControlPlaneControlResult>;
+  } = {}
+) {
   const fake = fakeStorage(options.seed);
   const onSnapshot = vi.fn();
   const capture = vi.fn(
@@ -121,11 +120,7 @@ function fixture(options: {
         error: { code: 'failed', message: 'capture failed', retryable: true },
       }))
   );
-  const changes = createSharedWorktreeChanges({
-    storage: fake.storage,
-    capture,
-    onSnapshot,
-  });
+  const changes = createSharedWorktreeChanges({ storage: fake.storage, capture, onSnapshot });
   return { ...fake, changes, capture, onSnapshot };
 }
 
@@ -150,9 +145,7 @@ describe('shared worktree changes', () => {
   it.each(steadyStateCalls)(
     'does not read deletion or migration state on steady-state %s',
     (_name, call) => {
-      const f = fixture({
-        seed: { [CHANGES_KEY]: snapshot(3), [SOURCE_KEY]: 'live' },
-      });
+      const f = fixture({ seed: { [CHANGES_KEY]: snapshot(3), [SOURCE_KEY]: 'live' } });
 
       call(f.changes);
 
@@ -162,10 +155,7 @@ describe('shared worktree changes', () => {
   );
 
   it('reads the stored snapshot once during migration evaluation and promotes matching files', async () => {
-    const files = [
-      listedFile('src/example.ts', 7),
-      listedFile('src/stale.ts', 7),
-    ];
+    const files = [listedFile('src/example.ts', 7), listedFile('src/stale.ts', 7)];
     const f = fixture();
 
     await f.changes.get(
@@ -204,9 +194,7 @@ describe('shared worktree changes', () => {
 
   it('preserves recomputed revision rebasing against a newer live snapshot', async () => {
     const previous = snapshot(2, '2026-08-27T12:00:00.000Z');
-    const f = fixture({
-      seed: { [CHANGES_KEY]: previous, [SOURCE_KEY]: 'migration' },
-    });
+    const f = fixture({ seed: { [CHANGES_KEY]: previous, [SOURCE_KEY]: 'migration' } });
 
     await f.changes.get(savedInput(snapshot(5), [record('src/example.ts', 5)]));
 
@@ -219,9 +207,7 @@ describe('shared worktree changes', () => {
   });
 
   it('preserves invalid stored snapshot semantics', async () => {
-    const f = fixture({
-      seed: { [CHANGES_KEY]: { invalid: true }, [SOURCE_KEY]: 'migration' },
-    });
+    const f = fixture({ seed: { [CHANGES_KEY]: { invalid: true }, [SOURCE_KEY]: 'migration' } });
 
     const output = await f.changes.get(savedInput(snapshot(3), [record('src/example.ts', 3)]));
 

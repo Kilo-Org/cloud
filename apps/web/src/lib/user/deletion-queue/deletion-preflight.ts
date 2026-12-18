@@ -11,7 +11,10 @@ import {
 import { assertNoLiveSubscriptionsForSoftDelete, SoftDeletePreconditionError } from '@/lib/user';
 import { persistPreflightOutcomeTx } from '@/lib/user/deletion-queue/deletion-outcomes';
 import { accountDeletedAuthorityEvent } from './deletion-access';
-import { prepareOpenAiIdentityHasher } from '../blocked-openai-identities';
+import {
+  OpenAiReservationUnavailableError,
+  prepareOpenAiIdentityHasher,
+} from '../blocked-openai-identities';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -20,7 +23,6 @@ import {
 import { classifyCloudSubject } from '@/lib/user/deletion-queue/deletion-enqueue';
 import {
   deletionAdvisoryLockKey,
-  DeletionHmacError,
   hmacDeletionEmail,
 } from '@/lib/user/deletion-queue/deletion-hmac';
 import {
@@ -39,6 +41,20 @@ export type PreflightResult =
   | { kind: 'promoted'; userId: string | null }
   | { kind: 'attention'; code: string }
   | { kind: 'skipped'; reason: 'not_pending' | 'not_found' | 'already_blocked' | 'retryable' };
+
+async function handlePreflightError(requestId: string, error: unknown): Promise<PreflightResult> {
+  if (
+    !(error instanceof WebAuthorityHoldUnavailable) &&
+    !(error instanceof OpenAiReservationUnavailableError)
+  ) {
+    throw error;
+  }
+  await db
+    .update(user_deletion_requests)
+    .set({ last_progress_at: sql`now()` })
+    .where(eq(user_deletion_requests.id, requestId));
+  return { kind: 'skipped', reason: 'retryable' };
+}
 
 export async function runDeletionPreflight(requestId: string): Promise<PreflightResult> {
   const [snapshot] = await db
@@ -118,13 +134,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
       }
     );
   } catch (error) {
-    if (!(error instanceof WebAuthorityHoldUnavailable || error instanceof DeletionHmacError))
-      throw error;
-    await db
-      .update(user_deletion_requests)
-      .set({ last_progress_at: sql`now()` })
-      .where(eq(user_deletion_requests.id, requestId));
-    return { kind: 'skipped', reason: 'retryable' };
+    return handlePreflightError(requestId, error);
   }
   if (result.kind !== 'hold') {
     if (accessDisabledUserId)
@@ -182,13 +192,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
       await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
     return heldResult;
   } catch (error) {
-    if (!(error instanceof WebAuthorityHoldUnavailable || error instanceof DeletionHmacError))
-      throw error;
-    await db
-      .update(user_deletion_requests)
-      .set({ last_progress_at: sql`now()` })
-      .where(eq(user_deletion_requests.id, requestId));
-    return { kind: 'skipped', reason: 'retryable' };
+    return handlePreflightError(requestId, error);
   }
 }
 

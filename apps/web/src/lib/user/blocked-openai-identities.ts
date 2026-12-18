@@ -9,6 +9,15 @@ import { DeletionHmacError, readDeletionHmacKey } from './deletion-queue/deletio
 
 export type OpenAiIdentityHasher = (providerAccountId: string) => string;
 
+// Only a missing reservation hasher should roll preflight back for a retry.
+// Other deletion HMAC errors belong to the worker's normal failure handling.
+export class OpenAiReservationUnavailableError extends Error {
+  constructor() {
+    super('OpenAI identity reservation unavailable');
+    this.name = 'OpenAiReservationUnavailableError';
+  }
+}
+
 // Resolve the secret before taking locks, but hash the actual identities under the account lock.
 export async function prepareOpenAiIdentityHasher(): Promise<OpenAiIdentityHasher | null> {
   try {
@@ -63,7 +72,7 @@ export async function reserveBlockedOpenAiIdentities(
       and(eq(user_auth_provider.kilo_user_id, user.id), eq(user_auth_provider.provider, 'openai'))
     );
   for (const identity of identities) {
-    if (!hashIdentity) throw new DeletionHmacError('OpenAI identity reservation unavailable');
+    if (!hashIdentity) throw new OpenAiReservationUnavailableError();
     const hmac = hashIdentity(identity.id);
     await lockIdentity(tx, hmac);
     await tx

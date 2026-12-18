@@ -95,6 +95,9 @@ export function createPartTextBuffer(input: {
       rows.set(entityId, buffered);
       arm();
     },
+    delete(entityId: string): void {
+      rows.delete(entityId);
+    },
     flush,
     /**
      * Runs a SQL transaction that can buffer or flush text. If it throws, its

@@ -231,13 +231,22 @@ export function createSessionCostTotals(
         db.select(costColumns).from(events).where(eq(events.entity_id, entityId)).get() ?? null
       );
     },
-    /** Runs inside the row-write transaction; `before` is the replaced row, if any. */
-    recordWrite(rowId: number, before: StoredCostRow | null): void {
+    /**
+     * Runs inside the row-write transaction; `before` is the replaced row, if any,
+     * and `after` is the exact post-write row fields, so no read-back is needed.
+     */
+    recordWrite(rowId: number, before: StoredCostRow | null, after: CostRowFields): void {
       const state = readState();
       // Rows ahead of the cursor are counted once, when the backfill reaches them.
       if (!state.complete && rowId > state.cursor) return;
-      const after = db.select(costColumns).from(events).where(eq(events.id, rowId)).get();
-      if (after === undefined) return;
+      if (
+        before !== null &&
+        before.session_id === after.session_id &&
+        before.stream_event_type === after.stream_event_type &&
+        before.entity_id === after.entity_id &&
+        before.payload === after.payload
+      )
+        return;
       const beforeContribution = before === null ? null : messageCostContribution(before);
       const afterContribution = messageCostContribution(after);
       if (

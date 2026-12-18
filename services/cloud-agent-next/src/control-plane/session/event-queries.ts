@@ -293,7 +293,23 @@ export function createSessionEventQueries(
         })
         .returning({ id: events.id })
         .get().id;
-      if (costEntityId !== null) costTotals.recordWrite(insertedId, before);
+      if (costEntityId !== null) {
+        const after =
+          before === null
+            ? {
+                session_id: params.sessionId,
+                stream_event_type: params.streamEventType,
+                entity_id: params.entityId ?? null,
+                payload: params.payload,
+              }
+            : {
+                session_id: before.session_id,
+                stream_event_type: before.stream_event_type,
+                entity_id: before.entity_id,
+                payload: params.payload,
+              };
+        costTotals.recordWrite(insertedId, before, after);
+      }
       if (trackInsertion) overflow = noteInsertedRow(insertedId, params.entityId);
       return insertedId;
     });

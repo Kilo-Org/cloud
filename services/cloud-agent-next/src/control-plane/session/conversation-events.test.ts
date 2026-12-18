@@ -68,9 +68,20 @@ async function fixture() {
     queries,
     sqlite,
     statements,
+    partText,
     publish: (event: SandboxControlSessionEventInput, seed = false, onBuffered?: () => void) =>
       persistSessionEvent({ sessionId, queries, partText, event, seed, onBuffered }),
   };
+}
+
+function selectFrom(sql: string, table: string): boolean {
+  return (
+    /^\s*select\b/i.test(sql.trim()) && new RegExp(`\\bfrom\\s+"?${table}"?\\b`, 'i').test(sql)
+  );
+}
+
+function insertInto(sql: string, table: string): boolean {
+  return new RegExp(`^\\s*insert\\s+into\\s+"?${table}"?\\b`, 'i').test(sql);
 }
 
 function assistantUpdate(id: string, text: string, parentID?: string, sessionID = kiloSessionId) {
@@ -127,6 +138,325 @@ it('reports a buffered text delta before its text is stored', async () => {
   expect(JSON.parse(row?.payload ?? 'null')).toMatchObject({
     properties: { part: { text: 'Hello' } },
   });
+});
+
+it('reuses the cursor from advanceCursor for buffered native deltas without a cursor read', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_cursor_reuse',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_cursor_reuse',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_cursor_reuse',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const cursorReads = statements.filter(statement =>
+    selectFrom(statement.sql, 'event_mutation_cursor')
+  );
+  expect(cursorReads).toHaveLength(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('reuses the cursor from advanceCursor for buffered v1 deltas without a cursor read', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'message.part.updated',
+    properties: {
+      part: {
+        id: 'prt_cursor_reuse',
+        messageID: 'msg_v1_cursor_reuse',
+        sessionID: kiloSessionId,
+        type: 'text',
+        text: 'Hello',
+      },
+    },
+  });
+  statements.length = 0;
+  const stored = publish({
+    type: 'message.part.delta',
+    properties: {
+      messageID: 'msg_v1_cursor_reuse',
+      sessionID: kiloSessionId,
+      partID: 'prt_cursor_reuse',
+      field: 'text',
+      delta: ' world',
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const cursorReads = statements.filter(statement =>
+    selectFrom(statement.sql, 'event_mutation_cursor')
+  );
+  expect(cursorReads).toHaveLength(0);
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+});
+
+it('writes a buffered conversation .done event once without flushing or reading the row back', async () => {
+  const { queries, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_once',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_once',
+          ordinal: 0,
+          delta: ' world',
+        },
+      },
+    },
+  });
+
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_done_final',
+        type: 'session.text.done',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_once',
+          ordinal: 0,
+          text: 'Hello world!',
+        },
+      },
+    },
+  });
+
+  expect(stored?.mutation_cursor).toBe(queries.getUpdateCursor());
+  const eventInserts = statements.filter(statement => insertInto(statement.sql, 'events'));
+  expect(eventInserts).toHaveLength(1);
+  const rowReadBacks = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && statement.sql.includes('"mutation_cursor"')
+  );
+  expect(rowReadBacks).toHaveLength(0);
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_done_once')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello world!' }] } },
+  });
+});
+
+it('flushes a buffered message when a .done event names another session', async () => {
+  const { queries, partText, statements, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_mismatch',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_mismatch_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_mismatch',
+          ordinal: 0,
+          delta: ' buffered',
+        },
+      },
+    },
+  });
+
+  statements.length = 0;
+  const stored = publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: 'ses_other',
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_mismatch_done',
+        type: 'session.text.done',
+        data: {
+          sessionID: 'ses_other',
+          assistantMessageID: 'msg_done_mismatch',
+          ordinal: 0,
+          text: 'ignore',
+        },
+      },
+    },
+  });
+
+  expect(stored?.id).toBe(0);
+  expect(partText.get('message/msg_done_mismatch', 'message')).toBeUndefined();
+  expect(
+    JSON.parse(queries.findByEntityId('message/msg_done_mismatch')?.payload ?? 'null')
+  ).toMatchObject({
+    properties: { message: { content: [{ type: 'text', text: 'Hello buffered' }] } },
+  });
+});
+
+it('restores the buffered message when a .done upsert throws inside the transaction', async () => {
+  const { queries, partText, publish } = await fixture();
+  publish({
+    type: 'conversation.message.updated',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_done_rollback',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish({
+    type: 'conversation.event',
+    properties: {
+      sessionID: kiloSessionId,
+      source: { version: 'v2' },
+      event: {
+        id: 'evt_rollback_delta',
+        type: 'session.text.delta',
+        data: {
+          sessionID: kiloSessionId,
+          assistantMessageID: 'msg_done_rollback',
+          ordinal: 0,
+          delta: ' buffered',
+        },
+      },
+    },
+  });
+
+  const upsert = queries.upsert;
+  queries.upsert = () => {
+    throw new Error('write failed');
+  };
+  try {
+    expect(() =>
+      partText.transaction(() =>
+        publish({
+          type: 'conversation.event',
+          properties: {
+            sessionID: kiloSessionId,
+            source: { version: 'v2' },
+            event: {
+              id: 'evt_rollback_done',
+              type: 'session.text.done',
+              data: {
+                sessionID: kiloSessionId,
+                assistantMessageID: 'msg_done_rollback',
+                ordinal: 0,
+                text: 'Hello buffered!',
+              },
+            },
+          },
+        })
+      )
+    ).toThrow('write failed');
+  } finally {
+    queries.upsert = upsert;
+  }
+  expect(partText.get('message/msg_done_rollback', 'message')?.properties.message.content).toEqual([
+    { type: 'text', text: 'Hello buffered' },
+  ]);
+});
+
+it('skips the stored-message lookup when message.updated already has a finite created time', async () => {
+  const { statements, publish } = await fixture();
+  statements.length = 0;
+  const stored = publish({
+    type: 'message.updated',
+    properties: {
+      info: {
+        id: 'msg_created',
+        sessionID: kiloSessionId,
+        role: 'assistant',
+        time: { created: 123 },
+      },
+    },
+  });
+
+  expect(stored?.id).toBeGreaterThan(0);
+  const entityLookups = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && statement.sql.includes('"mutation_cursor"')
+  );
+  expect(entityLookups).toHaveLength(0);
+});
+
+it('does not re-read a written message row to update session cost totals', async () => {
+  const { queries, statements, publish } = await fixture();
+  const update = (cost: number) => ({
+    type: 'conversation.message.updated' as const,
+    properties: {
+      sessionID: kiloSessionId,
+      source: { ...source, session: { ...source.session, id: kiloSessionId } },
+      message: {
+        id: 'msg_cost_write',
+        type: 'assistant',
+        time: { created: 2 },
+        cost,
+        content: [{ type: 'text', text: 'Hello' }],
+      },
+    },
+  });
+  publish(update(0.25));
+  statements.length = 0;
+  publish(update(1));
+
+  const readBacks = statements.filter(
+    statement => selectFrom(statement.sql, 'events') && /"events"\."id"\s*=/i.test(statement.sql)
+  );
+  expect(readBacks).toHaveLength(0);
+  expect(queries.getTotalCostMicrodollars(sessionId, kiloSessionId)).toBe(1_000_000);
 });
 
 it('reports a buffered native text delta before its text is stored', async () => {

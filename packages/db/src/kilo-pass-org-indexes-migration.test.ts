@@ -136,20 +136,18 @@ function buildIndex<T>(
   valueOf: (row: T, column: string) => ComparableValue,
   matchesPartialPredicate: (row: T) => boolean = () => true
 ): T[] {
-  return rows
-    .filter(matchesPartialPredicate)
-    .sort((left, right) => {
-      for (const column of index.columns) {
-        const leftValue = valueOf(left, column.name);
-        const rightValue = valueOf(right, column.name);
-        if (leftValue === rightValue) continue;
-        if (leftValue === null) return column.nulls === 'first' ? -1 : 1;
-        if (rightValue === null) return column.nulls === 'first' ? 1 : -1;
-        const comparison = leftValue < rightValue ? -1 : 1;
-        return column.order === 'desc' ? -comparison : comparison;
-      }
-      return 0;
-    });
+  return rows.filter(matchesPartialPredicate).sort((left, right) => {
+    for (const column of index.columns) {
+      const leftValue = valueOf(left, column.name);
+      const rightValue = valueOf(right, column.name);
+      if (leftValue === rightValue) continue;
+      if (leftValue === null) return column.nulls === 'first' ? -1 : 1;
+      if (rightValue === null) return column.nulls === 'first' ? 1 : -1;
+      const comparison = leftValue < rightValue ? -1 : 1;
+      return column.order === 'desc' ? -comparison : comparison;
+    }
+    return 0;
+  });
 }
 
 function lowerBound<T>(entries: readonly T[], isBeforeProbe: (entry: T) => boolean): number {
@@ -449,9 +447,7 @@ describe('kilo_pass_org lookup and repair indexes', () => {
       'eq(kilo_pass_org_issuance_snapshots.bonus_mode, KiloPassOrgBonusMode.AfterBase)'
     );
     expect(repairSource).toContain('isNull(kilo_pass_org_issuance_snapshots.bonus_unlocked_at)');
-    expect(repairSource).toContain(
-      'isNull(kilo_pass_org_issuance_snapshots.repair_completed_at)'
-    );
+    expect(repairSource).toContain('isNull(kilo_pass_org_issuance_snapshots.repair_completed_at)');
     expect(repairSource).toContain('lt(kilo_pass_org_issuance_snapshots.window_end, nowIso)');
     expect(repairSource).toContain('orderBy(asc(kilo_pass_org_issuance_snapshots.window_end))');
     expect(repairSource).toContain('limit(REPAIR_BATCH_SIZE)');
@@ -677,10 +673,7 @@ describe('kilo_pass_org lookup and repair indexes', () => {
       let latest: AgreementRow | null = null;
       for (const row of agreements) {
         inspected += 1;
-        if (
-          row.parent !== targetParent ||
-          row.state !== KiloPassOrgAgreementState.Ended
-        ) {
+        if (row.parent !== targetParent || row.state !== KiloPassOrgAgreementState.Ended) {
           continue;
         }
         if (latest === null || row.createdAt > latest.createdAt) latest = row;

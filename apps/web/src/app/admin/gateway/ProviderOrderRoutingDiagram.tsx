@@ -6,7 +6,8 @@ import type {
 } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 
-const ROW_GRID = 'grid grid-cols-[2rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-3';
+const ROW_GRID =
+  'grid grid-cols-[2rem_minmax(0,1fr)_1rem_minmax(0,1fr)] items-center gap-x-3 gap-y-1';
 
 function Chip({ children, className }: { children: ReactNode; className?: string }) {
   return (
@@ -71,12 +72,14 @@ function RoutingRow({
   dimmed,
   condition,
   target,
+  note,
 }: {
   step: number | null;
   matched: boolean;
   dimmed: boolean;
   condition: ReactNode;
   target: ReactNode;
+  note?: string;
 }) {
   return (
     <li
@@ -95,6 +98,11 @@ function RoutingRow({
         <span className="sr-only">routes to</span>
         {target}
       </div>
+      {note && (
+        <p className="text-muted-foreground col-span-3 col-start-2 text-sm whitespace-pre-wrap wrap-anywhere">
+          Note: {note}
+        </p>
+      )}
     </li>
   );
 }
@@ -129,6 +137,7 @@ export function ProviderOrderRoutingDiagram({
             dimmed={previewing && matchedRuleIndex !== index}
             condition={<RuleCondition rule={rule} />}
             target={<ProviderChain providers={rule.providers} />}
+            note={rule.note}
           />
         ))}
         <RoutingRow

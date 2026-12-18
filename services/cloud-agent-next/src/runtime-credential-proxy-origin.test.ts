@@ -150,9 +150,10 @@ describe('runtime proxy origin caches', () => {
     expect(facadeUrlMock).toHaveBeenCalledTimes(1);
     expect(importKey).toHaveBeenCalledTimes(1);
     expect(sign).toHaveBeenCalledTimes(1);
-    expect(second.headers.get('x-kilo-runtime-proxy-origin')).toBe(
-      first.headers.get('x-kilo-runtime-proxy-origin')
-    );
+    const firstProof = first.headers.get('x-kilo-runtime-proxy-origin');
+    const secondProof = second.headers.get('x-kilo-runtime-proxy-origin');
+    expect(firstProof).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(secondProof).toBe(firstProof);
   });
 
   it('keeps facade path matching limited to origin and /api/ prefix', async () => {
@@ -261,5 +262,24 @@ describe('runtime proxy origin caches', () => {
     const proof = await runtimeProxyOriginProof(env, 'sandbox-1');
     expect(proof).not.toBeNull();
     expect(importKey).toHaveBeenCalledTimes(2);
+  });
+
+  it('returns null when the secret read fails even if the proof is already cached', async () => {
+    const warnings: unknown[] = [];
+    vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      warnings.push(fields);
+      return logger;
+    });
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const env: { NEXTAUTH_SECRET: string | { get: () => Promise<string> } } = {
+      NEXTAUTH_SECRET: 'secret',
+    };
+
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).not.toBeNull();
+    expect(warnings).toHaveLength(0);
+
+    env.NEXTAUTH_SECRET = { get: () => Promise.reject(new Error('secret store unavailable')) };
+    expect(await runtimeProxyOriginProof(env, 'sandbox-1')).toBeNull();
+    expect(warnings).toHaveLength(1);
   });
 });

@@ -10,8 +10,9 @@ import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
  * A token minted under the derived key names it in the `kid` header. A token without a `kid` was
  * minted with the raw secret before this key separation shipped: it verifies only with that
  * secret, and only when it was issued (`iat`) at or before `LEGACY_RAW_SECRET_MAX_IAT`
- * (2026-12-20T00:00:00Z), so a cookie in flight across the rollout keeps working until it expires
- * on its own while a raw-secret token minted later is refused. Every other `kid` is refused.
+ * (2026-12-25T00:00:00Z, a 7-day rollout grace window), so a cookie in flight across the rollout
+ * keeps working until it expires on its own while a raw-secret token minted later is refused.
+ * Every other `kid` is refused.
  */
 const PURPOSE_INFO = {
   'turnstile-jwt': 'kilo:turnstile-jwt:v1',
@@ -22,7 +23,7 @@ type JwtPurpose = keyof typeof PURPOSE_INFO;
 const KEY_ID = 'hkdf-v1';
 const ALGORITHM = 'HS256';
 /** The latest `iat` a `kid`-less token signed with the raw secret may carry. */
-export const LEGACY_RAW_SECRET_MAX_IAT = Math.floor(Date.UTC(2026, 11, 20, 0, 0, 0) / 1000);
+export const LEGACY_RAW_SECRET_MAX_IAT = Math.floor(Date.UTC(2026, 11, 25, 0, 0, 0) / 1000);
 
 let derived: { source: string; keys: Map<JwtPurpose, Buffer> } | undefined;
 
@@ -64,8 +65,17 @@ export async function verifyPurposeJwt(
   const { kid } = decoded.header;
   if (kid !== undefined && kid !== KEY_ID) throw new jwt.JsonWebTokenError('jwt key id unknown');
   if (kid === undefined) {
-    const iat = typeof decoded.payload === 'string' ? undefined : decoded.payload.iat;
-    if (iat === undefined || iat > LEGACY_RAW_SECRET_MAX_IAT) {
+    const payload = decoded.payload;
+    const iat =
+      payload !== null && typeof payload === 'object'
+        ? (payload as Record<string, unknown>).iat
+        : undefined;
+    if (
+      typeof iat !== 'number' ||
+      !Number.isFinite(iat) ||
+      iat < 0 ||
+      iat > LEGACY_RAW_SECRET_MAX_IAT
+    ) {
       throw new jwt.JsonWebTokenError('jwt key id required');
     }
   }

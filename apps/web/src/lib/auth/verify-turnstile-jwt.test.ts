@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { hkdfSync } from 'node:crypto';
+import { createHmac, hkdfSync } from 'node:crypto';
 import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
-import { LEGACY_RAW_SECRET_MAX_IAT } from './purpose-jwt-secret';
+import { LEGACY_RAW_SECRET_MAX_IAT, verifyPurposeJwt } from './purpose-jwt-secret';
 import jwt from 'jsonwebtoken';
 
 // Mock Next.js server functions - must be before imports that use them
@@ -112,6 +112,37 @@ describe('verifyTurnstileJWT', () => {
         error: 'Invalid security verification',
       });
     }
+  });
+
+  it.each([
+    ['null iat', { ...payloadFor(testIP), iat: null }],
+    ['boolean false iat', { ...payloadFor(testIP), iat: false }],
+    ['string "0" iat', { ...payloadFor(testIP), iat: '0' }],
+    ['object iat', { ...payloadFor(testIP), iat: {} }],
+    ['negative iat', { ...payloadFor(testIP), iat: -1 }],
+  ] as const)(
+    'refuses a kid-less raw-secret token with non-numeric or negative iat (%s)',
+    async (_label, payload) => {
+      const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString(
+        'base64url'
+      );
+      const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+      const sig = createHmac('sha256', testSecret)
+        .update(`${header}.${body}`)
+        .digest('base64url');
+      await expect(
+        verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)
+      ).rejects.toThrow('jwt key id required');
+    }
+  );
+
+  it('refuses a kid-less raw-secret token whose decoded payload is JSON null', async () => {
+    const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+    const body = Buffer.from('null').toString('base64url');
+    const sig = createHmac('sha256', testSecret).update(`${header}.${body}`).digest('base64url');
+    await expect(verifyPurposeJwt('turnstile-jwt', `${header}.${body}.${sig}`)).rejects.toThrow(
+      'jwt key id required'
+    );
   });
 
   it.each([

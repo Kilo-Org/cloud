@@ -51,7 +51,7 @@ file before you change any file in this package.
     holds them cannot build a bad part without a cast, and a check here would
     need a public error tag of its own for a case nobody has hit. The one
     caller value that is checked is an image's media type, in
-    `wire/messages.ts`, because there the shape genuinely cannot carry what a
+    `wire/messages-body.ts`, because there the shape genuinely cannot carry what a
     string allows. Add the rest when a caller arrives who needs it.
 
     The TypeScript type is the schema. `createIs<T>()` returns a boolean and
@@ -66,11 +66,10 @@ file before you change any file in this package.
     enough to hold in your head. Past about 100 lines, ask whether it has
     picked up a second job; oxlint refuses one past 300.
 
-    Thirteen files are over 100 today and none of them is wrong. A gateway
-    shape is one job whether it takes 190 lines or 250, and splitting
-    `responses.ts` into a renderer and a reader would make a reader who asks
-    "how does this shape work" open two files instead of one. Length is the
-    prompt to ask the question, never the answer. Split when the second job
+    Each gateway shape is split into a stream reader (`*.ts`) and a
+    request-body renderer (`*-body.ts`) because those are two distinct named
+    jobs: reading the server's events and rendering the request body. Length is
+    the prompt to ask the question, never the answer. Split when the second job
     has a name — that is how `store/sqlite.ts` became four files and how
     `ask.ts` gave up `exchange.ts`.
 12. Be agnostic about the platform. Anything a runtime does differently is a
@@ -446,7 +445,7 @@ Every call carries `x-kilo-session`, which is the session's own id. The gateway
 hashes it into the upstream provider's cache key — a `prompt_cache_key` on the
 OpenAI shapes, a `session_id` on OpenRouter's — and seeds the routing that keeps
 one conversation on one provider with it. A call that sends none gets neither:
-`applyTrackingIds` in `apps/web/src/lib/ai-gateway/providerHash.ts` skips both
+`applyTrackingIds` in `packages/web-shared/src/lib/ai-gateway/providerHash.ts` skips both
 fields when the hash is empty. `x-kilocode-taskid` is the same field under the
 editor's name for it; the gateway documents `x-kilo-session` for everybody else.
 
@@ -992,10 +991,21 @@ Measured at 64 tokens: low effort raised answers on two of four models and
 rescued none of the models that answered nothing. Raise `maxTokens` first;
 reach for `effort` to cut cost once answers arrive.
 
-The five levels are exactly Anthropic's `output_config.effort` set, checked
-against the SDK on 2026-09-04, and a subset of OpenAI's `ReasoningEffort`,
-which also has `none` and `minimal`. So every value this package accepts
-reaches every shape it can send. Do not add one that only one of them takes.
+The seven levels are `'none' | 'minimal' | 'low' | 'medium' | 'high' |
+'xhigh' | 'max'`, as defined in `src/core/model.ts`. Each shape encodes them
+differently:
+
+- `responses-body.ts` and the gateway's `completions-body.ts` pass
+  `reasoning: { effort }` for all seven levels.
+- `messages-body.ts` maps `'none'` to `thinking: { type: 'disabled' }` (and
+  omits `output_config`), maps `'minimal'` to `output_config.effort: 'low'`,
+  and passes the remaining five levels in `output_config.effort`.
+- Direct/remote Chat Completions (`remoteCompletionsBody` in
+  `completions-body.ts`) sends `reasoning_effort` and rejects `'max'` before
+  sending a request.
+
+Do not add a level that only one shape can carry without deciding how every
+shape encodes it.
 
 ## Decisions
 
@@ -2019,7 +2029,7 @@ Inside `src/plugins/gateway/`:
 | `http.ts` | The Kilo post, headers and retry |
 | `api-kind.ts` | The three shapes and which one to pick |
 | `sse.ts` | A reader over `eventsource-parser` |
-| `wire/` | One file per shape, plus the shared `Wire` |
+| `wire/` | Two files per shape (stream reader `*.ts` and request-body renderer `*-body.ts`) plus shared helpers (`wire.ts`, `parts.ts`, `usage.ts`) |
 | `fake.ts` | The fake `fetch` the gateway tests share. Excluded from `dist/` |
 
 `layerKilo` is the wiring almost every caller writes: the assembler, the

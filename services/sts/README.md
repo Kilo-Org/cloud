@@ -20,7 +20,9 @@ Worker.
   Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
-  and answers with the bundle. A provider lookup classified as unavailable, or a failed bundle object
+  and answers with the bundle. Before any provider fetch, a token whose header is not RS256, whose
+  `typ` is present and not `JWT` (case-insensitive; e.g. `at+jwt`), or that carries `crit` is
+  refused `identity_rejected`. A provider lookup classified as unavailable, or a failed bundle object
   call, returns `503` with `Retry-After: 30` (`unavailable`, reason `internal`). Fly and GitHub keep
   their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
   `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
@@ -1253,7 +1255,11 @@ How a token finds its policy, in this order:
    `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>` (a policy without an
    `environment`: `repo:...:ref:<ref>`), `ref` must be in `refs`, the matched `jobWorkflowRefs`
    entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
-   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A failure is refused
+   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A policy with
+   `requireRefProtected: true` also requires `ref_protected` to be the string `"true"` (the ref has
+   branch protection or a ruleset); every production Kilo-Org/cloud policy on `refs/heads/main`
+   sets it. The flag is not part of the policy identity digest, so enabling it does not revoke
+   tokens already minted. A failure is refused
    `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.

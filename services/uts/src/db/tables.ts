@@ -193,6 +193,7 @@ export const subjectOperation = uts.enum('subject_operation', [
   'sso_organization_sync',
   'credential_removal_sync',
   'credential_reset_sync',
+  'workos_relink_sync',
 ]);
 export const ticketPurpose = uts.enum('ticket_purpose', [
   'sign_in',
@@ -2308,6 +2309,7 @@ export const subjectOperations = uts.table(
     credentialRecoveryRequired: boolean('credential_recovery_required')
       .notNull()
       .default(sql`false`),
+    requestDigest: bytea('request_digest'),
   },
   table => [
     index('subject_operations_target_source_version_idx').using(
@@ -2329,6 +2331,10 @@ export const subjectOperations = uts.table(
       sql`(jsonb_typeof(feed_entries) = 'array'::text)`
     ),
     check('subject_operations_retention', sql`(expires_at = (created_at + '7 days'::interval))`),
+    check(
+      'subject_operations_request_digest_check',
+      sql`((request_digest IS NULL) OR (octet_length(request_digest) = 32))`
+    ),
   ]
 );
 

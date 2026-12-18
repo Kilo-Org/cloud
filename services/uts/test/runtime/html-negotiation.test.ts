@@ -416,6 +416,7 @@ describe('review findings round 2', () => {
       '/token',
       '/revoke',
       '/introspect',
+      '/par',
       '/device_authorization',
       '/device/decision',
       '/tickets',

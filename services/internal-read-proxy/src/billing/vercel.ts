@@ -1,5 +1,5 @@
 import {
-  INTERNAL_READ_PROXY_BILLING_MAX_ROWS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   type BillingVercelChargeRow,
   type InternalReadProxyBillingVercelChargesRequest,
   type InternalReadProxyBillingVercelChargesResult,
@@ -196,15 +196,19 @@ export async function executeVercelBillingCharges(args: {
     if (aggregated === null) {
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE, MAX_RESPONSE_BYTES);
     }
-    const truncated = aggregated.length > INTERNAL_READ_PROXY_BILLING_MAX_ROWS;
-    const rows = aggregated.slice(0, INTERNAL_READ_PROXY_BILLING_MAX_ROWS);
+    // Keep every charge group or refuse the response at the byte limit.
     const result: InternalReadProxyBillingVercelChargesResult = {
       status: 'ok',
-      rows,
-      rowCount: rows.length,
-      truncated,
+      rows: aggregated,
+      rowCount: aggregated.length,
+      truncated: false,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    if (output.status === 'ok') {
+      // Cap audit metadata only. The encoded response retains the exact row count.
+      output.rowCount = Math.min(result.rowCount, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+    }
+    return output;
   });
 }

@@ -47,6 +47,7 @@ import {
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
   UTS_INTROSPECT_PATH,
+  UTS_PAR_PATH,
   UTS_REVOKE_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SIGNUP_JA4_PATH,
@@ -664,6 +665,7 @@ function isMachinePath(pathname: string): boolean {
     pathname === UTS_TOKEN_PATH ||
     pathname === UTS_REVOKE_PATH ||
     pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_PAR_PATH ||
     pathname === UTS_USERINFO_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
@@ -692,7 +694,8 @@ const OAUTH_DISCOVERY_CORS: OAuthCorsPolicy = {
 
 const OAUTH_MACHINE_CORS: OAuthCorsPolicy = {
   methods: 'POST, OPTIONS',
-  headers: 'Content-Type, Accept, Authorization, DPoP',
+  headers:
+    'Content-Type, Accept, Authorization, DPoP, OAuth-Client-Attestation, OAuth-Client-Attestation-PoP',
 };
 
 /** OIDC Core 1.0 section 5.3.1: a browser client may read `/userinfo` by GET or POST. */
@@ -714,6 +717,7 @@ function oauthCorsPolicy(pathname: string): OAuthCorsPolicy | null {
     case UTS_TOKEN_PATH:
     case UTS_REVOKE_PATH:
     case UTS_INTROSPECT_PATH:
+    case UTS_PAR_PATH:
     case UTS_DEVICE_AUTHORIZATION_PATH:
       return OAUTH_MACHINE_CORS;
     case UTS_USERINFO_PATH:
@@ -1034,14 +1038,21 @@ async function handleMintRequest(
       return answerHead(request, temporarilyUnavailable(METADATA_UNPROVISIONED_RETRY_SECONDS));
     }
     const webClientReady = (await service.deps.web.keys()).status === 'ready';
-    const device = (await service.deps.secretDeps()).device.status;
+    const secret = await service.deps.secretDeps();
+    const device = secret.device.status;
+    const served = {
+      webClientReady,
+      deviceServed: device === 'served',
+      // `/par` answers only where pushed requests can be sealed (src/oauth/routes.ts).
+      parServed: secret.signIn.methods.emailHashKey !== undefined,
+    };
     // Without a usable STS bundle the device grant's state is unknown: the answer leaves it out and
     // is not cached, so the next read lists it again once the bundle is back. The OIDC Discovery
     // document is the same RFC 8414 document plus the OpenID Provider members.
     const metadata =
       pathname === UTS_OPENID_CONFIGURATION_PATH
-        ? openIdProviderMetadata(config, service, webClientReady, device === 'served')
-        : authorizationServerMetadata(config, service, webClientReady, device === 'served');
+        ? openIdProviderMetadata(config, service, served)
+        : authorizationServerMetadata(config, service, served);
     const response = jsonResponse(metadata, 200, {
       'Cache-Control': device === 'unavailable' ? 'no-store' : 'public, max-age=300',
     });

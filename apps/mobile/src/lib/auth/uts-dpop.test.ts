@@ -60,6 +60,17 @@ it('signs the exact token endpoint with the PKCE request key and a fresh proof i
   expect(dpopProof(key, url)).not.toBe(`${rawHeader}.${rawClaims}.${signature}`);
 });
 
+it('names the server nonce in the proof only when the issuer gave one', async () => {
+  const key = await createDpopKey();
+  const url = 'http://localhost:8800/token';
+  const claimsOf = (proof: string) =>
+    proofClaims
+      .extend({ nonce: z.string().optional() })
+      .parse(JSON.parse(Buffer.from(proof.split('.')[1] ?? '', 'base64url').toString()));
+  expect(claimsOf(dpopProof(key, url, 'server-nonce')).nonce).toBe('server-nonce');
+  expect(claimsOf(dpopProof(key, url))).not.toHaveProperty('nonce');
+});
+
 it('derives PKCE S256 from independent random base64url values', async () => {
   const verifier = await randomOAuthValue();
   const state = await randomOAuthValue();

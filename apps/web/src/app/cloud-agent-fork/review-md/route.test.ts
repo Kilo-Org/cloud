@@ -268,29 +268,37 @@ describe('POST /cloud-agent-fork/review-md', () => {
     mockOrganizationPrepareSession.mockResolvedValue({ kiloSessionId: ORG_KILO_SESSION_ID });
   });
 
-  it('forces a provider read for the personal GitHub allowlist', async () => {
+  it('reads the cached snapshot once for the personal GitHub allowlist', async () => {
     const response = await postRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
 
-    // The allowlist must not answer from a synced (possibly empty) snapshot.
-    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: false });
+    expect(mockPersonalListGitHubRepositories).not.toHaveBeenCalledWith({ forceRefresh: true });
     expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the personal GitLab allowlist', async () => {
+  it('reads the cached snapshot once for the personal GitLab allowlist', async () => {
     const response = await postRoute(makeRequest({ platform: 'gitlab', repo: 'owner/repo' }));
 
-    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitLabRepositories).toHaveBeenCalledWith({ forceRefresh: false });
+    expect(mockPersonalListGitLabRepositories).not.toHaveBeenCalledWith({ forceRefresh: true });
     expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the organization GitHub allowlist', async () => {
+  it('reads the cached snapshot once for the organization GitHub allowlist', async () => {
     const response = await postRoute(
       makeRequest({ platform: 'github', repo: 'owner/repo', organizationId: ORG_ID })
     );
 
+    expect(mockOrganizationListGitHubRepositories).toHaveBeenCalledTimes(1);
     expect(mockOrganizationListGitHubRepositories).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      forceRefresh: false,
+    });
+    expect(mockOrganizationListGitHubRepositories).not.toHaveBeenCalledWith({
       organizationId: ORG_ID,
       forceRefresh: true,
     });
@@ -298,17 +306,72 @@ describe('POST /cloud-agent-fork/review-md', () => {
     expect(response.status).toBe(303);
   });
 
-  it('forces a provider read for the organization GitLab allowlist', async () => {
+  it('reads the cached snapshot once for the organization GitLab allowlist', async () => {
     const response = await postRoute(
       makeRequest({ platform: 'gitlab', repo: 'owner/repo', organizationId: ORG_ID })
     );
 
+    expect(mockOrganizationListGitLabRepositories).toHaveBeenCalledTimes(1);
     expect(mockOrganizationListGitLabRepositories).toHaveBeenCalledWith({
+      organizationId: ORG_ID,
+      forceRefresh: false,
+    });
+    expect(mockOrganizationListGitLabRepositories).not.toHaveBeenCalledWith({
       organizationId: ORG_ID,
       forceRefresh: true,
     });
     expect(mockOrganizationPrepareSession).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(303);
+  });
+
+  it('refreshes once when the cached snapshot is empty and authorizes the reported repo', async () => {
+    mockPersonalListGitHubRepositories
+      .mockResolvedValueOnce(syncedEmptyRepositories)
+      .mockResolvedValueOnce(repositories);
+
+    const response = await postRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(2);
+    expect(mockPersonalListGitHubRepositories).toHaveBeenNthCalledWith(1, { forceRefresh: false });
+    expect(mockPersonalListGitHubRepositories).toHaveBeenNthCalledWith(2, { forceRefresh: true });
+    expect(mockPersonalPrepareSession).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(303);
+  });
+
+  it('refreshes once for an organization when the cached snapshot misses the repo', async () => {
+    mockOrganizationListGitLabRepositories
+      .mockResolvedValueOnce(syncedEmptyRepositories)
+      .mockResolvedValueOnce(repositories);
+
+    const response = await postRoute(
+      makeRequest({ platform: 'gitlab', repo: 'owner/repo', organizationId: ORG_ID })
+    );
+
+    expect(mockOrganizationListGitLabRepositories).toHaveBeenCalledTimes(2);
+    expect(mockOrganizationListGitLabRepositories).toHaveBeenNthCalledWith(1, {
+      organizationId: ORG_ID,
+      forceRefresh: false,
+    });
+    expect(mockOrganizationListGitLabRepositories).toHaveBeenNthCalledWith(2, {
+      organizationId: ORG_ID,
+      forceRefresh: true,
+    });
+    expect(mockOrganizationPrepareSession).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(303);
+  });
+
+  it('rejects without a refresh when no integration is installed', async () => {
+    mockPersonalListGitHubRepositories.mockResolvedValue({
+      ...syncedEmptyRepositories,
+      integrationInstalled: false,
+    });
+
+    const response = await postRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
+
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(1);
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledWith({ forceRefresh: false });
+    expectErrorRedirect(response, 'repository_not_allowed');
+    expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
   });
 
   it('does not ask the environment picker for a choice, because this page has no picker', async () => {
@@ -330,6 +393,7 @@ describe('POST /cloud-agent-fork/review-md', () => {
 
     const response = await postRoute(makeRequest({ platform: 'github', repo: 'owner/repo' }));
 
+    expect(mockPersonalListGitHubRepositories).toHaveBeenCalledTimes(2);
     expectErrorRedirect(response, 'repository_not_allowed');
     expect(mockPersonalPrepareSession).not.toHaveBeenCalled();
   });

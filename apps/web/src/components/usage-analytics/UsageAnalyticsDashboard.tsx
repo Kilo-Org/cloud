@@ -77,6 +77,7 @@ import { SpendAlertsPanel } from '@/components/spend-alerts/SpendAlertsPanel';
 import { ComputeUsageSection } from './ComputeUsageSection';
 import { UsageHistoryNotice } from './UsageHistoryNotice';
 import { BenchmarkChargesCard } from './BenchmarkChargesCard';
+import { UsageScopeIndicator } from './UsageScopeIndicator';
 import { projectDisplayLabel } from './project-labels';
 
 /**
@@ -160,6 +161,16 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   const callerRole = org?.callerRole;
   const isSupport = org?.isSupport === true;
   const isSalesDemo = org?.isSalesDemo === true;
+  // Owners/billing_managers are the only roles that may view org-wide usage and
+  // (via inheritance) child-org usage, so only they get the expanded scope list.
+  // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
+  // carries the concrete `organizationId`; downstream org-admin queries then
+  // read a guaranteed string id without re-checking it for null.
+  const adminOrg =
+    org && !isSupport && (org.callerRole === 'owner' || org.callerRole === 'billing_manager')
+      ? org
+      : null;
+  const isOrgAdmin = adminOrg !== null;
 
   const trpc = useTRPC();
   // Migrate legacy `?viewAs=org-wide` links (which meant page-org-wide) to the
@@ -180,8 +191,12 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
           orgScope: organizationId,
         }
       : undefined;
+  // Owners and billing managers open the page organization-wide by default.
+  // Explicit `?scope=` values still win inside `useUsageDashboardState`.
+  const adminDefaults =
+    isOrgAdmin && organizationId && !legacyOrgWideScope ? { orgScope: organizationId } : undefined;
   const { state, setState } = useUsageDashboardState(
-    orgWideDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : undefined)
+    orgWideDefaults ?? (legacyOrgWideScope ? { orgScope: legacyOrgWideScope } : adminDefaults)
   );
   const {
     period,
@@ -196,16 +211,6 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   } = state;
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const isOrgContext = context === 'organization';
-  // Owners/billing_managers are the only roles that may view org-wide usage and
-  // (via inheritance) child-org usage, so only they get the expanded scope list.
-  // Keep the narrowed org variant (not just a boolean) so a non-null `adminOrg`
-  // carries the concrete `organizationId`; downstream org-admin queries then
-  // read a guaranteed string id without re-checking it for null.
-  const adminOrg =
-    org && !isSupport && (org.callerRole === 'owner' || org.callerRole === 'billing_manager')
-      ? org
-      : null;
-  const isOrgAdmin = adminOrg !== null;
   // Enterprise orgs get the dedicated feature-adoption / AI-usage views. Same
   // pattern as `adminOrg`: a non-null `enterpriseOrg` carries the concrete org
   // id those views require, so callers don't re-check the nullable local.
@@ -839,6 +844,7 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
   // Compute charges follow the sidebar's scope and period; the other usage
   // controls only apply to the detailed usage tab.
   const showUsageControls = showDetailedUsage || showComputeCharges;
+  const showScopeIndicator = isOrgContext && !isSupport && isSelfOrgScope && showUsageControls;
 
   return (
     <div className="flex h-[calc(100dvh-3.5rem)] w-full overflow-hidden">
@@ -892,6 +898,15 @@ export function UsageAnalyticsDashboard(props: UsageAnalyticsDashboardProps) {
                 )
               }
             >
+              {showScopeIndicator && (
+                <UsageScopeIndicator
+                  organizationName={organizationName}
+                  canSwitchToOrganization={isOrgAdmin && organizationId != null}
+                  onSwitchToOrganization={() => {
+                    if (organizationId) setState({ orgScope: organizationId });
+                  }}
+                />
+              )}
               {activeView === 'spend-alerts' ? (
                 org ? (
                   <SpendAlertsPanel

@@ -79,6 +79,7 @@ import {
   targetMismatch,
 } from './params';
 import { CodeChallengeSchema } from './pkce';
+import { type SealKey, isPushedRequestUri, resolvePushedRequest } from './pushed-request';
 import { prefersHtml } from '../http-negotiation';
 import { openContinuation, sealContinuation } from '../signin/continuation-seal';
 import { uniqueCookie } from '../signin/cookies';
@@ -100,6 +101,7 @@ import {
  * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
  * consent screens implement. A POST may carry the request in a form body beside its query
  * (OAuth 2.1 section 3.1); the hand-off's confirm page POSTs only its own fields to the URL.
+ * A `request_uri` from `POST /par` (RFC 9126) stands for the request its client pushed there.
  */
 
 /** `state` round-trips unchanged; a longer value is refused rather than cut. */
@@ -358,8 +360,12 @@ export type AuthorizeDeps = {
   web: Pick<WebClientDeps, 'keys'>;
   /** Whether a client that needs device attestation is served here (src/attest/gate.ts). */
   attestation: AttestationService;
-  /** Server-side key that AES-GCM seals the `prompt=login`/`create`/`max_age=0`/step-up re-auth cookie. */
-  oidcReauthKey?: Uint8Array;
+  /**
+   * Server-side key that AES-GCM seals the `prompt=login`/`create`/`max_age=0`/step-up re-auth
+   * cookie and the pushed authorization requests (src/oauth/pushed-request.ts), each under its own
+   * purpose. Absent where it is not configured.
+   */
+  sealKey?: SealKey;
 };
 
 /** Marks a content-negotiated `/authorize` error so caches never serve one caller's shape to another. */
@@ -448,6 +454,17 @@ function retryPage(
   return withVary(response);
 }
 
+/**
+ * RFC 9126 section 2.3: a refused pushed request answers as the token endpoint does (RFC 6749
+ * section 5.2), never at the redirect URI.
+ */
+function pushedRefusal(error: OAuthErrorCode, description: string): Response {
+  if (error === 'temporarily_unavailable') {
+    return oauthError(error, 503, description, { 'Retry-After': String(OIDC_RETRY_AFTER_SECONDS) });
+  }
+  return oauthError(error, error === 'server_error' ? 500 : 400, description);
+}
+
 function redirect(location: URL): Response {
   return new Response(null, {
     status: 302,
@@ -461,6 +478,34 @@ function redirect(location: URL): Response {
 }
 
 export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Promise<Response> {
+  return await authorize(request, deps, null);
+}
+
+/**
+ * RFC 9126 section 2.1: checks the pushed `params` of `request` (a `POST /par`) by every rule
+ * `/authorize` applies before its hand-off, and answers with `accept` (given the `client_id` the
+ * request names) once they pass. A refusal is JSON, never a page or a redirect: the check runs as
+ * a GET `/authorize` without the caller's `Accept`, `Sec-Fetch-Mode` or cookies.
+ */
+export async function validatePushedAuthorization(
+  request: Request,
+  params: URLSearchParams,
+  deps: AuthorizeDeps,
+  accept: (clientId: string) => Promise<Response>
+): Promise<Response> {
+  const headers = new Headers(request.headers);
+  for (const name of ['Accept', 'Sec-Fetch-Mode', 'Cookie']) headers.delete(name);
+  const url = new URL(`${deps.config.endpoints.issuer}${UTS_AUTHORIZE_PATH}`);
+  url.search = params.toString();
+  return await authorize(new Request(url, { method: 'GET', headers }), deps, accept);
+}
+
+/** `pushed`: null for `/authorize`; for `/par`, what answers a request that passes every check. */
+async function authorize(
+  request: Request,
+  deps: AuthorizeDeps,
+  pushed: ((clientId: string) => Promise<Response>) | null
+): Promise<Response> {
   if (request.method !== 'GET' && request.method !== 'POST') {
     return directError(
       request,
@@ -505,7 +550,78 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       });
     }
   }
-  const params = paramsOf(searchParams);
+  let params = paramsOf(searchParams);
+  // RFC 9126 section 4: a pushed `request_uri` stands for its client's pushed request, whose
+  // parameters replace every other one. It is spent here, so the hand-off sees (and its pages
+  // return to) the pushed parameters as an ordinary request. Another `request_uri` stays refused
+  // below as a request object reference.
+  if (pushed === null && params.all('request_uri').some(isPushedRequestUri)) {
+    const requestUri = params.one('request_uri');
+    const pushedClientId = params.one('client_id');
+    if (requestUri.status !== 'present' || pushedClientId.status !== 'present') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'client_id and request_uri are required once'
+      );
+    }
+    const resolution = await resolvePushedRequest(
+      deps.sealKey,
+      deps.grants,
+      pushedClientId.value,
+      requestUri.value,
+      requestNetwork(request).clientIp,
+      Date.now()
+    );
+    if (resolution.status === 'rate_limited') {
+      return prefersHtml(effectiveRequest)
+        ? retryPage(effectiveRequest, 429, resolution.retryAfterSeconds, 'Too many requests.')
+        : withVary(
+            oauthError(
+              'temporarily_unavailable',
+              429,
+              'too many pushed requests from this network',
+              { 'Retry-After': String(resolution.retryAfterSeconds) }
+            )
+          );
+    }
+    if (resolution.status === 'unavailable') {
+      return prefersHtml(effectiveRequest)
+        ? retryPage(
+            effectiveRequest,
+            503,
+            OIDC_RETRY_AFTER_SECONDS,
+            'Sign-in is not available right now.'
+          )
+        : withVary(temporarilyUnavailable(OIDC_RETRY_AFTER_SECONDS));
+    }
+    if (resolution.status === 'failed') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'server_error',
+        'the authorization could not be completed',
+        500
+      );
+    }
+    if (resolution.status === 'refused') {
+      return directError(
+        effectiveRequest,
+        appOriginOf(deps.config.environment),
+        'invalid_request',
+        'request_uri is unknown, expired or already used'
+      );
+    }
+    searchParams = resolution.params;
+    const effectiveUrl = new URL(request.url);
+    effectiveUrl.search = searchParams.toString();
+    effectiveRequest = new Request(effectiveUrl.toString(), {
+      method: 'GET',
+      headers: request.headers,
+    });
+    params = paramsOf(searchParams);
+  }
 
   const clientIdParam = params.one('client_id');
   const redirectParam = params.one('redirect_uri');
@@ -709,7 +825,9 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     return redirect(location);
   };
   const fail = (error: OAuthErrorCode, description: string): Response =>
-    back({ error, error_description: description });
+    pushed === null
+      ? back({ error, error_description: description })
+      : pushedRefusal(error, description);
   /** An error before the hand-off. */
   const refuse = (error: OAuthErrorCode, description: string): Response => {
     if (client.kind !== 'third_party') return fail(error, description);
@@ -995,7 +1113,8 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     const promptCreate = prompts.includes('create');
     const wantsLogin = prompts.includes('login') || promptCreate || maxAge === 0;
     let oidcFreshAfterMs: number | undefined;
-    if (wantsLogin) {
+    // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
+    if (wantsLogin && pushed === null) {
       if (promptNone) {
         // `prompt=none` with `max_age=0`: no existing session can satisfy a fresh login without
         // interaction, and any re-auth cookie is ignored.
@@ -1005,13 +1124,13 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         // creation a live session must not skip: stamp an AES-GCM sealed HttpOnly cookie
         // bound to `(clientId, codeChallenge)` when showing the sign-in page, so only a browser
         // that returned from THIS endpoint's own sign-in prompt with a newer `auth_time` passes.
-        if (deps.oidcReauthKey === undefined) {
+        if (deps.sealKey?.status !== 'on') {
           return refuse(
             'temporarily_unavailable',
             'the authorization service is temporarily unavailable'
           );
         }
-        const sealKey = deps.oidcReauthKey;
+        const sealKey = deps.sealKey.key;
         const stampPurpose = promptCreate ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
         const stamped = await readOidcReauthStamp(
           effectiveRequest,
@@ -1072,22 +1191,24 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     requiredAcr = acrRequest.acr;
   }
   let stepUp: PendingAuthorization['stepUp'];
-  if (requiredAcr !== null && requiredAcr !== UTS_ACR_AAL1) {
+  // A pushed request stamps nothing: `/authorize` runs this once it resolves the request.
+  if (requiredAcr !== null && requiredAcr !== UTS_ACR_AAL1 && pushed === null) {
     const nowMs = Date.now();
     if (oidc?.promptNone === true) {
       stepUp = { acr: requiredAcr, afterMs: nowMs };
     } else {
-      if (deps.oidcReauthKey === undefined) {
+      if (deps.sealKey?.status !== 'on') {
         return refuse(
           'temporarily_unavailable',
           'the authorization service is temporarily unavailable'
         );
       }
+      const reauthKey = deps.sealKey.key;
       const stepUpStampPurpose =
         oidc?.promptCreate === true ? OIDC_CREATE_REAUTH_PURPOSE : OIDC_REAUTH_PURPOSE;
       const stamped = await readOidcReauthStamp(
         effectiveRequest,
-        deps.oidcReauthKey,
+        reauthKey,
         client.clientId,
         challenge.value,
         nowMs,
@@ -1099,7 +1220,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       } else {
         stepUp = { acr: requiredAcr, afterMs: nowMs };
         oidcReauthCookieToSet ??= await oidcReauthSetCookie(
-          deps.oidcReauthKey,
+          reauthKey,
           client.clientId,
           challenge.value,
           nowMs,
@@ -1200,6 +1321,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
     }
   }
 
+  if (pushed !== null) return await pushed(clientIdParam.value);
   const decision = await deps.handoff(effectiveRequest, {
     client,
     redirectUri,

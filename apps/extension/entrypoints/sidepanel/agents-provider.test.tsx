@@ -1,4 +1,4 @@
-/* eslint-disable import/first, jest/no-hooks, jest/no-untyped-mock-factory, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
+/* eslint-disable import/first, jest/max-expects, jest/no-hooks, jest/no-untyped-mock-factory, vitest/no-conditional-in-test, vitest/no-hooks, vitest/prefer-called-once, vitest/prefer-import-in-mock, vitest/prefer-lowercase-title -- test fixture constraints */
 // @vitest-environment jsdom
 
 import { StrictMode } from 'react';
@@ -8,8 +8,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   destroyManager: vi.fn(),
   destroyWebConnection: vi.fn(),
-  retainConnection: vi.fn(() => () => {}),
+  releaseConnection: vi.fn(),
+  retainConnection: vi.fn(),
 }));
+mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
 
 vi.mock('@kilocode/cloud-agent-sdk', () => ({
   createBrowserLifecycleHooks: () => ({}),
@@ -30,7 +32,8 @@ vi.mock('@/src/shared/extension-trpc-client', () => ({
 }));
 
 import type { AccountCredential } from '@/src/shared/account-credential';
-import { ExtensionAgentsProvider } from './agents-provider';
+import { ExtensionAgentsProvider, useExtensionAgents } from './agents-provider';
+import type { ExtensionAgentsContextValue } from './agents-provider';
 
 const credential: AccountCredential = {
   apiBaseUrl: 'https://app.kilo.test',
@@ -44,10 +47,18 @@ const flushMicrotasks = async () => {
   });
 };
 
+const Consumer = ({ capture }: { capture: (value: ExtensionAgentsContextValue) => void }) => {
+  capture(useExtensionAgents());
+  return <div />;
+};
+
 describe('ExtensionAgentsProvider teardown', () => {
   beforeEach(() => {
     mocks.destroyManager.mockReset();
     mocks.destroyWebConnection.mockReset();
+    mocks.releaseConnection.mockReset();
+    mocks.retainConnection.mockReset();
+    mocks.retainConnection.mockReturnValue(mocks.releaseConnection);
   });
 
   it('destroys the manager before the web connection on unmount', async () => {
@@ -84,5 +95,50 @@ describe('ExtensionAgentsProvider teardown', () => {
     await flushMicrotasks();
     expect(mocks.destroyManager).toHaveBeenCalledTimes(1);
     expect(mocks.destroyWebConnection).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes reactive isActive without recreating provider resources', async () => {
+    const captured: ExtensionAgentsContextValue[] = [];
+    const capture = (value: ExtensionAgentsContextValue): void => {
+      captured.push(value);
+    };
+    const { rerender, unmount } = render(
+      <ExtensionAgentsProvider credential={credential} isActive organizationId={null}>
+        <Consumer capture={capture} />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    const active = captured.at(-1)!;
+    expect(active.isActive).toBe(true);
+    expect(mocks.retainConnection).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ExtensionAgentsProvider credential={credential} isActive={false} organizationId={null}>
+        <Consumer capture={capture} />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+
+    const inactive = captured.at(-1)!;
+    expect(inactive.isActive).toBe(false);
+    expect(inactive.manager).toBe(active.manager);
+    expect(inactive.store).toBe(active.store);
+    expect(inactive.trpcClient).toBe(active.trpcClient);
+    expect(inactive.userWebConnection).toBe(active.userWebConnection);
+    expect(mocks.releaseConnection).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <ExtensionAgentsProvider credential={credential} isActive organizationId={null}>
+        <Consumer capture={capture} />
+      </ExtensionAgentsProvider>
+    );
+    await flushMicrotasks();
+    expect(captured.at(-1)!.isActive).toBe(true);
+    expect(captured.at(-1)!.manager).toBe(active.manager);
+    expect(mocks.retainConnection).toHaveBeenCalledTimes(2);
+
+    unmount();
+    await flushMicrotasks();
   });
 });

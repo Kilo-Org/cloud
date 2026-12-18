@@ -50,7 +50,7 @@ export async function dpopThumbprint(key: string): Promise<string> {
   return thumbprint;
 }
 
-export function dpopProof(key: string, endpoint: string): string {
+export function dpopProof(key: string, endpoint: string, serverNonce?: string): string {
   const sk = hexToBytes(key);
   const header = unpadBase64(
     btoa(JSON.stringify({ typ: 'dpop+jwt', alg: 'ES256', jwk: publicJwk(sk) }))
@@ -62,6 +62,7 @@ export function dpopProof(key: string, endpoint: string): string {
         htu: endpoint,
         iat: Math.floor(Date.now() / 1000),
         jti: randomUUID(),
+        ...(serverNonce === undefined ? {} : { nonce: serverNonce }),
       })
     )
   );

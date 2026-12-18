@@ -78,6 +78,16 @@ const EXPECTED: Expected[] = [
       'KILOCODE_JETBRAINS_PRIVATE_KEY_PASSWORD',
       'KILOCODE_JETBRAINS_CERTIFICATE_CHAIN',
     ],
+    dynamic: [
+      {
+        grant: 'github-app-token',
+        installation: 'kilo-maintainer',
+        repositories: ['Kilo-Org/kilocode'],
+        permissions: { members: 'read' },
+        maxPerHour: 12,
+        maxPerRun: 4,
+      },
+    ],
   },
   {
     workload: 'ci-kilocode-release-macos',
@@ -170,6 +180,7 @@ const EXPECTED: Expected[] = [
     ref: MAIN,
     workflows: [
       'outdated-kilo-deps.yml',
+      'publish.yml',
       'stale-alerts-report.yml',
       'stale-bot-pr-notify.yml',
       'v2-upstream-release-notify.yml',

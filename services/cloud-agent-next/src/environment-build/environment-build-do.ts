@@ -56,6 +56,8 @@ import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
 import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
 import { BuildStore, parseBuildInput } from './store.js';
+import { createBuildAuthorityChecker, type BuildAuthorityChecker } from './build-authority.js';
+import type { BuilderRefusal } from './builder-errors.js';
 import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
 import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
@@ -109,6 +111,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   private coordinator: EnvironmentBuildCoordinator | undefined;
   private aws: AwsEnvironmentBuildServices | undefined;
   private nativeScm: NativeBuildScm | undefined;
+  private authority: BuildAuthorityChecker | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -131,9 +134,26 @@ export class EnvironmentBuild extends DurableObject<Env> {
     // A concurrent first caller may have finished meanwhile; its coordinator owns the AWS queue.
     this.coordinator ??= new EnvironmentBuildCoordinator(
       environmentId,
-      this.createDeps(sandboxId, nativeScm)
+      this.createDeps(environmentId, sandboxId, nativeScm)
     );
     return this.coordinator;
+  }
+
+  private authorityChecker(): BuildAuthorityChecker {
+    this.authority ??= createBuildAuthorityChecker({
+      reference: id => readEnvironmentReference(getPgDb(this.env), id),
+      actorAccess: (owner, userId) => environmentActorAccess(getPgDb(this.env), owner, userId),
+    });
+    return this.authority;
+  }
+
+  private async refuseBuild(
+    environmentId: string,
+    buildId: string,
+    reason: BuilderRefusal
+  ): Promise<void> {
+    const coordinator = this.coordinator ?? (await this.coordinatorFor(environmentId));
+    await coordinator.refuseBuild(buildId, reason);
   }
 
   /** Repository aliases of this environment's Cloudflare builders; needs no coordinator. */
@@ -147,6 +167,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
       transaction: write => this.ctx.storage.transactionSync(write),
       environmentId,
       physicalSandboxId,
+      authority: this.authorityChecker(),
+      refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
     });
     return this.nativeScm;
   }
@@ -157,7 +179,11 @@ export class EnvironmentBuild extends DurableObject<Env> {
     if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
-  private createDeps(sandboxId: string, nativeScm: NativeBuildScm): CoordinatorDeps {
+  private createDeps(
+    environmentId: string,
+    sandboxId: string,
+    nativeScm: NativeBuildScm
+  ): CoordinatorDeps {
     const env = this.env;
     const storage = this.ctx.storage;
     const signingSecret = async (): Promise<string> => {
@@ -174,10 +200,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
         transaction: write => storage.transactionSync(write),
         reference: id => readEnvironmentReference(getPgDb(env), id),
         actorAccess: (owner, userId) => environmentActorAccess(getPgDb(env), owner, userId),
-        refuse: async (buildId, reason) => {
-          if (!this.coordinator) throw new Error('Environment build coordinator is unavailable');
-          await this.coordinator.refuseBuild(buildId, reason);
-        },
+        authority: this.authorityChecker(),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
       },
       this.ctx
     );
@@ -448,6 +472,8 @@ export class EnvironmentBuild extends DurableObject<Env> {
         store: this.store,
         environmentId,
         physicalSandboxId: await builderSandboxId(environmentId),
+        authority: this.authorityChecker(),
+        refuse: (buildId, reason) => this.refuseBuild(environmentId, buildId, reason),
         request: input,
       });
     } catch (error) {

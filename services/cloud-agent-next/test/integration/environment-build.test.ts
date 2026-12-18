@@ -1,4 +1,5 @@
 import { resolveBuilderSnapshotBase } from '../../src/environment-build/builder-snapshot-base.js';
+import { createBuildAuthorityChecker } from '../../src/environment-build/build-authority.js';
 import { createBuilderPreparation } from '../../src/environment-build/builder-preparation.js';
 import { createBuilderLifecycleState } from '../../src/environment-build/builder-state.js';
 import {
@@ -177,10 +178,15 @@ async function setup(): Promise<Harness> {
       store: BuildStore;
       coordinator?: EnvironmentBuildCoordinator;
       env: { GIT_TOKEN_SERVICE?: unknown };
+      authority?: ReturnType<typeof createBuildAuthorityChecker>;
       nativeScmFor(environmentId: string): Promise<NativeBuildScm>;
     };
     await host.initialized;
     host.env.GIT_TOKEN_SERVICE = harness.broker;
+    host.authority = createBuildAuthorityChecker({
+      reference: async () => (harness.environment.deleted ? null : reference(harness)),
+      actorAccess: async () => harness.environment.access,
+    });
     const nativeScm = await host.nativeScmFor(environmentId);
     const deps: CoordinatorDeps = {
       networkSecretExcludedUrls: () => [],
@@ -442,6 +448,58 @@ describe('network secrets for environment builds', () => {
     );
     expect(retained).toBeNull();
   });
+
+  it('denies cached network secrets when live actor access is revoked and refuses the build', async () => {
+    const fixture = await networkSecretFixture();
+    const h = await setup();
+    h.networkSecrets = networkSecretsSchema.parse(fixture.snapshot);
+    const { buildId, auth } = await readyBuild(h);
+    const input = await h.stub.runnerInput(auth);
+    if ('refused' in input) throw new Error('Builder input refused');
+    const alias = input.env.SERVICE_TOKEN;
+    await runInDurableObject(h.stub, async instance => {
+      const host = instance as unknown as {
+        env: {
+          AGENT_ENV_VARS_PRIVATE_KEY?: string;
+          WORKER_URL?: string;
+          KILOCODE_BACKEND_BASE_URL?: string;
+          KILO_OPENROUTER_BASE?: string;
+          KILO_SESSION_INGEST_URL?: string;
+        };
+      };
+      Object.assign(host.env, {
+        AGENT_ENV_VARS_PRIVATE_KEY: fixture.privateKeyPem,
+        WORKER_URL: 'https://worker.example.com',
+        KILOCODE_BACKEND_BASE_URL: 'https://backend.example.com',
+        KILO_OPENROUTER_BASE: 'https://provider.example.com',
+        KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
+      });
+    });
+    const request = {
+      credential: alias,
+      outboundContainerId: env.SANDBOX_CONTAINERS.idFromName(
+        await builderSandboxId(h.environmentId)
+      ).toString(),
+      url: 'https://api.example.com/',
+      method: 'GET',
+    };
+    await expect(resolveOutboundCredential(env, request)).resolves.toMatchObject({
+      type: 'network',
+      key: 'SERVICE_TOKEN',
+      value: fixture.value,
+    });
+
+    h.environment.access = 'none';
+    await expect(resolveOutboundCredential(env, request)).resolves.toBeNull();
+    await drive(h);
+    expect((await status(h)).latestBuild).toMatchObject({
+      buildId,
+      state: 'failed',
+      failureReason: 'actor_unauthorized',
+    });
+    h.environment.access = 'manage';
+    await expect(resolveOutboundCredential(env, request)).resolves.toBeNull();
+  });
 });
 
 describe('repository aliases for Cloudflare builders', () => {
@@ -532,6 +590,45 @@ describe('repository aliases for Cloudflare builders', () => {
     await drive(h);
     expect((await status(h)).latestBuild).toMatchObject({ state: 'succeeded' });
   });
+
+  it.each([
+    [
+      'actor access is revoked',
+      (h: Harness) => {
+        h.environment.access = 'none';
+      },
+      'failed',
+      'actor_unauthorized',
+    ],
+    [
+      'the environment is deleted',
+      (h: Harness) => {
+        h.environment.deleted = true;
+      },
+      'obsolete',
+      'environment_deleted',
+    ],
+    [
+      'the configuration changes',
+      (h: Harness) => {
+        h.environment.revision = 2;
+      },
+      'obsolete',
+      'configuration_changed',
+    ],
+  ] as const)(
+    'denies repository alias resolution when %s and refuses the build',
+    async (_label, mutate, state, failureReason) => {
+      const h = await setup();
+      const { buildId, auth } = await readyBuild(h);
+      const alias = await deliveredAlias(h, auth);
+      mutate(h);
+
+      expect(await resolveOutboundCredential(env, await aliasRequest(h, alias))).toBeNull();
+      await drive(h);
+      expect((await status(h)).latestBuild).toMatchObject({ buildId, state, failureReason });
+    }
+  );
 
   it('refuses another build alias and an alias of a build that left preparing', async () => {
     const h = await setup();

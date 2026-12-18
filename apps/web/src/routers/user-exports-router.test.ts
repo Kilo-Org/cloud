@@ -10,6 +10,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   magic_link_tokens,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   user_data_exports,
   type User,
@@ -39,9 +40,21 @@ jest.mock('@/lib/user-data-export-worker-client', () => {
     requestUserDataExportDownload: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
+  const actual = jest.requireActual<
+    typeof import('@kilocode/web-shared/lib/organizations/organization-sso-policy')
+  >('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+  return {
+    ...actual,
+    resolveEffectiveOrganizationSsoPolicies: jest.fn((ids: readonly string[]) =>
+      actual.resolveEffectiveOrganizationSsoPolicies(ids)
+    ),
+  };
+});
 
 import { isDataExportDownloadCodeRateLimited } from '@/lib/auth/data-export-download-code-rate-limit';
 import { sendDataExportDownloadCodeEmail } from '@kilocode/web-shared/lib/email';
+import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
@@ -51,6 +64,7 @@ const mockRateLimited = jest.mocked(isDataExportDownloadCodeRateLimited);
 const mockSendCode = jest.mocked(sendDataExportDownloadCodeEmail);
 const mockWorkerDownload = jest.mocked(requestUserDataExportDownload);
 const mockWorkerDispatch = jest.mocked(dispatchUserDataExport);
+const mockResolveSsoPolicies = jest.mocked(resolveEffectiveOrganizationSsoPolicies);
 
 const OWNER_EMAIL = 'data-export-owner@admin.example.com';
 
@@ -989,5 +1003,231 @@ describe('user exports router guards and serialization', () => {
     await expect(
       caller.userExports.createDownload({ exportId: expired.id, ...unusedCode })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+});
+
+describe('user exports organization scope and SSO policy', () => {
+  async function createSsoOrganization(name: string, ownerId: string) {
+    const organization = await createTestOrganization(name, ownerId, 0);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `${crypto.randomUUID()}.sso.example`,
+    });
+    return organization;
+  }
+
+  function utsCaller(interactiveSso: {
+    amr: readonly string[] | undefined;
+    ssoOrganizationId?: string;
+  }) {
+    return userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: true,
+      userBearerFamily: 'uts',
+      utsGrant: {
+        sid: 'export-test-session',
+        issuedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+      utsInteractiveSso: interactiveSso,
+    });
+  }
+
+  it('hides SSO-enforced organizations and their exports from non-SSO browser sessions', async () => {
+    const organization = await createSsoOrganization('Export SSO Hidden', owner.id);
+    const organizationExportId = await insertReadyOrganizationExport(owner.id, organization.id);
+    const personalExportId = await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    const offered = await caller.exportableOrganizations();
+    expect(offered.organizations.map(item => item.id)).not.toContain(organization.id);
+
+    const listed = await caller.list();
+    expect(listed.exports.map(record => record.id)).not.toContain(organizationExportId);
+    expect(listed.exports.map(record => record.id)).toContain(personalExportId);
+
+    // A cursor naming the hidden organization export resolves under the same predicate.
+    await expect(caller.list({ cursor: organizationExportId })).resolves.toEqual({
+      exports: [],
+      nextCursor: null,
+    });
+  });
+
+  it('admits matching browser and UTS interactive SSO sessions and rejects non-matching ones', async () => {
+    const organization = await createSsoOrganization('Export SSO Match', owner.id);
+    const exportId = await insertReadyOrganizationExport(owner.id, organization.id);
+
+    const nonSsoUts = utsCaller({ amr: ['pwd'] });
+    expect(
+      (await nonSsoUts.exportableOrganizations()).organizations.map(item => item.id)
+    ).not.toContain(organization.id);
+    expect((await nonSsoUts.list()).exports.map(record => record.id)).not.toContain(exportId);
+
+    const wrongUts = utsCaller({
+      amr: ['sso'],
+      ssoOrganizationId: crypto.randomUUID(),
+    });
+    expect(
+      (await wrongUts.exportableOrganizations()).organizations.map(item => item.id)
+    ).not.toContain(organization.id);
+
+    const matchingUts = utsCaller({ amr: ['sso'] });
+    expect(
+      (await matchingUts.exportableOrganizations()).organizations.map(item => item.id)
+    ).toContain(organization.id);
+    expect((await matchingUts.list()).exports.map(record => record.id)).toContain(exportId);
+
+    const wrongBrowser = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: { ssoOrganizationId: crypto.randomUUID() },
+    });
+    expect(
+      (await wrongBrowser.exportableOrganizations()).organizations.map(item => item.id)
+    ).not.toContain(organization.id);
+
+    const matchingBrowser = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: { ssoOrganizationId: organization.id },
+    });
+    expect(
+      (await matchingBrowser.exportableOrganizations()).organizations.map(item => item.id)
+    ).toContain(organization.id);
+    expect((await matchingBrowser.list()).exports.map(record => record.id)).toContain(exportId);
+  });
+
+  it('applies inherited parent SSO policy to child organizations', async () => {
+    const parent = await createSsoOrganization('Export SSO Parent', owner.id);
+    const child = await createTestOrganization('Export SSO Child', stranger.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    const childExportId = await insertReadyOrganizationExport(owner.id, child.id);
+
+    const nonSso = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+    expect(
+      (await nonSso.exportableOrganizations()).organizations.map(item => item.id)
+    ).not.toContain(child.id);
+    expect((await nonSso.list()).exports.map(record => record.id)).not.toContain(childExportId);
+
+    const matching = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: { ssoOrganizationId: parent.id },
+    });
+    expect((await matching.exportableOrganizations()).organizations.map(item => item.id)).toContain(
+      child.id
+    );
+    expect((await matching.list()).exports.map(record => record.id)).toContain(childExportId);
+  });
+
+  it('excludes misconfigured SSO policies even with matching provenance', async () => {
+    const parent = await createSsoOrganization('Export SSO Conflict Parent', owner.id);
+    const child = await createTestOrganization('Export SSO Conflict Child', stranger.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+    await db.insert(organization_sso_domains).values({
+      organization_id: child.id,
+      domain: `${crypto.randomUUID()}.conflict.example`,
+    });
+
+    const matchingParent = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: { ssoOrganizationId: parent.id },
+    });
+    expect(
+      (await matchingParent.exportableOrganizations()).organizations.map(item => item.id)
+    ).not.toContain(child.id);
+  });
+
+  it.each(['signedOrganizationId', 'utsSignedOrganizationId'] as const)(
+    'limits %s credentials to the signed organization and excludes personal exports',
+    async field => {
+      const signedOrganization = await createTestOrganization('Export Signed Org', owner.id, 0);
+      const foreignOrganization = await createTestOrganization('Export Foreign Org', owner.id, 0);
+      const signedExportId = await insertReadyOrganizationExport(owner.id, signedOrganization.id);
+      const foreignExportId = await insertReadyOrganizationExport(owner.id, foreignOrganization.id);
+      const personalExportId = await insertReadyExport(owner.id);
+      const caller = userExportsRouter.createCaller({
+        user: owner,
+        authViaToken: false,
+        [field]:
+          field === 'signedOrganizationId'
+            ? signedOrganization.id.toUpperCase()
+            : signedOrganization.id,
+      });
+
+      await expect(caller.exportableOrganizations()).resolves.toEqual({
+        organizations: [{ id: signedOrganization.id, name: 'Export Signed Org' }],
+      });
+      const listed = await caller.list();
+      expect(listed.exports.map(record => record.id)).toEqual([signedExportId]);
+      expect(listed.exports.map(record => record.id)).not.toContain(foreignExportId);
+      expect(listed.exports.map(record => record.id)).not.toContain(personalExportId);
+      await expect(caller.list({ cursor: foreignExportId })).resolves.toEqual({
+        exports: [],
+        nextCursor: null,
+      });
+    }
+  );
+
+  it('returns no exports for an organization-scoped credential with no admitted organization', async () => {
+    const unownedOrganization = await createTestOrganization('Export Unowned Org', stranger.id, 0);
+    await insertReadyExport(owner.id);
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      signedOrganizationId: unownedOrganization.id,
+    });
+
+    await expect(caller.exportableOrganizations()).resolves.toEqual({
+      organizations: [],
+    });
+    await expect(caller.list()).resolves.toEqual({
+      exports: [],
+      nextCursor: null,
+    });
+  });
+
+  it('offers no organizations to a personal-scope-only credential', async () => {
+    const organization = await createTestOrganization('Export Personal Scope Org', owner.id, 0);
+    const offered = await __test__.exportableOrganizations({
+      user: owner,
+      utsPersonalScopeOnly: true,
+    });
+    expect(offered.map(item => item.id)).not.toContain(organization.id);
+    expect(offered).toEqual([]);
+  });
+
+  it('fails closed when SSO policy resolution is unavailable', async () => {
+    await createSsoOrganization('Export SSO Unavailable', owner.id);
+    mockResolveSsoPolicies
+      .mockRejectedValueOnce(new Error('sso policy unavailable'))
+      .mockRejectedValueOnce(new Error('sso policy unavailable'));
+    const caller = userExportsRouter.createCaller({
+      user: owner,
+      authViaToken: false,
+      browserSso: {},
+    });
+
+    await expect(caller.exportableOrganizations()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    await expect(caller.list()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
   });
 });

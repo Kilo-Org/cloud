@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { validateGitCommitForSigning } from '@kilocode/encryption';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
@@ -68,17 +69,58 @@ function owner(env: Env, grant: AwsStackProxyGrant) {
   };
 }
 
+type Uint8ArrayWithFromBase64 = Uint8ArrayConstructor & {
+  fromBase64?: (base64: string) => Uint8Array;
+};
+
+const BASE64_WHITESPACE_TEST = /[\t\n\f\r ]/;
+const BASE64_WHITESPACE = /[\t\n\f\r ]+/g;
+
 function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
-  return bytes;
+  const fromBase64 = (Uint8Array as Uint8ArrayWithFromBase64).fromBase64;
+  if (typeof fromBase64 === 'function') return fromBase64(value);
+  // Match atob and Uint8Array.fromBase64: ignore ASCII whitespace and allow unpadded input.
+  const normalized = BASE64_WHITESPACE_TEST.test(value)
+    ? value.replace(BASE64_WHITESPACE, '')
+    : value;
+  const len = normalized.length;
+  if (len === 0) return new Uint8Array(0);
+  if (
+    len % 4 === 1 ||
+    Buffer.byteLength(normalized, 'utf8') !== len ||
+    normalized.includes('-') ||
+    normalized.includes('_')
+  ) {
+    throw new Error('Invalid base64 payload');
+  }
+  const firstPad = normalized.indexOf('=');
+  let padCount = 0;
+  if (firstPad !== -1) {
+    if (
+      len % 4 !== 0 ||
+      firstPad < len - 2 ||
+      (firstPad === len - 2 && normalized.charCodeAt(len - 1) !== 61)
+    ) {
+      throw new Error('Invalid base64 payload');
+    }
+    padCount = len - firstPad;
+  }
+  const decoded = Buffer.from(normalized, 'base64');
+  const expectedLen = Math.floor(((len - padCount) * 3) / 4);
+  if (decoded.byteLength !== expectedLen) {
+    throw new Error('Invalid base64 payload');
+  }
+  // Buffer.from can return a view into Node's shared pool; expose standalone bytes.
+  return decoded.byteOffset === 0 && decoded.buffer.byteLength === decoded.byteLength
+    ? new Uint8Array(decoded.buffer, 0, decoded.byteLength)
+    : new Uint8Array(decoded);
 }
 
 async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
-  message: Extract<ProxyRequest, { type: 'scm' }>
+  message: Extract<ProxyRequest, { type: 'scm' }>,
+  ctx?: SecretsExecutionContext
 ): Promise<ScmDecision> {
   const presented = new Map(message.headers);
   const admission: ControlPlaneScmForwardAdmissionResult = await owner(env, grant).admitScm({
@@ -103,21 +145,24 @@ async function decideScm(
           ? PUBLIC_SCM_DOWNLOAD_HEADERS
           : message.headers,
     };
+  let body: { contentType: string; body: Uint8Array } | undefined;
+  if (message.body !== undefined) {
+    const decoded = decodeBase64(message.body.base64);
+    // Do not retain the base64 string alongside the decoded bytes across downstream RPCs.
+    message.body.base64 = '';
+    body = { contentType: message.body.contentType, body: decoded };
+  }
+  const rpcAuth = await gitTokenRpcAuth(env, 'cloud-agent', ctx);
   const redeemed = await redeemScmCapabilityHeaders(
     {
       method: message.method,
       url: message.url,
-      ...(message.body === undefined
-        ? {}
-        : {
-            contentType: message.body.contentType,
-            body: decodeBase64(message.body.base64),
-          }),
+      ...(body === undefined ? {} : body),
     },
     env.GIT_TOKEN_SERVICE,
     { provider: admission.authority.provider, capability: admission.authority.capability },
     admission.authority.outboundContainerId,
-    await gitTokenRpcAuth(env, 'cloud-agent')
+    rpcAuth
   );
   if (!redeemed) return { kind: 'deny', status: 502 };
   return {
@@ -190,6 +235,8 @@ async function answerGitSign(
   } catch {
     return deny(400, 'malformed_payload');
   }
+  // Do not retain the base64 string alongside the decoded bytes across downstream RPCs.
+  message.commit.base64 = '';
   // A malformed commit or a tag object must cost no session read and no quota.
   const validation = validateGitCommitForSigning(commitBytes);
   if (!validation.ok) return deny(400, validation.reason);
@@ -334,7 +381,7 @@ export async function answerStackProxyRequest(
   }
   let result: ScmDecision = { kind: 'deny', status: 403 };
   try {
-    if (grant) result = await decideScm(env, grant, message);
+    if (grant) result = await decideScm(env, grant, message, ctx);
   } catch (error) {
     // Error messages can carry the target URL; log only the error class.
     logger

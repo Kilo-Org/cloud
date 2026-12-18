@@ -58,9 +58,11 @@ export async function readFirstPageStreamState(
     return { watermarkEventId: null, preparationAttempts: [] };
   }
 
-  const scopedOrganizationId = organizationId ?? undefined;
   const [watermarkEventId, preparationAttempts] = await Promise.all([
-    client.getSession(cloudAgentSessionId, scopedOrganizationId).then(
+    (organizationId === null
+      ? client.getSession(cloudAgentSessionId)
+      : client.getSession(cloudAgentSessionId, organizationId)
+    ).then(
       session => session.latestEventId ?? null,
       (error: unknown) => {
         warn('watermark', cloudAgentSessionId, error);
@@ -68,12 +70,13 @@ export async function readFirstPageStreamState(
       }
     ),
     // A worker without this read rejects it; the stream still sends the rows.
-    client
-      .getPreparationAttempts(cloudAgentSessionId, scopedOrganizationId)
-      .catch((error: unknown) => {
-        warn('preparation attempts', cloudAgentSessionId, error);
-        return [];
-      }),
+    (organizationId === null
+      ? client.getPreparationAttempts(cloudAgentSessionId)
+      : client.getPreparationAttempts(cloudAgentSessionId, organizationId)
+    ).catch((error: unknown) => {
+      warn('preparation attempts', cloudAgentSessionId, error);
+      return [];
+    }),
   ]);
   return { watermarkEventId, preparationAttempts };
 }

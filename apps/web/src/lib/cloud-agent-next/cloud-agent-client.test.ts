@@ -19,7 +19,6 @@ import { UNCONFIRMED_MESSAGE_SEND_MESSAGE } from '@kilocode/app-shared/cloud-age
 import { ServiceSenderCredentialError } from '@kilocode/web-shared/lib/service-sender-auth';
 import { currentWorkerCallScope } from './worker-call-scope';
 import { CLOUD_AGENT_NEXT_CANONICAL_URL } from './sender-auth';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
 import type {
   GetWorktreeFileOutput,
@@ -49,10 +48,12 @@ const mockGetWorktreeFile =
 import type * as SentryModule from '@sentry/nextjs';
 import type { SandboxStatusSnapshot } from '@/routers/cloud-agent-next-schemas';
 
+const mockGetEnvVariable = jest.fn((name: string) =>
+  name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
+);
+
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: jest.fn((name: string) =>
-    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? '')
-  ),
+  getEnvVariable: mockGetEnvVariable,
 }));
 
 jest.mock('@trpc/client', () => ({
@@ -914,7 +915,7 @@ it('sends a forwarded UTS preparation read to the canonical Worker for its organ
   mockCreateTRPCClient.mockReturnValueOnce({
     getPreparationAttempts: { query: getPreparationAttempts },
   });
-  jest.mocked(getEnvVariable).mockReturnValueOnce(CLOUD_AGENT_NEXT_CANONICAL_URL);
+  mockGetEnvVariable.mockReturnValueOnce(CLOUD_AGENT_NEXT_CANONICAL_URL);
   const { CloudAgentNextClient } =
     jest.requireActual<typeof CloudAgentClientModule>('./cloud-agent-client');
   const client = new CloudAgentNextClient('synthetic-uts-token', { forwardedUtsBearer: true });

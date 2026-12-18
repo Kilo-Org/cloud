@@ -17,11 +17,7 @@ export function enkryptFor(
   snapshot: EnkryptBenchmarks,
   id: string
 ): EnkryptPublishedBenchmark | undefined {
-  if (
-    !snapshot ||
-    !isModelStatsSnapshotFresh(snapshot) ||
-    id.startsWith(KILO_AUTO_MODEL_PREFIX)
-  ) {
+  if (!snapshot || !isModelStatsSnapshotFresh(snapshot) || id.startsWith(KILO_AUTO_MODEL_PREFIX)) {
     return undefined;
   }
   const entry = lookupModelWithKiloGatewayFallback(id, candidate =>

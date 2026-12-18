@@ -99,7 +99,11 @@ describe('conversation history button', () => {
   });
 
   it('does no virtualizer or timestamp work while closed across streaming prop updates', () => {
-    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
+    const formatSpy = vi.spyOn(
+      Intl.DateTimeFormat.prototype as { readonly format: unknown },
+      'format',
+      'get'
+    );
     const conversations = [
       makeConversation('conversation-1', '2025-01-02T15:04:00.000Z'),
       makeConversation('conversation-2', 'not-a-date'),
@@ -152,7 +156,11 @@ describe('conversation history button', () => {
   it('renders open badges, formatted timestamps, and invalid-date output when open', () => {
     const validUpdatedAt = '2025-01-02T15:04:00.000Z';
     const formattedUpdatedAt = historyFormatter.format(new Date(validUpdatedAt));
-    const formatSpy = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
+    const formatSpy = vi.spyOn(
+      Intl.DateTimeFormat.prototype as { readonly format: unknown },
+      'format',
+      'get'
+    );
     const conversations = [
       makeConversation('conversation-1', validUpdatedAt, 'First'),
       makeConversation('conversation-2', 'not-a-date', 'Second'),
@@ -160,7 +168,7 @@ describe('conversation history button', () => {
     ];
     const store: StoredAgentConversationStore = {
       activeConversationId: 'conversation-1',
-      conversations: [conversations[0]],
+      conversations: conversations.slice(0, 1),
       openConversationIds: ['conversation-1', 'stale-conversation', 'conversation-3'],
     };
     const { container } = renderHistoryButton({ conversations, conversationStore: store });

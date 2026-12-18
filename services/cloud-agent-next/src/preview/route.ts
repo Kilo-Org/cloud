@@ -84,6 +84,9 @@ export const PREVIEW_HEADER_MAX_COUNT = 40;
 export const PREVIEW_HEADER_NAME_MAX_LENGTH = 128;
 export const PREVIEW_HEADER_VALUE_MAX_LENGTH = 8_192;
 
+export const PREVIEW_PROXY_LOOKUP_TTL_MS = 2_000;
+export const PREVIEW_PROXY_LOOKUP_MAX_ENTRIES = 256;
+
 export type PreviewSessionStub = {
   resolvePreviewTarget(): Promise<ResolvedPreviewTarget>;
 };
@@ -135,6 +138,345 @@ const defaultPreviewRouteDeps: PreviewRouteDeps = {
   consumeTicketNonce: consumeStreamTicketNonce,
   fetchUpstream: fetchPreviewUpstream,
 };
+
+type ProxyLookupOutcome =
+  | { status: 'ok'; target: ResolvedPreviewTarget }
+  | { status: 'access_error'; error: unknown }
+  | { status: 'target_error'; error: unknown };
+
+type ProxyLookupResult = ProxyLookupOutcome & { fromCache: boolean };
+
+type CredentialOutcome =
+  | { status: 'ok' }
+  | { status: 'denied' }
+  | { status: 'forbidden' }
+  | { status: 'unavailable' };
+
+type UtsVerifyAnswer = Awaited<ReturnType<typeof verifyUtsPreviewSession>>;
+
+type CachedProxyLookup = {
+  outcome: { status: 'ok'; target: ResolvedPreviewTarget };
+  targetId: string;
+  expiresAtMs: number;
+  epoch: number;
+  globalEpoch: number;
+  targetGlobalEpoch: number;
+};
+
+type AccessInflightEntry = {
+  promise: Promise<ProxyLookupOutcome>;
+  targetId: string | null;
+  invalidated: boolean;
+  epoch: number;
+  globalEpoch: number;
+  targetGlobalEpoch: number;
+};
+
+type PreviewLookupState = {
+  cache: Map<string, CachedProxyLookup>;
+  accessInflight: Map<string, AccessInflightEntry>;
+  credentialInflight: Map<string, Promise<CredentialOutcome>>;
+  utsInflight: Map<string, Promise<UtsVerifyAnswer>>;
+  epoch: number;
+};
+
+const previewLookupStates = new WeakMap<PreviewRouteDeps, PreviewLookupState>();
+let previewLookupGlobalEpoch = 0;
+const previewLookupTargetGlobalEpochs = new Map<string, number>();
+
+function previewLookupTargetGlobalEpoch(targetId: string | null): number {
+  return targetId === null ? 0 : (previewLookupTargetGlobalEpochs.get(targetId) ?? 0);
+}
+
+function bumpPreviewLookupTargetGlobalEpoch(targetId: string): void {
+  if (
+    !previewLookupTargetGlobalEpochs.has(targetId) &&
+    previewLookupTargetGlobalEpochs.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES
+  ) {
+    // Resetting the epoch map bounds memory and still invalidates every cached
+    // entry and in-flight write-back captured under the old global epoch.
+    previewLookupGlobalEpoch += 1;
+    previewLookupTargetGlobalEpochs.clear();
+  }
+  previewLookupTargetGlobalEpochs.set(targetId, previewLookupTargetGlobalEpoch(targetId) + 1);
+}
+
+function previewLookupState(deps: PreviewRouteDeps): PreviewLookupState {
+  let state = previewLookupStates.get(deps);
+  if (state === undefined) {
+    state = {
+      cache: new Map(),
+      accessInflight: new Map(),
+      credentialInflight: new Map(),
+      utsInflight: new Map(),
+      epoch: 0,
+    };
+    previewLookupStates.set(deps, state);
+  }
+  return state;
+}
+
+/**
+ * Drops cached proxy access+target lookups. An epoch bump also blocks any
+ * already-in-flight lookup from writing stale data back into the cache.
+ */
+export function invalidatePreviewProxyLookup(targetId?: string, deps?: PreviewRouteDeps): void {
+  if (deps === undefined) {
+    if (targetId === undefined) {
+      previewLookupGlobalEpoch += 1;
+      previewLookupTargetGlobalEpochs.clear();
+    } else {
+      bumpPreviewLookupTargetGlobalEpoch(targetId);
+    }
+    return;
+  }
+  const state = previewLookupStates.get(deps);
+  if (state === undefined) return;
+  if (targetId === undefined) {
+    state.epoch += 1;
+    state.cache.clear();
+    for (const entry of state.accessInflight.values()) entry.invalidated = true;
+    state.accessInflight.clear();
+    return;
+  }
+  for (const [key, entry] of state.cache) {
+    if (entry.targetId === targetId) state.cache.delete(key);
+  }
+  for (const [key, entry] of state.accessInflight) {
+    if (entry.targetId === targetId) {
+      entry.invalidated = true;
+      state.accessInflight.delete(key);
+    }
+  }
+}
+
+function proxyLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
+  return JSON.stringify({
+    kind: claims.worktreeId !== undefined ? 'worktree' : 'session',
+    targetId: previewTargetId(claims),
+    userId: claims.userId,
+    organizationId: claims.organizationId ?? null,
+    hostSuffix: env.PREVIEW_HOST_SUFFIX,
+    environment: env.ENVIRONMENT,
+  });
+}
+
+function cachedLookupValid(
+  state: PreviewLookupState,
+  entry: CachedProxyLookup,
+  now: number
+): boolean {
+  return (
+    entry.expiresAtMs > now &&
+    entry.epoch === state.epoch &&
+    entry.globalEpoch === previewLookupGlobalEpoch &&
+    entry.targetGlobalEpoch === previewLookupTargetGlobalEpoch(entry.targetId)
+  );
+}
+
+function readCachedProxyLookup(
+  state: PreviewLookupState,
+  key: string
+): CachedProxyLookup | undefined {
+  const entry = state.cache.get(key);
+  if (entry === undefined) return undefined;
+  if (!cachedLookupValid(state, entry, Date.now())) {
+    state.cache.delete(key);
+    return undefined;
+  }
+  // Refresh the LRU position.
+  state.cache.delete(key);
+  state.cache.set(key, entry);
+  return entry;
+}
+
+function writeCachedProxyLookup(
+  state: PreviewLookupState,
+  key: string,
+  outcome: { status: 'ok'; target: ResolvedPreviewTarget },
+  targetId: string,
+  expiresAtMs: number | undefined,
+  captured: { epoch: number; globalEpoch: number; targetGlobalEpoch: number }
+): void {
+  const now = Date.now();
+  if (
+    captured.epoch !== state.epoch ||
+    captured.globalEpoch !== previewLookupGlobalEpoch ||
+    captured.targetGlobalEpoch !== previewLookupTargetGlobalEpoch(targetId)
+  ) {
+    return;
+  }
+  const ttlExpiry = now + PREVIEW_PROXY_LOOKUP_TTL_MS;
+  const expiry = expiresAtMs === undefined ? ttlExpiry : Math.min(ttlExpiry, expiresAtMs);
+  if (expiry <= now) return;
+  for (const [cachedKey, entry] of state.cache) {
+    if (!cachedLookupValid(state, entry, now)) state.cache.delete(cachedKey);
+  }
+  state.cache.delete(key);
+  while (state.cache.size >= PREVIEW_PROXY_LOOKUP_MAX_ENTRIES) {
+    const oldest = state.cache.keys().next().value;
+    if (oldest === undefined) break;
+    state.cache.delete(oldest);
+  }
+  state.cache.set(key, {
+    outcome,
+    targetId,
+    expiresAtMs: expiry,
+    epoch: captured.epoch,
+    globalEpoch: captured.globalEpoch,
+    targetGlobalEpoch: captured.targetGlobalEpoch,
+  });
+}
+
+async function resolveProxyAccessAndTargetLive(
+  claims: PreviewEntryClaims | PreviewClaims,
+  env: Env,
+  deps: PreviewRouteDeps
+): Promise<ProxyLookupOutcome> {
+  const [access, target] = await Promise.allSettled([
+    validateClaimsAccess(claims, env, deps),
+    resolveClaimsTarget(claims, env, deps),
+  ]);
+  if (access.status === 'rejected') return { status: 'access_error', error: access.reason };
+  if (target.status === 'rejected') return { status: 'target_error', error: target.reason };
+  return { status: 'ok', target: target.value };
+}
+
+async function resolveProxyAccessAndTarget(
+  claims: PreviewEntryClaims | PreviewClaims,
+  env: Env,
+  deps: PreviewRouteDeps,
+  expiresAtMs: number | undefined,
+  cache: boolean
+): Promise<ProxyLookupResult> {
+  const state = previewLookupState(deps);
+  const key = proxyLookupKey(claims, env);
+  if (cache) {
+    const cached = readCachedProxyLookup(state, key);
+    if (cached !== undefined) return { ...cached.outcome, fromCache: true };
+  }
+  const targetId = previewTargetId(claims);
+  const captured = {
+    epoch: state.epoch,
+    globalEpoch: previewLookupGlobalEpoch,
+    targetGlobalEpoch: previewLookupTargetGlobalEpoch(targetId),
+  };
+  let inflight = state.accessInflight.get(key);
+  if (
+    inflight !== undefined &&
+    (inflight.invalidated ||
+      inflight.epoch !== captured.epoch ||
+      inflight.globalEpoch !== captured.globalEpoch ||
+      inflight.targetGlobalEpoch !== captured.targetGlobalEpoch)
+  ) {
+    state.accessInflight.delete(key);
+    inflight = undefined;
+  }
+  if (inflight === undefined) {
+    const created: AccessInflightEntry = {
+      promise: resolveProxyAccessAndTargetLive(claims, env, deps).then(outcome => {
+        if (
+          cache &&
+          !created.invalidated &&
+          outcome.status === 'ok' &&
+          outcome.target.status === 'ok' &&
+          targetId !== null
+        ) {
+          writeCachedProxyLookup(state, key, outcome, targetId, expiresAtMs, captured);
+        }
+        return outcome;
+      }),
+      targetId,
+      invalidated: false,
+      ...captured,
+    };
+    state.accessInflight.set(key, created);
+    created.promise
+      .finally(() => {
+        if (state.accessInflight.get(key) === created) state.accessInflight.delete(key);
+      })
+      .catch(() => {});
+    inflight = created;
+  }
+  return { ...(await inflight.promise), fromCache: false };
+}
+
+function credentialLookupKey(claims: PreviewEntryClaims | PreviewClaims, env: Env): string {
+  return JSON.stringify({
+    userId: claims.userId,
+    organizationId: claims.organizationId ?? null,
+    credential: claims.credential,
+    hostSuffix: env.PREVIEW_HOST_SUFFIX,
+    environment: env.ENVIRONMENT,
+  });
+}
+
+function revalidatePreviewCredentialCoalesced(
+  claims: PreviewEntryClaims | PreviewClaims,
+  env: Env,
+  deps: PreviewRouteDeps,
+  ctx?: SecretsExecutionContext
+): Promise<CredentialOutcome> {
+  const credential = claims.credential;
+  if (credential === undefined) return Promise.resolve({ status: 'ok' });
+  const state = previewLookupState(deps);
+  const key = credentialLookupKey(claims, env);
+  const existing = state.credentialInflight.get(key);
+  if (existing !== undefined) return existing;
+  const created = (async (): Promise<CredentialOutcome> => {
+    try {
+      const valid = await revalidatePreviewCredential(
+        env,
+        {
+          userId: claims.userId,
+          orgId: claims.organizationId ?? null,
+        },
+        credential,
+        ctx
+      );
+      return valid ? { status: 'ok' } : { status: 'denied' };
+    } catch (error) {
+      if (error instanceof V1Failure && error.status === 403) return { status: 'forbidden' };
+      return { status: 'unavailable' };
+    }
+  })();
+  state.credentialInflight.set(key, created);
+  created
+    .finally(() => {
+      if (state.credentialInflight.get(key) === created) state.credentialInflight.delete(key);
+    })
+    .catch(() => {});
+  return created;
+}
+
+function verifyUtsPreviewSessionCoalesced(
+  env: Env,
+  credential: string,
+  host: string,
+  match: PreviewHostMatch,
+  deps: PreviewRouteDeps,
+  ctx?: SecretsExecutionContext
+): Promise<UtsVerifyAnswer> {
+  const state = previewLookupState(deps);
+  const key = JSON.stringify({
+    credential,
+    host,
+    targetId: previewTargetId(match),
+    port: match.port,
+    hostSuffix: env.PREVIEW_HOST_SUFFIX,
+    environment: env.ENVIRONMENT,
+  });
+  const existing = state.utsInflight.get(key);
+  if (existing !== undefined) return existing;
+  const created = verifyUtsPreviewSession(env, credential, host, match, ctx);
+  state.utsInflight.set(key, created);
+  created
+    .finally(() => {
+      if (state.utsInflight.get(key) === created) state.utsInflight.delete(key);
+    })
+    .catch(() => {});
+  return created;
+}
 
 function fixed(status: number, message: string, retryAfter = false): Response {
   const headers = new Headers({ 'Content-Type': 'text/plain; charset=utf-8' });
@@ -470,6 +812,7 @@ async function handleEntry(
     if (maxAge <= 0) return entryResponse(401, 'Preview ticket is missing or invalid');
     sessionToken = result.value.credential;
   }
+  invalidatePreviewProxyLookup(previewTargetId(match) ?? undefined, deps);
   const cookie = [
     `${previewCookieName(url.protocol === 'https:')}=${sessionToken}`,
     'HttpOnly',
@@ -613,26 +956,35 @@ async function handleProxy(
 
   const secure = url.protocol === 'https:';
   const credential = readPreviewCookie(request.headers.get('Cookie'), secure);
+  if (credential === null) {
+    return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+  }
   let claims;
   let expiresAtMs: number | undefined;
   let parentSession: UtsSocketRecord | undefined;
-  if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
+  let credentialOutcome: Promise<CredentialOutcome> | null = null;
+  if (credential.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     }
-    const result = await verifyUtsPreviewSession(env, credential, url.host, match, ctx);
+    const result = await verifyUtsPreviewSessionCoalesced(
+      env,
+      credential,
+      url.host,
+      match,
+      deps,
+      ctx
+    );
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     claims = result.value;
     expiresAtMs = result.value.expiresAt * 1000;
     if (websocket) parentSession = result.value.parentSession;
   } else {
-    const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-    const previewSessionSecret = await readOptionalCloudAgentNextSecret(
-      env,
-      'CLOUD_AGENT_PREVIEW_SESSION_SECRET',
-      ctx
-    );
+    const [secret, previewSessionSecret] = await Promise.all([
+      readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null),
+      readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx),
+    ]);
     const session = validatePreviewSessionToken(credential, [previewSessionSecret, secret]);
     if (!session.success || !claimsMatchHost(session.claims, match)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
@@ -657,56 +1009,53 @@ async function handleProxy(
           kid: claims.credential.kid,
         };
       }
-      try {
-        if (
-          !(await revalidatePreviewCredential(
-            env,
-            {
-              userId: claims.userId,
-              orgId: claims.organizationId ?? null,
-            },
-            claims.credential,
-            ctx
-          ))
-        ) {
-          return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
-        }
-      } catch (error) {
-        if (error instanceof V1Failure && error.status === 403) {
-          return fixed(403, 'Preview access denied');
-        }
-        return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
-      }
+      credentialOutcome = revalidatePreviewCredentialCoalesced(claims, env, deps, ctx);
     }
   }
 
-  try {
-    await validateClaimsAccess(claims, env, deps);
-  } catch (error) {
-    return accessErrorResponse(error);
+  const lookupPromise = resolveProxyAccessAndTarget(claims, env, deps, expiresAtMs, !websocket);
+
+  if (credentialOutcome !== null) {
+    const outcome = await credentialOutcome;
+    if (outcome.status !== 'ok') {
+      invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+      await lookupPromise.catch(() => {});
+      if (outcome.status === 'denied') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
+      if (outcome.status === 'forbidden') return fixed(403, 'Preview access denied');
+      return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    }
   }
 
+  let lookup = await lookupPromise;
   let target: ResolvedPreviewTarget;
-  try {
-    // A side-effect-free read, so a retryable DO error is retried before it becomes a 503.
-    target = await resolveClaimsTarget(claims, env, deps);
-  } catch (error) {
-    if (isForbiddenAccessError(error)) return accessErrorResponse(error);
-    logger.withFields({ error: errorMessage(error) }).warn('Preview target resolution failed');
-    return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
-  }
-  if (target.status !== 'ok') return unavailableTargetResponse(target);
-  // The upstream refuses reserved ports before a request reaches the sandbox.
-  const coordinates = target.coordinates;
-
-  // A cookie minted for another allocation must not follow a replacement.
-  if (
-    !claimsMatchTarget(claims, coordinates) ||
-    (claims.allocationGeneration !== undefined &&
-      claims.allocationGeneration !== target.allocationGeneration)
-  ) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (lookup.status === 'access_error') return accessErrorResponse(lookup.error);
+    if (lookup.status === 'target_error') {
+      if (isForbiddenAccessError(lookup.error)) return accessErrorResponse(lookup.error);
+      logger
+        .withFields({ error: errorMessage(lookup.error) })
+        .warn('Preview target resolution failed');
+      return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+    }
+    target = lookup.target;
+    if (target.status !== 'ok') return unavailableTargetResponse(target);
+    // A cookie minted for another allocation must not follow a replacement.
+    if (
+      claimsMatchTarget(claims, target.coordinates) &&
+      (claims.allocationGeneration === undefined ||
+        claims.allocationGeneration === target.allocationGeneration)
+    ) {
+      break;
+    }
+    if (lookup.fromCache && attempt === 0) {
+      invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
+      lookup = await resolveProxyAccessAndTarget(claims, env, deps, expiresAtMs, false);
+      continue;
+    }
     return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
   }
+  // The upstream refuses reserved ports before a request reaches the sandbox.
+  const coordinates = target.coordinates;
 
   let response: Response;
   try {
@@ -716,10 +1065,14 @@ async function handleProxy(
       upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
     );
   } catch (error) {
+    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
     logger
       .withFields({ error: errorMessage(error), provider: coordinates.provider })
       .warn('Preview upstream fetch failed');
     return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
+  }
+  if (response.status === 502 || response.status === 503) {
+    invalidatePreviewProxyLookup(previewTargetId(claims) ?? undefined, deps);
   }
   return sanitizedResponse(response, claims.port, url.origin, secure);
 }

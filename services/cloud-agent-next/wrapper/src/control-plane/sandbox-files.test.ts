@@ -11,6 +11,7 @@ import {
   type SandboxFilesOptions,
 } from './sandbox-files.js';
 import {
+  SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
   type ControlPlaneSandboxFileOperationFrame,
 } from '../../../src/shared/control-plane-protocol.js';
@@ -473,6 +474,117 @@ describe('files', () => {
     const files = service();
     expect(plain(await files.operate(op({ op: 'remove', path: 'tree' }))).ok).toBe(true);
     expect(fsSync.existsSync(path.join(workspace, 'tree'))).toBe(false);
+    expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
+  });
+
+  it('reads a multi-chunk file with one fstat and bounded allocations', async () => {
+    const content = Buffer.alloc(SANDBOX_FILE_CHUNK_BYTES + 10, 0x61);
+    content.write('tail', SANDBOX_FILE_CHUNK_BYTES);
+    await fs.writeFile(path.join(workspace, 'big.bin'), content);
+    const files = service();
+    const fstatSpy = spyOn(fsSync, 'fstatSync');
+    const allocSpy = spyOn(Buffer, 'alloc');
+    const allocUnsafeSpy = spyOn(Buffer, 'allocUnsafe');
+    const readSpy = spyOn(fsSync, 'readSync');
+    try {
+      const read = await files.operate(op({ op: 'read', path: 'big.bin' }));
+      if (!('data' in read)) throw new Error('expected a read reply');
+      expect(read.result).toMatchObject({ ok: true, result: { size: content.byteLength } });
+      expect(read.data).toHaveLength(2);
+      expect(Buffer.from(read.data[0]!.data, 'base64').byteLength).toBe(SANDBOX_FILE_CHUNK_BYTES);
+      expect(Buffer.from(read.data[1]!.data, 'base64').byteLength).toBe(10);
+      expect(dataText(read.data)).toBe(content.toString('utf8'));
+      expect(fstatSpy).toHaveBeenCalledTimes(1);
+      expect(
+        readSpy.mock.calls.every(
+          call =>
+            (call as unknown as [number, unknown, number, number])[3] <= SANDBOX_FILE_CHUNK_BYTES
+        )
+      ).toBe(true);
+      expect(
+        allocSpy.mock.calls.every(call => (call[0] as number) <= SANDBOX_FILE_CHUNK_BYTES)
+      ).toBe(true);
+      expect(
+        allocUnsafeSpy.mock.calls.every(call => (call[0] as number) <= SANDBOX_FILE_CHUNK_BYTES)
+      ).toBe(true);
+    } finally {
+      fstatSpy.mockRestore();
+      allocSpy.mockRestore();
+      allocUnsafeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+  });
+
+  it('reads an empty file and files at the exact decoded cap', async () => {
+    await fs.writeFile(path.join(workspace, 'empty.txt'), '');
+    await fs.writeFile(path.join(workspace, 'exact.bin'), Buffer.alloc(100, 0x62));
+    const files = service({ maxBytes: 100 });
+
+    const empty = await files.operate(op({ op: 'read', path: 'empty.txt' }));
+    if (!('data' in empty)) throw new Error('expected a read reply');
+    expect(empty.result).toMatchObject({ ok: true, result: { size: 0 } });
+    expect(empty.data).toEqual([]);
+
+    const exact = await files.operate(op({ op: 'read', path: 'exact.bin' }));
+    if (!('data' in exact)) throw new Error('expected a read reply');
+    expect(exact.result).toMatchObject({ ok: true, result: { size: 100 } });
+    expect(dataText(exact.data)).toBe('b'.repeat(100));
+
+    await fs.writeFile(path.join(workspace, 'over.bin'), Buffer.alloc(101, 0x62));
+    const over = await files.operate(op({ op: 'read', path: 'over.bin' }));
+    if (!('data' in over)) throw new Error('expected a read reply');
+    expect(over.result).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
+  });
+
+  it('refuses a file that grows past the decoded cap while streaming', async () => {
+    await fs.writeFile(path.join(workspace, 'growing.bin'), '');
+    const files = service({ maxBytes: 16 });
+    let reads = 0;
+    const readSpy = spyOn(fsSync, 'readSync').mockImplementation(((
+      _fd: number,
+      buffer: ArrayBufferView,
+      offset: number,
+      length: number
+    ) => {
+      reads += 1;
+      const count = reads < 3 ? Math.min(8, length) : Math.min(1, length);
+      if (count <= 0) return 0;
+      new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).fill(
+        0x63,
+        offset,
+        offset + count
+      );
+      return count;
+    }) as unknown as typeof fsSync.readSync);
+    try {
+      const read = await files.operate(op({ op: 'read', path: 'growing.bin' }));
+      if (!('data' in read)) throw new Error('expected a read reply');
+      expect(read.result).toMatchObject({ ok: false, error: { code: 'payload_too_large' } });
+      expect(
+        readSpy.mock.calls.every(
+          call =>
+            (call as unknown as [number, unknown, number, number])[3] <= SANDBOX_FILE_CHUNK_BYTES
+        )
+      ).toBe(true);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('removes a symlink-heavy directory with one readdir per directory', async () => {
+    const tree = path.join(workspace, 'links');
+    await fs.mkdir(tree);
+    for (let index = 0; index < 40; index += 1)
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(tree, `link-${index}`));
+    const files = service();
+    const readdirSpy = spyOn(fsSync, 'readdirSync');
+    try {
+      expect(plain(await files.operate(op({ op: 'remove', path: 'links' }))).ok).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+    expect(fsSync.existsSync(tree)).toBe(false);
     expect(await fs.readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('outside secret');
   });
 });

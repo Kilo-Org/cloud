@@ -1075,3 +1075,236 @@ it('restricts step starts to their message and emits each pending permission onc
     await native.stop(true);
   }
 });
+it('reads the session once and dispatches session and messages concurrently', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_local';
+  const events: KiloFeedEvent[] = [];
+  let sessionReads = 0;
+  let messageReads = 0;
+  const received = Promise.withResolvers<void>();
+  const arrived = {
+    session: Promise.withResolvers<void>(),
+    message: Promise.withResolvers<void>(),
+  };
+  const barrier = () =>
+    Promise.race([
+      Promise.all([arrived.session.promise, arrived.message.promise]),
+      Bun.sleep(500).then(() => {
+        throw new Error('session and message reads were serial');
+      }),
+    ]);
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const frame = (type: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async request => {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname === `/api/session/${sessionID}`) {
+        sessionReads++;
+        arrived.session.resolve();
+        await barrier();
+        return Response.json({
+          data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
+        });
+      }
+      if (pathname.endsWith('/message')) {
+        messageReads++;
+        arrived.message.resolve();
+        await barrier();
+        return Response.json({
+          data: [{ id: 'msg_user', type: 'user', text: 'hello', time: { created: 5 } }],
+          cursor: { next: null },
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => {
+      events.push(event);
+      if (event.type === 'conversation.message.updated') received.resolve();
+    },
+    onFailure() {},
+  });
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.inbox.delivered', { sessionID, inboxID: 'msg_user' }));
+    await received.promise;
+    expect(sessionReads).toBe(1);
+    expect(messageReads).toBe(1);
+    const types = events.map(event => event.type);
+    expect(types.indexOf('conversation.source')).toBeLessThan(
+      types.indexOf('conversation.message.updated')
+    );
+    expect(
+      events.find(event => event.type === 'conversation.message.updated')?.properties.message
+    ).toMatchObject({ id: 'msg_user', type: 'user', text: 'hello' });
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('dispatches a valid synthetic notice read concurrently with the session read', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_local';
+  const events: KiloFeedEvent[] = [];
+  let sessionReads = 0;
+  let messageReads = 0;
+  const received = Promise.withResolvers<void>();
+  const arrived = {
+    session: Promise.withResolvers<void>(),
+    message: Promise.withResolvers<void>(),
+  };
+  const barrier = () =>
+    Promise.race([
+      Promise.all([arrived.session.promise, arrived.message.promise]),
+      Bun.sleep(500).then(() => {
+        throw new Error('session and synthetic reads were serial');
+      }),
+    ]);
+  const message = {
+    id: 'msg_notice',
+    type: 'synthetic',
+    time: { created: 3 },
+    description: 'Run tests',
+    metadata: { source: 'shell', shellID: 'sh_test', state: 'completed', exit: 7 },
+    text: '<shell id="sh_test" state="completed" command="pnpm test">\nTests failed\n</shell>',
+  };
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async request => {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_notice', type: 'session.synthetic', created: 3, data: { sessionID, text: message.text, description: message.description, metadata: message.metadata }, location: { directory } })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname === `/api/session/${sessionID}/message/msg_notice`) {
+        messageReads++;
+        arrived.message.resolve();
+        await barrier();
+        return Response.json({ data: message });
+      }
+      if (pathname === `/api/session/${sessionID}`) {
+        sessionReads++;
+        arrived.session.resolve();
+        await barrier();
+        return Response.json({
+          data: { id: sessionID, location: { directory }, time: { created: 1, updated: 3 } },
+        });
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => {
+      events.push(event);
+      if (event.type === 'conversation.message.updated') received.resolve();
+    },
+    onFailure() {},
+  });
+  try {
+    await feed.open();
+    await received.promise;
+    expect(sessionReads).toBe(1);
+    expect(messageReads).toBe(1);
+    expect(
+      events.find(event => event.type === 'conversation.message.updated')?.properties.message
+    ).toMatchObject({ id: 'msg_notice', type: 'synthetic' });
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});
+
+it('fails an invalid synthetic id after conversation.source without a message read', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_local';
+  const events: KiloFeedEvent[] = [];
+  const logs: string[] = [];
+  let messageReads = 0;
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(
+                new TextEncoder().encode(
+                  `data: ${JSON.stringify({ id: 'evt_connected', type: 'server.connected', created: 1, data: {}, location: { directory } })}\n\n`
+                )
+              );
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname === `/api/session/${sessionID}`)
+        return Response.json({
+          data: { id: sessionID, location: { directory }, time: { created: 1, updated: 3 } },
+        });
+      if (pathname.endsWith('/message') || pathname.includes('/message/')) messageReads++;
+      return new Response(null, { status: 404 });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+    log: message => logs.push(message),
+  });
+  const frame = (id: string, type: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id, type, data, created: 3, location: { directory } })}\n\n`
+    );
+  try {
+    await feed.open();
+    controller?.enqueue(frame('not_evt', 'session.synthetic', { sessionID, text: 'x' }));
+    controller?.enqueue(frame('evt_renamed', 'session.renamed', { sessionID }));
+    const deadline = Date.now() + 2000;
+    while (!events.some(event => event.type === 'session.updated')) {
+      if (Date.now() > deadline) throw new Error('Native event did not arrive');
+      await Bun.sleep(5);
+    }
+    expect(messageReads).toBe(0);
+    expect(events.some(event => event.type === 'conversation.source')).toBe(true);
+    expect(logs.some(message => message.includes('phase=frame_failed'))).toBe(true);
+    expect(events.some(event => event.type === 'session.updated')).toBe(true);
+  } finally {
+    feed.close();
+    await native.stop(true);
+  }
+});

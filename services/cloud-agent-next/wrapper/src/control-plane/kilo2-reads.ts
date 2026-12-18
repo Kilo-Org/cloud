@@ -85,17 +85,19 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
     } while (cursor);
     return sessions;
   }
+  /** The latest native messages, oldest first, without the session. */
+  async function messagePage(id: string, signal?: AbortSignal) {
+    const raw = await api.request(
+      `${kilo2SessionPath(id)}/message?limit=${KILO_ACTIVITY_MESSAGE_LIMIT}&order=desc`,
+      { signal }
+    );
+    const page = messagePageSchema.parse(raw);
+    return { messages: page.data.toReversed(), olderCursor: page.cursor.next };
+  }
   /** The latest native messages, oldest first, with their session. */
   async function messages(id: string, signal?: AbortSignal) {
-    const [info, raw] = await Promise.all([
-      session(id, signal),
-      api.request(
-        `${kilo2SessionPath(id)}/message?limit=${KILO_ACTIVITY_MESSAGE_LIMIT}&order=desc`,
-        { signal }
-      ),
-    ]);
-    const page = messagePageSchema.parse(raw);
-    return { session: info, messages: page.data.toReversed(), olderCursor: page.cursor.next };
+    const [info, page] = await Promise.all([session(id, signal), messagePage(id, signal)]);
+    return { session: info, ...page };
   }
   async function findEarlierParent(id: string, cursor: string, signal: AbortSignal) {
     const seen = new Set<string>();
@@ -132,7 +134,7 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       }));
     },
     async getRecentActivity(id: string, _directory: string, signal: AbortSignal) {
-      const page = await messages(id, signal);
+      const page = await messagePage(id, signal);
       return page.messages.flatMap(message => kilo2MessageActivity(id, message) ?? []);
     },
     async getMessageActivity(
@@ -181,5 +183,5 @@ export function createKilo2Reads(api: Kilo2Api, defaultDirectory: string) {
       return [];
     },
   };
-  return { reads, session, list, messages, findEarlierParent };
+  return { reads, session, list, messages, messagePage, findEarlierParent };
 }

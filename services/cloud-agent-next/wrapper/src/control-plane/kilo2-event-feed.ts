@@ -61,7 +61,10 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
   const lifetime = new AbortController();
   const signal = AbortSignal.any([options.signal, lifetime.signal]);
   const api = createKilo2Api(options.source.server);
-  const { session, messages, findEarlierParent } = createKilo2Reads(api, options.source.directory);
+  const { session, messagePage, findEarlierParent } = createKilo2Reads(
+    api,
+    options.source.directory
+  );
   const log = options.log ?? logToFile;
   // Each projection re-reads recent messages; forward only assistant messages that changed.
   // A digest keeps change detection from retaining every full native message.
@@ -240,21 +243,49 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
     // Terminal and retry state does not depend on the native reads below; a failed read
     // must not leave the turn open.
     let nativeDirectory = directory;
+    const isSynthetic = event.type === 'session.synthetic';
+    let syntheticMessageID: string | undefined;
+    let syntheticIDError: unknown;
+    if (isSynthetic) {
+      try {
+        syntheticMessageID = z.string().startsWith('evt_').parse(event.id).replace(/^evt_/, 'msg_');
+      } catch (error) {
+        syntheticIDError = error;
+      }
+    }
+    const readsMessages =
+      event.type === 'session.inbox.delivered' ||
+      event.type.startsWith('session.step.') ||
+      event.type.startsWith('session.tool.') ||
+      event.type.startsWith('session.execution.');
+    // Start the session read and the secondary read concurrently; a session failure
+    // must not surface as an unhandled rejection from the secondary promise.
+    const infoPromise = session(id, signal);
+    const pagePromise = readsMessages ? messagePage(id, signal) : undefined;
+    const syntheticLookup = syntheticMessageID
+      ? {
+          messageID: syntheticMessageID,
+          promise: api
+            .data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(syntheticMessageID)}`, {
+              signal,
+            })
+            .then(raw => kilo2MessageSchema.parse(raw)),
+        }
+      : undefined;
+    pagePromise?.catch(() => {});
+    syntheticLookup?.promise.catch(() => {});
     try {
-      const info = await session(id, signal);
+      const info = await infoPromise;
       nativeDirectory = info.location.directory;
       emit(
         'conversation.source',
         { sessionID: id, source: { version: 'v2', session: info } },
         nativeDirectory
       );
-      if (event.type === 'session.synthetic') {
-        const messageID = z.string().startsWith('evt_').parse(event.id).replace(/^evt_/, 'msg_');
-        const message = kilo2MessageSchema.parse(
-          await api.data(`${kilo2SessionPath(id)}/message/${encodeURIComponent(messageID)}`, {
-            signal,
-          })
-        );
+      if (syntheticIDError !== undefined) throw syntheticIDError;
+      if (syntheticLookup) {
+        const { messageID, promise } = syntheticLookup;
+        const message = await promise;
         if (message.id !== messageID || message.type !== 'synthetic')
           throw new Error('Native notice identity mismatch');
         if (recordProjection(id, message))
@@ -273,14 +304,9 @@ export function createKilo2EventFeed(options: KiloEventFeedOptions): KiloEventFe
       }
       // Read the native database. This preserves content ordinals, tool state,
       // and user-message identity without maintaining a second execution state machine.
-      if (
-        event.type === 'session.inbox.delivered' ||
-        event.type.startsWith('session.step.') ||
-        event.type.startsWith('session.tool.') ||
-        event.type.startsWith('session.execution.')
-      ) {
+      if (pagePromise) {
         // The prompt an assistant message answers is the user message before it.
-        const page = await messages(id, signal);
+        const page = await pagePromise;
         const stepStart = event.type === 'session.step.started';
         let lookback = page.olderCursor;
         let parentID: string | undefined;

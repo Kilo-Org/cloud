@@ -3,10 +3,12 @@ import {
   getOrganizationByokProviderIds,
   hasInferenceProviderUserByokForModel,
   type DirectByokCatalogServing,
+  type EnabledByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import {
   getDirectByokCatalogModelIds,
   getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
   type DirectByokCatalogServingCheck,
   type DirectByokPolicyTarget,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -62,12 +64,13 @@ export async function getAllowedDirectByokCatalogModelIds(
 /** `getAllowedDirectByokCatalogModelIds` with the keys that serve each id. */
 export async function getAllowedDirectByokCatalogServing(
   organizationId: string,
-  policy: EffectiveOrganizationModelPolicy
+  policy: EffectiveOrganizationModelPolicy,
+  enabledKeys?: readonly EnabledByokProvider[]
 ): Promise<DirectByokCatalogServing> {
-  return getDirectByokCatalogServing(
-    { type: 'organization', id: organizationId },
-    allowedCatalogServing(policy)
-  );
+  const isServingAllowed = allowedCatalogServing(policy);
+  return enabledKeys
+    ? getDirectByokCatalogServingForKeys(enabledKeys, isServingAllowed)
+    : getDirectByokCatalogServing({ type: 'organization', id: organizationId }, isServingAllowed);
 }
 
 /**

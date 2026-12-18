@@ -518,6 +518,17 @@ async function getCatalogModeServing(
 }
 
 /**
+ * The catalog ids the owner's enabled keys serve, each with the APIs of its serving keys. With
+ * `isServingAllowed`, only the keys that pass count, as routing skips the others.
+ */
+export async function getDirectByokCatalogServingForKeys(
+  keys: readonly EnabledByokProvider[],
+  isServingAllowed: DirectByokCatalogServingCheck = allowEveryCatalogProvider
+): Promise<DirectByokCatalogServing> {
+  return getCatalogModeServing(keys, isServingAllowed);
+}
+
+/**
  * The catalog ids the owner's catalog-mode keys serve, each with the APIs of its serving keys. With
  * `isServingAllowed`, only the keys that pass count, as routing skips the others.
  */
@@ -525,7 +536,10 @@ export async function getDirectByokCatalogServing(
   owner: ByokOwner,
   isServingAllowed: DirectByokCatalogServingCheck = allowEveryCatalogProvider
 ): Promise<DirectByokCatalogServing> {
-  return getCatalogModeServing(await getEnabledByokProviders(readDb, owner), isServingAllowed);
+  return getDirectByokCatalogServingForKeys(
+    await getEnabledByokProviders(readDb, owner),
+    isServingAllowed
+  );
 }
 
 /** The catalog ids of `getDirectByokCatalogServing`. */

@@ -39,11 +39,13 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getDirectByokModelsForUser: jest.fn(),
   getDirectByokCatalogServing: jest.fn(async () => new Map()),
+  getDirectByokCatalogServingForKeys: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
     .addDirectByokCatalogAvailability,
   addUserByokAvailability: jest.fn(),
+  getEnabledByokProviders: jest.fn(),
   getUserByokProviderIds: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-models', () => ({
@@ -84,9 +86,8 @@ const { getEnhancedOpenRouterModels } = jest.requireMock(
 const { getDirectByokModelsForUser } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
 );
-const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/byok'
-);
+const { addUserByokAvailability, getEnabledByokProviders, getUserByokProviderIds } =
+  jest.requireMock('@kilocode/web-shared/lib/ai-gateway/byok');
 const { getAvailableModelsForOrganization } = jest.requireMock(
   '@kilocode/web-shared/lib/organizations/organization-models'
 );
@@ -177,6 +178,7 @@ describe('cloud-agent model validation through real web authentication', () => {
     currentHeaders = new Headers();
     getEnhancedOpenRouterModels.mockResolvedValue(publicCatalog);
     getDirectByokModelsForUser.mockResolvedValue([]);
+    getEnabledByokProviders.mockResolvedValue([]);
     getUserByokProviderIds.mockResolvedValue([]);
     addUserByokAvailability.mockImplementation(async (models: unknown[]) => models);
     getAvailableModelsForOrganization.mockResolvedValue({ data: [] });

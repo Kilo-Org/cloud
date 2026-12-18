@@ -94,8 +94,11 @@ function catalogServing(modelIds: string[]): DirectByokCatalogServing {
 }
 const mockCatalogServing = catalogServing(['provider/allowed']);
 const mockDirectByokCatalogServing = jest.fn(
-  async (_organizationId: string, _policy: unknown): Promise<DirectByokCatalogServing> =>
-    mockCatalogServing
+  async (
+    _organizationId: string,
+    _policy: unknown,
+    _enabledKeys?: readonly MockByokKey[]
+  ): Promise<DirectByokCatalogServing> => mockCatalogServing
 );
 const mockCatalogAvailability = jest.fn(
   (models: OpenRouterCatalogModel[], _serving: DirectByokCatalogServing) => models
@@ -466,7 +469,9 @@ describe('organization model producer publication', () => {
       type: 'organization',
       id: 'fixture-org',
     });
-    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy, [
+      { providerId: 'openai', serveCatalogModels: false },
+    ]);
     expect(mockAvailability).toHaveBeenCalledWith(
       [mockCatalog.data[0], mockCatalog.data[2]],
       ['openai'],
@@ -772,7 +777,10 @@ describe('organization model producer publication', () => {
       'morph-byok/private',
       'kilo-internal/private',
     ]);
-    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy);
+    expect(mockDirectByokCatalogServing).toHaveBeenCalledWith('fixture-org', mockPolicy, [
+      { providerId: 'moonshotai', serveCatalogModels: false },
+      { providerId: 'openrouter', serveCatalogModels: false },
+    ]);
     expect(mockCatalogAvailability).toHaveBeenCalledWith(expect.any(Array), serving);
     expect(mockInferenceProviderUserByok).toHaveBeenCalledWith('provider/ceiling-gateway', [
       'moonshotai',

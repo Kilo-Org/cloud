@@ -95,18 +95,22 @@ export async function getAvailableModelsForOrganization(
   const organization = context.organization;
   const policy = evaluateEffectiveModelAccessPolicy(context);
 
-  // `getEnabledByokProviders` and `getAllowedDirectByokCatalogServing` read the
-  // replica on purpose even when the caller injects `fromDb`, so the returned catalog mixes
-  // connections: in the web app, where `fromDb` is the primary, a key that was just disabled
-  // can keep its model listed until the replica catches up. Both values only shape this list,
-  // and inference re-resolves the policy and the keys per request, so the lag cannot change
-  // what a request may use. Threading `fromDb` would instead put both reads on the primary for
-  // list data alone.
-  const [responseData, byokKeys, directByokCatalogServing] = await Promise.all([
+  // `getEnabledByokProviders` reads the replica on purpose even when the caller
+  // injects `fromDb`, so the returned catalog mixes connections: in the web app,
+  // where `fromDb` is the primary, a key that was just disabled can keep its model
+  // listed until the replica catches up. That value only shapes this list, and
+  // inference re-resolves the policy and the keys per request, so the lag cannot
+  // change what a request may use. Threading `fromDb` would instead put the read on
+  // the primary for list data alone.
+  const [responseData, byokKeys] = await Promise.all([
     getEnhancedOpenRouterModels({ countryCode, fromDb }),
     getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }),
-    getAllowedDirectByokCatalogServing(organizationId, policy),
   ]);
+  const directByokCatalogServing = await getAllowedDirectByokCatalogServing(
+    organizationId,
+    policy,
+    byokKeys
+  );
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
     policy,

@@ -18,13 +18,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
   listUsableCustomRouters: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
+  getDirectByokModels: jest.fn(),
   getDirectByokModelsForUser: jest.fn(),
   getDirectByokCatalogServing: jest.fn(async () => new Map()),
+  getDirectByokCatalogServingForKeys: jest.fn(async () => new Map()),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   addDirectByokCatalogAvailability: jest.requireActual('@kilocode/web-shared/lib/ai-gateway/byok')
     .addDirectByokCatalogAvailability,
   addUserByokAvailability: jest.fn(),
+  getEnabledByokProviders: jest.fn(),
   getUserByokProviderIds: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing', () => ({
@@ -52,12 +55,14 @@ const { getUserFromAuth } = jest.requireMock('@kilocode/web-shared/lib/user/serv
 const { getEnhancedOpenRouterModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/providers/openrouter'
 );
-const { getDirectByokModelsForUser, getDirectByokCatalogServing } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok'
-);
-const { addUserByokAvailability, getUserByokProviderIds } = jest.requireMock(
-  '@kilocode/web-shared/lib/ai-gateway/byok'
-);
+const {
+  getDirectByokModels,
+  getDirectByokModelsForUser,
+  getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
+} = jest.requireMock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok');
+const { addUserByokAvailability, getEnabledByokProviders, getUserByokProviderIds } =
+  jest.requireMock('@kilocode/web-shared/lib/ai-gateway/byok');
 const { tagOpenAiChatGptByokModels } = jest.requireMock(
   '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing'
 );
@@ -84,9 +89,12 @@ const { readDb } = jest.requireMock<typeof Drizzle>('@kilocode/web-shared/lib/dr
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetEnhancedOpenRouterModels = jest.mocked(getEnhancedOpenRouterModels);
 const mockedGetEnkryptBenchmarks = jest.mocked(getEnkryptBenchmarks);
+const mockedGetDirectByokModels = jest.mocked(getDirectByokModels);
 const mockedGetDirectByokModelsForUser = jest.mocked(getDirectByokModelsForUser);
 const mockedGetDirectByokCatalogServing = jest.mocked(getDirectByokCatalogServing);
+const mockedGetDirectByokCatalogServingForKeys = jest.mocked(getDirectByokCatalogServingForKeys);
 const mockedAddUserByokAvailability = jest.mocked(addUserByokAvailability);
+const mockedGetEnabledByokProviders = jest.mocked(getEnabledByokProviders);
 const mockedGetUserByokProviderIds = jest.mocked(getUserByokProviderIds);
 const mockedTagOpenAiChatGptByokModels = jest.mocked(tagOpenAiChatGptByokModels);
 const mockedTagClaudeBillingByokModels = jest.mocked(tagClaudeBillingByokModels);
@@ -128,9 +136,16 @@ describe('GET /api/openrouter/models', () => {
     } as never);
     mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [makeModel('public/model')] });
     mockedGetEnkryptBenchmarks.mockResolvedValue(null);
-    mockedGetDirectByokModelsForUser.mockResolvedValue([]);
+    mockedGetDirectByokModels.mockResolvedValue([]);
+    mockedGetDirectByokModelsForUser.mockImplementation(async (userId: string) =>
+      mockedGetDirectByokModels(
+        await mockedGetEnabledByokProviders(readDb, { type: 'user', id: userId })
+      )
+    );
+    mockedGetEnabledByokProviders.mockResolvedValue([]);
     mockedGetUserByokProviderIds.mockResolvedValue([]);
     mockedGetDirectByokCatalogServing.mockResolvedValue(new Map());
+    mockedGetDirectByokCatalogServingForKeys.mockResolvedValue(new Map());
     mockedTagOpenAiChatGptByokModels.mockImplementation(
       (_userId: string, models: OpenRouterCatalogModel[]) => models
     );
@@ -202,6 +217,7 @@ describe('GET /api/openrouter/models', () => {
     expect(response.headers.get('ETag')).toMatch(/^"[0-9a-f]{64}"$/);
     await expect(response.json()).resolves.toEqual({ data: [makeModel('public/model')] });
     expect(mockedGetUserByokProviderIds).not.toHaveBeenCalled();
+    expect(mockedGetEnabledByokProviders).not.toHaveBeenCalled();
     expect(mockedAddUserByokAvailability).not.toHaveBeenCalled();
     expect(mockedGetCachedRoutingTable).not.toHaveBeenCalled();
     expect(mockedGetAutoFreeCandidates).not.toHaveBeenCalled();
@@ -229,9 +245,10 @@ describe('GET /api/openrouter/models', () => {
         [{ chatApis: ['chat_completions' as const], clientApi: 'chat_completions' as const }],
       ],
     ]);
-    mockedGetDirectByokModelsForUser.mockResolvedValue([directModel] as never);
-    mockedGetUserByokProviderIds.mockResolvedValue(['anthropic']);
-    mockedGetDirectByokCatalogServing.mockResolvedValue(catalogServing);
+    const enabledKeys = [{ providerId: 'anthropic', serveCatalogModels: false }];
+    mockedGetEnabledByokProviders.mockResolvedValue(enabledKeys);
+    mockedGetDirectByokModels.mockResolvedValue([directModel] as never);
+    mockedGetDirectByokCatalogServingForKeys.mockResolvedValue(catalogServing);
     mockedAddUserByokAvailability.mockResolvedValue([
       { ...publicModel, hasUserByokAvailable: true },
     ]);
@@ -244,11 +261,35 @@ describe('GET /api/openrouter/models', () => {
     await expect(response.json()).resolves.toEqual({
       data: [{ ...publicModel, hasUserByokAvailable: true, isFree: false }, directModel],
     });
-    expect(mockedGetDirectByokCatalogServing).toHaveBeenCalledWith({
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledWith(readDb, {
       type: 'user',
       id: 'user-id',
     });
+    expect(mockedGetDirectByokModels).toHaveBeenCalledWith(enabledKeys);
+    expect(mockedGetDirectByokCatalogServingForKeys).toHaveBeenCalledWith(enabledKeys);
     expect(mockedAddUserByokAvailability).toHaveBeenCalledWith(expect.any(Array), ['anthropic']);
+  });
+
+  test('reads enabled BYOK keys once per authenticated catalog request', async () => {
+    const enabledKeys = [{ providerId: 'anthropic', serveCatalogModels: true }];
+    const model = makeModel('public/model');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: 'user-id' },
+      organizationId: null,
+      authFailedResponse: null,
+    } as never);
+    mockedGetEnhancedOpenRouterModels.mockResolvedValue({ data: [model] });
+    mockedGetEnabledByokProviders.mockResolvedValue(enabledKeys);
+    mockedAddUserByokAvailability.mockResolvedValue([model]);
+
+    const response = await handleModelsRequest(request());
+
+    expect(response.status).toBe(200);
+    expect(mockedGetEnabledByokProviders).toHaveBeenCalledTimes(1);
+    expect(mockedGetDirectByokModels).toHaveBeenCalledWith(enabledKeys);
+    expect(mockedGetDirectByokCatalogServingForKeys).toHaveBeenCalledWith(enabledKeys);
+    expect(mockedGetDirectByokModelsForUser).not.toHaveBeenCalled();
   });
 
   test('tags models an enabled ChatGPT connection can serve', async () => {

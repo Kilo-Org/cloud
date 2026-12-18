@@ -36,6 +36,8 @@ import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/orga
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDirectByokCatalogServing,
+  getDirectByokCatalogServingForKeys,
+  getDirectByokModels,
   getDirectByokModelsForUser,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import type * as DirectByok from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -183,6 +185,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => {
   return {
     ...actual,
     getDirectByokCatalogServing: jest.fn(actual.getDirectByokCatalogServing),
+    getDirectByokCatalogServingForKeys: jest.fn(actual.getDirectByokCatalogServingForKeys),
+    getDirectByokModels: jest.fn(actual.getDirectByokModels),
     getDirectByokModelsForUser: jest.fn(actual.getDirectByokModelsForUser),
   };
 });
@@ -335,6 +339,14 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(realByok.addUserByokAvailability);
   jest
+    .mocked(getDirectByokModels)
+    .mockReset()
+    .mockImplementation(realDirectByok.getDirectByokModels);
+  jest
+    .mocked(getDirectByokCatalogServingForKeys)
+    .mockReset()
+    .mockImplementation(realDirectByok.getDirectByokCatalogServingForKeys);
+  jest
     .mocked(getDirectByokModelsForUser)
     .mockReset()
     .mockImplementation(realDirectByok.getDirectByokModelsForUser);
@@ -377,6 +389,10 @@ describe('GET /api/v1/models', () => {
         .mocked(getDirectByokCatalogServing)
         .mockReset()
         .mockImplementation(realDirectByok.getDirectByokCatalogServing);
+      jest
+        .mocked(getDirectByokCatalogServingForKeys)
+        .mockReset()
+        .mockImplementation(realDirectByok.getDirectByokCatalogServingForKeys);
     });
 
     async function listModels() {
@@ -441,7 +457,9 @@ describe('GET /api/v1/models', () => {
       'personal catalog keeps a restricted model served by a usable %s',
       async credential => {
         if (credential === 'OpenRouter key') {
-          jest.mocked(getUserByokProviderIds).mockResolvedValue(['openrouter']);
+          jest
+            .mocked(getEnabledByokProviders)
+            .mockResolvedValue([{ providerId: 'openrouter', serveCatalogModels: false }]);
         } else {
           jest
             .mocked(tagClaudeBillingByokModels)
@@ -460,7 +478,7 @@ describe('GET /api/v1/models', () => {
 
     test('personal catalog keeps a restricted model served by a direct catalog key', async () => {
       jest
-        .mocked(getDirectByokCatalogServing)
+        .mocked(getDirectByokCatalogServingForKeys)
         .mockResolvedValue(
           new Map([[restricted, [{ chatApis: ['messages'], clientApi: 'messages' }]]])
         );
@@ -1058,13 +1076,13 @@ describe('final Enkrypt serialization boundaries', () => {
         });
         break;
       case 'byokModels':
-        jest.mocked(getDirectByokModelsForUser).mockImplementationOnce(async (...args) => {
+        jest.mocked(getDirectByokModels).mockImplementationOnce(async (...args) => {
           await pause();
-          return realDirectByok.getDirectByokModelsForUser(...args);
+          return realDirectByok.getDirectByokModels(...args);
         });
         break;
       case 'byokProviders':
-        jest.mocked(getUserByokProviderIds).mockImplementationOnce(async () => {
+        jest.mocked(getEnabledByokProviders).mockImplementationOnce(async () => {
           await pause();
           return [];
         });
@@ -1170,7 +1188,7 @@ describe('final Enkrypt serialization boundaries', () => {
           expect(audience).toBe('member');
           expect(options?.fromDb).toBe(readDb);
           expect(result.data.map(model => model.id)).toEqual(['some-other-model']);
-          expect(getDirectByokModelsForUser).not.toHaveBeenCalled();
+          expect(getDirectByokModels).not.toHaveBeenCalled();
         }
       });
     });
@@ -1202,7 +1220,7 @@ describe('final Enkrypt serialization boundaries', () => {
         opencode: { ai_sdk_provider: undefined, variants: undefined },
         enkrypt: publishedEnkryptBenchmark,
       };
-      jest.mocked(getDirectByokModelsForUser).mockResolvedValue([byok]);
+      jest.mocked(getDirectByokModels).mockResolvedValue([byok]);
       const appended = [byok];
       if (branch === 'organization') {
         jest

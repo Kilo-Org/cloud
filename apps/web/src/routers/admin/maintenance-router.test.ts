@@ -88,7 +88,7 @@ describe('adminMaintenanceRouter', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('reflects created and cancelled windows immediately in maintenance.active', async () => {
+  it('reflects created and cancelled windows immediately in the same instance', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     expect(await caller.maintenance.active()).toEqual([]);
 

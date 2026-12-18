@@ -2,7 +2,7 @@ import 'server-only';
 import { and, asc, eq, gt, lte, sql } from 'drizzle-orm';
 
 import { maintenance_windows } from '@kilocode/db/schema';
-import { readDb } from '@kilocode/web-shared/lib/drizzle';
+import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { userHasEnterpriseOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 
@@ -29,23 +29,33 @@ type MaintenanceWindowsSnapshot = {
 let snapshot: MaintenanceWindowsSnapshot | null = null;
 let inFlight: Promise<MaintenanceWindowsSnapshot> | null = null;
 let generation = 0;
+let forcePrimaryFetch = false;
 
 /**
  * Drops the cached snapshot so the next query re-reads maintenance windows.
  * In-flight refreshes started before this call will not store their result.
+ * The next refresh reads from the primary database so the mutation is visible
+ * instead of caching a lagging read-replica snapshot.
+ *
+ * The cache is process-local: other server instances keep serving their own
+ * snapshot until CACHE_TTL_MS elapses, which bounds cross-instance staleness
+ * to the cache TTL.
  */
 export function invalidateActiveMaintenanceWindowsCache(): void {
   generation += 1;
   snapshot = null;
   inFlight = null;
+  forcePrimaryFetch = true;
 }
 
 async function fetchMaintenanceWindowsSnapshot(
-  fetchedAtMs: number
+  fetchedAtMs: number,
+  usePrimary: boolean
 ): Promise<MaintenanceWindowsSnapshot> {
   const activeFromIso = new Date(fetchedAtMs).toISOString();
   const leadHorizonIso = new Date(fetchedAtMs + CACHE_TTL_MS).toISOString();
-  const rows = await readDb
+  const source = usePrimary ? db : readDb;
+  const rows = await source
     .select({
       id: maintenance_windows.id,
       title: maintenance_windows.title,
@@ -98,12 +108,18 @@ async function getMaintenanceWindowsSnapshot(): Promise<MaintenanceWindowsSnapsh
 
   const generationAtStart = generation;
   const fetchedAtMs = nowMs;
-  const request = fetchMaintenanceWindowsSnapshot(fetchedAtMs).then(nextSnapshot => {
-    if (generation === generationAtStart) {
-      snapshot = nextSnapshot;
+  const readFromPrimary = forcePrimaryFetch;
+  const request = fetchMaintenanceWindowsSnapshot(fetchedAtMs, readFromPrimary).then(
+    nextSnapshot => {
+      if (generation === generationAtStart) {
+        snapshot = nextSnapshot;
+        if (readFromPrimary) {
+          forcePrimaryFetch = false;
+        }
+      }
+      return nextSnapshot;
     }
-    return nextSnapshot;
-  });
+  );
   inFlight = request;
   try {
     return await request;

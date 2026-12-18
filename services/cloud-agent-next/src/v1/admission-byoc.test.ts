@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import type * as KiloTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
-import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
+import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as AwsResolverModule from '../byoc/aws-credential-resolver.js';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
 import type { Env } from '../types.js';
@@ -18,9 +18,9 @@ vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<typeof KiloTokenAuthModule>()),
   findKiloUserPepper: vi.fn(),
 }));
-vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
-  ...(await importOriginal<typeof OrganizationMembershipModule>()),
-  hasEffectiveOrganizationAccess: vi.fn(),
+vi.mock('@kilocode/worker-utils', async importOriginal => ({
+  ...(await importOriginal<typeof WorkerUtilsModule>()),
+  hasOrganizationAccess: vi.fn(),
 }));
 
 const env = {
@@ -43,7 +43,7 @@ function workspace(providerBinding: unknown): WorkspaceSpecRecord {
 beforeEach(() => {
   vi.mocked(findKiloUserPepper).mockResolvedValue({ pepper: null, blocked: false });
   vi.mocked(fetchAwsByocConnection).mockReset();
-  vi.mocked(hasEffectiveOrganizationAccess).mockReset().mockResolvedValue(true);
+  vi.mocked(hasOrganizationAccess).mockReset().mockResolvedValue(true);
 });
 
 describe('a transient BYOC entitlement lookup', () => {
@@ -231,12 +231,12 @@ describe('organization membership admission', () => {
       ok: true,
       freshAdmission: { policy: 'charged', admitted: true },
     });
-    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+    expect(hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: owner.userId,
       organizationId: owner.orgId,
     });
 
-    vi.mocked(hasEffectiveOrganizationAccess).mockClear();
+    vi.mocked(hasOrganizationAccess).mockClear();
     const recordedPolicy = vi.fn().mockResolvedValue({ policy: 'shadow', admitted: false });
     await expect(
       admitWorkspaceCompute({
@@ -251,7 +251,7 @@ describe('organization membership admission', () => {
         },
       })
     ).resolves.toEqual({ ok: true });
-    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+    expect(hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: owner.userId,
       organizationId: owner.orgId,
     });
@@ -274,7 +274,7 @@ describe('organization membership admission', () => {
         allocation: 'aws-ec2-4g',
       })
     ).resolves.toEqual({ ok: true });
-    expect(hasEffectiveOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
+    expect(hasOrganizationAccess).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: owner.userId,
       organizationId: owner.orgId,
     });
@@ -283,7 +283,7 @@ describe('organization membership admission', () => {
   it('denies a removed member before fresh managed placement', async () => {
     const owner = { userId: 'user-org-removed-managed', orgId: 'org-removed-managed' };
     const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
-    vi.mocked(hasEffectiveOrganizationAccess).mockResolvedValueOnce(false);
+    vi.mocked(hasOrganizationAccess).mockResolvedValueOnce(false);
     await expect(
       admitWorkspaceCompute({
         env: managedEnv(getBillingPolicy),
@@ -298,7 +298,7 @@ describe('organization membership admission', () => {
   it('denies a removed member before reusing a recorded managed admission', async () => {
     const owner = { userId: 'user-org-removed-recorded', orgId: 'org-removed-recorded' };
     const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
-    vi.mocked(hasEffectiveOrganizationAccess).mockResolvedValueOnce(false);
+    vi.mocked(hasOrganizationAccess).mockResolvedValueOnce(false);
     await expect(
       admitWorkspaceCompute({
         env: managedEnv(getBillingPolicy),
@@ -317,7 +317,7 @@ describe('organization membership admission', () => {
 
   it('denies a removed member before checking an AWS BYOC connection', async () => {
     const owner = { userId: 'user-org-removed-aws', orgId: 'org-removed-aws' };
-    vi.mocked(hasEffectiveOrganizationAccess).mockResolvedValueOnce(false);
+    vi.mocked(hasOrganizationAccess).mockResolvedValueOnce(false);
     vi.mocked(fetchAwsByocConnection).mockResolvedValueOnce({
       credentialId,
       setupStatus: 'ready',
@@ -338,7 +338,7 @@ describe('organization membership admission', () => {
   it('answers a retryable failure when the membership lookup is unavailable', async () => {
     const owner = { userId: 'user-org-unavailable', orgId: 'org-unavailable' };
     const getBillingPolicy = vi.fn().mockResolvedValue({ policy: 'charged', admitted: true });
-    vi.mocked(hasEffectiveOrganizationAccess).mockRejectedValueOnce(new Error('database offline'));
+    vi.mocked(hasOrganizationAccess).mockRejectedValueOnce(new Error('database offline'));
     await expect(
       admitWorkspaceCompute({
         env: managedEnv(getBillingPolicy),
@@ -372,7 +372,7 @@ describe('organization membership admission', () => {
       ok: true,
       freshAdmission: { policy: 'charged', admitted: true },
     });
-    expect(hasEffectiveOrganizationAccess).not.toHaveBeenCalled();
+    expect(hasOrganizationAccess).not.toHaveBeenCalled();
   });
 });
 

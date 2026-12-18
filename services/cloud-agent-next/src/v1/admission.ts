@@ -6,7 +6,7 @@ import {
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { findKiloUserPepper } from '@kilocode/worker-utils/kilo-token-auth';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { readSandboxV1Allowlist, sandboxV1AllowlistAdmits } from '@kilocode/uts-contracts';
 import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
@@ -138,7 +138,7 @@ async function assertActiveOrganizationMembership(env: Env, principal: V1Princip
   if (principal.orgId === null) return;
   let admitted: boolean;
   try {
-    admitted = await hasEffectiveOrganizationAccess(getPgDb(env), {
+    admitted = await hasOrganizationAccess(getPgDb(env), {
       kiloUserId: principal.userId,
       organizationId: principal.orgId,
     });

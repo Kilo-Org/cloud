@@ -452,7 +452,7 @@ export class SandboxContainers extends DurableObject<Env> {
     const phase = readWrapperAttempt(stored);
     if (stored.state === 'running' && sameRef) {
       if (input.egressAllowlist !== undefined || input.egressAudit === true) {
-        await this.installOutboundProxy(this.requiredContainer(), input);
+        await this.installOutboundProxy(this.requiredContainer(), input, 'sandbox');
       }
       // A pending (or unknown) phase means a bun exec may still be starting; the
       // running record must not be touched or the fence would be lost.
@@ -510,7 +510,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.egressAllowlist !== undefined ||
       input.egressAudit === true
     ) {
-      await this.installOutboundProxy(container, input);
+      await this.installOutboundProxy(container, input, 'sandbox');
     }
     const start = await this.resolveStart(input, 'supervisor', true);
     return this.issueNativeMainProcess(record, ref, start, signal, input, input.deadlineAt);
@@ -535,7 +535,7 @@ export class SandboxContainers extends DurableObject<Env> {
       }
       const container = this.requiredContainer();
       if (stored.allocationRef === ref && stored.state === 'running') {
-        await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, { allocationRef: ref }, 'environment-build');
         await this.deliverBuilderRunner(this.requiredContainer(), input.runner, input.deadlineAt);
         return { started: false, startSource: 'image' };
       }
@@ -553,7 +553,7 @@ export class SandboxContainers extends DurableObject<Env> {
         ) {
           throw new Error('Builder container main process is not the environment builder');
         }
-        await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, { allocationRef: ref }, 'environment-build');
         await this.deliverBuilderRunner(container, input.runner, input.deadlineAt);
         return { started: true, startSource: 'image' };
       }
@@ -574,7 +574,7 @@ export class SandboxContainers extends DurableObject<Env> {
         false
       );
       // Refused starts can retain interception rules: every fresh builder must trust the CA.
-      await this.installOutboundProxy(container, { allocationRef: ref });
+      await this.installOutboundProxy(container, { allocationRef: ref }, 'environment-build');
       const result = await this.issueNativeMainProcess(
         record,
         ref,
@@ -1061,7 +1061,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.containment === true ||
       input.egressAllowlist !== undefined ||
       input.egressAudit === true;
-    if (interception) await this.installOutboundProxy(container, input);
+    if (interception) await this.installOutboundProxy(container, input, 'sandbox');
     if (!container.running) {
       const start = await this.resolveStart(
         input,
@@ -1147,7 +1147,7 @@ export class SandboxContainers extends DurableObject<Env> {
       input.egressAllowlist !== undefined ||
       input.egressAudit === true
     ) {
-      await this.installOutboundProxy(container, input);
+      await this.installOutboundProxy(container, input, 'sandbox');
     }
     if (
       (await this.settleRunningMainProcess(stored, ref, 'supervisor', input.command)) === 'issued'
@@ -1352,12 +1352,14 @@ export class SandboxContainers extends DurableObject<Env> {
 
   private async installOutboundProxy(
     container: Container,
-    input: Pick<ContainersLaunchInput, 'allocationRef' | 'egressAllowlist' | 'egressAudit'>
+    input: Pick<ContainersLaunchInput, 'allocationRef' | 'egressAllowlist' | 'egressAudit'>,
+    credentialTarget: 'sandbox' | 'environment-build'
   ): Promise<void> {
     const outbound = this.ctx.exports.ContainersOutbound;
     const worker = outbound({
       props: {
         containerId: this.ctx.id.toString(),
+        credentialTarget,
         ...(input.egressAllowlist === undefined ? {} : { egressAllowlist: input.egressAllowlist }),
         ...(input.egressAudit === true
           ? { egressAudit: true, allocationRef: input.allocationRef }

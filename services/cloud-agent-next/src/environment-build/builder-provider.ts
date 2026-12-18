@@ -15,7 +15,6 @@ export type BuilderBillingGeneration =
   | { kind: 'unavailable' };
 export { builderAllocationSandboxName } from './builder-identity.js';
 import type { CloudflareContainersInstance } from '@kilocode/worker-utils/sandbox-allocation';
-import { hashToSandboxId } from '../sandbox-id.js';
 import type { EnvironmentBuildRunner } from '../shared/environment-build-protocol.js';
 import type { SandboxBillingInput } from '../container-usage-context.js';
 import { ProviderCreationError } from '../sandbox-control/provider.js';
@@ -102,10 +101,7 @@ export type BuilderProvider = {
 export { builderInstance, builderRuntimeUnsupportedReason };
 export { BuilderRetryableError };
 
-/** The one builder container DO name for an environment. */
-export function builderSandboxId(environmentId: string): Promise<string> {
-  return hashToSandboxId(`environment-build:v1:${environmentId}`, 'sbx');
-}
+export { builderSandboxId } from './builder-identity.js';
 
 function providerRef(allocation: NativeBuilderAllocation): string {
   return encodeCloudflareProviderRef({

@@ -1309,6 +1309,9 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
         redeemBitbucketSessionCapability: redemptions.bitbucket,
       } as never,
       SANDBOX_CONTROL: { getByName } as never,
+      SANDBOX_CONTAINERS: {
+        idFromName: () => ({ toString: () => OUTBOUND_CONTEXT.containerId }),
+      } as never,
     };
     const forward = vi.fn(async (_request: Request) => new Response('forwarded'));
     vi.stubGlobal('fetch', forward);

@@ -540,6 +540,7 @@ describe('SandboxContainers egress enforcement', () => {
       expect(initialOutbound).toHaveBeenCalledWith({
         props: {
           containerId: 'do-id',
+          credentialTarget: 'sandbox',
           allocationRef,
           ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
           egressAudit: true,
@@ -569,6 +570,7 @@ describe('SandboxContainers egress enforcement', () => {
       expect(restoredOutbound).toHaveBeenCalledWith({
         props: {
           containerId: 'do-id',
+          credentialTarget: 'sandbox',
           allocationRef,
           ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
           egressAudit: true,
@@ -672,7 +674,12 @@ describe('SandboxContainers egress enforcement', () => {
       });
       expect(state.container.calls.slice(0, 2)).toEqual(['https-intercept', 'http-intercept']);
       expect(outbound).toHaveBeenCalledWith({
-        props: { containerId: 'do-id', allocationRef: REF_A, egressAudit: true },
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'sandbox',
+          allocationRef: REF_A,
+          egressAudit: true,
+        },
       });
       expect(state.readRecord().egressPolicy).toEqual({ allocationRef: REF_A, egressAudit: true });
       if (!running) {
@@ -763,7 +770,11 @@ describe('SandboxContainers egress enforcement', () => {
         },
       });
       expect(outbound).toHaveBeenCalledWith({
-        props: { containerId: 'do-id', egressAllowlist: expectedPolicy },
+        props: {
+          containerId: 'do-id',
+          credentialTarget: 'sandbox',
+          egressAllowlist: expectedPolicy,
+        },
       });
       expect(readRecord().egressPolicy).toEqual({
         allocationRef: REF_A,
@@ -819,7 +830,11 @@ describe('SandboxContainers egress enforcement', () => {
     });
     expect(restored.container.calls).toEqual(['https-intercept', 'http-intercept']);
     expect(outbound).toHaveBeenCalledWith({
-      props: { containerId: 'do-id', egressAllowlist: ['example.com'] },
+      props: {
+        containerId: 'do-id',
+        credentialTarget: 'sandbox',
+        egressAllowlist: ['example.com'],
+      },
     });
     expect(restored.readRecord().egressPolicy?.allowlist).toEqual(['example.com']);
   });
@@ -987,7 +1002,11 @@ describe('SandboxContainers egress enforcement', () => {
       SANDBOX_INTERCEPT_HTTPS: '1',
     });
     expect(outbound).toHaveBeenCalledWith({
-      props: { containerId: 'do-id', egressAllowlist: ['example.com'] },
+      props: {
+        containerId: 'do-id',
+        credentialTarget: 'sandbox',
+        egressAllowlist: ['example.com'],
+      },
     });
   });
 
@@ -3206,6 +3225,7 @@ describe('SandboxContainers environment snapshot starts', () => {
     for (const [call] of outbound.mock.calls) {
       expect(call.props).toEqual({
         containerId: 'do-id',
+        credentialTarget: 'sandbox',
         ...policy,
         ...(policy.egressAudit ? { allocationRef: REF_A } : {}),
       });
@@ -3489,7 +3509,9 @@ describe('SandboxContainers environment builder', () => {
     const outbound = attachOutbound(instance);
     await launchBuilder(instance, REF_A);
     expect(container.calls.slice(0, 3)).toEqual(['https-intercept', 'http-intercept', 'start']);
-    expect(outbound).toHaveBeenCalledWith({ props: { containerId: 'do-id' } });
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', credentialTarget: 'environment-build' },
+    });
     expect(container.startCalls[0].env).toMatchObject({
       SANDBOX_INTERCEPT_HTTPS: '1',
       NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',

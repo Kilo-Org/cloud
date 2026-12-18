@@ -73,6 +73,9 @@ describe('network secrets in Workers', () => {
       },
       SANDBOX_CONTAINERS: {
         idFromString: (id: string) => id,
+        idFromName: (id: string) => ({
+          toString: () => (id === 'ses-abcdef' ? 'synthetic-container' : id),
+        }),
         get: () => ({
           recordEgressRequest: async (input: unknown) => {
             audits.push(input);

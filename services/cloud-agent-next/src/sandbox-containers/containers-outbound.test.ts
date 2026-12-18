@@ -48,7 +48,13 @@ function auditFixture() {
   const recordEgressRequest = vi.fn(async (_input: unknown) => undefined);
   const get = vi.fn(() => ({ recordEgressRequest }));
   const idFromString = vi.fn((id: string) => id);
-  const env = { SANDBOX_CONTAINERS: { get, idFromString } } as unknown as ContainersOutboundEnv;
+  const env = {
+    SANDBOX_CONTAINERS: {
+      get,
+      idFromString,
+      idFromName: (id: string) => ({ toString: () => (id === 'ses-audit' ? 'container-1' : id) }),
+    },
+  } as unknown as ContainersOutboundEnv;
   const props = {
     containerId: 'container-1',
     allocationRef: 'allocation-1',
@@ -306,6 +312,35 @@ describe('ContainersOutbound egress enforcement', () => {
       const { props, env, recordEgressRequest } = auditFixture();
       const response = await outbound(
         { ...props, ...invalid } as ContainersOutboundProps,
+        env
+      ).fetch(new Request('https://example.com/'));
+      expect(response.status).toBe(502);
+      expect(handleManagedScmOutbound).not.toHaveBeenCalled();
+      expect(recordEgressRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['sandbox', 'environment-build'] as const)(
+    'propagates a valid credential target %s to outbound SCM handling',
+    async credentialTarget => {
+      const { props, env } = auditFixture();
+      await outbound({ ...props, egressAllowlist: undefined, credentialTarget }, env).fetch(
+        new Request('https://example.com/')
+      );
+      expect(handleManagedScmOutbound).toHaveBeenCalledWith(expect.any(Request), env, {
+        containerId: 'container-1',
+        credentialTarget,
+        executionCtx: expect.objectContaining({ props: expect.anything() }),
+      });
+    }
+  );
+
+  it.each(['builder', '', 'SANDBOX', null, 42])(
+    'rejects invalid credential target %j before any outbound handling',
+    async credentialTarget => {
+      const { props, env, recordEgressRequest } = auditFixture();
+      const response = await outbound(
+        { ...props, credentialTarget } as unknown as ContainersOutboundProps,
         env
       ).fetch(new Request('https://example.com/'));
       expect(response.status).toBe(502);

@@ -90,9 +90,10 @@ export function AutoFreeContent() {
           <CardTitle>Auto Free</CardTitle>
           <CardDescription>
             Weighted candidate models for <code>kilo-auto/free</code>. Each must be a free model or
-            a public free custom LLM. Requests skip models missing from the catalog or blocked for
-            the organization, and fall back to <code>openrouter/free</code> when none remain.
-            Changes apply within about a minute.
+            a public free custom LLM. Set <code>weight</code> to <code>0</code> to pause a model
+            without removing it, even for existing sessions. Requests also skip models missing from
+            the catalog or blocked for the organization and fall back to{' '}
+            <code>openrouter/free</code> when none remain. Changes apply within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

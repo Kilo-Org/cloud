@@ -101,7 +101,8 @@ async function getEligibleAutoFreeModels(
     getOpenRouterChatModelIdsFromDatabase(),
     getCustomLlmsById(),
   ]);
-  const isEligible = async (model: string) => {
+  const isEligible = async ({ model, weight }: AutoFreeModel) => {
+    if (weight === 0) return false;
     const customLlm = customLlmsById.get(model.toLowerCase());
     if (!(await isAutoFreeEligibleModelId(model, customLlm))) return false;
     if (customLlm) {
@@ -112,7 +113,7 @@ async function getEligibleAutoFreeModels(
       ((await isVercelRoutingEnabledForModel(model)) && (await isVercelModel(model)))
     );
   };
-  const eligible = await Promise.all(configuredModels.map(({ model }) => isEligible(model)));
+  const eligible = await Promise.all(configuredModels.map(isEligible));
   const eligibleModels = configuredModels.filter((_model, index) => eligible[index]);
   return eligibleModels.length > 0 ? eligibleModels : [AUTO_FREE_FALLBACK_MODEL];
 }
@@ -382,7 +383,7 @@ export async function resolveAutoModel(
     // Stay on the model that last answered while it is still a candidate.
     const sticky = await stickyPromise;
     const selectedCandidate =
-      candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
+      candidates.find(candidate => candidate.model === sticky?.model) ??
       selectAutoFreeCandidate(candidates);
     return selectedCandidate
       ? {

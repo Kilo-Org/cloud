@@ -69,7 +69,7 @@ describe('AutoFreeConfigSchema', () => {
     expect(result.success).toBe(false);
   });
 
-  it.each([0, -1, 1.5])('rejects weight %s', weight => {
+  it.each([-1, 1.5])('rejects weight %s', weight => {
     const result = AutoFreeConfigSchema.safeParse({
       models: [{ ...config.models[0], weight }],
     });
@@ -103,7 +103,9 @@ describe('adminAutoFreeConfigRouter', () => {
     await caller.admin.autoFreeConfig.set({ config });
     expect((await caller.admin.autoFreeConfig.get()).config).toEqual(config);
 
-    const updated: AutoFreeConfig = { models: [config.models[1]] };
+    const updated: AutoFreeConfig = {
+      models: [{ ...config.models[0], weight: 0 }, config.models[1]],
+    };
     await caller.admin.autoFreeConfig.set({ config: updated });
     expect((await caller.admin.autoFreeConfig.get()).config).toEqual(updated);
 
@@ -135,11 +137,11 @@ describe('adminAutoFreeConfigRouter', () => {
     ]);
   });
 
-  it('rejects invalid config', async () => {
+  it('rejects a negative weight', async () => {
     const caller = await createSessionCallerForUser(admin.id);
     await expect(
       caller.admin.autoFreeConfig.set({
-        config: { models: [{ ...config.models[0], weight: 0 }] },
+        config: { models: [{ ...config.models[0], weight: -1 }] },
       })
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });

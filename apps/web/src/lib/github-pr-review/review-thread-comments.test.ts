@@ -4,6 +4,7 @@
 import {
   CONVERSATION_COMMENTS_QUERY_FOR_TEST,
   fetchAllThreadComments,
+  fetchAllThreadsComments,
   REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST,
 } from '@/routers/github-pr-review-router';
 
@@ -96,7 +97,7 @@ describe('fetchAllThreadComments', () => {
 
     const octokit = { request } as never;
 
-    const comments = await fetchAllThreadComments({
+    const { comments, truncated } = await fetchAllThreadComments({
       octokit,
       threadId: 'thread_1',
       initialConnection: {
@@ -106,6 +107,7 @@ describe('fetchAllThreadComments', () => {
     });
 
     // All three pages aggregated to completion — no silent truncation.
+    expect(truncated).toBe(false);
     expect(comments.map(c => c.databaseId)).toEqual([1, 2, 3]);
     // Zero-count reactionGroups are dropped; DTO reactions stay empty.
     expect(comments.map(c => c.reactions)).toEqual([[], [], []]);
@@ -118,7 +120,7 @@ describe('fetchAllThreadComments', () => {
     expect(firstArgs.query).toBe(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST);
     expect(firstArgs).toEqual({
       query: REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST,
-      variables: { threadId: 'thread_1', first: 50, after: 'c1' },
+      variables: { threadId: 'thread_1', first: 100, after: 'c1' },
     });
     expect(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST).not.toMatch(/\$owner|\$name|\$number/);
 
@@ -144,7 +146,7 @@ describe('fetchAllThreadComments', () => {
   });
 
   it('keeps only reactionGroups with totalCount > 0 in the DTO shape', async () => {
-    const comments = await fetchAllThreadComments({
+    const { comments } = await fetchAllThreadComments({
       octokit: { request: jest.fn() } as never,
       threadId: 'thread_1',
       initialConnection: {
@@ -200,5 +202,194 @@ describe('fetchAllThreadComments', () => {
       { content: 'THUMBS_UP', count: 3, viewerHasReacted: true },
       { content: 'HEART', count: 1, viewerHasReacted: false },
     ]);
+  });
+
+  it('caps follow-up pagination at REVIEW_THREAD_COMMENTS_MAX_PAGES total pages', async () => {
+    const request = jest.fn().mockImplementation(async () => {
+      const call = request.mock.calls.length;
+      return {
+        data: {
+          data: {
+            node: {
+              comments: {
+                pageInfo: {
+                  hasNextPage: call < 20,
+                  endCursor: `c${call + 1}`,
+                },
+                nodes: [commentNode(call)],
+              },
+            },
+          },
+        },
+      };
+    });
+
+    const { comments, truncated } = await fetchAllThreadComments({
+      octokit: { request } as never,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c0' },
+        nodes: [commentNode(0)],
+      },
+    });
+
+    // 1 initial page + at most 4 follow-up pages = 5 pages / 500 comments max.
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(comments.map(c => c.databaseId)).toEqual([0, 1, 2, 3, 4]);
+    // Hitting the cap while GitHub still reports another page must be visible.
+    expect(truncated).toBe(true);
+  });
+
+  it('stops on a non-advancing cursor and on a null node', async () => {
+    const stuckRequest = jest.fn().mockResolvedValue({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: true, endCursor: 'c1' },
+              nodes: [commentNode(2)],
+            },
+          },
+        },
+      },
+    });
+    const stuckResult = await fetchAllThreadComments({
+      octokit: { request: stuckRequest } as never,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [commentNode(1)],
+      },
+    });
+    expect(stuckRequest).toHaveBeenCalledTimes(1);
+    expect(stuckResult.truncated).toBe(false);
+    expect(stuckResult.comments.map(c => c.databaseId)).toEqual([1, 2]);
+
+    const nullRequest = jest.fn().mockResolvedValue({
+      data: { data: { node: null } },
+    });
+    const nullResult = await fetchAllThreadComments({
+      octokit: { request: nullRequest } as never,
+      threadId: 'thread_1',
+      initialConnection: {
+        pageInfo: { hasNextPage: true, endCursor: 'c1' },
+        nodes: [commentNode(1)],
+      },
+    });
+    expect(nullRequest).toHaveBeenCalledTimes(1);
+    expect(nullResult.truncated).toBe(false);
+    expect(nullResult.comments.map(c => c.databaseId)).toEqual([1]);
+  });
+});
+
+describe('fetchAllThreadsComments', () => {
+  function overflowThread(index: number) {
+    return {
+      id: `thread_${index}`,
+      comments: {
+        pageInfo: { hasNextPage: true, endCursor: `c_${index}` },
+        nodes: [commentNode(index * 10)],
+      },
+    };
+  }
+
+  it('batches overflow threads into aliased GraphQL requests of at most 10 per request', async () => {
+    const request = jest
+      .fn()
+      .mockImplementation(
+        async (_path: string, body: { query: string; variables: Record<string, unknown> }) => {
+          const data: Record<string, unknown> = {};
+          const keys = Object.keys(body.variables).filter(key => key.startsWith('id'));
+          for (const key of keys) {
+            const index = key.slice(2);
+            data[`t${index}`] = {
+              comments: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [commentNode(100 + Number(index))],
+              },
+            };
+          }
+          return { data: { data } };
+        }
+      );
+
+    const threads = Array.from({ length: 12 }, (_, index) => overflowThread(index));
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads,
+    });
+
+    // 12 overflow threads -> one batch of 10 + one batch of 2, not 12 requests.
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(truncated).toBe(false);
+    const firstQuery = (request.mock.calls[0] as [string, { query: string }])[1].query;
+    const secondQuery = (request.mock.calls[1] as [string, { query: string }])[1].query;
+    expect(firstQuery).toContain('PrReviewThreadCommentsBatch');
+    expect(firstQuery).toContain('t9: node(id: $id9)');
+    expect(secondQuery).toContain('t1: node(id: $id1)');
+    expect(secondQuery).not.toContain('t2: node');
+    expect(results).toHaveLength(12);
+    results.forEach((comments, index) => {
+      expect(comments).toHaveLength(2);
+      expect(comments[0]?.databaseId).toBe(index * 10);
+    });
+  });
+
+  it('uses the single-thread follow-up query for a one-thread overflow batch', async () => {
+    const request = jest.fn().mockResolvedValue({
+      data: {
+        data: {
+          node: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [commentNode(2)],
+            },
+          },
+        },
+      },
+    });
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [overflowThread(0)],
+    });
+
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(truncated).toBe(false);
+    const [, args] = request.mock.calls[0] as [
+      string,
+      { query: string; variables: Record<string, unknown> },
+    ];
+    expect(args.query).toBe(REVIEW_THREAD_COMMENTS_FOLLOWUP_QUERY_FOR_TEST);
+    expect(args.variables).toEqual({ threadId: 'thread_0', first: 100, after: 'c_0' });
+    expect(results[0]?.map(c => c.databaseId)).toEqual([0, 2]);
+  });
+
+  it('caps each overflow thread at 5 total pages even when GitHub reports more', async () => {
+    const request = jest.fn().mockImplementation(async () => {
+      const call = request.mock.calls.length;
+      return {
+        data: {
+          data: {
+            node: {
+              comments: {
+                pageInfo: { hasNextPage: true, endCursor: `c_0_${call}` },
+                nodes: [commentNode(200 + call)],
+              },
+            },
+          },
+        },
+      };
+    });
+
+    const { commentsByThread: results, truncated } = await fetchAllThreadsComments({
+      octokit: { request } as never,
+      threads: [overflowThread(0)],
+    });
+
+    expect(request).toHaveBeenCalledTimes(4);
+    expect(results[0]).toHaveLength(5);
+    // The thread still reported another page when the cap stopped the walk.
+    expect(truncated).toBe(true);
   });
 });

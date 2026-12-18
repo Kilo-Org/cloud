@@ -29,6 +29,16 @@ async function commit(text: string) {
   git('commit', '-qm', 'change');
 }
 
+async function expectFileMissing(path: string): Promise<void> {
+  let error: unknown;
+  try {
+    await readFile(path, 'utf8');
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeDefined();
+}
+
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), 'scoped-worktree-'));
   git('init', '-q', '-b', 'main');
@@ -374,24 +384,18 @@ describe('scoped worktree capture', () => {
     expect(snapshot.files).toHaveLength(modified.length + 1 + untracked.length);
     expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
     expect(
-      snapshot.files.find(
-        file => file.path === modified[1] && file.scope === 'uncommitted'
-      )?.diff
+      snapshot.files.find(file => file.path === modified[1] && file.scope === 'uncommitted')?.diff
     ).toEqual({
       status: 'available',
       patch: expect.stringContaining(`+changed ${modified[1]}\n`),
     });
     expect(
-      snapshot.files.find(
-        file => file.path === modified[0] && file.scope === 'uncommitted'
-      )?.diff
+      snapshot.files.find(file => file.path === modified[0] && file.scope === 'uncommitted')?.diff
     ).toEqual({
       status: 'available',
       patch: expect.stringContaining('deleted file mode 100644'),
     });
-    expect(
-      snapshot.files.find(file => file.path === 'committed.txt')?.content
-    ).toEqual({
+    expect(snapshot.files.find(file => file.path === 'committed.txt')?.content).toEqual({
       status: 'available',
       source: 'current',
       text: 'committed\n',
@@ -414,7 +418,7 @@ describe('scoped worktree capture', () => {
     expect(await readFile(join(directory, untracked[0]), 'utf8')).toBe(
       `content ${untracked[0]}\nsecond line`
     );
-    await expect(readFile(join(directory, modified[0]), 'utf8')).rejects.toThrow();
+    await expectFileMissing(join(directory, modified[0]));
   });
 
   it('generates in-memory unified patches for untracked special names and deletions', async () => {
@@ -429,9 +433,7 @@ describe('scoped worktree capture', () => {
     }
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
     expect(snapshot.files.every(file => file.diff.status === 'available')).toBe(true);
-    expect(
-      snapshot.files.find(file => file.path === 'with space.txt')?.diff
-    ).toEqual({
+    expect(snapshot.files.find(file => file.path === 'with space.txt')?.diff).toEqual({
       status: 'available',
       patch: expect.stringContaining('\\ No newline at end of file\n'),
     });
@@ -454,7 +456,7 @@ describe('scoped worktree capture', () => {
     for (const [path, content] of Object.entries(files)) {
       expect(await readFile(join(directory, path), 'utf8')).toBe(content);
     }
-    await expect(readFile(join(directory, 'same.txt'), 'utf8')).rejects.toThrow();
+    await expectFileMissing(join(directory, 'same.txt'));
   });
 
   it('isolates an oversized tracked patch from siblings in the same batch', async () => {
@@ -468,15 +470,122 @@ describe('scoped worktree capture', () => {
 
     const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
     expect(
-      snapshot.files.find(file => file.path === 'a-small.txt' && file.scope === 'uncommitted')
-        ?.diff
+      snapshot.files.find(file => file.path === 'a-small.txt' && file.scope === 'uncommitted')?.diff
     ).toEqual({
       status: 'available',
       patch: expect.stringContaining('-base\n+small change\n'),
     });
     expect(
-      snapshot.files.find(file => file.path === 'z-large.txt' && file.scope === 'uncommitted')
-        ?.diff
+      snapshot.files.find(file => file.path === 'z-large.txt' && file.scope === 'uncommitted')?.diff
     ).toMatchObject({ status: 'omitted', reason: 'too_large' });
+  });
+
+  it('keeps a compact patch for a large recreated file past the Myers distance limit', async () => {
+    const original = `${'a\n'.repeat(600)}${'c\n'.repeat(98_800)}${'d\n'.repeat(600)}`;
+    const recreated = `${'b\n'.repeat(600)}${'c\n'.repeat(98_800)}${'e\n'.repeat(600)}`;
+    await writeFile(join(directory, 'recreated.txt'), original);
+    git('add', 'recreated.txt');
+    git('commit', '-qm', 'large fixture');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('rm', 'recreated.txt');
+    git('commit', '-qm', 'delete large fixture');
+    await writeFile(join(directory, 'recreated.txt'), recreated);
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const recoveryFile = snapshot.recovery?.files.find(file => file.path === 'recreated.txt');
+    expect(recoveryFile?.status).toBe('modified');
+    expect(recoveryFile?.patch).toContain('-a\n+b\n');
+    expect(recoveryFile?.patch).toContain('-d\n+e\n');
+    expect(recoveryFile?.patch?.split('\n').length).toBeLessThan(3_000);
+  });
+
+  it('does not spread a large recreated-file diff into call arguments', async () => {
+    const middle = 'x\n'.repeat(150_000);
+    const original = `a\n${middle}z\n`;
+    const recreated = `b\n${middle}y\n`;
+    await writeFile(join(directory, 'many-lines.txt'), original);
+    git('add', 'many-lines.txt');
+    git('commit', '-qm', 'many-line fixture');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git('rm', 'many-lines.txt');
+    git('commit', '-qm', 'delete many-line fixture');
+    await writeFile(join(directory, 'many-lines.txt'), recreated);
+
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 });
+    const recoveryFile = snapshot.recovery?.files.find(file => file.path === 'many-lines.txt');
+    expect(recoveryFile?.status).toBe('modified');
+    expect(recoveryFile?.patch).toContain('-a\n+b\n');
+    expect(recoveryFile?.patch).toContain('-z\n+y\n');
+    expect(recoveryFile?.patch).not.toContain('\n-x\n');
+    expect(recoveryFile?.patch?.split('\n').length).toBeLessThan(100);
+  });
+
+  it('bisects tracked patch failures that are not size limits', async () => {
+    await writeFile(join(directory, 'first.txt'), 'base\n');
+    await writeFile(join(directory, 'second.txt'), 'base\n');
+    git('add', '--all');
+    git('commit', '-qm', 'batch files');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await writeFile(join(directory, 'first.txt'), 'first change\n');
+    await writeFile(join(directory, 'second.txt'), 'second change\n');
+
+    const injected: typeof runGit = async (args, options) => {
+      if (args.includes('--patch')) {
+        const paths = args.slice(args.indexOf('--') + 1);
+        if (paths.length > 1) throw new Error('transient batch failure');
+      }
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injected);
+    expect(
+      snapshot.files.find(file => file.path === 'first.txt' && file.scope === 'uncommitted')?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base\n+first change\n'),
+    });
+    expect(
+      snapshot.files.find(file => file.path === 'second.txt' && file.scope === 'uncommitted')?.diff
+    ).toEqual({
+      status: 'available',
+      patch: expect.stringContaining('-base\n+second change\n'),
+    });
+  });
+
+  it('isolates cat-file batch failures from healthy deleted files', async () => {
+    await writeFile(join(directory, 'one.txt'), 'one\n');
+    await writeFile(join(directory, 'two.txt'), 'two\n');
+    git('add', '--all');
+    git('commit', '-qm', 'delete fixtures');
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await rm(join(directory, 'one.txt'));
+    await rm(join(directory, 'two.txt'));
+
+    const injected: typeof runGit = async (args, options) => {
+      if (
+        args.includes('cat-file') &&
+        (args.includes('--batch-check') || args.includes('--batch'))
+      ) {
+        const stdin = String(options?.stdin ?? '');
+        if (stdin.split('\n').filter(line => line !== '').length > 1) {
+          throw new Error('transient batch failure');
+        }
+      }
+      return runGit(args, options);
+    };
+    const snapshot = await collectWorktreeSnapshot(directory, { revision: 1 }, injected);
+    for (const [path, text] of [
+      ['one.txt', 'one\n'],
+      ['two.txt', 'two\n'],
+    ] as const) {
+      const record = snapshot.files.find(
+        file => file.path === path && file.scope === 'uncommitted'
+      );
+      expect(record?.diff).toMatchObject({ status: 'available' });
+      expect(record?.content).toEqual({
+        status: 'available',
+        source: 'deleted-original',
+        text,
+      });
+    }
   });
 });

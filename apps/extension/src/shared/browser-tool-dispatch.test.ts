@@ -1,4 +1,4 @@
-/* eslint-disable max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions. */
+/* eslint-disable import/max-dependencies, max-lines, require-await, typescript-eslint/require-await, unicorn/no-useless-undefined -- Fake browser-tool session returns verbatim responses for assertions, and the coverage test inspects every handler family's tool names. */
 import { describe, expect, it, vi } from 'vitest';
 import { BROWSER_TOOL_CONTRACT } from './browser-tool-contract';
 import { INTERACT_BROWSER_TOOL_NAMES } from './browser-tool-interact-actions';
@@ -116,10 +116,11 @@ describe('browser tool dispatch coverage', () => {
 
     expect(new Set(combined).size).toBe(combined.length);
     expect(combined).toHaveLength(BROWSER_TOOL_CONTRACT.length);
-    expect(READ_BROWSER_TOOL_NAMES.toSorted()).toStrictEqual(
-      BROWSER_TOOL_CONTRACT.filter(entry => entry.readOnly && entry.name !== 'browser_webmcp_list')
-        .map(entry => entry.name)
-        .toSorted()
+    const readOnlyContractNames = BROWSER_TOOL_CONTRACT.filter(entry => entry.readOnly).map(
+      entry => entry.name
+    );
+    expect([...READ_BROWSER_TOOL_NAMES, 'browser_webmcp_list'].toSorted()).toStrictEqual(
+      readOnlyContractNames.toSorted()
     );
     expect(READ_BROWSER_TOOL_NAMES).not.toContain('browser_webmcp_list');
     expect(PAGE_BROWSER_TOOL_NAMES).toContain('browser_webmcp_list');

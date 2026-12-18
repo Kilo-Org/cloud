@@ -35,9 +35,7 @@ import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { useOrgKiloClawNavState } from '@/hooks/useOrgKiloClaw';
 import SidebarMenuList from './SidebarMenuList';
 import SidebarUserFooter from './SidebarUserFooter';
-import { useFeatureFlagEnabled } from 'posthog-js/react';
 import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations';
-import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 
 type OrganizationAppSidebarProps = React.ComponentProps<typeof Sidebar> & {
   organizationId: string;
@@ -53,9 +51,6 @@ export default function OrganizationAppSidebar({
   // Fetch full organization data to access settings
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const kiloClawNavStateQuery = useOrgKiloClawNavState(organizationId);
-
-  // Feature flags
-  const isChatGptSignInEnabled = useFeatureFlagEnabled(CHATGPT_ACCESS_FLAG);
 
   // Get current organization role and data
   const currentOrg = organizationData;
@@ -283,15 +278,11 @@ export default function OrganizationAppSidebar({
     // The ChatGPT connection is personal, so any member can manage their own for
     // the organization and sees only that card. The pasted-key manager stays
     // owner/admin only.
-    ...(hasOwnerLevelAccess || isChatGptSignInEnabled === true
-      ? [
-          {
-            title: 'Bring Your Own Key (BYOK)',
-            icon: Key,
-            url: `/organizations/${organizationId}/byok`,
-          },
-        ]
-      : []),
+    {
+      title: 'Bring Your Own Key (BYOK)',
+      icon: Key,
+      url: `/organizations/${organizationId}/byok`,
+    },
   ];
 
   const kiloClawBaseUrl = `/organizations/${organizationId}/claw`;

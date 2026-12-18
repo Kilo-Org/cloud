@@ -1,14 +1,10 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-const mockUseFeatureFlagEnabled = jest.fn();
 const mockUseOrganizationWithMembers = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
-jest.mock('posthog-js/react', () => ({
-  useFeatureFlagEnabled: (flag: string) => mockUseFeatureFlagEnabled(flag),
-}));
 jest.mock('@/hooks/useUser', () => ({
   useUser: () => ({ data: { is_admin: false }, isLoading: false }),
 }));
@@ -53,7 +49,6 @@ function renderSidebar(OrganizationAppSidebar: React.ComponentType<{ organizatio
 describe('OrganizationAppSidebar Request Logs entry', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockUseFeatureFlagEnabled.mockReturnValue(false);
   });
 
   it.each([
@@ -69,4 +64,16 @@ describe('OrganizationAppSidebar Request Logs entry', () => {
 
     expect(html.includes('/organizations/test-org/request-logs')).toBe(canView);
   });
+
+  it.each(['owner', 'admin', 'billing_manager', 'member'] as const)(
+    'shows the Bring Your Own Key entry to $role',
+    async role => {
+      mockUseOrganizationWithMembers.mockReturnValue({ data: { callerRole: role } });
+
+      const { default: OrganizationAppSidebar } = await import('./OrganizationAppSidebar');
+      const html = renderSidebar(OrganizationAppSidebar);
+
+      expect(html).toContain('/organizations/test-org/byok');
+    }
+  );
 });

@@ -2,7 +2,6 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CHATGPT_ACCESS_FLAG,
   CODE_REVIEW_COUNCIL_FLAG,
   CODE_REVIEW_MD_CONVERSION_FLAG,
   type FeatureFlagKey,
@@ -164,7 +163,6 @@ describe('version-aware feature flags', () => {
         CODE_REVIEW_MD_CONVERSION_FLAG,
         CODE_REVIEW_COUNCIL_FLAG,
         ORGANIZATION_AUTO_MODEL_FLAG,
-        CHATGPT_ACCESS_FLAG,
       ])
     );
     for (const definition of registry.FEATURE_FLAG_DEFINITIONS) {

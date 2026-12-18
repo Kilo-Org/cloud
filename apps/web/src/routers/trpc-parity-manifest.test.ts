@@ -171,7 +171,9 @@ function extractFileHttpRegistrations(code: string): Set<string> {
       registrations.add(`${method} ${routePath}`);
     }
   }
-  for (const match of code.matchAll(/\.(get|post|put|patch|delete|all)\(\s*([A-Z][A-Z0-9_]+)\s*,/g)) {
+  for (const match of code.matchAll(
+    /\.(get|post|put|patch|delete|all)\(\s*([A-Z][A-Z0-9_]+)\s*,/g
+  )) {
     const method = match[1]?.toUpperCase();
     const constName = match[2];
     const resolved = constName ? AUTO_ROUTING_CONSTANTS[constName] : undefined;
@@ -215,9 +217,7 @@ function followBarrelReexport(
 ): string {
   const code = fileCodeMap.get(filePath);
   if (!code) return filePath;
-  for (const match of code.matchAll(
-    /export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]/g
-  )) {
+  for (const match of code.matchAll(/export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]/g)) {
     const names = match[1];
     const spec = match[2];
     if (!names || !spec) continue;

@@ -321,7 +321,20 @@ describe('model picker virtualization', () => {
   const largeCatalog = Array.from({ length: catalogSize }, (_, index) =>
     gatewayModel(`org/model-${index}`, `Model ${index}`)
   );
+  const originalScrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo');
   let scrollToSpy: ReturnType<typeof vi.fn>;
+
+  const restoreProperty = (
+    target: object,
+    key: string,
+    descriptor: PropertyDescriptor | undefined
+  ): void => {
+    if (descriptor) {
+      Object.defineProperty(target, key, descriptor);
+    } else {
+      Reflect.deleteProperty(target, key);
+    }
+  };
 
   beforeEach(() => {
     buildRowsSpy.mockClear();
@@ -378,6 +391,7 @@ describe('model picker virtualization', () => {
   });
 
   afterEach(() => {
+    restoreProperty(Element.prototype, 'scrollTo', originalScrollTo);
     vi.restoreAllMocks();
   });
 
@@ -415,11 +429,13 @@ describe('model picker virtualization', () => {
     fireEvent.click(view.getByLabelText('Model'));
 
     const dialog = view.getByRole('dialog', { name: 'Select model' });
-    dialog.scrollTop = 400;
+    Object.defineProperty(dialog, 'scrollTop', { configurable: true, value: 400, writable: true });
+    scrollToSpy.mockClear();
     const search = view.getByLabelText('Search models');
     fireEvent.change(search, { target: { value: 'model 1' } });
 
     expect(dialog.scrollTop).toBe(0);
+    expect(scrollToSpy).toHaveBeenCalledWith(expect.objectContaining({ top: 0 }));
     expect(document.activeElement).toBe(search);
   });
 
@@ -434,5 +450,57 @@ describe('model picker virtualization', () => {
     fireEvent.click(view.getByRole('button', { name: 'Clear search' }));
 
     expect(document.querySelectorAll('[data-model-row]').length).toBeGreaterThan(0);
+  });
+
+  it('keeps keyboard focus inside the dialog when the focused row unmounts', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButton = document.querySelector<HTMLElement>('[data-index] button[data-model-id]');
+    if (rowButton === null) {
+      throw new Error('Expected a mounted model row');
+    }
+
+    rowButton.focus();
+    expect(document.activeElement).toBe(rowButton);
+
+    const search = view.getByLabelText('Search models');
+    fireEvent.change(search, { target: { value: 'model 239' } });
+
+    const dialog = view.getByRole('dialog', { name: 'Select model' });
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(
+      dialog.querySelector('button[data-model-id="org/model-239"]')
+    );
+  });
+
+  it('tabs past the last mounted row by scrolling the virtualizer', () => {
+    const view = renderModelPicker({ model: 'org/model-0', modelOptions: largeCatalog });
+    fireEvent.click(view.getByLabelText('Model'));
+
+    const rowButtons = [
+      ...document.querySelectorAll<HTMLElement>('[data-index] button[data-model-id]'),
+    ];
+    const lastMountedRowButton = rowButtons.at(-1);
+    if (lastMountedRowButton === undefined) {
+      throw new Error('Expected mounted model rows');
+    }
+
+    lastMountedRowButton.focus();
+    fireEvent.keyDown(lastMountedRowButton, { key: 'Tab' });
+
+    const rowElement = lastMountedRowButton.closest<HTMLElement>('[data-index]');
+    const starButton = rowElement?.querySelector<HTMLElement>('button[data-model-star]');
+    if (starButton === null || starButton === undefined) {
+      throw new Error('Expected a star button on the last mounted row');
+    }
+
+    expect(document.activeElement).toBe(starButton);
+
+    scrollToSpy.mockClear();
+    fireEvent.keyDown(starButton, { key: 'Tab' });
+
+    expect(scrollToSpy).toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(view.getByLabelText('Close model picker'));
   });
 });

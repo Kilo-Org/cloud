@@ -78,6 +78,7 @@ const ModelPickerModelRowImpl = ({
           }
           aria-pressed={isFavorite}
           className={starButtonClass}
+          data-model-star={model.id}
           disabled={starDisabled}
           onClick={() => {
             onToggleFavorite(model);

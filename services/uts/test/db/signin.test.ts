@@ -913,9 +913,9 @@ describe('passkey step-up', () => {
     ]);
     const only = await deviceBoundOnly();
     if (only.result.outcome !== 'created') throw new Error('expected a step-up challenge');
-    expect(only.result.passkeys.map(key => Buffer.from(key.credentialId).toString('hex'))).toEqual(
-      [bound.credentialId.toString('hex')]
-    );
+    expect(only.result.passkeys.map(key => Buffer.from(key.credentialId).toString('hex'))).toEqual([
+      bound.credentialId.toString('hex'),
+    ]);
     // The assertion read names each passkey's flag, which the ceremony's own check refuses on.
     for (const [passkey, backupEligible] of [
       [synced, true],

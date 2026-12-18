@@ -58,17 +58,11 @@ const AUTHENTICATORS: readonly (readonly [name: string, aaguids: readonly string
   ],
   [
     'Security Key by Yubico',
-    [
-      'b92c3f9a-c014-4056-887f-140a2501163b',
-      'f8a011f3-8c0a-4d15-8006-17111f9edc7d',
-    ],
+    ['b92c3f9a-c014-4056-887f-140a2501163b', 'f8a011f3-8c0a-4d15-8006-17111f9edc7d'],
   ],
   [
     'Security Key by Yubico with NFC',
-    [
-      '149a2021-8ef6-4133-96b8-81f8d5b7f1f5',
-      '6d44ba9b-f6ec-2e49-b930-0c8fe920cb73',
-    ],
+    ['149a2021-8ef6-4133-96b8-81f8d5b7f1f5', '6d44ba9b-f6ec-2e49-b930-0c8fe920cb73'],
   ],
   [
     'YubiKey 5 CCN Series with NFC',

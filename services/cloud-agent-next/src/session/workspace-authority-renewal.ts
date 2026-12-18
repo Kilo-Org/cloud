@@ -20,7 +20,6 @@ type WorkspaceStatusCacheEntry = {
 };
 
 type InFlightWorkspaceRenewal = {
-  generation: number;
   promise: Promise<void>;
 };
 
@@ -31,16 +30,33 @@ const WORKSPACE_STATUS_CACHE_TTL_MS = 60_000;
  * Isolate-level cache of workspace authority descriptions, keyed by
  * `ownerId:workspaceSessionId`. It avoids a serial cross-Durable-Object
  * `describe()` RPC on repeated user sends to a workspace that is already
- * active (or terminal). Bounded by entry count (LRU) and short TTL, and
- * explicitly invalidated when a workspace is deleted or a chat recovers its
- * runtime authorization.
+ * active (or terminal). Bounded by entry count (LRU), short TTL, and an active
+ * authority's delegation expiry, and explicitly invalidated when a workspace
+ * is deleted or a chat recovers its runtime authorization.
  */
 const workspaceStatusCache = new Map<string, WorkspaceStatusCacheEntry>();
 const inFlightWorkspaceRenewals = new Map<string, InFlightWorkspaceRenewal>();
-let workspaceCacheGeneration = 0;
+/**
+ * Per-workspace generation token. A renewal writes cache state only while its
+ * key still carries the token it captured, so invalidating one workspace never
+ * cancels or de-coalesces an unrelated workspace's renewal.
+ */
+const workspaceCacheGenerations = new Map<string, number>();
+let nextWorkspaceCacheGeneration = 0;
 
 function workspaceCacheKey(ownerId: string, workspaceSessionId: string): string {
   return `${ownerId}:${workspaceSessionId}`;
+}
+
+function allocateWorkspaceCacheGeneration(key: string): number {
+  const generation = ++nextWorkspaceCacheGeneration;
+  workspaceCacheGenerations.set(key, generation);
+  return generation;
+}
+
+function forgetWorkspaceCacheGenerationIfUnused(key: string): void {
+  if (workspaceStatusCache.has(key) || inFlightWorkspaceRenewals.has(key)) return;
+  workspaceCacheGenerations.delete(key);
 }
 
 function workspaceStatusCacheTtlMs(env: Env): number {
@@ -50,11 +66,39 @@ function workspaceStatusCacheTtlMs(env: Env): number {
     : Math.min(WORKSPACE_STATUS_CACHE_TTL_MS, Math.floor(lifetimeMs / 2));
 }
 
+function workspaceDelegationDeadlineMs(status: WorkspaceAuthorityDescription): number | null {
+  const value = status.delegationExpiresAt;
+  if (typeof value !== 'string') return null;
+  const deadline = Date.parse(value);
+  if (!Number.isFinite(deadline)) return null;
+  // Credentials carry whole seconds, matching workspaceAuthorityUnavailableReason.
+  return Math.floor(deadline / 1000) * 1000;
+}
+
+function workspaceStatusCacheExpiresAt(
+  env: Env,
+  status: WorkspaceAuthorityDescription,
+  now: number
+): number {
+  const ttlDeadline = now + workspaceStatusCacheTtlMs(env);
+  if (status.state !== 'active') return ttlDeadline;
+  const delegationDeadline = workspaceDelegationDeadlineMs(status);
+  return delegationDeadline === null ? ttlDeadline : Math.min(ttlDeadline, delegationDeadline);
+}
+
+function isFreshWorkspaceStatus(status: WorkspaceAuthorityDescription, now: number): boolean {
+  if (status.state === 'expired' && status.authorizationId !== null) return false;
+  if (status.state !== 'active') return true;
+  const delegationDeadline = workspaceDelegationDeadlineMs(status);
+  return delegationDeadline === null || delegationDeadline > now;
+}
+
 function readFreshWorkspaceStatus(key: string): WorkspaceAuthorityDescription | undefined {
   const entry = workspaceStatusCache.get(key);
   if (entry === undefined) return undefined;
   if (entry.expiresAt <= Date.now()) {
     workspaceStatusCache.delete(key);
+    forgetWorkspaceCacheGenerationIfUnused(key);
     return undefined;
   }
   // Refresh insertion order so eviction is least-recently-used.
@@ -66,11 +110,12 @@ function readFreshWorkspaceStatus(key: string): WorkspaceAuthorityDescription | 
 function writeWorkspaceStatusCache(
   key: string,
   status: WorkspaceAuthorityDescription,
-  expiresAt: number,
+  env: Env,
   generation: number
 ): void {
-  if (generation !== workspaceCacheGeneration) return;
+  if (workspaceCacheGenerations.get(key) !== generation) return;
   const now = Date.now();
+  const expiresAt = workspaceStatusCacheExpiresAt(env, status, now);
   if (expiresAt <= now) {
     workspaceStatusCache.delete(key);
     return;
@@ -81,11 +126,12 @@ function writeWorkspaceStatusCache(
     const oldest = workspaceStatusCache.keys().next().value;
     if (oldest === undefined) break;
     workspaceStatusCache.delete(oldest);
+    forgetWorkspaceCacheGenerationIfUnused(oldest);
   }
 }
 
 function deleteWorkspaceStatusCacheEntry(key: string, generation: number): void {
-  if (generation !== workspaceCacheGeneration) return;
+  if (workspaceCacheGenerations.get(key) !== generation) return;
   workspaceStatusCache.delete(key);
 }
 
@@ -94,17 +140,17 @@ export function invalidateWorkspaceAuthorityStatus(
   ownerId: string,
   workspaceSessionId: string
 ): void {
-  workspaceCacheGeneration += 1;
   const key = workspaceCacheKey(ownerId, workspaceSessionId);
   workspaceStatusCache.delete(key);
   inFlightWorkspaceRenewals.delete(key);
+  workspaceCacheGenerations.delete(key);
 }
 
 /** Invalidates every cached workspace status in this isolate. */
 export function invalidateAllWorkspaceAuthorityStatuses(): void {
-  workspaceCacheGeneration += 1;
   workspaceStatusCache.clear();
   inFlightWorkspaceRenewals.clear();
+  workspaceCacheGenerations.clear();
 }
 
 /**
@@ -135,7 +181,7 @@ function isUserAdmission(claims: unknown): boolean {
  */
 export function renewWorkspaceAuthorityForUserSend(input: {
   env: Env;
-  /** The invocation's context, for a secret read's bundle revalidation and background offload. */
+  /** The invocation's context, for a secret read's bundle revalidation. */
   ctx?: SecretsExecutionContext;
   userId: string;
   authToken: string | undefined;
@@ -143,39 +189,38 @@ export function renewWorkspaceAuthorityForUserSend(input: {
   decodedClaims?: unknown;
   workspaceSessionId: string | undefined;
 }): Promise<void> {
-  const { ctx, userId, authToken, workspaceSessionId } = input;
+  const { userId, authToken, workspaceSessionId } = input;
   if (authToken === undefined || workspaceSessionId === undefined) return Promise.resolve();
   const claims = input.decodedClaims !== undefined ? input.decodedClaims : jwt.decode(authToken);
   if (!isUserAdmission(claims)) return Promise.resolve();
   const key = workspaceCacheKey(userId, workspaceSessionId);
-  const task = scheduleWorkspaceRenewal({ ...input, key });
-  if (ctx !== undefined) {
-    // Optional workspace renewal must not block the user's send; the task never rejects.
-    ctx.waitUntil(task);
-    return Promise.resolve();
-  }
-  return task;
+  // Admission waits for the renewal commit so prompt delivery sees the renewed
+  // authority, including when it refreshes the workspace MCP credential.
+  return scheduleWorkspaceRenewal({ ...input, key });
 }
 
 function scheduleWorkspaceRenewal(
   input: Parameters<typeof performWorkspaceAuthorityRenewal>[0]
 ): Promise<void> {
+  const now = Date.now();
   const fresh = readFreshWorkspaceStatus(input.key);
-  if (fresh !== undefined && (fresh.state !== 'expired' || fresh.authorizationId === null)) {
+  if (fresh !== undefined && isFreshWorkspaceStatus(fresh, now)) {
     return Promise.resolve();
   }
-  if (fresh !== undefined) workspaceStatusCache.delete(input.key);
-  const existing = inFlightWorkspaceRenewals.get(input.key);
-  if (existing !== undefined && existing.generation === workspaceCacheGeneration) {
-    return existing.promise;
+  if (fresh !== undefined) {
+    workspaceStatusCache.delete(input.key);
+    forgetWorkspaceCacheGenerationIfUnused(input.key);
   }
-  const generation = workspaceCacheGeneration;
+  const existing = inFlightWorkspaceRenewals.get(input.key);
+  if (existing !== undefined) return existing.promise;
+  const generation = allocateWorkspaceCacheGeneration(input.key);
   const promise = performWorkspaceAuthorityRenewal(input, generation);
-  const inFlight: InFlightWorkspaceRenewal = { generation, promise };
+  const inFlight: InFlightWorkspaceRenewal = { promise };
   inFlightWorkspaceRenewals.set(input.key, inFlight);
   const cleanup = () => {
     if (inFlightWorkspaceRenewals.get(input.key) === inFlight) {
       inFlightWorkspaceRenewals.delete(input.key);
+      forgetWorkspaceCacheGenerationIfUnused(input.key);
     }
   };
   void promise.then(cleanup, cleanup);
@@ -199,12 +244,7 @@ async function performWorkspaceAuthorityRenewal(
   try {
     const status = await stub().describe();
     if (status.state !== 'expired') {
-      writeWorkspaceStatusCache(
-        key,
-        status,
-        Date.now() + workspaceStatusCacheTtlMs(env),
-        generation
-      );
+      writeWorkspaceStatusCache(key, status, env, generation);
       return;
     }
     if (status.authorizationId === null) return;
@@ -235,16 +275,15 @@ async function performWorkspaceAuthorityRenewal(
       runtimeAuthorizationSeal: await sealRuntimeAuthorization(created.authorization, secret),
     });
     if (result.status === 'renewed') {
-      const now = Date.now();
-      const ttlDeadline = now + workspaceStatusCacheTtlMs(env);
-      const delegationDeadline = Date.parse(created.authorization.delegationExpiresAt);
-      const expiresAt = Number.isFinite(delegationDeadline)
-        ? Math.min(ttlDeadline, delegationDeadline)
-        : ttlDeadline;
       writeWorkspaceStatusCache(
         key,
-        { ...status, state: 'active', authorizationId: created.authorization.id },
-        expiresAt,
+        {
+          ...status,
+          state: 'active',
+          authorizationId: created.authorization.id,
+          delegationExpiresAt: created.authorization.delegationExpiresAt,
+        },
+        env,
         generation
       );
     } else if (result.status !== 'not-needed') {

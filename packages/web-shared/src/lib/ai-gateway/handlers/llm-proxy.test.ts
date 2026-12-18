@@ -2259,6 +2259,37 @@ describe('POST /api/v1/chat/completions request handling', () => {
       }
     );
 
+    it('checks the enterprise Small block even when the balance read has no plan', async () => {
+      enterprise({ organizationModelDenyList: [small] });
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0, settings: {} });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+      );
+      const response = await handleLlmProxyRequest(request());
+      expect(await response.json()).toMatchObject({ error_type: 'model_not_allowed' });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('enforces the requested privacy on the funded Nano upstream rather than treating it as a training route', async () => {
+      mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 0 });
+      mockedGetProvider.mockResolvedValue(
+        providerResult({ provider, userByok: null, isFree: true, bypassAccessCheck: false })
+      );
+      const privacy = { data_collection: 'deny', zdr: true };
+      const response = await handleLlmProxyRequest(
+        makeRequest({ ...makeBody(small), provider: privacy })
+      );
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body).toMatchObject({
+        model: nano,
+        provider: privacy,
+      });
+      expect(mockedAccountForMicrodollarUsage.mock.calls[0]?.[1]).toMatchObject({
+        is_free: true,
+        user_byok: false,
+      });
+    });
+
     it('prefers Nano when enterprise policy allows both models', async () => {
       enterprise({ organizationProviderCeiling: ['mistral', 'google'] });
       expect((await handleLlmProxyRequest(request())).status).toBe(200);

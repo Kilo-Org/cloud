@@ -877,6 +877,36 @@ describe('effective organization model access', () => {
     }
   });
 
+  it('honors a selected group grant for Small while still requiring a concrete model grant', async () => {
+    const small = 'kilo-auto/small';
+    const policy = evaluateEffectiveModelAccessPolicy(
+      context({
+        organization: { ...context().organization, settings: { model_deny_list: [small] } },
+        groups: [
+          {
+            id: GROUP_ID,
+            policies: [
+              {
+                type: 'model_access',
+                data: { mode: 'selected', model_allow_list: [small], provider_allow_list: [] },
+              },
+            ],
+          },
+        ],
+      })
+    );
+    expect((await getEffectiveModelDecision(policy, small)).allowed).toBe(true);
+    expect(
+      (
+        await getEffectiveModelDecision(
+          policy,
+          'mistralai/mistral-5-nano',
+          async () => new Set(['mistral'])
+        )
+      ).allowed
+    ).toBe(false);
+  });
+
   describe('virtual routers', () => {
     const ROUTER = 'openrouter/auto';
     const routerLookup = async (modelId: string) =>

@@ -285,6 +285,31 @@ describe('Mistral 5 Nano temperature', () => {
     }
   });
 
+  it('strips provider-injected generateContent temperatures without changing shared provider settings', async () => {
+    const request: GatewayRequest = { kind: 'generate_content', body: { model: nano } };
+    const config = { temperature: 0, topP: 0.5 };
+    await applyRequest(
+      {
+        ...makeProvider(null),
+        async transformRequest({ request }) {
+          Object.assign(request.body, {
+            generation_config: { ...config },
+            generationConfig: config,
+          });
+        },
+      },
+      nano,
+      request
+    );
+    expect(request.body).toMatchObject({
+      generation_config: { topP: 0.5 },
+      generationConfig: { topP: 0.5 },
+    });
+    expect(request.body).not.toHaveProperty('generation_config.temperature');
+    expect(request.body).not.toHaveProperty('generationConfig.temperature');
+    expect(config.temperature).toBe(0);
+  });
+
   it('removes temperature reintroduced by a provider serving Nano under its own id', async () => {
     const request = makeRequest('custom/chat');
     await applyRequest(

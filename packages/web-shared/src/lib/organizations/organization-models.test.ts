@@ -448,13 +448,22 @@ describe('organization model producer publication', () => {
     });
   });
 
-  it.each([true, false])(
-    'lists Auto Small under a Nano denial only when Gemma is allowed (%s)',
-    async gemmaAllowed => {
+  it.each([
+    { gemmaAllowed: true, nanoListed: true },
+    { gemmaAllowed: false, nanoListed: true },
+    { gemmaAllowed: true, nanoListed: false },
+    { gemmaAllowed: false, nanoListed: false },
+  ])(
+    'lists Auto Small under a Nano denial only when Gemma is allowed ($gemmaAllowed, Nano listed: $nanoListed)',
+    async ({ gemmaAllowed, nanoListed }) => {
       const nano = 'mistralai/mistral-5-nano';
       const gemma = 'google/gemma-4-26b-a4b-it';
       const small = 'kilo-auto/small';
-      mockCatalog.data = [catalogModel(small), catalogModel(nano), catalogModel(gemma)];
+      mockCatalog.data = [
+        catalogModel(small),
+        ...(nanoListed ? [catalogModel(nano)] : []),
+        catalogModel(gemma),
+      ];
       await mockDecision.withImplementation(
         async (_, id) =>
           id === small || (id === gemma && gemmaAllowed)

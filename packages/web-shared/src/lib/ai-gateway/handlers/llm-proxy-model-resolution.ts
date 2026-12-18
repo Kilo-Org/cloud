@@ -537,7 +537,8 @@ async function resolveAutoModelId(
       ),
       isAutoSmallModelAllowed: async modelId => {
         const policy = await ctx.organizationGroupPolicyPromise;
-        if (!policy || (await ctx.balanceAndSettingsPromise).plan !== 'enterprise') return true;
+        // A missing balance row carries no plan. The policy itself grants non-enterprise access.
+        if (!policy) return true;
         return (await getEffectiveModelDecision(policy, modelId)).allowed;
       },
       isAutoFreeCandidateAllowed: async modelId => {

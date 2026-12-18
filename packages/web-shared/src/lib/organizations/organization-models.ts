@@ -270,11 +270,11 @@ async function applyModelPolicyToCatalog(
   }
 
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
-  let nanoDenied = false;
-  let gemmaAllowed = false;
+  let nanoAllowed: boolean | undefined;
+  let gemmaAllowed: boolean | undefined;
   for (const model of candidates) {
     const decision = await getEffectiveModelDecision(policy, model.id);
-    if (model.id === AUTO_SMALL_TARGET_MODELS.paid) nanoDenied = !decision.allowed;
+    if (model.id === AUTO_SMALL_TARGET_MODELS.paid) nanoAllowed = decision.allowed;
     if (model.id === AUTO_SMALL_TARGET_MODELS.enterpriseFallback) gemmaAllowed = decision.allowed;
     if (!decision.allowed && !directByokCatalogServing.has(model.id)) {
       if (!allowsInferenceProviderUserByok(decision)) {
@@ -299,10 +299,15 @@ async function applyModelPolicyToCatalog(
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
     }
   }
-  // Only a policy denial selects the enterprise fallback, not a catalog gap or gateway outage.
-  if (nanoDenied) {
-    const index = filteredModels.findIndex(model => model.id === KILO_AUTO_SMALL_MODEL.id);
-    if (index !== -1) {
+  // The catalog may lag policy. Reuse decisions above, checking missing targets only for Small.
+  const index = filteredModels.findIndex(model => model.id === KILO_AUTO_SMALL_MODEL.id);
+  if (index !== -1) {
+    nanoAllowed ??= (await getEffectiveModelDecision(policy, AUTO_SMALL_TARGET_MODELS.paid))
+      .allowed;
+    if (!nanoAllowed) {
+      gemmaAllowed ??= (
+        await getEffectiveModelDecision(policy, AUTO_SMALL_TARGET_MODELS.enterpriseFallback)
+      ).allowed;
       if (gemmaAllowed) {
         filteredModels[index] = {
           ...filteredModels[index],

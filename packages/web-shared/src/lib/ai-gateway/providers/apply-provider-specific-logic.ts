@@ -7,6 +7,7 @@ import {
 import {
   applyMistralModelSettings,
   applyMistralThinkingRequestTransform,
+  dropNanoTemperature,
   isMistralModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { isMistral5Nano } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral-model';
@@ -443,11 +444,7 @@ export async function applyProviderSpecificLogic({
     isMistral5Nano(servedModel) ||
     (typeof body.model === 'string' && isMistral5Nano(body.model))
   ) {
-    if (requestToMutate.kind === 'generate_content') {
-      delete requestToMutate.body.generationConfig?.temperature;
-    } else {
-      delete requestToMutate.body.temperature;
-    }
+    dropNanoTemperature(requestToMutate);
   }
   if (typeof body.model === 'string') {
     const preferences = await withOpenRouterTrainingPolicy(

@@ -142,11 +142,11 @@ type ProviderPolicyResult =
     }
   | { ok: false; response: NextResponseType<unknown> };
 
-async function resolveAccessCheck(input: ProviderPolicyInput) {
+async function resolveAccessCheck(input: ProviderPolicyInput, policyModel: string) {
   const { settings } = await input.balanceAndSettingsPromise;
   const { groupDecision, allowedProviders, effectiveProviderConfig, providerPreferencesExhausted } =
     await resolveModelProviderAccess({
-      model: isAutoSmallFreeModel(input.model) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : input.model,
+      model: policyModel,
       groupPolicy: await input.organizationGroupPolicyPromise,
       settings,
       requestProvider: input.requestProvider,
@@ -199,8 +199,10 @@ export async function resolveProviderAndPolicy(
       : null;
   const poolRouted = modelResolution.kind === 'routed' && modelResolution.poolRouted;
 
+  // The funded id determines billing; access, availability and privacy follow the paid offering.
+  const policyModel = isAutoSmallFreeModel(model) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : model;
   let accessCheck: ReturnType<typeof resolveAccessCheck> | undefined;
-  const getAccessCheck = () => (accessCheck ??= resolveAccessCheck(input));
+  const getAccessCheck = () => (accessCheck ??= resolveAccessCheck(input, policyModel));
   const isAnonymous = isAnonymousContext(user);
   /** Whether the organization policy admits the model served by this one provider. */
   const isModelAllowedForPolicyProvider = async (policyProviderId: string) => {
@@ -393,9 +395,7 @@ export async function resolveProviderAndPolicy(
 
     const unavailableCheck =
       modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
-    const resolvedUnavailableTarget = isAutoSmallFreeModel(model)
-      ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID
-      : await resolveOpenRouterModelAlias(model);
+    const resolvedUnavailableTarget = await resolveOpenRouterModelAlias(policyModel);
     const signedEntryModel =
       modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
     if (
@@ -523,7 +523,7 @@ export async function resolveProviderAndPolicy(
   // Direct BYOK routes drop the provider object before the request leaves, so Kilo neither
   // verifies nor enforces `zdr` or prompt retention at an organization's private provider, even
   // when it serves a catalog id.
-  const dataCollectionModel = await resolveOpenRouterModelAlias(model);
+  const dataCollectionModel = await resolveOpenRouterModelAlias(policyModel);
   const dataCollectionRejected = await dataCollectionPolicyRejection(
     dataCollectionModel,
     request.body.provider

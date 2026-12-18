@@ -15,6 +15,21 @@ export function isCodestralModel(model: string) {
   return model.includes('codestral');
 }
 
+export function dropNanoTemperature(request: GatewayRequest) {
+  if ('temperature' in request.body) delete request.body.temperature;
+  if (request.kind !== 'generate_content') return;
+
+  // extra_body is merged after snake-case normalization and may share nested config objects.
+  const body: Record<string, unknown> = request.body;
+  for (const key of ['generationConfig', 'generation_config']) {
+    const config = body[key];
+    if (!isRecord(config) || !('temperature' in config)) continue;
+    const copy = { ...config };
+    delete copy.temperature;
+    body[key] = copy;
+  }
+}
+
 export function applyMistralModelSettings(requestToMutate: GatewayRequest) {
   if (requestToMutate.kind !== 'chat_completions') {
     return;

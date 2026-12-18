@@ -115,7 +115,7 @@ describe('addAutoRoutingModels', () => {
     const normal = await addAutoRoutingModels([smallModel, nano, gemma]);
     expect(normal[0]?.autoRouting).toEqual({ models: [nano.id] });
     const missing = await addAutoRoutingModels([smallModel, gemma]);
-    expect(missing[0]?.autoRouting).toBeUndefined();
+    expect(missing).toEqual([smallModel, gemma]);
     const restricted = { ...smallModel, autoRouting: { models: [gemma.id] } };
     expect(await addAutoRoutingModels([restricted, gemma])).toEqual([restricted, gemma]);
     expect(await addAutoRoutingModels([restricted])).toEqual([]);

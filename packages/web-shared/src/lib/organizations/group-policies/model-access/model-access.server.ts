@@ -166,11 +166,15 @@ export async function getEffectiveModelDecision(
   if (policy.memberGrant.mode === 'unrestricted') {
     return { allowed: true };
   }
+  const grantedByModel =
+    policy.memberGrant.mode === 'selected' &&
+    policy.memberGrant.modelAllowList.has(normalizedModelId);
   // Auto ids need no catalog grant, but an explicit block on Small applies before choosing a target.
   if (
     normalizedModelId === KILO_AUTO_SMALL_MODEL.id &&
     policy.organizationModelDenyList.includes(normalizedModelId) &&
-    isOrganizationModelDenied()
+    isOrganizationModelDenied() &&
+    !grantedByModel
   ) {
     return organizationModelDenial();
   }
@@ -212,7 +216,7 @@ export async function getEffectiveModelDecision(
   if (policy.memberGrant.mode === 'organization_baseline') {
     return await decisionWithinOrganizationBaseline();
   }
-  if (policy.memberGrant.modelAllowList.has(normalizedModelId)) {
+  if (grantedByModel) {
     return { allowed: true };
   }
   if (policy.memberGrant.providerAllowList.size > 0) {

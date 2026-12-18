@@ -14,7 +14,7 @@ import {
   type TokenResponse,
 } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, decodeJwt, decodeProtectedHeader, jwtVerify } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SignableClaims } from '../../src/keys/claims';
 import { getSignerStub } from '../../src/dos/stubs';
 import type { Env, UtsConfig } from '../../src/env';
@@ -656,30 +656,60 @@ describe('OIDC authorization code flow', () => {
   });
 
   it('does not accept an unconsumed prompt=login re-auth stamp for prompt=create', async () => {
-    const loginUrl = await authorizeUrl({ scope: 'openid', prompt: 'login' });
-    const createUrl = await authorizeUrl({ scope: 'openid', prompt: 'create' });
-    const first = await call(
-      new Request(loginUrl),
-      withReauthKey(
-        oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
-      )
-    );
-    const loginCookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
-    expect(loginCookie).toContain('__Host-uts_oidc_reauth=');
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-18T12:00:00.000Z'));
+      const loginUrl = await authorizeUrl({ scope: 'openid', prompt: 'login' });
+      const createUrl = await authorizeUrl({ scope: 'openid', prompt: 'create' });
+      const loginSeen: PendingAuthorization[] = [];
+      const first = await call(
+        new Request(loginUrl),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting(loginSeen) })
+        )
+      );
+      const loginCookie = first.headers.get('Set-Cookie')?.split(';', 1)[0] ?? '';
+      expect(loginCookie).toContain('__Host-uts_oidc_reauth=');
+      const loginStamp = loginSeen[0]?.oidc?.freshAfterMs ?? 0;
+      expect(loginStamp).toBeGreaterThan(0);
 
-    const seen: PendingAuthorization[] = [];
-    const second = await call(
-      new Request(createUrl, { headers: { Cookie: loginCookie } }),
-      withReauthKey(
-        oauthDeps(fakeGrants().access, {
-          clients: cimdClients,
-          handoff: approving(new Date(Date.now() - 1_000), seen),
-        })
-      )
-    );
-    expect(second.status).toBe(302);
-    expect(locationOf(second).searchParams.get('error')).toBe('access_denied');
-    expect(seen[0]?.oidc?.promptCreate).toBe(true);
+      // Pick an authTime strictly after loginStamp and strictly before the prompt=create request's
+      // own fresh timestamp: if prompt=create accepted loginCookie's unbound stamp, this approval
+      // would issue a code instead of refusing and minting a fresh create-purpose stamp.
+      const authTimeBetweenStamps = new Date(loginStamp + 500);
+      vi.advanceTimersByTime(1_000);
+
+      const seen: PendingAuthorization[] = [];
+      const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+      const second = await call(
+        new Request(createUrl, { headers: { Cookie: loginCookie } }),
+        withReauthKey(
+          oauthDeps(grants.access, {
+            clients: cimdClients,
+            handoff: approving(authTimeBetweenStamps, seen),
+          })
+        )
+      );
+      expect(second.status).toBe(302);
+      expect(locationOf(second).searchParams.get('error')).toBe('access_denied');
+      expect(seen[0]?.oidc?.promptCreate).toBe(true);
+      expect(seen[0]?.oidc?.freshAfterMs ?? 0).toBeGreaterThan(authTimeBetweenStamps.getTime());
+
+      // When the user lands on sign-in, prompt=create mints a fresh stamp cookie rather than
+      // reusing or clearing the prompt=login stamp.
+      const interactive = await call(
+        new Request(createUrl, { headers: { Cookie: loginCookie } }),
+        withReauthKey(
+          oauthDeps(fakeGrants().access, { clients: cimdClients, handoff: interacting([]) })
+        )
+      );
+      const createCookie = interactive.headers.get('Set-Cookie') ?? '';
+      expect(createCookie).toContain('__Host-uts_oidc_reauth=');
+      expect(createCookie).not.toContain('Max-Age=0');
+      expect(createCookie.split(';', 1)[0]).not.toBe(loginCookie);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('completes prompt=create combined with acr_values=aal2 in one round trip', async () => {

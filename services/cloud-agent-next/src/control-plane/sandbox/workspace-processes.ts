@@ -332,6 +332,10 @@ export class WorkspaceProcesses {
     });
   }
 
+  get(processId: string): SandboxProcessRecord | null {
+    return readSandboxProcess(this.db, processId);
+  }
+
   list(): SandboxProcessRecord[] {
     return listSandboxProcesses(this.db);
   }

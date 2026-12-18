@@ -3,7 +3,7 @@ import type { V1Auth } from './auth.js';
 import type { V1WorkspaceControl } from './workspace-peer.js';
 
 export function streamExec(
-  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput' | 'getWorkspaceProcesses'>,
+  control: Pick<V1WorkspaceControl, 'readWorkspaceProcessOutput' | 'getWorkspaceProcess'>,
   auth: Pick<V1Auth, 'previewCredential' | 'revalidate'>,
   pid: string,
   headers: Record<string, string> = {}
@@ -81,9 +81,8 @@ export function streamExec(
         };
         while (await authorized()) {
           if ((await drain()) === null) return;
-          const processes = await control.getWorkspaceProcesses();
-          const record = processes.find(item => item.pid === pid);
-          if (record === undefined || record.status === 'lost') {
+          const record = await control.getWorkspaceProcess(pid);
+          if (record === null || record.status === 'lost') {
             throw new Error('Process result unavailable');
           }
           if (record.status === 'exited') {

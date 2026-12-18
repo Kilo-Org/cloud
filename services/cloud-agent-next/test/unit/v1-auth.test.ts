@@ -765,6 +765,7 @@ function installWorkspace() {
       processId,
     })),
     readWorkspaceProcessOutput: vi.fn().mockResolvedValue({ ok: true, chunks: [] }),
+    getWorkspaceProcess: vi.fn(),
     getWorkspaceProcesses: vi.fn(),
     wakeWorkspaceSandbox: vi.fn().mockResolvedValue({
       preparing: false,
@@ -1025,11 +1026,21 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     400
   );
   const processId = crypto.randomUUID();
+  const missingProcessId = crypto.randomUUID();
   const signal = `${SANDBOX}/processes/${processId}/signal`;
+  const processRecord = {
+    pid: processId,
+    status: 'exited',
+    exitCode: 0,
+    signal: null,
+    startedAt: 1000,
+    endedAt: 2000,
+  };
   control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
-  control.getWorkspaceProcesses.mockResolvedValue([
-    { pid: processId, status: 'exited', exitCode: 0 },
-  ]);
+  control.getWorkspaceProcess.mockImplementation(async (pid: string) =>
+    pid === processId ? processRecord : null
+  );
+  control.getWorkspaceProcesses.mockResolvedValue([processRecord]);
   control.signalWorkspaceProcess
     .mockResolvedValueOnce({
       ok: false,
@@ -1069,6 +1080,22 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       { accept: 'application/x-ndjson' },
     ],
     ['POST', `${CHAT}/messages`, '/v1/chats/{id}/messages', TURN, 200, 'application/json'],
+    [
+      'GET',
+      `${SANDBOX}/processes/${processId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      200,
+      'application/json',
+    ],
+    [
+      'GET',
+      `${SANDBOX}/processes/${missingProcessId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      404,
+      'application/json',
+    ],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 409, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 202, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 200, 'application/json'],
@@ -1378,12 +1405,10 @@ it.each(['expired UTS', 'revoked UTS', 'revoked PAT'] as const)(
     const pat = await personalAccessToken();
     const expiresAt = Math.floor(Date.now() / 1000) + 30;
     const token = authority === 'revoked PAT' ? pat.token : await interactive(undefined, expiresAt);
-    control.getWorkspaceProcesses.mockImplementation(async () => [
-      {
-        pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
-        status: 'running',
-      },
-    ]);
+    control.getWorkspaceProcess.mockImplementation(async () => ({
+      pid: control.startWorkspaceProcess.mock.calls[0]?.[0].processId,
+      status: 'running',
+    }));
     const response = await http(token, 'POST', `${SANDBOX}/exec`, COMMAND, {
       accept: 'application/x-ndjson',
     });

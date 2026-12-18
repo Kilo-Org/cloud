@@ -340,8 +340,22 @@ describe('readWorkspacePullRequestSummaries', () => {
     });
 
     const { sql: rendered } = renderedQuery();
-    expect(rendered).toContain("ON NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)");
-    expect(rendered).toContain('SELECT DISTINCT s.git_url, s.pr_number');
+    const verifiedLookup = rendered.slice(
+      rendered.indexOf('SELECT DISTINCT s.git_url, s.pr_number')
+    );
+    const stateGate = verifiedLookup.indexOf(
+      "NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)"
+    );
+    // The gate is inside the verified lookup so an open/draft branch PR never runs it.
+    expect(stateGate).toBeGreaterThan(-1);
+    expect(stateGate).toBeLessThan(verifiedLookup.indexOf('JOIN github_branch_pull_requests AS g'));
+    expect(rendered).not.toContain(
+      "ON NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)"
+    );
+    // Pre-manifest workspaces only use root rows that still name a live chat.
+    expect(verifiedLookup).toContain('eligible.has_manifest');
+    expect(verifiedLookup).toContain('s.session_id IS NOT NULL');
+    expect(verifiedLookup).toContain('s.cloud_agent_session_id IS NOT NULL');
     // Workspaces without any candidate PR are dropped in SQL instead of sent as all-null rows.
     expect(rendered).toMatch(
       /WHERE\s+branch_pr\.pr_number IS NOT NULL\s+OR verified_pr\.pr_number IS NOT NULL/i

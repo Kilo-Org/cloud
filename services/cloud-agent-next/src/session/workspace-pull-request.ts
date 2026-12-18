@@ -208,7 +208,8 @@ export async function readWorkspacePullRequestSummaries(
         w.organization_id,
         w.kilo_user_id,
         w.git_url,
-        w.git_branch
+        w.git_branch,
+        jsonb_array_length(w.session_manifest) > 0 AS has_manifest
       FROM requested
       JOIN cloud_agent_worktrees AS w
         ON w.worktree_id = requested.workspace_id
@@ -289,6 +290,11 @@ export async function readWorkspacePullRequestSummaries(
           AND s.pr_link_verified_at IS NOT NULL
           AND s.git_url IS NOT NULL
           AND s.pr_number IS NOT NULL
+          AND NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+          AND (
+            eligible.has_manifest
+            OR (s.session_id IS NOT NULL AND s.cloud_agent_session_id IS NOT NULL)
+          )
       ) AS verified
       JOIN github_branch_pull_requests AS g
         ON g.git_url = verified.git_url
@@ -304,8 +310,7 @@ export async function readWorkspacePullRequestSummaries(
         coalesce(g.pr_state IN ('open', 'draft'), false) DESC,
         g.pr_number DESC
       LIMIT 1
-    ) AS verified_pr
-    ON NOT coalesce(branch_pr.pr_state IN ('open', 'draft'), false)
+    ) AS verified_pr ON true
     LEFT JOIN LATERAL (
       SELECT (
         verified_pr.pr_number IS NOT NULL

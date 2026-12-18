@@ -35,6 +35,11 @@ const worktrees = {
   verifiedOpenOutranksBranchClosed: `worktree_${randomUUID()}`,
   branchClosedOutranksVerifiedClosed: `worktree_${randomUUID()}`,
   verifiedHigherNumberWins: `worktree_${randomUUID()}`,
+  branchDraftOutranksClosed: `worktree_${randomUUID()}`,
+  branchOpenOutranksClosed: `worktree_${randomUUID()}`,
+  verifiedDraftOutranksClosed: `worktree_${randomUUID()}`,
+  verifiedOpenOutranksClosed: `worktree_${randomUUID()}`,
+  preManifestNullSession: `worktree_${randomUUID()}`,
 };
 const organizationA = randomUUID();
 const organizationB = randomUUID();
@@ -78,12 +83,16 @@ async function insertSession(values: {
   prNumber?: number;
   prLinkVerifiedAt?: string;
   organizationId?: string;
+  cloudAgentSessionId?: string | null;
 }) {
   const sessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
   sessionIds.push(sessionId);
   await client.db.insert(cli_sessions_v2).values({
     session_id: sessionId,
-    cloud_agent_session_id: `workspace_${randomUUID()}`,
+    cloud_agent_session_id:
+      values.cloudAgentSessionId === undefined
+        ? `workspace_${randomUUID()}`
+        : values.cloudAgentSessionId,
     kilo_user_id: values.userId,
     organization_id: values.organizationId ?? null,
     cloud_agent_worktree_id: values.worktreeId,
@@ -188,6 +197,36 @@ beforeAll(async () => {
       kilo_user_id: owner,
       git_url: gitUrl,
       git_branch: 'feature/rank-no-branch-cache',
+    },
+    {
+      worktree_id: worktrees.branchDraftOutranksClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-draft',
+    },
+    {
+      worktree_id: worktrees.branchOpenOutranksClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-state',
+    },
+    {
+      worktree_id: worktrees.verifiedDraftOutranksClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-draft',
+    },
+    {
+      worktree_id: worktrees.verifiedOpenOutranksClosed,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-open-state',
+    },
+    {
+      worktree_id: worktrees.preManifestNullSession,
+      kilo_user_id: owner,
+      git_url: gitUrl,
+      git_branch: 'feature/rank-pre-manifest-null',
     },
   ]);
 
@@ -376,6 +415,123 @@ beforeAll(async () => {
       review_decision_pending: false,
       pr_last_synced_at: '2026-10-21T12:00:00Z',
     },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-draft',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/109',
+      pr_number: 109,
+      pr_state: 'draft',
+      pr_title: 'Draft branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-draft',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/110',
+      pr_number: 110,
+      pr_state: 'closed',
+      pr_title: 'Higher closed branch PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-state',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/111',
+      pr_number: 111,
+      pr_state: 'open',
+      pr_title: 'Open branch PR over higher closed one',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-branch-state',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/112',
+      pr_number: 112,
+      pr_state: 'closed',
+      pr_title: 'Higher closed branch PR in mixed state',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-113',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/113',
+      pr_number: 113,
+      pr_state: 'draft',
+      pr_title: 'Draft verified PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-114',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/114',
+      pr_number: 114,
+      pr_state: 'closed',
+      pr_title: 'Higher closed verified PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-115',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/115',
+      pr_number: 115,
+      pr_state: 'open',
+      pr_title: 'Open verified PR over higher closed one',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-116',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/116',
+      pr_number: 116,
+      pr_state: 'closed',
+      pr_title: 'Higher closed verified PR in mixed state',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/rank-verified-117',
+      owned_by_user_id: owner,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/117',
+      pr_number: 117,
+      pr_state: 'open',
+      pr_title: 'Verified PR behind a null cloud agent session id',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
   ]);
 
   await insertSession({
@@ -465,6 +621,53 @@ beforeAll(async () => {
     prUrl: 'https://github.com/Kilo-Org/cloud/pull/108',
     prNumber: 108,
     prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.branchDraftOutranksClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/102',
+    prNumber: 102,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({ worktreeId: worktrees.branchOpenOutranksClosed, userId: owner });
+  await insertSession({
+    worktreeId: worktrees.verifiedDraftOutranksClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/113',
+    prNumber: 113,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedDraftOutranksClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/114',
+    prNumber: 114,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedOpenOutranksClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/115',
+    prNumber: 115,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  await insertSession({
+    worktreeId: worktrees.verifiedOpenOutranksClosed,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/116',
+    prNumber: 116,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+  });
+  // The first root keeps the pre-manifest workspace eligible; the second carries a null
+  // cloud_agent_session_id and must not contribute a verified PR.
+  await insertSession({ worktreeId: worktrees.preManifestNullSession, userId: owner });
+  await insertSession({
+    worktreeId: worktrees.preManifestNullSession,
+    userId: owner,
+    prUrl: 'https://github.com/Kilo-Org/cloud/pull/117',
+    prNumber: 117,
+    prLinkVerifiedAt: '2026-10-21T12:00:00Z',
+    cloudAgentSessionId: null,
   });
 });
 
@@ -611,7 +814,7 @@ describe('workspace PR projection against PostgreSQL', () => {
         { userId: owner, workspaces: [{ workspaceId, organizationId: null }] }
       );
 
-    // An open branch PR beats a verified open PR and skips the verified-link lookup.
+    // An open branch PR beats a verified open PR.
     expect(
       (await read(worktrees.branchOpenOutranksVerifiedOpen)).get(
         personal(worktrees.branchOpenOutranksVerifiedOpen)
@@ -635,6 +838,42 @@ describe('workspace PR projection against PostgreSQL', () => {
         personal(worktrees.verifiedHigherNumberWins)
       )?.number
     ).toBe(108);
+    // A draft branch PR outranks a higher closed branch PR and a verified open PR.
+    expect(
+      (await read(worktrees.branchDraftOutranksClosed)).get(
+        personal(worktrees.branchDraftOutranksClosed)
+      )?.number
+    ).toBe(109);
+    // An open branch PR outranks a higher closed branch PR from the same source.
+    expect(
+      (await read(worktrees.branchOpenOutranksClosed)).get(
+        personal(worktrees.branchOpenOutranksClosed)
+      )?.number
+    ).toBe(111);
+    // A draft verified PR outranks a higher closed verified PR.
+    expect(
+      (await read(worktrees.verifiedDraftOutranksClosed)).get(
+        personal(worktrees.verifiedDraftOutranksClosed)
+      )?.number
+    ).toBe(113);
+    // An open verified PR outranks a higher closed verified PR.
+    expect(
+      (await read(worktrees.verifiedOpenOutranksClosed)).get(
+        personal(worktrees.verifiedOpenOutranksClosed)
+      )?.number
+    ).toBe(115);
+  });
+
+  it('excludes a verified link from a null cloud agent session on a pre-manifest workspace', async () => {
+    const summaries = await readWorkspacePullRequestSummaries(
+      { HYPERDRIVE: { connectionString } as Hyperdrive },
+      {
+        userId: owner,
+        workspaces: [{ workspaceId: worktrees.preManifestNullSession, organizationId: null }],
+      }
+    );
+
+    expect(summaries.has(personal(worktrees.preManifestNullSession))).toBe(false);
   });
 
   it('deduplicates repeated workspace targets', async () => {

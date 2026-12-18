@@ -6048,8 +6048,16 @@ export async function startPaidRequestRun(
   const planRow = await env.BENCH_DB.prepare('SELECT plan FROM paid_benchmark_quotes WHERE id = ?')
     .bind(request.quote_id)
     .first<{ plan: string }>();
-  const frozenPlan = planRow ? PaidBenchmarkPlanSchema.safeParse(JSON.parse(planRow.plan)) : null;
-  if (!frozenPlan?.success) {
+  let parsedPlan: unknown = null;
+  if (planRow) {
+    try {
+      parsedPlan = JSON.parse(planRow.plan);
+    } catch {
+      parsedPlan = null;
+    }
+  }
+  const frozenPlan = PaidBenchmarkPlanSchema.safeParse(parsedPlan);
+  if (!frozenPlan.success) {
     throw new BenchmarkPaidPlanError('Paid benchmark request has no readable frozen plan.');
   }
   if (frozenPlan.data.repetitions !== policy.deciderRepetitions) {

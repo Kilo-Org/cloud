@@ -2202,6 +2202,23 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
+    "paid_benchmark_display_backfill": {
+      "name": "paid_benchmark_display_backfill",
+      "columns": {
+        "request_id": {
+          "name": "request_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
     "paid_benchmark_request_cases": {
       "name": "paid_benchmark_request_cases",
       "columns": {

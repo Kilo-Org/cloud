@@ -50,9 +50,11 @@ import {
   acceptPaidAttemptUsageStatements,
   activatePaidBenchmarkRequestStatements,
   advanceStagedSlotsStatement,
+  backfillPaidRequestDisplaysIfQueued,
   closeTerminalIncompletePaidRequestStatements,
   completePaidBenchmarkRequestStatements,
   createPaidBenchmarkQuote,
+  drainPaidDisplayBackfill,
   enqueuePaidCaseBatchStatements,
   enqueuePaidPoolPinsStatement,
   failPaidBenchmarkRequestStatements,
@@ -64,6 +66,7 @@ import {
   readActiveRequestLiveness,
   readPaidCaseRun,
   readPaidBenchmarkProgress,
+  readPaidBenchmarkProgressSnapshot,
   readPaidBenchmarkQuote,
   readPaidBenchmarkRequest,
   startPaidBenchmarkRequestStatements,
@@ -278,9 +281,12 @@ export async function stagePaidBenchmarkRequest(
   // of once per slice (which would be one D1 query per batch on a fully covered pool).
   const platformOwnership = new Map<string, boolean>();
   // Pair-scoped evidence is read once per pass (not once per slice): a wide plan crosses
-  // the same pair slice after slice, and historical draws, pending outputs and open case
-  // runs do not change within one staging pass. The reads are restricted to the slots this
-  // pass can actually stage (never the whole pair), so a small multi-tick pass stays bounded.
+  // the same pair slice after slice. The reads are restricted to the slots this pass can
+  // actually stage (never the whole pair), so a small multi-tick pass stays bounded. They
+  // are also hints only: the reuse write revalidates draw/pending eligibility in the same
+  // SQL batch, so a concurrent invalidation or output recovery between slices can never
+  // turn a stale read into a false `reused` row. If that write suppresses a slot, the
+  // advance probe does not move and the slice is re-evaluated once below from fresh reads.
   const caseIndexById = new Map(plan.caseIds.map((caseId, index) => [caseId, index]));
   const buildPassFilters = (from: number, slots: number) => {
     const filters = new Map<number, { caseIds: Set<string>; reps: Set<number> }>();
@@ -316,11 +322,21 @@ export async function stagePaidBenchmarkRequest(
   let passFilters = buildPassFilters(stagedCount, budget);
   if (stagedCount === 0 && isPinOnlyPlan(plan) && !(await readServingPairsStillReady(db, plan)))
     return { status: 'aborted', reason: SERVING_EVIDENCE_GONE_REASON };
-  while (stagedCount < total && budget > 0) {
+  // One immediate fresh-evidence retry of a slice whose guarded reuse write suppressed rows,
+  // so a mid-pass invalidation aborts or re-measures instead of stranding the cursor below
+  // `plan_cases`. The retry keeps the original's width and is not charged to the tick budget
+  // twice (`budget` already accounted for the slice it repairs).
+  let recheckSize: number | null = null;
+  while (stagedCount < total && (budget > 0 || recheckSize !== null)) {
     const start = stagedCount;
+    const rechecking = recheckSize !== null;
     // The slice is the smaller of one D1-bound batch and what this request still has budget
     // for, so a tick can never stage past the share it was offered.
-    const sliceSize = Math.min(STAGE_BATCH_SLOTS, budget, total - start);
+    const sliceSize =
+      recheckSize === null
+        ? Math.min(STAGE_BATCH_SLOTS, budget, total - start)
+        : recheckSize;
+    recheckSize = null;
     const slice: { pairIndex: number; caseIndex: number; rep: number }[] = [];
     for (let index = start; index < start + sliceSize; index += 1) {
       const slot = planSlotAt(plan, index);
@@ -336,7 +352,11 @@ export async function stagePaidBenchmarkRequest(
     }
     const statements: D1PreparedStatement[] = [];
     // Reused and serving slots are written once for the whole slice, not once per slot.
-    const reusedBatch: { key: PaidCaseKey; coveredByKilo: boolean }[] = [];
+    // Slots justified by stored draws/pending outputs must re-prove eligibility at write
+    // time; a serving pair is quote-promised and needs no stored-draw check.
+    const reusedBatch: { key: PaidCaseKey; coveredByKilo: boolean; requireEvidence: boolean }[] =
+      [];
+    let reuseStatement: { index: number; count: number } | null = null;
     for (const [pairIndex, group] of byPairIndex) {
       const pair = plan.pairs[pairIndex];
       if (!pair) throw new Error('paid benchmark plan slice lost its pair');
@@ -345,7 +365,11 @@ export async function stagePaidBenchmarkRequest(
         // store is never asked about it, so a v3 probe draw or a new revision cannot create a
         // new measured job here.
         for (const slot of group)
-          reusedBatch.push({ key: planSlotKey(plan, slot), coveredByKilo: false });
+          reusedBatch.push({
+            key: planSlotKey(plan, slot),
+            coveredByKilo: false,
+            requireEvidence: false,
+          });
         continue;
       }
       const resolvedPair = { model: pair.model, variant: variantFromStorage(pair.variant) };
@@ -478,11 +502,11 @@ export async function stagePaidBenchmarkRequest(
               status: 'aborted',
               reason: `A reused result for ${pair.model} is no longer available; request a new estimate.`,
             };
-          reusedBatch.push({ key, coveredByKilo: covered });
+          reusedBatch.push({ key, coveredByKilo: covered, requireEvidence: true });
           continue;
         }
         if (reusable.has(bit)) {
-          reusedBatch.push({ key, coveredByKilo: covered });
+          reusedBatch.push({ key, coveredByKilo: covered, requireEvidence: true });
           continue;
         }
         if (covered) {
@@ -521,15 +545,23 @@ export async function stagePaidBenchmarkRequest(
           })
         );
     }
-    if (reusedBatch.length > 0)
+    if (reusedBatch.length > 0) {
+      reuseStatement = { index: statements.length, count: reusedBatch.length };
       statements.push(
         ...markPaidCasesReusedBatchStatements(db, {
           requestId: request.id,
           cases: reusedBatch,
+          evidence: {
+            router: plan.router,
+            engineIdentity: plan.engineIdentity,
+            repetitions: plan.repetitions,
+            minimumRevisions: minimums,
+          },
           recount: false,
           now: options.now,
         })
       );
+    }
     // Exactly one bounded advance per slice, last in the batch: it probes only this
     // slice's keys by primary key and its `RETURNING` row is the new staged count.
     statements.push(
@@ -541,18 +573,42 @@ export async function stagePaidBenchmarkRequest(
       })
     );
     const batchResults = await db.batch(statements);
-    budget -= slice.length;
+    if (!rechecking) budget -= slice.length;
     const lastRow = batchResults[batchResults.length - 1]?.results?.[0];
     const recounted =
       typeof lastRow === 'object' && lastRow !== null && 'staged_cases' in lastRow
         ? lastRow.staged_cases
         : undefined;
     if (typeof recounted === 'number' && Number.isSafeInteger(recounted)) {
+      const reuseSuppressed =
+        recounted <= start &&
+        reuseStatement !== null &&
+        Number(batchResults[reuseStatement.index]?.meta.changes ?? 0) < reuseStatement.count;
+      if (reuseSuppressed && !rechecking) {
+        // Evidence changed between the pass read and the guarded reuse INSERT. Re-read the
+        // same slice once with fresh evidence: a vanished draw now aborts a quoted-reuse slot
+        // or enqueues a measurement for a missing slot, so the cursor can still advance.
+        recheckSize = slice.length;
+        pairEvidence.clear();
+        passWindowStart = start;
+        // The recheck keeps the same slice width and the remaining budget still covers the
+        // slots after it, so the pass window spans `slice.length + budget` from `start`.
+        const recheckWindow = slice.length + budget;
+        passWindowEnd = Math.min(total, start + recheckWindow);
+        passFilters = buildPassFilters(start, recheckWindow);
+        continue;
+      }
+      // No forward movement means this slice was not fully written (or another pass moved
+      // the cursor): retrying the identical batch here can only repeat the same writes
+      // until the budget is gone. Leave the rest to the next pass.
+      if (recounted <= start) break;
       stagedCount = recounted;
     } else {
-      // No row came back: the request stopped being `preparing` under us, so the loop ends
-      // on the durable count instead of assuming its own writes applied.
+      // No row came back: the request stopped being `preparing` under us. Read the durable
+      // count once and end this pass instead of re-running the same slice until the budget
+      // is exhausted.
       stagedCount = await readStoredStagedCount(db, request.id, stagedCount);
+      break;
     }
   }
   return {
@@ -691,7 +747,16 @@ export async function finishPaidBenchmarkRequest(
   // Canonical terminal/late-usable transitions propagate to display rows in the
   // transition builders themselves, so an active settle uses O(1) status existence
   // probes instead of syncing and grouping every staged row on every tick.
-  const liveness = await readActiveRequestLiveness(env.BENCH_DB, request.id);
+  let liveness = await readActiveRequestLiveness(env.BENCH_DB, request.id);
+  if (liveness.backfillQueued) {
+    // A request still waiting in the one-time display backfill queue must repair its rows
+    // before liveness decides its state, or a stale failed row could hide a usable result.
+    await backfillPaidRequestDisplaysIfQueued(env.BENCH_DB, {
+      requestId: request.id,
+      now: options.now,
+    });
+    liveness = await readActiveRequestLiveness(env.BENCH_DB, request.id);
+  }
   return settleActiveRequestFromLiveness(env, request, liveness, options);
 }
 
@@ -811,18 +876,53 @@ export async function progressFor(
       requestId: request.id,
       cursor: options.cursor,
     });
-  const snapshot = await readPaidBenchmarkProgress(env.BENCH_DB, {
+  let snapshotResult = await readPaidBenchmarkProgressSnapshot(env.BENCH_DB, {
     requestId: request.id,
     cursor: options.cursor,
   });
+  let snapshot = snapshotResult.progress;
   if (snapshot.status !== 'active') return snapshot;
-  const { queued, running, reused, done, failed, paused } = snapshot.counts;
-  const total = queued + running + reused + done + failed + paused;
   const expectedTotal =
     current.plan_cases > 0 ? current.plan_cases : plan ? planSlotCount(plan) : 0;
-  // A zero-slot plan cannot be proven terminally unusable from liveness probes alone;
-  // leave it for the launcher, matching finishPaidBenchmarkRequest's guard.
-  if (expectedTotal <= 0 || total < expectedTotal) return snapshot;
+  const countsTotal = (counts: {
+    queued: number;
+    running: number;
+    reused: number;
+    done: number;
+    failed: number;
+    paused: number;
+  }) =>
+    counts.queued +
+    counts.running +
+    counts.reused +
+    counts.done +
+    counts.failed +
+    counts.paused;
+  // A zero-slot plan cannot be proven terminally unusable from liveness probes alone,
+  // and a partially staged request still owes display rows for its missing slots; leave
+  // both for the launcher, matching finishPaidBenchmarkRequest's guards.
+  if (
+    expectedTotal <= 0 ||
+    current.staged_cases < current.plan_cases ||
+    countsTotal(snapshot.counts) < expectedTotal
+  )
+    return snapshot;
+  // Settle from repaired rows when this request is still in the migration backfill queue,
+  // so a stale failed display row can never fail a request that already has a usable result.
+  if (snapshotResult.displayBackfillQueued) {
+    await backfillPaidRequestDisplaysIfQueued(env.BENCH_DB, {
+      requestId: request.id,
+      now: options.now,
+    });
+    snapshotResult = await readPaidBenchmarkProgressSnapshot(env.BENCH_DB, {
+      requestId: request.id,
+      cursor: options.cursor,
+    });
+    snapshot = snapshotResult.progress;
+    if (snapshot.status !== 'active') return snapshot;
+    if (countsTotal(snapshot.counts) < expectedTotal) return snapshot;
+  }
+  const { queued, running, reused, done, failed } = snapshot.counts;
   const settled = await settleActiveRequestFromLiveness(
     env,
     current,
@@ -1493,6 +1593,9 @@ export async function reconcilePaidBenchmarkRequests(
     failed: [] as string[],
     closed: [] as string[],
   };
+  // Drain the bounded one-time display backfill queue first, so migrated live requests have
+  // repaired display rows before reconciliation decides their state.
+  await drainPaidDisplayBackfill(db, { now });
   // Preparing requests are served stalest-first: the request that has gone longest without
   // staging a slot is the one this tick offers budget to, so a request can never be starved
   // behind newer work. Active requests are served in their own pass (they stage nothing), and

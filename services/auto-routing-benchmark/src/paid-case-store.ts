@@ -714,12 +714,29 @@ export function enqueuePaidCaseStatements(
  * `INSERT … SELECT FROM json_each(?)` for a whole staging slice: reuse slots are written but
  * never measured, so a slice that reuses a thousand draws must not cost a thousand D1
  * statements.
+ *
+ * Slots flagged `requireEvidence` (staged from a stored draw or recoverable pending output
+ * read earlier in the pass) are inserted only while that evidence is still eligible in the
+ * same statement: an invalidation fence, revision floor, deleted pending output or later
+ * graded result between slices therefore suppresses the row instead of writing a stale
+ * `reused` state. The predicates mirror `paidReuseDrawsSql` / `paidPendingOutputsSql`.
  */
 export function markPaidCasesReusedBatchStatements(
   db: D1Database,
   input: {
     requestId: string;
-    cases: ReadonlyArray<{ key: PaidCaseKey; coveredByKilo: boolean }>;
+    cases: ReadonlyArray<{
+      key: PaidCaseKey;
+      coveredByKilo: boolean;
+      /** Revalidate a stored draw / pending output in this statement. */
+      requireEvidence?: boolean;
+    }>;
+    evidence?: {
+      router: string;
+      engineIdentity: string;
+      repetitions: number;
+      minimumRevisions: Readonly<Record<string, number>>;
+    };
     recount?: boolean;
     now?: number;
   }
@@ -727,8 +744,9 @@ export function markPaidCasesReusedBatchStatements(
   if (input.cases.length === 0) return [];
   if (input.cases.length > PAID_CASE_BATCH_LIMIT)
     throw new Error(`stage at most ${PAID_CASE_BATCH_LIMIT} cases per batch`);
+  if (input.cases.some(item => item.requireEvidence === true) && !input.evidence)
+    throw new Error('reuse evidence revalidation requires evidence parameters');
   const at = iso(input.now ?? Date.now());
-  const column = (name: string) => `json_extract(selected.value, '$.${name}')`;
   const plan = JSON.stringify(
     input.cases.map(item => ({
       engineIdentity: item.key.engineIdentity,
@@ -737,23 +755,123 @@ export function markPaidCasesReusedBatchStatements(
       rep: item.key.rep,
       caseId: item.key.caseId,
       coveredByKilo: item.coveredByKilo,
+      requireEvidence: item.requireEvidence === true,
     }))
   );
+  const evidence = input.evidence ?? {
+    router: '',
+    engineIdentity: '',
+    repetitions: 0,
+    minimumRevisions: {},
+  };
   return [
     db
       .prepare(
-        `INSERT INTO paid_benchmark_request_cases (
+        `WITH evidence_scope(router, engine_identity, repetitions, minimum_revisions) AS (
+          SELECT ?, ?, ?, ?
+        ),
+        selected_cases AS (
+          SELECT
+            json_extract(selected.value, '$.engineIdentity') AS engine_identity,
+            json_extract(selected.value, '$.model') AS model,
+            json_extract(selected.value, '$.variant') AS variant,
+            json_extract(selected.value, '$.rep') AS rep,
+            json_extract(selected.value, '$.caseId') AS case_id,
+            json_extract(selected.value, '$.coveredByKilo') AS covered_by_kilo,
+            COALESCE(json_extract(selected.value, '$.requireEvidence'), 0) AS require_evidence
+          FROM json_each(?) AS selected
+        )
+        INSERT INTO paid_benchmark_request_cases (
           request_id, engine_identity, model, variant, rep, case_id, status,
           covered_by_kilo, charged_microdollars, reason, updated_at
         )
-        SELECT ?, ${column('engineIdentity')}, ${column('model')}, ${column('variant')},
-          ${column('rep')}, ${column('caseId')}, 'reused',
-          ${column('coveredByKilo')}, 0, NULL, ?
-        FROM json_each(?) AS selected
+        SELECT ?, selected.engine_identity, selected.model, selected.variant,
+          selected.rep, selected.case_id, 'reused',
+          selected.covered_by_kilo, 0, NULL, ?
+        FROM selected_cases AS selected
         WHERE EXISTS (SELECT 1 FROM paid_benchmark_requests WHERE id = ?)
+          AND (
+            selected.require_evidence = 0
+            OR EXISTS (
+              SELECT 1 FROM case_results AS source
+              JOIN benchmark_runs AS run ON run.id = source.run_id
+              WHERE source.model = selected.model AND source.variant = selected.variant
+                AND source.rep = selected.rep AND source.case_id = selected.case_id
+                AND source.rep < (SELECT repetitions FROM evidence_scope)
+                AND source.error IS NULL AND source.timed_out = 0 AND source.exit_code = 0
+                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+                AND run.router = (SELECT router FROM evidence_scope)
+                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
+                AND NOT EXISTS (
+                  SELECT 1 FROM benchmark_profiles AS profile
+                  WHERE profile.router = run.router
+                    AND profile.engine_identity = run.engine_identity
+                    AND profile.repetitions = run.repetitions
+                    AND profile.model = source.model
+                    AND profile.variant = source.variant
+                    AND profile.invalidated_at IS NOT NULL
+                    AND run.started_at < profile.invalidated_at
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(
+                    (SELECT minimum_revisions FROM evidence_scope)
+                  ) AS minimum
+                  WHERE minimum.key = source.case_id
+                    AND source.prompt_revision < minimum.value
+                )
+            )
+            OR EXISTS (
+              SELECT 1 FROM pending_decider_outputs AS source
+              JOIN benchmark_runs AS run ON run.id = source.run_id
+              WHERE source.model = selected.model AND source.variant = selected.variant
+                AND source.rep = selected.rep AND source.case_id = selected.case_id
+                AND source.rep < (SELECT repetitions FROM evidence_scope)
+                AND run.kind = 'decider' AND run.status IN ('completed', 'failed')
+                AND run.router = (SELECT router FROM evidence_scope)
+                AND run.engine_identity = (SELECT engine_identity FROM evidence_scope)
+                AND NOT EXISTS (
+                  SELECT 1 FROM benchmark_profiles AS profile
+                  WHERE profile.router = run.router
+                    AND profile.engine_identity = run.engine_identity
+                    AND profile.repetitions = run.repetitions
+                    AND profile.model = source.model
+                    AND profile.variant = source.variant
+                    AND profile.invalidated_at IS NOT NULL
+                    AND run.started_at < profile.invalidated_at
+                )
+                AND NOT EXISTS (
+                  SELECT 1 FROM json_each(
+                    (SELECT minimum_revisions FROM evidence_scope)
+                  ) AS minimum
+                  WHERE minimum.key = source.case_id
+                    AND source.prompt_revision < minimum.value
+                )
+                AND CASE WHEN json_valid(source.payload) THEN
+                  json_type(source.payload, '$.result.exitCode') = 'integer'
+                  AND json_extract(source.payload, '$.result.exitCode') = 0
+                  AND json_type(source.payload, '$.result.timedOut') = 'false'
+                  AND json_extract(source.payload, '$.result.unavailableModelId') IS NULL
+                ELSE 0 END
+                AND NOT EXISTS (
+                  SELECT 1 FROM case_results AS graded
+                  WHERE graded.run_id = source.run_id AND graded.model = source.model
+                    AND graded.variant = source.variant AND graded.case_id = source.case_id
+                    AND graded.rep = source.rep
+                )
+            )
+          )
         ON CONFLICT DO NOTHING`
       )
-      .bind(input.requestId, at, plan, input.requestId),
+      .bind(
+        evidence.router,
+        evidence.engineIdentity,
+        evidence.repetitions,
+        JSON.stringify(evidence.minimumRevisions),
+        plan,
+        input.requestId,
+        at,
+        input.requestId
+      ),
     ...(input.recount === false
       ? []
       : [recountStagedSlotsStatement(db, { requestId: input.requestId, now: input.now })]),
@@ -2966,6 +3084,8 @@ export type ActiveRequestLiveness = {
   live: boolean;
   /** Any display row already done or reused (a usable result exists). */
   usable: boolean;
+  /** Still waiting in migration 0046's one-time display backfill queue. */
+  backfillQueued: boolean;
 };
 
 /**
@@ -2984,13 +3104,20 @@ export async function readActiveRequestLiveness(
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases
           WHERE request_id = ?1 AND status IN ('queued', 'running')) AS live,
         EXISTS (SELECT 1 FROM paid_benchmark_request_cases
-          WHERE request_id = ?1 AND status IN ('done', 'reused')) AS usable`
+          WHERE request_id = ?1 AND status IN ('done', 'reused')) AS usable,
+        EXISTS (SELECT 1 FROM paid_benchmark_display_backfill
+          WHERE request_id = ?1) AS backfill_queued`
     )
     .bind(requestId)
-    .first<{ live: number | null; usable: number | null }>();
+    .first<{
+      live: number | null;
+      usable: number | null;
+      backfill_queued: number | null;
+    }>();
   return {
     live: Number(row?.live ?? 0) > 0,
     usable: Number(row?.usable ?? 0) > 0,
+    backfillQueued: Number(row?.backfill_queued ?? 0) > 0,
   };
 }
 
@@ -3244,6 +3371,76 @@ export function syncPaidRequestCaseDisplayStatements(
       )
       .bind(PAID_CASE_UNUSABLE_REASON, at, input.requestId),
   ];
+}
+
+/**
+ * Drain one bounded page of the migration one-time display-backfill queue. Each queued
+ * request is reconciled in its own small batch and removed only after that batch commits, so
+ * a populated database is repaired a request at a time across scheduled ticks instead of one
+ * migration-wide display-table scan. Terminal requests keep their frozen rows and only leave
+ * the queue.
+ */
+export const PAID_DISPLAY_BACKFILL_BATCH = 10;
+function queuedDisplayBackfillStatements(
+  db: D1Database,
+  row: { request_id: string; status: string | null },
+  now?: number
+): D1PreparedStatement[] {
+  const live = row.status === 'preparing' || row.status === 'active' || row.status === 'paused';
+  return [
+    ...(live
+      ? syncPaidRequestCaseDisplayStatements(db, {
+          requestId: row.request_id,
+          now,
+        })
+      : []),
+    db
+      .prepare('DELETE FROM paid_benchmark_display_backfill WHERE request_id = ?')
+      .bind(row.request_id),
+  ];
+}
+export async function drainPaidDisplayBackfill(
+  db: D1Database,
+  options: { limit?: number; now?: number } = {}
+): Promise<number> {
+  const rows = await db
+    .prepare(
+      `SELECT backfill.request_id, request.status
+      FROM paid_benchmark_display_backfill AS backfill
+      LEFT JOIN paid_benchmark_requests AS request ON request.id = backfill.request_id
+      ORDER BY backfill.request_id
+      LIMIT ?`
+    )
+    .bind(options.limit ?? PAID_DISPLAY_BACKFILL_BATCH)
+    .all<{ request_id: string; status: string | null }>();
+  for (const row of rows.results) {
+    await db.batch(queuedDisplayBackfillStatements(db, row, options.now));
+  }
+  return rows.results.length;
+}
+
+/**
+ * Repair one request's display rows immediately when it is still queued by migration 0046,
+ * then remove it from the queue. Settlement calls this before reading liveness so a request
+ * beyond the bounded drain page (or settled from a progress poll) can never make its
+ * complete/fail decision from pre-migration display rows.
+ */
+export async function backfillPaidRequestDisplaysIfQueued(
+  db: D1Database,
+  input: { requestId: string; now?: number }
+): Promise<boolean> {
+  const row = await db
+    .prepare(
+      `SELECT backfill.request_id, request.status
+      FROM paid_benchmark_display_backfill AS backfill
+      LEFT JOIN paid_benchmark_requests AS request ON request.id = backfill.request_id
+      WHERE backfill.request_id = ?`
+    )
+    .bind(input.requestId)
+    .first<{ request_id: string; status: string | null }>();
+  if (!row) return false;
+  await db.batch(queuedDisplayBackfillStatements(db, row, input.now));
+  return true;
 }
 
 /**
@@ -3641,6 +3838,13 @@ function decodeCursor(cursor: string): [string, string, string, number, string] 
   return [parsed[0], parsed[1], parsed[2], parsed[3] as number, parsed[4]];
 }
 
+/** The contract progress view plus the one-time display backfill queue state. */
+export type PaidBenchmarkProgressSnapshot = {
+  progress: PaidBenchmarkProgress;
+  /** Still waiting in migration 0046's one-time display backfill queue. */
+  displayBackfillQueued: boolean;
+};
+
 /**
  * The contract progress view: request totals, per-status counts and a page of case
  * rows. `reservedMicrodollars` is 0 under just-in-time billing; `chargedMicrodollars`
@@ -3654,6 +3858,17 @@ export async function readPaidBenchmarkProgress(
     limit?: number;
   }
 ): Promise<PaidBenchmarkProgress> {
+  return (await readPaidBenchmarkProgressSnapshot(db, input)).progress;
+}
+
+export async function readPaidBenchmarkProgressSnapshot(
+  db: D1Database,
+  input: {
+    requestId: string;
+    cursor?: string;
+    limit?: number;
+  }
+): Promise<PaidBenchmarkProgressSnapshot> {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   // A malformed cursor on a missing request must still answer `empty` (a 404), not a 500: the
   // decode error only means something once the request is known to exist.
@@ -3663,7 +3878,7 @@ export async function readPaidBenchmarkProgress(
       cursor = decodeCursor(input.cursor);
     } catch (error) {
       const exists = await readPaidBenchmarkRequest(db, input.requestId);
-      if (!exists) return { status: 'empty' };
+      if (!exists) return { progress: { status: 'empty' }, displayBackfillQueued: false };
       throw error;
     }
   }
@@ -3695,7 +3910,14 @@ export async function readPaidBenchmarkProgress(
   // One D1 batch runs every read in a single transaction, so the request row, the counts and
   // the case page are one snapshot: no concurrent settle can land between them.
   const batchResults = await db.batch([
-    db.prepare('SELECT * FROM paid_benchmark_requests WHERE id = ?').bind(input.requestId),
+    db
+      .prepare(
+        `SELECT request.*,
+          EXISTS (SELECT 1 FROM paid_benchmark_display_backfill AS backfill
+            WHERE backfill.request_id = request.id) AS display_backfill_queued
+        FROM paid_benchmark_requests AS request WHERE request.id = ?`
+      )
+      .bind(input.requestId),
     db
       .prepare(
         `SELECT status, COUNT(*) AS count FROM paid_benchmark_request_cases
@@ -3817,8 +4039,12 @@ export async function readPaidBenchmarkProgress(
       )
       .bind(input.requestId),
   ]);
-  const request = batchResults[0]?.results[0] as PaidBenchmarkRequestRow | undefined;
-  if (!request) return { status: 'empty' };
+  const request = batchResults[0]?.results[0] as
+    | (PaidBenchmarkRequestRow & { display_backfill_queued?: number | null })
+    | undefined;
+  if (!request)
+    return { progress: { status: 'empty' }, displayBackfillQueued: false };
+  const displayBackfillQueued = Number(request.display_backfill_queued ?? 0) > 0;
   const countRows = batchResults[1] as
     | { results: { status: PaidBenchmarkRequestCaseRowStatus; count: number }[] }
     | undefined;
@@ -3904,13 +4130,17 @@ export async function readPaidBenchmarkProgress(
     nextCursor:
       caseRows.length > limit && page.length > 0 ? encodeCursor(page[page.length - 1]) : null,
   };
+  let progress: PaidBenchmarkProgress;
   switch (request.status) {
     case 'preparing':
-      return { status: 'preparing', ...fields };
+      progress = { status: 'preparing', ...fields };
+      break;
     case 'active':
-      return { status: 'active', ...fields };
+      progress = { status: 'active', ...fields };
+      break;
     case 'completed':
-      return { status: 'completed', ...fields };
+      progress = { status: 'completed', ...fields };
+      break;
     case 'paused': {
       // Every affected model, not only the first case page: the UI needs the full set
       // to explain a payment pause. Bounded by the request index, no extra storage.
@@ -3922,23 +4152,26 @@ export async function readPaidBenchmarkProgress(
         )
         .bind(input.requestId)
         .all<{ model: string }>();
-      return {
+      progress = {
         status: 'paused',
         ...fields,
         reason: request.pause_reason === 'no_funds' ? 'insufficient funds' : null,
         pausedModels: models.results.map(row => row.model),
       };
+      break;
     }
     case 'failed':
-      return {
+      progress = {
         status: 'failed',
         ...fields,
         reason: request.failure_reason ?? 'benchmark request failed',
         retryable: request.failure_retryable === 1,
       };
+      break;
     default:
-      return { status: 'preparing', ...fields };
+      progress = { status: 'preparing', ...fields };
   }
+  return { progress, displayBackfillQueued };
 }
 
 // ---------------------------------------------------------------------------

@@ -999,6 +999,15 @@ export const paidBenchmarkRequestCases = sqliteTable(
 );
 
 /**
+ * One-time queue of requests whose historical display rows may predate incremental terminal
+ * propagation. Migration 0046 stages the request ids; the scheduled reconcile drains a
+ * bounded page per tick with each request's own display sync batch.
+ */
+export const paidBenchmarkDisplayBackfill = sqliteTable('paid_benchmark_display_backfill', {
+  request_id: text('request_id').primaryKey(),
+});
+
+/**
  * The cross-run case-key claim fence: one row per (engine identity, model, variant,
  * repetition, case). A row is created queued by a paid request or claimed running by
  * the executor chunk that will measure it. The primary key IS the fence, so two

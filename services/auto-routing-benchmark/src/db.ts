@@ -1529,7 +1529,9 @@ export function completePaidCaseStatements(
           AND run.model = rc.model AND run.variant = rc.variant
           AND run.rep = rc.rep AND run.case_id = rc.case_id
           AND ${displayKeyPredicate}
-          AND (rc.generation IS NULL OR rc.generation = ?)
+          -- Older-generation display rows still follow the canonical slot once a newer
+          -- generation settles it; only rows from a newer generation stay untouched.
+          AND (rc.generation IS NULL OR rc.generation <= ?)
           AND rc.status IN ('queued', 'running')
           AND run.status IN ('settled', 'failed')
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?
@@ -1553,7 +1555,9 @@ export function completePaidCaseStatements(
           AND run.model = rc.model AND run.variant = rc.variant
           AND run.rep = rc.rep AND run.case_id = rc.case_id
           AND ${displayKeyPredicate}
-          AND (rc.generation IS NULL OR rc.generation = ?)
+          -- A usable canonical result is shared by every request that joined this slot,
+          -- including an older generation reclaimed by a newer one.
+          AND (rc.generation IS NULL OR rc.generation <= ?)
           AND rc.status = 'failed'
           AND run.status IN ('settled', 'failed') AND run.result_usable = 1
           AND run.executor_run_id = ? AND run.executor_token = ? AND run.generation = ?

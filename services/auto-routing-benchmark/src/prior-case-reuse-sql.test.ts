@@ -813,7 +813,7 @@ describe('reuse statements on production migrations', () => {
     }
   });
 
-  it('inverts adoption joins and guards pending adoption on a destination graded row', () => {
+  it('inverts adoption joins and guards pending adoption on a destination graded row', async () => {
     const gradedPlan = plan(ADOPT_CASE_RESULT_SQL);
     const pendingPlan = plan(ADOPT_PENDING_OUTPUT_SQL);
     for (const statementPlan of [gradedPlan, pendingPlan]) {
@@ -846,7 +846,8 @@ describe('reuse statements on production migrations', () => {
       .run(JSON.stringify(pendingPayload('source pending')));
     insertProductionCase('destination', 'm', 'case-a', 0.9);
     const params = ['destination', 'efficient', 'dataset:engine', 'm', '', 0, 'case-a', 1] as const;
-    sqlite.prepare(ADOPT_PENDING_OUTPUT_SQL).run(...params);
+    const d1 = sqliteD1(sqlite);
+    await d1.prepare(ADOPT_PENDING_OUTPUT_SQL).bind(...params).run();
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")
@@ -854,7 +855,7 @@ describe('reuse statements on production migrations', () => {
     ).toEqual({ n: 0 });
 
     sqlite.prepare("DELETE FROM case_results WHERE run_id = 'destination' AND model = 'm'").run();
-    sqlite.prepare(ADOPT_PENDING_OUTPUT_SQL).run(...params);
+    await d1.prepare(ADOPT_PENDING_OUTPUT_SQL).bind(...params).run();
     expect(
       sqlite
         .prepare("SELECT COUNT(*) AS n FROM pending_decider_outputs WHERE run_id = 'destination'")

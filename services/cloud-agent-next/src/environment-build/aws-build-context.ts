@@ -35,7 +35,7 @@ export type AwsBuildContextDeps = {
 /** The environment DO owns lifecycle and synchronous state writes; PostgreSQL owns current actor access. */
 export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
   const now = deps.now ?? Date.now;
-  function pinned(buildId: string) {
+  function pin(buildId: string) {
     const build = deps.store.build(buildId);
     if (!build || !build.allocation_id) throw new BuildInactiveError();
     const input = parseBuildInput(build);
@@ -61,23 +61,40 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       provider: 'aws-ec2',
       sandboxId: builderSandboxIdForBuild(build.id),
     };
+    return { build, input, allocation, environment };
+  }
+  type Pinned = ReturnType<typeof pin>;
+  type Context = {
+    build: Pinned['build'];
+    input: Pinned['input'];
+    allocation: Pinned['allocation'];
+    state: ReturnType<typeof readAwsBuildState>;
+  };
+  function contextFor(initial: Pinned, build: Context['build']): Context {
     return {
       build,
-      input,
-      allocation,
-      state: readAwsBuildState(deps.store.providerState(buildId), allocation),
+      input: initial.input,
+      allocation: initial.allocation,
+      state: readAwsBuildState(deps.store.providerState(build.id), initial.allocation),
     };
   }
-  type Context = ReturnType<typeof pinned>;
-  function assertActive(initial: Context): void {
-    assertBuildActive({ store: deps.store, now }, initial.build, initial.allocation.environmentId);
+  function pinned(buildId: string): Context {
+    const initial = pin(buildId);
+    return contextFor(initial, initial.build);
   }
-  async function refuse(context: Context, reason: BuilderRefusal): Promise<never> {
+  function assertActive(initial: Pick<Pinned, 'build' | 'allocation'>): Context['build'] {
+    return assertBuildActive(
+      { store: deps.store, now },
+      initial.build,
+      initial.allocation.environmentId
+    );
+  }
+  async function refuse(context: Pick<Pinned, 'build'>, reason: BuilderRefusal): Promise<never> {
     await deps.refuse(context.build.id, reason);
     throw new BuildInactiveError();
   }
   const authorityChecks = new Map<string, Promise<AwsBuildAuthority>>();
-  function authorityKey(initial: Context): string {
+  function authorityKey(initial: Pick<Pinned, 'build' | 'allocation' | 'input'>): string {
     return JSON.stringify([
       initial.build.id,
       initial.allocation.allocationId,
@@ -120,7 +137,7 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
    * started before the caller entered the serialized section.
    */
   function authority(
-    initial: Context,
+    initial: Pick<Pinned, 'build' | 'allocation' | 'input'>,
     options: { fresh?: boolean } = {}
   ): Promise<AwsBuildAuthority> {
     const key = authorityKey(initial);
@@ -188,10 +205,10 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
     return { context: initial, available: true };
   }
   async function active(buildId: string): Promise<Context> {
-    const initial = pinned(buildId);
+    const initial = pin(buildId);
     if (initial.build.state !== 'preparing') throw new BuildInactiveError();
     if (initial.build.deadline_at <= now()) return refuse(initial, 'deadline');
-    if (deps.store.environment()?.deletedAt != null) return refuse(initial, 'environment_deleted');
+    if (initial.environment.deletedAt != null) return refuse(initial, 'environment_deleted');
     const owner = initial.allocation.owner;
     if (
       !enrolledByocOwner(
@@ -202,8 +219,9 @@ export function createAwsBuildContexts(deps: AwsBuildContextDeps) {
       return refuse(initial, 'unsupported');
     const verdict = await authority(initial);
     if (!verdict.ok) return refuse(initial, verdict.reason);
-    assertActive(initial);
-    return pinned(buildId);
+    const current = assertActive(initial);
+    if (current.revision !== initial.build.revision) throw new BuilderStateInvalidError();
+    return contextFor(initial, current);
   }
   function assertAllocation(context: Context, allocation: AwsEc2BuilderAllocation): void {
     const stored = context.allocation;

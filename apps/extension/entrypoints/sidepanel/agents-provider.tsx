@@ -48,8 +48,8 @@ export const ExtensionAgentsProvider = ({
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
-  // Defer allocation until the Agents view is first activated so Browser-mode
-  // side panels do not pay for hidden resources or mount the hidden subtree.
+  // Defer allocation until the Agents view is first activated.
+  // Browser-mode side panels then avoid hidden resources and subtree mounts.
   const ref = useRef<ExtensionAgentsBaseContextValue | null>(null);
   if (ref.current === null && isActive) {
     const store = createStore();

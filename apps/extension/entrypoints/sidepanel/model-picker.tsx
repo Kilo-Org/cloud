@@ -31,7 +31,16 @@ const ROW_ESTIMATE_HEIGHT = 48;
 const ROW_OVERSCAN = 5;
 
 type RowFocusPart = 'model' | 'star';
-type RowFocusTarget = { index: number; part: RowFocusPart };
+
+interface RowFocusTarget {
+  index: number;
+  part: RowFocusPart;
+}
+
+interface PendingFocusTarget {
+  part: RowFocusPart;
+  rowKey: string;
+}
 
 const estimateRowSize = (): number => ROW_ESTIMATE_HEIGHT;
 const measureRowElement = (element: HTMLElement): number => {
@@ -56,6 +65,11 @@ const rowHasFocusableStar = (
   status !== 'loading' &&
   status !== 'terminal' &&
   isGatewayModelId(row.model.id);
+const normalizeRowFocusPart = (
+  row: ExtensionModelPickerRow,
+  part: RowFocusPart,
+  status: ModelPreferencesStatus
+): RowFocusPart => (part === 'star' && rowHasFocusableStar(row, status) ? 'star' : 'model');
 const getRowFocusPart = (target: EventTarget | null): RowFocusPart =>
   target instanceof Element && target.closest('[data-model-star]') !== null ? 'star' : 'model';
 const findRowButton = (rowElement: HTMLElement, part: RowFocusPart): HTMLElement | null =>
@@ -138,7 +152,7 @@ const VirtualizedModelList = ({
   );
   const [scrollMargin, setScrollMargin] = useState(0);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
-  const pendingFocusRef = useRef<RowFocusTarget | null>(null);
+  const pendingFocusRef = useRef<PendingFocusTarget | null>(null);
   const lastFocusedRowRef = useRef<(RowFocusTarget & { rowKey: string }) | null>(null);
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLElement>({
     count: rows.length,
@@ -191,7 +205,7 @@ const VirtualizedModelList = ({
       measureScrollMargin();
     });
     observer.observe(scrollElement);
-    for (const child of Array.from(scrollElement.children)) {
+    for (const child of scrollElement.children) {
       observer.observe(child);
     }
     if (listContainerRef.current !== null) {
@@ -220,8 +234,14 @@ const VirtualizedModelList = ({
 
   const focusRowTarget = useCallback(
     (target: RowFocusTarget): void => {
+      const row = rows[target.index];
+      if (row === undefined || row.type !== 'model') {
+        return;
+      }
+
+      const part = normalizeRowFocusPart(row, target.part, status);
       const rowElement = findMountedRowElement(target.index);
-      const button = rowElement === null ? null : findRowButton(rowElement, target.part);
+      const button = rowElement === null ? null : findRowButton(rowElement, part);
 
       if (button !== null) {
         pendingFocusRef.current = null;
@@ -230,10 +250,10 @@ const VirtualizedModelList = ({
         return;
       }
 
-      pendingFocusRef.current = target;
+      pendingFocusRef.current = { part, rowKey: row.key };
       virtualizer.scrollToIndex(target.index, { align: 'auto' });
     },
-    [findMountedRowElement, virtualizer]
+    [findMountedRowElement, rows, status, virtualizer]
   );
 
   useEffect(() => {
@@ -242,6 +262,7 @@ const VirtualizedModelList = ({
     }
 
     previousSearchRef.current = search;
+    pendingFocusRef.current = null;
 
     if (scrollElement !== null) {
       scrollElement.scrollTop = 0;
@@ -280,14 +301,7 @@ const VirtualizedModelList = ({
     }
 
     virtualizer.scrollToIndex(selectedIndex, { align: 'center' });
-  }, [
-    findMountedRowElement,
-    scrollElement,
-    search,
-    selectedIndex,
-    selectedMounted,
-    virtualizer,
-  ]);
+  }, [findMountedRowElement, scrollElement, search, selectedIndex, selectedMounted, virtualizer]);
 
   useEffect(() => {
     const pending = pendingFocusRef.current;
@@ -295,15 +309,43 @@ const VirtualizedModelList = ({
       return;
     }
 
-    const rowElement = findMountedRowElement(pending.index);
-    const button = rowElement === null ? null : findRowButton(rowElement, pending.part);
+    const active = document.activeElement;
+    const container = listContainerRef.current;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      container !== null &&
+      !container.contains(active)
+    ) {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const pendingIndex = rows.findIndex(row => row.key === pending.rowKey);
+    const row = pendingIndex === -1 ? undefined : rows[pendingIndex];
+    if (row === undefined || row.type !== 'model') {
+      pendingFocusRef.current = null;
+      return;
+    }
+
+    const part = normalizeRowFocusPart(row, pending.part, status);
+    const rowElement = findMountedRowElement(pendingIndex);
+    if (rowElement === null) {
+      if (pendingIndex < firstMountedIndex || pendingIndex > lastMountedIndex) {
+        virtualizer.scrollToIndex(pendingIndex, { align: 'auto' });
+      }
+      return;
+    }
+
+    const button = findRowButton(rowElement, part);
     if (button === null) {
+      pendingFocusRef.current = null;
       return;
     }
 
     pendingFocusRef.current = null;
     button.focus();
-  }, [findMountedRowElement, firstMountedIndex, lastMountedIndex, rows, status]);
+  }, [findMountedRowElement, firstMountedIndex, lastMountedIndex, rows, status, virtualizer]);
 
   useEffect(() => {
     if (pendingFocusRef.current !== null || scrollElement === null) {
@@ -316,7 +358,11 @@ const VirtualizedModelList = ({
     }
 
     const active = document.activeElement;
-    if (active instanceof HTMLElement && active !== scrollElement && scrollElement.contains(active)) {
+    if (
+      active instanceof HTMLElement &&
+      active !== scrollElement &&
+      scrollElement.contains(active)
+    ) {
       return;
     }
 
@@ -325,7 +371,7 @@ const VirtualizedModelList = ({
       return;
     }
 
-    const mountedModelRows: Array<{ element: HTMLElement; index: number }> = [];
+    const mountedModelRows: { element: HTMLElement; index: number }[] = [];
     for (const element of container.querySelectorAll<HTMLElement>('[data-index]')) {
       const index = Number(element.dataset['index']);
       if (rows[index]?.type === 'model') {
@@ -333,10 +379,27 @@ const VirtualizedModelList = ({
       }
     }
 
-    const matchingRow = mountedModelRows.find(({ index }) => rows[index]?.key === lastFocused.rowKey);
+    const scrollRect = scrollElement.getBoundingClientRect();
+    const visibleModelRows: { element: HTMLElement; index: number }[] = [];
+    let hasMeasuredRows = false;
+    for (const mountedModelRow of mountedModelRows) {
+      const rect = mountedModelRow.element.getBoundingClientRect();
+      if (rect.height > 0) {
+        hasMeasuredRows = true;
+        if (scrollRect.height > 0 && rect.bottom > scrollRect.top && rect.top < scrollRect.bottom) {
+          visibleModelRows.push(mountedModelRow);
+        }
+      }
+    }
+
+    const usesMeasuredViewport = scrollRect.height > 0 && hasMeasuredRows;
+    const shouldRevealSelectedRow = usesMeasuredViewport && visibleModelRows.length === 0;
+    const candidateRows =
+      usesMeasuredViewport && visibleModelRows.length > 0 ? visibleModelRows : mountedModelRows;
+    const matchingRow = candidateRows.find(({ index }) => rows[index]?.key === lastFocused.rowKey);
     const nearestRow =
       matchingRow ??
-      mountedModelRows.reduce<{ element: HTMLElement; index: number } | null>((nearest, row) => {
+      candidateRows.reduce<{ element: HTMLElement; index: number } | null>((nearest, row) => {
         if (nearest === null) {
           return row;
         }
@@ -355,19 +418,18 @@ const VirtualizedModelList = ({
       return;
     }
 
-    const part: RowFocusPart =
-      lastFocused.part === 'star' && rowHasFocusableStar(row, status) ? 'star' : 'model';
+    const part = normalizeRowFocusPart(row, lastFocused.part, status);
     const button = findRowButton(nearestRow.element, part);
     if (button === null) {
       return;
     }
 
     lastFocusedRowRef.current = { index: nearestRow.index, part, rowKey: row.key };
-    button.focus({ preventScroll: true });
+    button.focus({ preventScroll: !shouldRevealSelectedRow });
   }, [firstMountedIndex, lastMountedIndex, rows, scrollElement, status]);
 
   const handleListFocus = (event: ReactFocusEvent<HTMLDivElement>): void => {
-    const target = event.target;
+    const { target } = event;
     if (!(target instanceof Element)) {
       return;
     }
@@ -383,6 +445,7 @@ const VirtualizedModelList = ({
       return;
     }
 
+    pendingFocusRef.current = null;
     lastFocusedRowRef.current = {
       index: rowIndex,
       part: getRowFocusPart(target),
@@ -391,8 +454,16 @@ const VirtualizedModelList = ({
   };
 
   const handleListBlur = (event: ReactFocusEvent<HTMLDivElement>): void => {
-    const relatedTarget = event.relatedTarget;
-    if (relatedTarget instanceof Node && !event.currentTarget.contains(relatedTarget)) {
+    const { relatedTarget } = event;
+    if (relatedTarget instanceof Node) {
+      if (!event.currentTarget.contains(relatedTarget)) {
+        lastFocusedRowRef.current = null;
+        pendingFocusRef.current = null;
+      }
+      return;
+    }
+
+    if (pendingFocusRef.current === null) {
       lastFocusedRowRef.current = null;
     }
   };
@@ -402,7 +473,7 @@ const VirtualizedModelList = ({
       return;
     }
 
-    const target = event.target;
+    const { target } = event;
     if (!(target instanceof Element)) {
       return;
     }
@@ -421,8 +492,8 @@ const VirtualizedModelList = ({
     const nextTarget = findAdjacentRowFocusTarget({
       direction: event.shiftKey ? -1 : 1,
       part: getRowFocusPart(target),
-      rows,
       rowIndex,
+      rows,
       status,
     });
     if (nextTarget === null) {
@@ -455,51 +526,54 @@ const VirtualizedModelList = ({
           onFocus={handleListFocus}
           onKeyDown={handleListKeyDown}
           ref={listContainerRef}
+          role="presentation"
           style={getListContainerStyle(virtualizer.getTotalSize())}
         >
-          {virtualItems.map(virtualRow => {
-            const row = rows[virtualRow.index];
+          <div aria-label="Models" role="group">
+            {virtualItems.map(virtualRow => {
+              const row = rows[virtualRow.index];
 
-            if (row === undefined) {
-              return null;
-            }
+              if (row === undefined) {
+                return null;
+              }
 
-            if (row.type === 'header') {
+              if (row.type === 'header') {
+                return (
+                  <p
+                    className="type-eyebrow px-3 pb-1 pt-3 text-foreground-muted"
+                    data-index={virtualRow.index}
+                    key={row.key}
+                    ref={virtualizer.measureElement}
+                    style={getVirtualRowStyle(virtualRow.start, scrollMargin)}
+                  >
+                    {row.title}
+                  </p>
+                );
+              }
+
+              const isSelected = row.model.id === model;
+
               return (
-                <p
-                  className="type-eyebrow px-3 pb-1 pt-3 text-foreground-muted"
+                <div
                   data-index={virtualRow.index}
                   key={row.key}
                   ref={virtualizer.measureElement}
                   style={getVirtualRowStyle(virtualRow.start, scrollMargin)}
                 >
-                  {row.title}
-                </p>
+                  <ModelPickerModelRow
+                    isFavorite={row.isFavorite}
+                    isSelected={isSelected}
+                    model={row.model}
+                    onSelect={onSelect}
+                    onToggleFavorite={onToggleFavorite}
+                    // Favorites are stored per gateway model id; a CLI row has none.
+                    showStar={status !== 'terminal' && isGatewayModelId(row.model.id)}
+                    starDisabled={status === 'loading'}
+                  />
+                </div>
               );
-            }
-
-            const isSelected = row.model.id === model;
-
-            return (
-              <div
-                data-index={virtualRow.index}
-                key={row.key}
-                ref={virtualizer.measureElement}
-                style={getVirtualRowStyle(virtualRow.start, scrollMargin)}
-              >
-                <ModelPickerModelRow
-                  isFavorite={row.isFavorite}
-                  isSelected={isSelected}
-                  model={row.model}
-                  onSelect={onSelect}
-                  onToggleFavorite={onToggleFavorite}
-                  // Favorites are stored per gateway model id; a CLI row has none.
-                  showStar={status !== 'terminal' && isGatewayModelId(row.model.id)}
-                  starDisabled={status === 'loading'}
-                />
-              </div>
-            );
-          })}
+            })}
+          </div>
         </div>
       )}
     </div>

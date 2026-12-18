@@ -9,11 +9,13 @@ import {
   AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
   autoRoutingSavingsStart,
 } from '@/lib/auto-routing-usage-hourly-rollup';
+import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
 import type { HourWindow, UsageRowSource, UsageSource } from '@/lib/usage-analytics/query';
 import { toSafeNumber } from '@/lib/usage-analytics/read';
 import { verifiedRoutingHoursSql } from './task-row-source';
 import type { SavingsAnswerRow, SavingsDayCoverage } from './savings-estimate';
+import type { ClassifierChargeRow } from './savings-period';
 
 const HOUR_MS = 3_600_000;
 
@@ -137,6 +139,36 @@ export function toSavingsAnswerRows(rows: readonly Record<string, unknown>[]): S
   }));
 }
 
+/**
+ * Classifier charges per alias of a `savingsRowSource`: the billed cost of rows whose served model
+ * is the routing classifier, with the part of it missing a task or subtask label.
+ */
+export function savingsClassifierChargesSql(source: UsageSource): SQL {
+  return sql`
+    SELECT
+      am.auto_model,
+      SUM(u.cost_microdollars)::bigint AS charges_microdollars,
+      COALESCE(
+        SUM(u.cost_microdollars) FILTER (WHERE u.task_type IS NULL OR u.subtask_type IS NULL),
+        0
+      )::bigint AS unlabelled_charges_microdollars
+    FROM ${source.from}
+    LEFT JOIN ${auto_model} am ON am.auto_model_id = u.auto_model_id
+    WHERE u.model_id = (
+      SELECT ${usage_model.usage_model_id} FROM ${usage_model}
+      WHERE ${usage_model.usage_model} = ${ROUTING_CLASSIFIER_MODEL}
+    )
+    GROUP BY 1`;
+}
+
+function toClassifierChargeRows(rows: readonly Record<string, unknown>[]): ClassifierChargeRow[] {
+  return rows.map(row => ({
+    autoModel: typeof row.auto_model === 'string' ? row.auto_model : null,
+    chargesMicrodollars: toSafeNumber(row.charges_microdollars),
+    unlabelledChargesMicrodollars: toSafeNumber(row.unlabelled_charges_microdollars),
+  }));
+}
+
 /** A savings answer row, with the value of the read's split when it has one. */
 export type SplitAnswerRow = SavingsAnswerRow & { value?: string | null };
 
@@ -189,32 +221,53 @@ export async function readSavingsCoverage(
  * enters or leaves `verifiedRoutingHoursSql` while it runs is counted in the
  * coverage exactly when its answers are read.
  *
+ * With `classifierCharges`, the same statement also reads the classifier
+ * charges, as `savingsClassifierChargesSql`, so they cover the same hours.
+ *
  * `statement` is passed to `queryUsage`. `result` splits its rows, and returns
  * null when the statement never ran, which is how `queryUsage` reads a scope
  * that matches nothing. With `split`, each answer row also carries its `value`.
  */
-export function savingsRead(window: HourWindow, savingsStart: string | null, split?: SavingsSplit) {
+export function savingsRead(
+  window: HourWindow,
+  savingsStart: string | null,
+  { split, classifierCharges = false }: { split?: SavingsSplit; classifierCharges?: boolean } = {}
+) {
   let ran = false;
   return {
     statement(source: UsageSource): SQL {
       ran = true;
       const coverage = coveredHoursSql(window, savingsStart);
+      // Without classifier charges the statement is the answers and coverage read alone.
+      const chargeColumns = classifierCharges
+        ? sql`, NULL::bigint AS charges_microdollars, NULL::bigint AS unlabelled_charges_microdollars`
+        : sql``;
+      const chargeNulls = classifierCharges ? sql`, NULL, NULL` : sql``;
+      const charges = classifierCharges
+        ? sql`
+        UNION ALL
+        SELECT 'classifier', NULL, NULL, k.auto_model,${split ? sql` NULL,` : sql``} NULL, NULL, NULL,
+          k.charges_microdollars, k.unlabelled_charges_microdollars
+        FROM (${savingsClassifierChargesSql(source)}) k`
+        : sql``;
       return sql`
         SELECT 'answer' AS kind, a.day, a.subtask_type, a.auto_model,${split ? sql` a.label,` : sql``}
-          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours
+          a.answer_count, a.answer_cost_microdollars, NULL::integer AS covered_hours${chargeColumns}
         FROM (${savingsAnswersSql(source, split)}) a
         ${
           coverage
             ? sql`UNION ALL
-        SELECT 'coverage', c.day, NULL, NULL,${split ? sql` NULL,` : sql``} NULL, NULL, c.hours
+        SELECT 'coverage', c.day, NULL, NULL,${split ? sql` NULL,` : sql``} NULL, NULL, c.hours${chargeNulls}
         FROM (${coverage}) c`
             : sql``
-        }
+        }${charges}
         ORDER BY 1, 2, 3, 4`;
     },
-    result(
-      rows: readonly Record<string, unknown>[]
-    ): { answers: SplitAnswerRow[]; coverage: SavingsDayCoverage[] } | null {
+    result(rows: readonly Record<string, unknown>[]): {
+      answers: SplitAnswerRow[];
+      coverage: SavingsDayCoverage[];
+      classifierCharges: ClassifierChargeRow[];
+    } | null {
       if (!ran) return null;
       const covered = new Map<string, number>();
       for (const row of rows) {
@@ -230,6 +283,7 @@ export function savingsRead(window: HourWindow, savingsStart: string | null, spl
             })
           : answers,
         coverage: dayCoverage(window, covered),
+        classifierCharges: toClassifierChargeRows(rows.filter(row => row.kind === 'classifier')),
       };
     },
   };

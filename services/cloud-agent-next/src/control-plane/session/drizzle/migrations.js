@@ -11,6 +11,7 @@ import m0008 from './0008_message_settlement.sql';
 import m0009 from './0009_cloud_wakeups.sql';
 import m0010 from './0010_events_kilocode_removals_index.sql';
 import m0011 from './0011_events_kilo2_messages_index.sql';
+import m0012 from './0012_events_prunable_mutation_cursor_index.sql';
 
 export default {
   journal,
@@ -27,5 +28,6 @@ export default {
     m0009,
     m0010,
     m0011,
+    m0012,
   },
 };

@@ -14,6 +14,7 @@ import {
   type SQL,
 } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { SQLiteSyncDialect } from 'drizzle-orm/sqlite-core';
 import {
   createEventQueries,
   prefixUpperBound,
@@ -56,18 +57,35 @@ const columns = {
  * `cloud-status`, …) — is protected by construction.
  */
 const PRUNABLE_ENTITY_PREFIXES = ['worktree-changes/', 'workspace-artifacts/'] as const;
+const PRUNABLE_ENTITY_RANGES = PRUNABLE_ENTITY_PREFIXES.map(prefix => {
+  const upper = prefixUpperBound(prefix);
+  if (upper === null) throw new Error(`Prunable prefix has no upper bound: ${prefix}`);
+  return { prefix, upper };
+});
 
 /**
  * The one predicate the retention sweep may delete through. Every cutoff read,
  * overflow recount and delete uses this constant, so they cannot drift.
+ *
+ * Literal binary range bounds mirror `idx_events_prunable_mutation_cursor` so
+ * SQLite proves partial-index implication and serves every retention query
+ * from that covering index. `LIKE` is case-insensitive in SQLite and differs
+ * from `isPrunableEntityId`.
  */
 export const prunableEventPredicate = sql`(
   ${events.entity_id} IS NULL
   OR ${sql.join(
-    PRUNABLE_ENTITY_PREFIXES.map(prefix => sql`${events.entity_id} LIKE ${`${prefix}%`}`),
+    PRUNABLE_ENTITY_RANGES.map(
+      ({ prefix, upper }) =>
+        sql`(${events.entity_id} >= ${sql.raw(`'${prefix}'`)} AND ${events.entity_id} < ${sql.raw(`'${upper}'`)})`
+    ),
     sql` OR `
   )}
 )`;
+
+const prunablePredicate = new SQLiteSyncDialect().sqlToQuery(prunableEventPredicate);
+const PRUNABLE_EVENT_PREDICATE_SQL = prunablePredicate.sql;
+const PRUNABLE_EVENT_PREDICATE_PARAMS = prunablePredicate.params as SqlStorageValue[];
 
 /** Whether a row written under this entity id may ever be pruned. */
 export function isPrunableEntityId(entityId?: string | null): boolean {
@@ -151,9 +169,13 @@ export function createSessionEventQueries(
    * without updating the cache and recount once.
    */
   function countPrunableEvents(): number {
-    return (
-      db.select({ total: count() }).from(events).where(prunableEventPredicate).get()?.total ?? 0
-    );
+    const [row] = [
+      ...storage.sql.exec<{ total: number } & Record<string, SqlStorageValue>>(
+        `SELECT count(*) AS total FROM "events" INDEXED BY idx_events_prunable_mutation_cursor WHERE ${PRUNABLE_EVENT_PREDICATE_SQL}`,
+        ...PRUNABLE_EVENT_PREDICATE_PARAMS
+      ),
+    ];
+    return Number(row?.total ?? 0);
   }
 
   function latestEventId(): number {
@@ -431,27 +453,28 @@ export function createSessionEventQueries(
         throw new RangeError('Event retention window must be positive');
       if (!Number.isSafeInteger(batch) || batch < 1)
         throw new RangeError('Event retention batch must be positive');
-      const cutoffCursor = db
-        .select({ cursor: events.mutation_cursor })
-        .from(events)
-        .where(prunableEventPredicate)
-        .orderBy(desc(events.mutation_cursor))
-        .limit(1)
-        .offset(keep)
-        .get()?.cursor;
+      const [cutoff] = [
+        ...storage.sql.exec<{ cursor: number } & Record<string, SqlStorageValue>>(
+          `SELECT "events"."mutation_cursor" AS cursor FROM "events" INDEXED BY idx_events_prunable_mutation_cursor WHERE ${PRUNABLE_EVENT_PREDICATE_SQL} ORDER BY "events"."mutation_cursor" DESC LIMIT 1 OFFSET ?`,
+          ...PRUNABLE_EVENT_PREDICATE_PARAMS,
+          keep
+        ),
+      ];
+      const cutoffCursor = cutoff?.cursor;
       if (cutoffCursor === undefined) return { deleted: 0, hasMore: false };
-      const victims = db
-        .select({ id: events.id })
-        .from(events)
-        .where(and(prunableEventPredicate, lte(events.mutation_cursor, cutoffCursor)))
-        .orderBy(asc(events.mutation_cursor))
-        .limit(batch);
       return storage.transactionSync(() => {
-        const deleted = db
-          .delete(events)
-          .where(inArray(events.id, victims))
-          .returning({ cursor: events.mutation_cursor })
-          .all();
+        const deleted = [
+          ...storage.sql.exec<{ cursor: number | null } & Record<string, SqlStorageValue>>(
+            `DELETE FROM "events" WHERE "events"."id" IN (
+              SELECT "events"."id" FROM "events" INDEXED BY idx_events_prunable_mutation_cursor
+              WHERE (${PRUNABLE_EVENT_PREDICATE_SQL}) AND "events"."mutation_cursor" <= ?
+              ORDER BY "events"."mutation_cursor" ASC LIMIT ?
+            ) RETURNING "mutation_cursor" AS cursor`,
+            ...PRUNABLE_EVENT_PREDICATE_PARAMS,
+            cutoffCursor,
+            batch
+          ),
+        ];
         const stored = readPrunableCountState();
         if (stored !== null) {
           kv?.put(EVENT_PRUNABLE_COUNT_KEY, {

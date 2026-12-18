@@ -28,6 +28,11 @@ export const events = sqliteTable(
     index('idx_events_timestamp').on(table.timestamp),
     index('idx_events_id_execution').on(table.id, table.execution_id),
     index('idx_events_mutation_cursor').on(table.mutation_cursor),
+    index('idx_events_prunable_mutation_cursor')
+      .on(table.mutation_cursor, table.entity_id)
+      .where(
+        sql`${table.entity_id} IS NULL OR (${table.entity_id} >= 'worktree-changes/' AND ${table.entity_id} < 'worktree-changes0') OR (${table.entity_id} >= 'workspace-artifacts/' AND ${table.entity_id} < 'workspace-artifacts0')`
+      ),
     index('idx_events_kilocode_removals')
       .on(
         table.session_id,

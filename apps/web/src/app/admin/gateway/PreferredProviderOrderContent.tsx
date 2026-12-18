@@ -44,7 +44,7 @@ function parseConfig(json: string): { config: PreferredProviderOrderConfig } | {
 
 function PreviewResult({ rule }: { rule: PreferredProviderOrderRule | undefined }) {
   if (!rule) {
-    return <>No preferred provider order; the gateway leaves provider selection to upstream.</>;
+    return <>No rule matches this model. The gateway has no provider preference.</>;
   }
   return (
     <>
@@ -69,7 +69,7 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
     <Card>
       <CardHeader>
         <div className="flex items-center justify-between gap-3">
-          <CardTitle>Current routing</CardTitle>
+          <CardTitle>Routing preview</CardTitle>
           <Badge variant={source === 'unsaved' ? 'beta' : 'secondary'}>
             {source === 'stored' && 'Stored configuration'}
             {source === 'none' && 'No configuration'}
@@ -77,14 +77,13 @@ function RoutingCard({ json, source }: { json: string; source: 'stored' | 'none'
           </Badge>
         </div>
         <CardDescription>
-          The first rule whose substrings match the requested model ID sets the provider order.
-          Enter a model ID to highlight the rule it matches.
+          Enter a model ID to see which providers the gateway will try first.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <label htmlFor="provider-order-preview" className="text-sm font-medium">
-            Preview a model ID
+            Model ID
           </label>
           <Input
             id="provider-order-preview"
@@ -167,7 +166,7 @@ export function PreferredProviderOrderContent() {
     <div className="grid w-full gap-6 xl:grid-cols-2 xl:items-start">
       <Card>
         <CardHeader>
-          <CardTitle>Provider Order</CardTitle>
+          <CardTitle>Provider order</CardTitle>
           <CardDescription>
             Choose which providers the gateway tries first for each model. The first matching rule
             sets the default order, and the catalog shows the price of the first available provider
@@ -178,7 +177,7 @@ export function PreferredProviderOrderContent() {
         <CardContent className="flex flex-col gap-4">
           {!hasStoredConfig && (
             <p className="text-muted-foreground text-sm">
-              No configuration stored. The gateway sets no provider order.
+              No rules saved. The gateway has no provider preference.
             </p>
           )}
           <div className="border-input overflow-hidden rounded-md border">

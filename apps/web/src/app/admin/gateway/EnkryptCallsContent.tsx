@@ -131,8 +131,7 @@ export function EnkryptCallsContent() {
         <div className="flex flex-col gap-1.5">
           <CardTitle>Enkrypt calls</CardTitle>
           <CardDescription>
-            Requests the input and output guardrails sent to Enkrypt, per minute. Kept in Redis for
-            24 hours. Refreshes every minute
+            View Enkrypt calls per minute for the last 6 or 24 hours. Refreshes every minute
             {dataUpdatedAt > 0 && ` (last updated ${format(dataUpdatedAt, 'HH:mm:ss')})`}.
           </CardDescription>
         </div>

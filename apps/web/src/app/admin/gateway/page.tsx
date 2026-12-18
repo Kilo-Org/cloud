@@ -42,11 +42,11 @@ const GROUPS: readonly GatewayGroup[] = [
     value: 'providers',
     label: 'Providers',
     tabs: [
-      { value: 'sync-providers', label: 'Sync Providers', content: () => <SyncProvidersContent /> },
+      { value: 'sync-providers', label: 'Sync providers', content: () => <SyncProvidersContent /> },
       { value: 'custom-llms', label: 'Custom LLMs', content: () => <CustomLlmsContent /> },
       {
         value: 'provider-order',
-        label: 'Provider Order',
+        label: 'Provider order',
         content: () => <PreferredProviderOrderContent />,
       },
       {
@@ -56,7 +56,7 @@ const GROUPS: readonly GatewayGroup[] = [
       },
       {
         value: 'routing',
-        label: 'Vercel Routing',
+        label: 'Vercel routing',
         className: 'flex flex-col gap-y-6',
         content: () => (
           <>
@@ -77,12 +77,12 @@ const GROUPS: readonly GatewayGroup[] = [
         content: () => (
           <GatewayModelListContent
             list="preferred_models"
-            title="Preferred Models"
+            title="Preferred models"
             ordered
             description={
               <>
-                The model catalog lists these models first, in this order. Model stats and health
-                checks monitor every listed model except <code>kilo-auto/*</code>.
+                Choose which models appear first in the catalog and in what order. Kilo tracks stats
+                and checks the health of each listed model except <code>kilo-auto/*</code>.
               </>
             }
           />
@@ -94,15 +94,15 @@ const GROUPS: readonly GatewayGroup[] = [
         content: () => (
           <GatewayModelListContent
             list="unavailable_models"
-            title="Unavailable Models"
+            title="Unavailable models"
             ordered={false}
-            description="We usually list models whose high failure rates would generate too many support requests. The gateway hides them from the catalog and blocks both direct and routed requests."
+            description="Hide models from the catalog and block both direct and routed requests to them."
           />
         ),
       },
       {
         value: 'custom-pricing',
-        label: 'Free & Expensive Models',
+        label: 'Free and expensive models',
         content: () => <CustomPricingContent />,
       },
       { value: 'aliases', label: 'Aliases', content: () => <ModelAliasesContent /> },
@@ -115,12 +115,12 @@ const GROUPS: readonly GatewayGroup[] = [
     tabs: [
       {
         value: 'organization-features',
-        label: 'Organization Features',
+        label: 'Organization features',
         content: () => <OrganizationFeaturesContent />,
       },
       {
         value: 'anthropic-user-profiles',
-        label: 'Anthropic Profiles',
+        label: 'Anthropic profiles',
         content: () => <AnthropicUserProfilesContent />,
       },
     ],
@@ -131,7 +131,7 @@ const GROUPS: readonly GatewayGroup[] = [
     tabs: [
       {
         value: 'api-request-log',
-        label: 'API Request Log',
+        label: 'API request log',
         className: '[&>div]:mx-0 [&>div]:py-0 [&>header]:hidden',
         content: () => (
           <>
@@ -144,7 +144,7 @@ const GROUPS: readonly GatewayGroup[] = [
       },
       {
         value: 'provider-metadata',
-        label: 'Provider Metadata',
+        label: 'Provider metadata',
         content: () => <ProviderMetadataContent />,
       },
       {

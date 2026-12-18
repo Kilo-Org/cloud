@@ -60,8 +60,8 @@ export function ModelAliasesContent() {
           </Button>
         </div>
         <CardDescription>
-          Stored OpenRouter mappings. Pending targets become eligible after 24 hours and switch on a
-          successful provider sync.
+          See which model each OpenRouter alias points to and which changes are pending. After 24
+          hours, pending changes take effect on the next successful provider sync.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

@@ -49,25 +49,25 @@ const ID_FIELDS: readonly {
   {
     key: 'optedInUserIds',
     label: 'Opted-in users',
-    description: 'Users that get profiles before the start date.',
+    description: 'These users get profiles as soon as the feature is enabled.',
     placeholder: 'user-id',
   },
   {
     key: 'optedInOrganizationIds',
     label: 'Opted-in organizations',
-    description: 'Organizations that get profiles before the start date.',
+    description: 'These organizations get profiles as soon as the feature is enabled.',
     placeholder: '00000000-0000-0000-0000-000000000000',
   },
   {
     key: 'optedOutUserIds',
     label: 'Opted-out users',
-    description: 'Users that never get a profile or the header. Opt-out wins over opt-in.',
+    description: 'These users never get profiles, even if they also opted in.',
     placeholder: 'user-id',
   },
   {
     key: 'optedOutOrganizationIds',
     label: 'Opted-out organizations',
-    description: 'Organizations that never get a profile or the header. Opt-out wins over opt-in.',
+    description: 'These organizations never get profiles, even if they also opted in.',
     placeholder: '00000000-0000-0000-0000-000000000000',
   },
 ];
@@ -183,10 +183,9 @@ function ProfileDeletionsCard() {
       <CardHeader>
         <CardTitle>Profile deletions</CardTitle>
         <CardDescription>
-          The daily cleanup deletes profiles that no user or organization uses anymore, and profiles
-          of users who have been blocked for at least 30 days. Profiles are detached first and then
-          deleted at Anthropic; the cleanup retries pending deletions. Shows pending deletions and
-          those completed in the last 30 days.
+          See pending deletions and those completed in the last 30 days. Each day, Kilo retries
+          pending deletions and asks Anthropic to delete unused profiles and profiles of users who
+          have been blocked for at least 30 days.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -350,11 +349,9 @@ export function AnthropicUserProfilesContent() {
         <CardHeader>
           <CardTitle>Anthropic user profiles</CardTitle>
           <CardDescription>
-            Attributes Kilo-paid Claude requests to an Anthropic user profile per user or
-            organization. Opted-in users and organizations get profiles once enabled. With a start
-            date, everyone else gets them from then on; without one, only opt-ins do. Opt-out wins
-            over opt-in. Bring-your-own-key, Claude billing, and ChatGPT routes never send the
-            header. Changes apply within about a minute.
+            Choose which users and organizations get an Anthropic profile for Claude requests paid
+            with Kilo credits. Requests that use a customer’s own API key, Claude billing, or
+            ChatGPT never use these profiles. Changes take effect within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-6">
@@ -373,8 +370,8 @@ export function AnthropicUserProfilesContent() {
               id="anthropic-user-profiles-start-at-description"
               className="text-muted-foreground text-xs"
             >
-              Shown in your local time zone. Leave empty to limit profiles to opted-in users and
-              organizations.
+              Set a date in your local time zone to give profiles to everyone who hasn’t opted out.
+              Leave blank to limit profiles to users and organizations that opted in.
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <Input

@@ -148,14 +148,8 @@ function profileReadWork(
   return activityWork + bindingWork + cascadeWork;
 }
 
-function simulateLastUsedAt(
-  sessionIndexes: Map<string, DeclaredIndex>,
-  rows: SessionRow[],
-  profileId: string
-): number | null {
-  const candidates = hasProfileActivityIndex(sessionIndexes)
-    ? rows.filter(row => row.profile_id === profileId)
-    : rows.filter(row => row.profile_id === profileId);
+function simulateLastUsedAt(rows: SessionRow[], profileId: string): number | null {
+  const candidates = rows.filter(row => row.profile_id === profileId);
   if (candidates.length === 0) return null;
   return Math.max(...candidates.map(row => row.last_activity_at ?? row.created_at));
 }
@@ -469,12 +463,24 @@ describe('cloud-agent profile concurrent indexes', () => {
       path.join(root, 'packages/cloud-agent-profile/src/repo-binding-db.ts'),
       'utf-8'
     );
-    expect(bindingSource).toContain('buildBindingOwnerCondition(owner)');
-    expect(bindingSource).toContain(
+    const selectBindingsStart = bindingSource.indexOf(
+      'export async function selectBindingsWithProfiles'
+    );
+    expect(selectBindingsStart).toBeGreaterThan(-1);
+    const selectBindingsSource = bindingSource.slice(selectBindingsStart);
+    expect(selectBindingsSource).toContain('.where(buildBindingOwnerCondition(owner))');
+    expect(selectBindingsSource).toContain(
       'orderBy(agent_environment_profile_repo_bindings.repo_full_name)'
     );
-    expect(bindingSource).toContain('owned_by_user_id');
-    expect(bindingSource).toContain('owned_by_organization_id');
+
+    const ownerConditionStart = bindingSource.indexOf('function buildBindingOwnerCondition');
+    const ownerConditionEnd = bindingSource.indexOf('function ownerColumns', ownerConditionStart);
+    expect(ownerConditionStart).toBeGreaterThan(-1);
+    expect(ownerConditionEnd).toBeGreaterThan(ownerConditionStart);
+    const ownerConditionSource = bindingSource.slice(ownerConditionStart, ownerConditionEnd);
+    expect(ownerConditionSource).toContain('owned_by_user_id');
+    expect(ownerConditionSource).toContain('owned_by_organization_id');
+    expect(ownerConditionSource).toContain('IS NULL');
   });
 
   it('reduces structural profile and binding work and preserves query edge cases', () => {
@@ -532,24 +538,26 @@ describe('cloud-agent profile concurrent indexes', () => {
 
     // Edge cases: missing profile returns null, null activity falls back to
     // created_at, null profile_id rows are excluded, and owners stay isolated.
-    expect(simulateLastUsedAt(sessionIndexes, sessions, 'profile-missing')).toBeNull();
+    expect(simulateLastUsedAt(sessions, 'profile-missing')).toBeNull();
     expect(
-      simulateLastUsedAt(
-        sessionIndexes,
-        [{ profile_id: 'p', last_activity_at: null, created_at: 42 }],
-        'p'
-      )
+      simulateLastUsedAt([{ profile_id: 'p', last_activity_at: null, created_at: 42 }], 'p')
     ).toBe(42);
-    expect(simulateLastUsedAt(sessionIndexes, sessions, 'profile-a')).toBe(100 + 9998);
+    expect(simulateLastUsedAt(sessions, 'profile-a')).toBe(100 + 9998);
+
+    const userBindings = simulateBindings(bindings, { kind: 'user', id: 'user-0' });
+    expect(userBindings).toHaveLength(20);
     expect(
-      simulateBindings(bindings, { kind: 'user', id: 'user-0' }).every(
+      userBindings.every(
         row => row.owned_by_user_id === 'user-0' && row.owned_by_organization_id === null
       )
     ).toBe(true);
+    const orgBindings = simulateBindings(bindings, { kind: 'org', id: 'org-0' });
+    expect(orgBindings).toHaveLength(20);
     expect(
-      simulateBindings(bindings, { kind: 'org', id: 'org-0' }).every(
+      orgBindings.every(
         row => row.owned_by_organization_id === 'org-0' && row.owned_by_user_id === null
       )
     ).toBe(true);
+    expect(simulateBindings(bindings, { kind: 'user', id: 'user-missing' })).toEqual([]);
   });
 });

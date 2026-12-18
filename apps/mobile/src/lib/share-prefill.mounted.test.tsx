@@ -1,3 +1,4 @@
+/* eslint-disable max-lines -- one mounted suite covers delivery, retry, dismiss and deferred route-param clearing against one controllable navigation-ref harness. */
 import { type ReactNode, type RefObject } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -27,11 +28,27 @@ vi.mock('expo-file-system', () => ({
 // retry state and the text it applies are what these cases assert.
 const routerMock = vi.hoisted(() => {
   let ready = true;
-  const ref = { isReady: () => ready };
+  const listeners = new Set<() => void>();
+  const ref = {
+    isReady: () => ready,
+    addListener: (_event: string, listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
   return {
     ref,
+    reset: () => {
+      ready = true;
+      listeners.clear();
+    },
     setReady: (value: boolean) => {
       ready = value;
+      for (const listener of listeners) {
+        listener();
+      }
     },
     setParams: vi.fn(),
   };
@@ -118,7 +135,7 @@ async function mount(
 
 beforeEach(() => {
   __resetSharePayloadStoreForTests();
-  routerMock.setReady(true);
+  routerMock.reset();
   routerMock.setParams.mockReset();
   // Mirror Expo Router: setParams asserts that the root container is ready.
   routerMock.setParams.mockImplementation(() => {
@@ -289,6 +306,15 @@ describe('useSharePrefill control', () => {
     expect(currentControl().failed).toBe(false);
     expect(peekSharePayload(id)).toBeNull();
     expect(routerMock.setParams).not.toHaveBeenCalled();
+
+    act(() => {
+      routerMock.setReady(true);
+    });
+    await settle();
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      shareId: undefined,
+      autoSend: undefined,
+    });
   });
 
   it('skips setParams when the container detaches during async addCandidates', async () => {
@@ -314,7 +340,9 @@ describe('useSharePrefill control', () => {
         changed.push(text);
       },
     });
-    routerMock.setReady(false);
+    act(() => {
+      routerMock.setReady(false);
+    });
     resolveAttach();
     await settle();
 
@@ -322,6 +350,15 @@ describe('useSharePrefill control', () => {
     expect(currentControl().failed).toBe(false);
     expect(peekSharePayload(id)).toBeNull();
     expect(routerMock.setParams).not.toHaveBeenCalled();
+
+    act(() => {
+      routerMock.setReady(true);
+    });
+    await settle();
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      shareId: undefined,
+      autoSend: undefined,
+    });
   });
 
   it('dismisses without calling setParams while the root container is not ready', async () => {
@@ -344,7 +381,9 @@ describe('useSharePrefill control', () => {
     expect(currentControl().failed).toBe(true);
     expect(peekSharePayload(id)).not.toBeNull();
 
-    routerMock.setReady(false);
+    act(() => {
+      routerMock.setReady(false);
+    });
     act(() => {
       currentControl().dismiss();
     });
@@ -353,5 +392,78 @@ describe('useSharePrefill control', () => {
     expect(currentControl().failed).toBe(false);
     expect(peekSharePayload(id)).toBeNull();
     expect(routerMock.setParams).not.toHaveBeenCalled();
+
+    act(() => {
+      routerMock.setReady(true);
+    });
+    await settle();
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      shareId: undefined,
+      autoSend: undefined,
+    });
+  });
+
+  it('discards a deferred clear when a newer share takes over the route', async () => {
+    routerMock.setReady(false);
+    const firstId = putSharePayload({
+      text: 'first body',
+      files: [],
+      failedFiles: [],
+    });
+    const secondId = putSharePayload({
+      text: 'second body',
+      files: [{ name: 'photo.jpg', uri: 'file:///cache/photo.jpg' }],
+      failedFiles: [],
+    });
+    let resolveAttach: () => void = () => undefined;
+    const attached = new Promise<void>(resolve => {
+      resolveAttach = resolve;
+    });
+    const input = makeInput();
+    const changed: string[] = [];
+
+    const renderer = await mount({
+      shareId: firstId,
+      input: input.ref,
+      addCandidates: async () => {
+        await Promise.resolve();
+      },
+      onChangeText: text => {
+        changed.push(text);
+      },
+    });
+    expect(routerMock.setParams).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await Promise.resolve();
+      renderer.update(
+        <Harness
+          shareId={secondId}
+          input={input.ref}
+          addCandidates={async () => {
+            await attached;
+          }}
+          onChangeText={text => {
+            changed.push(text);
+          }}
+          onControl={next => {
+            control = next;
+          }}
+        />
+      );
+    });
+    act(() => {
+      routerMock.setReady(true);
+    });
+    await settle();
+
+    expect(routerMock.setParams).not.toHaveBeenCalled();
+    resolveAttach();
+    await settle();
+    expect(changed).toEqual(['first body', 'second body']);
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      shareId: undefined,
+      autoSend: undefined,
+    });
   });
 });

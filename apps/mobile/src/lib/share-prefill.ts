@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigationContainerRef, useRouter } from 'expo-router';
 
 import { type AgentAttachmentCandidate } from '@/lib/agent-attachments/use-agent-attachment-upload';
+import { useRootNavigationReady } from '@/lib/navigation-ready';
 import { clearSharePayload, restoreSharePayload, takeSharePayload } from '@/lib/share-payload';
 import { applyVoiceDraftToInput } from '@/lib/voice-input/voice-input-draft';
 
@@ -112,7 +113,8 @@ export async function applySharePrefill(options: ApplySharePrefillOptions): Prom
   // composer arms its auto-send while autoSend is still on the URL.
   options.onDelivered?.();
 
-  // URL hygiene only — nothing depends on clearing the param.
+  // Clear the route params once navigation is ready; a skipped clear is
+  // deferred by the hook so a later share cannot inherit a stale autoSend.
   options.clearShareIdParam();
   return true;
 }
@@ -157,14 +159,37 @@ export function useSharePrefill({
 }: UseSharePrefillOptions): SharePrefillControl {
   const router = useRouter();
   const navigationRef = useNavigationContainerRef();
-  // URL hygiene only: the root container may not be ready yet on mount or may
-  // have detached during an async delivery, and `setParams` asserts readiness.
+  const navigationReady = useRootNavigationReady();
+  // The root container may not be ready yet on mount or may have detached
+  // during an async delivery, and `setParams` asserts readiness. A skipped
+  // clear is deferred until readiness returns: leaving `autoSend` on the URL
+  // would arm auto-send for a later share delivered to this same route.
+  const pendingClearRef = useRef<{ shareId: string | undefined } | null>(null);
   const clearShareParams = useCallback((): void => {
     if (!navigationRef.isReady()) {
+      pendingClearRef.current = { shareId };
       return;
     }
+    pendingClearRef.current = null;
     router.setParams({ shareId: undefined, autoSend: undefined });
-  }, [navigationRef, router]);
+  }, [navigationRef, router, shareId]);
+  useEffect(() => {
+    const pending = pendingClearRef.current;
+    if (pending === null) {
+      return;
+    }
+    // A newer share owns the route params now; its own delivery will clear
+    // them, and this deferred clear must not strip its autoSend first. An
+    // absent share id owns nothing, so the pending clear still runs.
+    if (shareId !== undefined && shareId !== '' && pending.shareId !== shareId) {
+      pendingClearRef.current = null;
+      return;
+    }
+    if (!navigationReady || !navigationRef.isReady()) {
+      return;
+    }
+    clearShareParams();
+  }, [clearShareParams, navigationReady, navigationRef, shareId]);
   // The share whose delivery failed. Keyed on the id so a later share never
   // inherits the row, and a retry of this one still shows it after the state
   // that re-runs the effect moves.

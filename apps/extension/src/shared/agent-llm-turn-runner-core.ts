@@ -462,6 +462,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
         }
       }
 
+      // The streamed events were already appended as they arrived and form the prefix of completionEvents, so only the suffix added below is new to the store.
+      const streamedEventCount = completionEvents.length;
+
       // Non-streamed completion.content path: no onAssistantStreaming start/end.
       if (completion.content !== undefined && streamedAssistantEventId === undefined) {
         completionEvents.push(createAssistantMessage(completion.content));
@@ -486,11 +489,9 @@ export const runLlmTurn = async <ToolCall extends ToolCallEvent>({
       // Calls first, then resolved results: an interleaved refusal would split the assistant tool_calls message and leave a call unanswered.
       completionEvents.push(...turnToolCallEvents, ...resolvedToolResultEvents);
 
-      appendEvents(
-        completionEvents.filter(
-          event => event.id !== streamedAssistantEventId && event.id !== streamedThinkingEventId
-        )
-      );
+      if (completionEvents.length > streamedEventCount) {
+        appendEvents(completionEvents.slice(streamedEventCount));
+      }
 
       return {
         completionEvents,

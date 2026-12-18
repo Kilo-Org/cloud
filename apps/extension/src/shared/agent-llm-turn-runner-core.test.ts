@@ -444,6 +444,14 @@ describe('agent LLM turn runner core', () => {
 });
 
 describe('stream delta coalescing', () => {
+  const isAssistantMessageEvent = (
+    event: AgentConversationEvent | undefined
+  ): event is Extract<AgentConversationEvent, { type: 'message' }> => event?.type === 'message';
+
+  const isThinkingEvent = (
+    event: AgentConversationEvent | undefined
+  ): event is Extract<AgentConversationEvent, { type: 'thinking' }> => event?.type === 'thinking';
+
   const baseOptions = (
     fetch: FetchLike,
     appendEvents: (events: AgentConversationEvent[]) => void
@@ -465,7 +473,7 @@ describe('stream delta coalescing', () => {
   });
 
   it('coalesces streaming content and reasoning bursts into one update per channel', async () => {
-    const appended: AgentConversationEvent[] = [];
+    const appendBatches: AgentConversationEvent[][] = [];
     const assistantUpdates: { id: string; text: string }[] = [];
     const thinkingUpdates: { id: string; text: string }[] = [];
     const fetch: FetchLike = () =>
@@ -480,19 +488,17 @@ describe('stream delta coalescing', () => {
       ]);
 
     await runLlmTurn({
-      ...baseOptions(fetch, events => appended.push(...events)),
+      ...baseOptions(fetch, events => appendBatches.push(events)),
       updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
       updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
     });
 
-    const assistantEvent = appended.find(
-      (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
-        event.type === 'message'
-    );
-    const thinkingEvent = appended.find(
-      (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
-        event.type === 'thinking'
-    );
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['thinking'],
+      ['message'],
+    ]);
+    const thinkingEvent = appendBatches[0]?.find(isThinkingEvent);
+    const assistantEvent = appendBatches[1]?.find(isAssistantMessageEvent);
     expect(assistantEvent?.text).toBe('Hello');
     expect(thinkingEvent?.text).toBe('Plan');
     expect(assistantUpdates).toStrictEqual([{ id: assistantEvent?.id, text: 'Hello world!' }]);
@@ -515,14 +521,14 @@ describe('stream delta coalescing', () => {
             { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
           )
         );
-      const appended: AgentConversationEvent[] = [];
+      const appendBatches: AgentConversationEvent[][] = [];
       const assistantUpdates: { id: string; text: string }[] = [];
       const thinkingUpdates: { id: string; text: string }[] = [];
       const send = (payload: string): void => {
         stream.controller?.enqueue(encoder.encode(payload));
       };
       const run = runLlmTurn({
-        ...baseOptions(fetch, events => appended.push(...events)),
+        ...baseOptions(fetch, events => appendBatches.push(events)),
         updateAssistantMessage: (id, text) => assistantUpdates.push({ id, text }),
         updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
       });
@@ -533,20 +539,16 @@ describe('stream delta coalescing', () => {
       await vi.advanceTimersByTimeAsync(0);
 
       // First events append immediately, retaining their ids.
-      const assistantEvent = appended.find(
-        (event): event is Extract<AgentConversationEvent, { type: 'message' }> =>
-          event.type === 'message'
-      );
-      const thinkingEvent = appended.find(
-        (event): event is Extract<AgentConversationEvent, { type: 'thinking' }> =>
-          event.type === 'thinking'
-      );
+      const assistantEvent = appendBatches[0]?.find(isAssistantMessageEvent);
+      const thinkingEvent = appendBatches[1]?.find(isThinkingEvent);
       expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
         assistantText: assistantEvent?.text,
         assistantUpdates,
         thinkingText: thinkingEvent?.text,
         thinkingUpdates,
       }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
         assistantText: 'C1',
         assistantUpdates: [],
         thinkingText: 'R1',
@@ -581,10 +583,12 @@ describe('stream delta coalescing', () => {
       await run;
 
       expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
         assistantUpdates,
         thinkingUpdates,
         timerCount: vi.getTimerCount(),
       }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
         assistantUpdates: [
           { id: assistantEvent?.id, text: 'C1C2C3C4C5' },
           { id: assistantEvent?.id, text: 'C1C2C3C4C5C6' },
@@ -601,7 +605,7 @@ describe('stream delta coalescing', () => {
   });
 
   it('does not issue redundant updates after a single-delta stream append', async () => {
-    const appended: AgentConversationEvent[] = [];
+    const appendBatches: AgentConversationEvent[][] = [];
     const assistantUpdates: string[] = [];
     const thinkingUpdates: string[] = [];
     const fetch: FetchLike = () =>
@@ -612,14 +616,85 @@ describe('stream delta coalescing', () => {
       ]);
 
     await runLlmTurn({
-      ...baseOptions(fetch, events => appended.push(...events)),
+      ...baseOptions(fetch, events => appendBatches.push(events)),
       updateAssistantMessage: (_id, text) => assistantUpdates.push(text),
       updateThinkingBlock: (_id, text) => thinkingUpdates.push(text),
     });
 
-    expect(appended.map(event => event.type)).toStrictEqual(['thinking', 'message']);
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['thinking'],
+      ['message'],
+    ]);
     expect(assistantUpdates).toStrictEqual([]);
     expect(thinkingUpdates).toStrictEqual([]);
+  });
+
+  it('appends a content burst once immediately and patches its cumulative tail without an empty final append', async () => {
+    vi.useFakeTimers();
+    try {
+      const encoder = new TextEncoder();
+      const stream: { controller?: ReadableStreamDefaultController<Uint8Array> } = {};
+      const fetch: FetchLike = () =>
+        Promise.resolve(
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(streamController) {
+                stream.controller = streamController;
+              },
+            }),
+            { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
+          )
+        );
+      const appendBatches: AgentConversationEvent[][] = [];
+      const updates: { id: string; text: string }[] = [];
+      const run = runLlmTurn({
+        ...baseOptions(fetch, events => appendBatches.push(events)),
+        updateAssistantMessage: (id, text) => updates.push({ id, text }),
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      const deltas = Array.from({ length: 200 }, (_item, index) => `d${String(index)} `);
+      for (const delta of deltas) {
+        stream.controller?.enqueue(
+          encoder.encode(`data: {"choices":[{"delta":{"content":${JSON.stringify(delta)}}}]}\n\n`)
+        );
+      }
+      await vi.advanceTimersByTimeAsync(0);
+
+      const assistantEvent = appendBatches[0]?.find(isAssistantMessageEvent);
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        firstText: assistantEvent?.text,
+        updates,
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        firstText: deltas[0],
+        updates: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(50);
+      expect(updates).toStrictEqual([{ id: assistantEvent?.id, text: deltas.join('') }]);
+
+      stream.controller?.enqueue(
+        encoder.encode('data: {"choices":[{"finish_reason":"stop"}]}\n\n')
+      );
+      stream.controller?.enqueue(encoder.encode('data: [DONE]\n\n'));
+      stream.controller?.close();
+      await vi.advanceTimersByTimeAsync(0);
+      await run;
+
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        updates,
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        updates: [{ id: assistantEvent?.id, text: deltas.join('') }],
+        timerCount: 0,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('flushes progressively across a long stream and clears the timer on completion', async () => {
@@ -638,9 +713,10 @@ describe('stream delta coalescing', () => {
             { headers: { 'Content-Type': 'text/event-stream' }, status: 200 }
           )
         );
+      const appendBatches: AgentConversationEvent[][] = [];
       const updates: string[] = [];
       const run = runLlmTurn({
-        ...baseOptions(fetch, () => {}),
+        ...baseOptions(fetch, events => appendBatches.push(events)),
         updateAssistantMessage: (_id, text) => updates.push(text),
       });
 
@@ -671,8 +747,15 @@ describe('stream delta coalescing', () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(updates.at(-1)).toBe('ABC');
-      expect(vi.getTimerCount()).toBe(0);
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        lastUpdate: updates.at(-1),
+        timerCount: vi.getTimerCount(),
+      }).toStrictEqual({
+        appendBatches: [['message']],
+        lastUpdate: 'ABC',
+        timerCount: 0,
+      });
     } finally {
       vi.useRealTimers();
     }
@@ -795,11 +878,11 @@ describe('stream delta coalescing', () => {
           ])
         );
       };
-      const appended: AgentConversationEvent[] = [];
+      const appendBatches: AgentConversationEvent[][] = [];
       const updates: { id: string; text: string }[] = [];
       const thinkingUpdates: { id: string; text: string }[] = [];
       const run = runLlmTurn({
-        ...baseOptions(fetch, events => appended.push(...events)),
+        ...baseOptions(fetch, events => appendBatches.push(events)),
         updateAssistantMessage: (id, text) => updates.push({ id, text }),
         updateThinkingBlock: (id, text) => thinkingUpdates.push({ id, text }),
       });
@@ -814,9 +897,15 @@ describe('stream delta coalescing', () => {
       await vi.advanceTimersByTimeAsync(0);
       await run;
 
-      expect(calls).toBe(2);
-      const firstAppendedMessage = appended.find(event => event.type === 'message');
-      const firstAppendedThinking = appended.find(event => event.type === 'thinking');
+      expect({
+        appendBatches: appendBatches.map(batch => batch.map(event => event.type)),
+        calls,
+      }).toStrictEqual({
+        appendBatches: [['message'], ['thinking']],
+        calls: 2,
+      });
+      const firstAppendedMessage = appendBatches[0]?.find(isAssistantMessageEvent);
+      const firstAppendedThinking = appendBatches[1]?.find(isThinkingEvent);
       // Exact equality also proves no empty update slipped in between.
       expect(updates).toStrictEqual([
         { id: firstAppendedMessage?.id, text: 'Half way' },
@@ -830,6 +919,42 @@ describe('stream delta coalescing', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('appends a streamed tool batch once alongside streamed text', async () => {
+    const appendBatches: AgentConversationEvent[][] = [];
+    const responses = createGatewayResponses();
+    const fetch: FetchLike = () => responses.next().value;
+
+    await runLlmTurn({
+      ...baseOptions(fetch, events => appendBatches.push(events)),
+      executeToolCall: () => Promise.resolve({ ok: true, value: { text: 'Page text' } }),
+      toToolCallEvents: (toolCalls: KiloGatewayToolCallRequest[]) =>
+        toolCalls.map(toolCall =>
+          createToolCall({
+            arguments: {},
+            name: 'kilo_browser_snapshot',
+            providerToolCallId: toolCall.id,
+            tabId: 123,
+          })
+        ),
+      tools: [getPageSnapshotTool],
+      updateAssistantMessage: () => {},
+      updateThinkingBlock: () => {},
+    });
+
+    expect(appendBatches.map(batch => batch.map(event => event.type))).toStrictEqual([
+      ['message'],
+      ['tool-call'],
+      ['tool-result'],
+      ['message'],
+    ]);
+    const toolBatch = appendBatches[1] ?? [];
+    expect(toolBatch).toHaveLength(1);
+    expect(toolBatch[0]).toMatchObject({
+      name: 'kilo_browser_snapshot',
+      type: 'tool-call',
+    });
   });
 });
 

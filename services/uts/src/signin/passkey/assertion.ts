@@ -32,18 +32,39 @@ const Base64Url = z
   .regex(/^[A-Za-z0-9_-]+$/)
   .max(8192);
 
-/** The authenticator's assertion, as the platform's WebAuthn API returns it. */
+/** A field a native bridge (iOS `react-native-passkeys`) reports as null when absent. */
+export function optionalNativeField<T extends z.ZodType>(schema: T) {
+  return schema.nullish().transform(value => value ?? undefined);
+}
+
+export const AuthenticatorAttachmentSchema = optionalNativeField(
+  z.enum(['cross-platform', 'platform'])
+);
+
+/** Extension outputs stay opaque; a native bridge's null means none. */
+export const ClientExtensionResultsSchema = z
+  .looseObject({})
+  .nullish()
+  .transform(value => value ?? {});
+
+/**
+ * The authenticator's assertion, as the platform's WebAuthn API or a native bridge returns it.
+ * The response object drops members it does not know (a native `attestationObject: null`), and an
+ * empty user handle means none.
+ */
 export const AuthenticationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
   type: z.literal('public-key'),
-  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
-  clientExtensionResults: z.looseObject({}),
-  response: z.strictObject({
+  authenticatorAttachment: AuthenticatorAttachmentSchema,
+  clientExtensionResults: ClientExtensionResultsSchema,
+  response: z.object({
     clientDataJSON: Base64Url,
     authenticatorData: Base64Url,
     signature: Base64Url,
-    userHandle: Base64Url.optional(),
+    userHandle: Base64Url.or(z.literal(''))
+      .nullish()
+      .transform(value => (value === '' || value === null ? undefined : value)),
   }),
 });
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;

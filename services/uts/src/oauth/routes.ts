@@ -17,6 +17,7 @@ import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
+  UTS_SWITCH_ACCOUNT_PATH,
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
@@ -77,6 +78,7 @@ import {
 } from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
 import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
+import { handleSwitchAccount } from '../signin/switch-account';
 import {
   handleSecretCrudConfirmFinish,
   secretCrudChallengeLookup,
@@ -713,6 +715,8 @@ async function handleOtherOAuthRequest(
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:
       return await handlePasskeyStepUpPage(request, signIn);
+    case UTS_SWITCH_ACCOUNT_PATH:
+      return await handleSwitchAccount(request, signIn, deps.publish);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
     case UTS_SECRET_CRUD_CONFIRM_PATH:

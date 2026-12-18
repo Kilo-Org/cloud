@@ -1497,6 +1497,39 @@ describe('authorization endpoint', () => {
     expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
   });
 
+  it('carries a valid login_hint address, normalized, to the hand-off', async () => {
+    const pending = await pendingOf(mobileAuthorize({ login_hint: ' User@Example.COM ' }));
+    expect(pending?.loginHint).toBe('user@example.com');
+  });
+
+  it('drops a malformed, repeated or oversized login_hint without failing the request', async () => {
+    const hints: (string | string[])[] = [
+      'not-an-address',
+      '"><script>x</script>@example.com',
+      'a <b@example.com>',
+      ['a@example.com', 'b@example.com'],
+      `${'a'.repeat(65)}@example.com`,
+    ];
+    for (const login_hint of hints) {
+      const pending = await pendingOf(mobileAuthorize({ login_hint }));
+      expect(pending).toBeDefined();
+      expect(pending?.loginHint).toBeUndefined();
+    }
+  });
+
+  it('derives the SSO hint domain from login_hint when the request names none', async () => {
+    const pending = await pendingOf(
+      mobileAuthorize({ sso: 'true', login_hint: 'user@corp.example' })
+    );
+    expect(pending?.signInHint).toEqual({ kind: 'sso', domain: 'corp.example' });
+    expect(pending?.loginHint).toBe('user@corp.example');
+    // An explicit domain wins over the address's.
+    const named = await pendingOf(
+      mobileAuthorize({ sso: 'true', domain: 'example.com', login_hint: 'user@corp.example' })
+    );
+    expect(named?.signInHint).toEqual({ kind: 'sso', domain: 'example.com' });
+  });
+
   it('does not start a provider for a third-party client that names one', async () => {
     const pending = await pendingOf(
       authorizeUrl({

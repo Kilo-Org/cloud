@@ -44,7 +44,7 @@ import {
   orgScopeRefusal,
 } from '../scopes/policy';
 import { requestNetwork } from '../signin/network';
-import { isMailDomain } from '../signin/email/address';
+import { isMailDomain, mailAddress } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import {
   type ThirdPartyClients,
@@ -128,6 +128,7 @@ const AUTHORIZATION_REQUEST_PARAMS: ReadonlySet<string> = new Set([
   'prompt',
   'sso',
   'domain',
+  'login_hint',
   'provider',
   'connection_id',
   'max_age',
@@ -286,6 +287,11 @@ export type PendingAuthorization = {
   freshAfterMs?: number;
   /** The `kilo-web` sign-in's SSO routing hint, shown first on the sign-in page. */
   signInHint?: AuthorizationSignInHint;
+  /**
+   * OIDC Core 3.1.2.1 `login_hint`: a plain address the sign-in page's email fields start with.
+   * Pre-fill only; it never selects, authenticates or restricts an account.
+   */
+  loginHint?: string;
   /**
    * The WorkOS connection an IdP-initiated sign-in names (`connection_id` on the Web sign-in
    * endpoint). The hand-off may start that connection's SSO flow at once; the callback still
@@ -1285,11 +1291,21 @@ async function authorize(
   let ssoConnectionId: string | undefined;
   const sso = params.one('sso');
   const domain = params.one('domain');
+  const loginHintParam = params.one('login_hint');
+  const loginHint =
+    loginHintParam.status === 'present'
+      ? (mailAddress(loginHintParam.value) ?? undefined)
+      : undefined;
   const ssoHint: AuthorizationSignInHint | undefined =
     (sso.status === 'present' && sso.value === 'true') || domain.status === 'present'
       ? {
           kind: 'sso',
-          domain: domain.status === 'present' && isMailDomain(domain.value) ? domain.value : null,
+          domain:
+            domain.status === 'present'
+              ? isMailDomain(domain.value)
+                ? domain.value
+                : null
+              : (loginHint?.slice(loginHint.lastIndexOf('@') + 1) ?? null),
         }
       : undefined;
   const mobileClient = client.kind === 'first_party' && client.clientId === KILO_MOBILE_CLIENT_ID;
@@ -1331,6 +1347,7 @@ async function authorize(
     ...(canonicalResources.length === 0 ? {} : { resources: canonicalResources }),
     ...(freshAfterMs === undefined ? {} : { freshAfterMs }),
     ...(signInHint === undefined ? {} : { signInHint }),
+    ...(loginHint === undefined ? {} : { loginHint }),
     ...(ssoConnectionId === undefined ? {} : { ssoConnectionId }),
     ...(oidc === undefined ? {} : { oidc }),
     ...(stepUp === undefined ? {} : { stepUp }),

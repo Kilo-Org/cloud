@@ -22,10 +22,13 @@ import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
+  AuthenticatorAttachmentSchema,
+  ClientExtensionResultsSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
   type ResponseChallenge,
   challengeHashOf,
   newChallenge,
+  optionalNativeField,
   sessionHashOf,
   signInWithPasskeyAssertion,
   verifyAssertion,
@@ -81,15 +84,15 @@ const RegistrationResponseSchema = z.strictObject({
   id: Base64Url,
   rawId: Base64Url,
   type: z.literal('public-key'),
-  authenticatorAttachment: z.enum(['cross-platform', 'platform']).optional(),
-  clientExtensionResults: z.looseObject({}),
-  response: z.strictObject({
+  authenticatorAttachment: AuthenticatorAttachmentSchema,
+  clientExtensionResults: ClientExtensionResultsSchema,
+  response: z.object({
     clientDataJSON: Base64Url,
     attestationObject: Base64Url,
-    authenticatorData: Base64Url.optional(),
-    transports: z.array(z.enum(TRANSPORTS)).max(8).optional(),
-    publicKeyAlgorithm: z.number().int().optional(),
-    publicKey: Base64Url.optional(),
+    authenticatorData: optionalNativeField(Base64Url),
+    transports: optionalNativeField(z.array(z.enum(TRANSPORTS)).max(8)),
+    publicKeyAlgorithm: optionalNativeField(z.number().int()),
+    publicKey: optionalNativeField(Base64Url),
   }),
 });
 

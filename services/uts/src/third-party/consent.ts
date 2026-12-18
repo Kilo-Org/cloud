@@ -43,6 +43,7 @@ import {
 import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
+import { switchAccountFor } from '../signin/switch-account';
 import { sha256 } from '../token/credentials';
 import type { ConsentCursor, ThirdPartyAccess, ThirdPartyStore } from './store';
 
@@ -173,6 +174,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const requestUrl = new URL(request.url);
     const formAction = `${requestUrl.pathname}${requestUrl.search}`;
     const formBinding = await authorizationFormBinding(session.sessionId, request);
+    const switchAccount = await switchAccountFor(request);
     const selected =
       pending.orgHint !== null && pending.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
         ? { organizationId: pending.orgHint, binding: formBinding }
@@ -270,6 +272,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             stepUpBlocked: sessionNeedsStepUp && !hasPasskey,
             ...(signInAgainHref === undefined ? {} : { signInAgainHref }),
             signedInAs: session.primaryEmail ?? null,
+            ...(switchAccount === undefined ? {} : { switchAccount }),
             consentedOrgs,
             checkedScopes,
             allowServiceAccount:
@@ -324,6 +327,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
           selected,
           confirmation: formBinding,
           signedInAs: session.primaryEmail ?? null,
+          ...(switchAccount === undefined ? {} : { switchAccount }),
           allowDenial: true,
           formAction,
         })

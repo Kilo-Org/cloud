@@ -13,6 +13,7 @@ import {
   UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
+  UTS_SWITCH_ACCOUNT_PATH,
   isPreregisteredThirdPartyClientId,
   resourceOriginOf,
   type UtsOAuthProvider,
@@ -351,6 +352,8 @@ export type SignInChoices = {
    * hinted request itself, so the form (not the old browser session's confirmation) shows again.
    */
   ssoHintReturnTo?: string;
+  /** The request's validated `login_hint` address, which the address fields start with. */
+  loginHint?: string;
   /**
    * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
    * link (`device_code`), and `handoff` gives a continuation's code to the tab
@@ -421,12 +424,14 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
       ? ''
       : `<p class="hint">Continue with your company account at ${escapeHtml(domain)}.</p>\n`;
   const placeholder = domain === null ? '' : ` placeholder="you@${escapeHtml(domain)}"`;
+  const value =
+    choices.loginHint === undefined ? '' : ` value="${escapeHtml(choices.loginHint)}"`;
   if (choices.email === null) {
     return `${intro}<form method="post" action="${UTS_SSO_START_PATH}" id="sso-form">
 <input type="hidden" name="return_to" value="${formReturnTo}">
 <div class="field">
 <label for="sso-email">Work email address</label>
-<input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder} required>
+<input id="sso-email" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${value} required>
 </div>
 <button type="submit">${marked(SSO_MARK, 'Continue with SSO', choices.lastUsed === 'workos')}</button>
 </form>`;
@@ -446,7 +451,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 <input type="hidden" name="return_to" value="${formReturnTo}">
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
-<input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+<input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${value}${describedBy} required>${ssoNote}
 <p id="email-length-note" role="status" hidden>This address is too long for a new account. If you already use it with Kilo, you can still try to sign in.</p>
 </div>
 ${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
@@ -1338,6 +1343,26 @@ function redirectTargetSummary(redirectUri: string): string {
   }
 }
 
+/** The fields of the "Switch account" form an approval page renders for its browser session. */
+export type SwitchAccount = { returnTo: string; approvalSession: string };
+
+/** The form that ends this browser session and returns to the same request to sign in again. */
+export function switchAccountForm(switchAccount: SwitchAccount, label = 'Switch account'): string {
+  return `<form method="post" action="${UTS_SWITCH_ACCOUNT_PATH}" id="switch-account-form">
+<input type="hidden" name="return_to" value="${escapeHtml(switchAccount.returnTo)}">
+<input type="hidden" name="approval_session" value="${escapeHtml(switchAccount.approvalSession)}">
+<button type="submit" class="button-outline" id="switch-account">${escapeHtml(label)}</button>
+</form>\n`;
+}
+
+/** "Signed in as" with, when given, the form to switch to another account. */
+function signedInLine(email: string | null | undefined, switchAccount?: SwitchAccount): string {
+  if (email === undefined || email === null) return '';
+  return `<p>Signed in as <strong>${escapeHtml(email)}</strong></p>\n${
+    switchAccount === undefined ? '' : switchAccountForm(switchAccount)
+  }`;
+}
+
 /**
  * The confirm page of a native app, which receives its code on a loopback address or a
  * private-use URI scheme (RFC 8252 section 8.6): the form posts the same authorization URL back
@@ -1357,6 +1382,7 @@ type ConfirmAppView = {
   confirmation?: string;
   organizationId?: string | undefined;
   signedInAs?: string | null;
+  switchAccount?: SwitchAccount;
   organizationName?: string | null;
   allowDenial?: boolean;
   /** Explicit POST target (`/authorize?...`), required when initiated via POST /authorize. */
@@ -1372,6 +1398,7 @@ export function confirmAppPage({
   confirmation,
   organizationId,
   signedInAs,
+  switchAccount,
   organizationName,
   allowDenial,
   formAction,
@@ -1391,10 +1418,7 @@ export function confirmAppPage({
       : name !== null && name !== ''
         ? `<p>${selected !== undefined ? 'Selected organization' : 'Organization'}: <strong>${escapeHtml(name)}</strong></p>`
         : `<p>${selected !== undefined ? 'Selected organization' : 'Organization'}: <code>${escapeHtml(orgId)}</code></p>`;
-  const signedIn =
-    signedInAs === undefined || signedInAs === null
-      ? ''
-      : `<p>Signed in as <strong>${escapeHtml(signedInAs)}</strong></p>\n`;
+  const signedIn = signedInLine(signedInAs, switchAccount);
   const clientHost = clientId === undefined ? null : metadataDocumentHost(clientId);
   const registeredAt =
     clientHost === null ? '' : `\n<p>Registered at <code>${escapeHtml(clientHost)}</code></p>`;
@@ -1707,6 +1731,8 @@ export type ConsentView = {
   signInAgainHref?: string;
   /** The signed-in account's primary email, shown so the user knows whose consent this is. */
   signedInAs?: string | null;
+  /** The form that ends this session and returns to the same request for another account. */
+  switchAccount?: SwitchAccount;
   /**
    * The organizations (and `null` for the account itself) whose active exact-scope consent the
    * store reuses without the tier B check. Absent when the page did not read them.
@@ -1800,10 +1826,7 @@ export function consentPage(view: ConsentView): Response {
   const noEligibleOrganization =
     picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
   const stepUp = initialNeedsStepUp && !stepUpBlocked ? ' data-step-up data-passkey' : '';
-  const signedInAs =
-    view.signedInAs === undefined || view.signedInAs === null
-      ? ''
-      : `<p>Signed in as <strong>${escapeHtml(view.signedInAs)}</strong></p>\n`;
+  const signedInAs = signedInLine(view.signedInAs, view.switchAccount);
   const warning =
     view.warning !== undefined
       ? `<p class="notice notice-warning" role="alert">${escapeHtml(view.warning)}</p>\n`

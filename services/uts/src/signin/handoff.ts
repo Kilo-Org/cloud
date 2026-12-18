@@ -37,6 +37,7 @@ import type { SsoConnectionCard } from './providers/flow-store';
 import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
 import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
+import { switchAccountFor } from './switch-account';
 import type { BrowserSession } from './store';
 
 /** The browser session the request's cookie names, or null. */
@@ -258,12 +259,23 @@ async function cliOrgHandoff(
         return tooLongSignInRequest(appSignInHref(deps.config.environment));
       return {
         status: 'interaction',
-        response: signInPage(signInChoices(deps.methods, request, returnTo)),
+        response: signInPage(
+          signInChoices(
+            deps.methods,
+            request,
+            returnTo,
+            undefined,
+            undefined,
+            undefined,
+            pending.loginHint
+          )
+        ),
       };
     }
     const { session } = preflight;
     const stage = preflight.kind === 'needs_sso' ? `sso:${preflight.activation}` : 'consent';
     const binding = await authorizationFormBinding(`${stage}:${session.sessionId}`, request);
+    const switchAccount = await switchAccountFor(request);
     const review = (): HandoffResult => ({
       status: 'interaction',
       response:
@@ -281,6 +293,7 @@ async function cliOrgHandoff(
               scopes: pending.scopes,
               selected: { organizationId: orgId, binding },
               signedInAs: session.primaryEmail ?? null,
+              ...(switchAccount === undefined ? {} : { switchAccount }),
               organizationName: preflight.organizationName,
               allowDenial: true,
               formAction: requested,
@@ -611,7 +624,8 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         returnTo,
         pending.signInHint?.kind === 'sso' ? pending.signInHint : undefined,
         signUpMode ? 'signup' : undefined,
-        hintedReturnTo
+        hintedReturnTo,
+        pending.loginHint
       );
       return signInInteraction(request, pending, deps, returnTo, signInPage(choices));
     }
@@ -638,6 +652,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     // what `authorizationFormBinding(session.sessionId, request)` hashed.
     const rawConfirmUrl = new URL(request.url);
     const formAction = `${rawConfirmUrl.pathname}${rawConfirmUrl.search}`;
+    const switchAccount = await switchAccountFor(request);
     const review = (): HandoffResult =>
       promptNone
         ? // RFC 8252 section 8.6: a native redirect completes only from the confirm page's POST.
@@ -652,6 +667,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
               confirmation,
               organizationId: approval.orgId ?? undefined,
               signedInAs: session.primaryEmail ?? null,
+              ...(switchAccount === undefined ? {} : { switchAccount }),
               allowDenial: true,
               formAction,
             }),

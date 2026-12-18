@@ -999,6 +999,33 @@ describe('passkey autofill markup', () => {
   });
 });
 
+describe('login_hint pre-fill', () => {
+  it('starts both address fields with the hinted address, escaped', async () => {
+    const loginHint = "o'brien&co@example.com";
+    const escaped = 'value="o&#39;brien&amp;co@example.com"';
+    const email = await signInPage({ ...choices({ email: RECORDING_EMAIL }), loginHint }).text();
+    expect(email).toMatch(new RegExp(`<input id="email-address" [^>]*${escaped}`));
+    const sso = await signInPage({ ...choices({ email: null }), sso: true, loginHint }).text();
+    expect(sso).toMatch(new RegExp(`<input id="sso-email" [^>]*${escaped}`));
+  });
+
+  it('keeps the SSO hint domain beside the pre-filled address', async () => {
+    const html = await signInPage({
+      ...choices({ email: null }),
+      sso: true,
+      ssoHint: { domain: 'corp.example' },
+      loginHint: 'user@corp.example',
+    }).text();
+    expect(html).toContain('Continue with your company account at corp.example.');
+    expect(html).toContain('placeholder="you@corp.example" value="user@corp.example"');
+  });
+
+  it('leaves the address fields empty without a hint', async () => {
+    const html = await signInPage(choices({ email: RECORDING_EMAIL })).text();
+    expect(html).not.toMatch(/<input id="email-address" [^>]*value=/);
+  });
+});
+
 describe('noscript notices', () => {
   const noscript = (html: string) =>
     /<noscript><p class="notice">([^<]*)<\/p><\/noscript>/.exec(html)?.[1] ?? null;
@@ -1237,6 +1264,62 @@ describe('consent step-up per organization', () => {
         redirectUri: 'https://app.example/callback',
       }).text();
       expect(anonymous).not.toContain('Signed in as');
+    });
+  });
+
+  describe('switch account', () => {
+    const switchAccount = {
+      returnTo: '/authorize?client_id=example&state=s&scope=a+b',
+      approvalSession: APPROVAL_SESSION,
+    };
+    const switchForm = `<form method="post" action="/signin/switch-account" id="switch-account-form">
+<input type="hidden" name="return_to" value="/authorize?client_id=example&amp;state=s&amp;scope=a+b">
+<input type="hidden" name="approval_session" value="${APPROVAL_SESSION}">
+<button type="submit" class="button-outline" id="switch-account">Switch account</button>
+</form>`;
+    /** The switch form renders beside "Signed in as" and closes before the page's own form opens. */
+    const expectSwitchBefore = (html: string, mainForm: string) => {
+      const signedIn = html.indexOf('Signed in as <strong>person@example.test</strong>');
+      const form = html.indexOf(switchForm);
+      expect(signedIn).toBeGreaterThanOrEqual(0);
+      expect(form).toBeGreaterThan(signedIn);
+      expect(form + switchForm.length).toBeLessThan(html.indexOf(mainForm));
+    };
+
+    it('offers the switch form on the confirm app page, outside its Continue form', async () => {
+      const html = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+        confirmation: 'confirmation-value',
+        signedInAs: 'person@example.test',
+        switchAccount,
+      }).text();
+      expectSwitchBefore(html, 'id="confirm-app-form"');
+    });
+
+    it('offers the switch form on the consent page, outside its Allow form', async () => {
+      const html = await consentPage({
+        clientName: 'Example App',
+        clientId: 'https://app.example/client',
+        lines: [{ scope: 'profile', text: 'Read your profile' }],
+        orgId: null,
+        redirectUri: 'https://app.example/callback',
+        rpId: RP_ID,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        state: 'ask',
+        signedInAs: 'person@example.test',
+        switchAccount,
+      }).text();
+      expectSwitchBefore(html, 'id="consent-form"');
+    });
+
+    it('renders no switch form without one', async () => {
+      const html = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+        signedInAs: 'person@example.test',
+      }).text();
+      expect(html).not.toContain('switch-account');
     });
   });
 });

@@ -172,6 +172,11 @@ const headers = { 'Cache-Control': 'no-store' };
 const refusal = (status: number, message: string) => new Response(message, { status, headers });
 const organization = z.uuid();
 
+/** Starts a lookup immediately while turning a synchronous throw into a rejection. */
+async function lookup<T>(start: () => T | Promise<T>): Promise<T> {
+  return start();
+}
+
 function logRefusal(label: string, reason: string) {
   logger
     .withTags({ path: label })
@@ -242,20 +247,18 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     if (decision.kind !== 'uts' || decision.caller.clientId !== CLI_CLIENT) {
       return refusal(403, 'Credential does not permit this hosted operation');
     }
-    const { userId, org } = decision.caller;
-    const account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
-    if (!account || account.blocked) {
-      logAuthFailure(route.label, 'account_unavailable');
+    // The verifier tolerates clock skew, so a token that expired within that window still reaches
+    // this point. Reject it before spending any database or secret read on the request.
+    if (decision.claims.exp <= Math.floor(Date.now() / 1000)) {
       return refusal(401, 'Invalid or expired token');
     }
+    const { userId, org } = decision.caller;
+    const connectionString = c.env.HYPERDRIVE.connectionString;
     // An interactive user token acting for an organization answers to that organization's live
     // SSO policy. The hosted CLI's personal operations carry no organization and are unaffected.
-    if (org !== null && isInteractiveUserUtsGrant(decision.claims)) {
-      let admitted: boolean;
-      try {
-        admitted = await admitsInteractiveOrganizationCredential(
-          getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
-          {
+    const ssoOptions =
+      org !== null && isInteractiveUserUtsGrant(decision.claims)
+        ? {
             organizationId: org,
             amr: decision.claims.amr,
             ...(decision.claims.org !== undefined && {
@@ -265,15 +268,38 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
               ssoOrganizationId: decision.claims.sso_org,
             }),
           }
-        );
-      } catch {
+        : undefined;
+    // The lookups are independent: overlap their round trips. Each starts through an async
+    // boundary, so a synchronous throw settles as that lookup's rejection instead of escaping
+    // before allSettled attaches. allSettled keeps each failure as an outcome; the original
+    // precedence is applied below.
+    const [accountResult, ssoResult, secretResult] = await Promise.allSettled([
+      lookup(() => findKiloUserPepper(connectionString, userId)),
+      ssoOptions === undefined
+        ? undefined
+        : lookup(() =>
+            admitsInteractiveOrganizationCredential(
+              getWorkerDb(connectionString, { statement_timeout: 2_000 }),
+              ssoOptions
+            )
+          ),
+      lookup(() => readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx)),
+    ]);
+    if (accountResult.status === 'rejected') throw accountResult.reason;
+    const account = accountResult.value;
+    if (!account || account.blocked) {
+      logAuthFailure(route.label, 'account_unavailable');
+      return refusal(401, 'Invalid or expired token');
+    }
+    if (ssoOptions !== undefined) {
+      if (ssoResult.status === 'rejected') {
         logAuthFailure(route.label, 'sso_policy_unavailable');
         return refusal(
           503,
           'Hosted authentication is temporarily unavailable; retry the operation'
         );
       }
-      if (!admitted) {
+      if (!ssoResult.value) {
         logRefusal(route.label, 'sso_required');
         return refusal(403, 'Credential does not permit this hosted operation');
       }
@@ -284,7 +310,8 @@ export async function hostedCliAuth(c: Context<HonoContext>, url: URL) {
     const now = new Date();
     const expiresInSeconds = decision.claims.exp - Math.floor(now.getTime() / 1000);
     if (expiresInSeconds <= 0) return refusal(401, 'Invalid or expired token');
-    const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', ctx);
+    if (secretResult.status === 'rejected') throw secretResult.reason;
+    const secret = secretResult.value;
     if (!secret) {
       logAuthFailure(route.label, 'signing_secret_unavailable');
       return refusal(503, 'Hosted authentication is temporarily unavailable; retry the operation');

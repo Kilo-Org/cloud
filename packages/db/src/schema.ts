@@ -8160,6 +8160,15 @@ export const cli_sessions_v2 = pgTable(
     // concurrently — `cli_sessions_v2` is large, so a plain build blocks writes
     // for the whole scan, the same reason the `user_*` indexes below do.
     index('IDX_cli_sessions_v2_profile_id').on(table.profile_id).concurrently(),
+    // Supports `getProfile`'s last-activity aggregation by profile. Leading
+    // with `profile_id` and the coalesced activity expression lets the max
+    // resolve with one index seek instead of scanning and heap-fetching every
+    // historical session for the profile. Built concurrently —
+    // `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_profile_activity')
+      .on(table.profile_id, sql`coalesce(${table.last_activity_at}, ${table.created_at}) DESC`)
+      .where(sql`${table.profile_id} IS NOT NULL`)
+      .concurrently(),
     uniqueIndex('UQ_cli_sessions_v2_public_id')
       .on(table.public_id)
       .where(isNotNull(table.public_id)),
@@ -10852,6 +10861,19 @@ export const agent_environment_profile_repo_bindings = pgTable(
     uniqueIndex('UQ_agent_env_profile_repo_bindings_org')
       .on(table.repo_full_name, table.platform, table.owned_by_organization_id)
       .where(isNotNull(table.owned_by_organization_id)),
+    // Supports owner-scoped binding listings (`selectBindingsWithProfiles`)
+    // and owner+repo deletes. Existing unique indexes lead with repo, so these
+    // owner-leading indexes avoid cross-tenant scans. Built concurrently.
+    index('IDX_agent_env_profile_repo_bindings_user_repo')
+      .on(table.owned_by_user_id, table.repo_full_name)
+      .where(sql`${table.owned_by_user_id} IS NOT NULL`)
+      .concurrently(),
+    index('IDX_agent_env_profile_repo_bindings_org_repo')
+      .on(table.owned_by_organization_id, table.repo_full_name)
+      .where(sql`${table.owned_by_organization_id} IS NOT NULL`)
+      .concurrently(),
+    // Supports the profile -> binding ON DELETE CASCADE scan.
+    index('IDX_agent_env_profile_repo_bindings_profile_id').on(table.profile_id).concurrently(),
     // Owner check constraint (exactly one must be set)
     check(
       'agent_env_profile_repo_bindings_owner_check',

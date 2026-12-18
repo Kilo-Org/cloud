@@ -3627,6 +3627,13 @@
       "when": 1797620000004,
       "tag": "0517_platform_integrations_discord_legacy_account_id_index",
       "breakpoints": true
+    },
+    {
+      "idx": 518,
+      "version": "7",
+      "when": 1797620000005,
+      "tag": "0518_cloud_agent_profile_activity_and_repo_binding_indexes",
+      "breakpoints": true
     }
   ]
 }

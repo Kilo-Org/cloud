@@ -195,7 +195,12 @@ describe('browser-tool-page-actions', () => {
   describe('browser_navigate', () => {
     it('navigates the selected tab and reports the final url and title', async () => {
       const tabs = tabsWithOnePage();
-      const { session, sends } = createFakeSession();
+      const { emitPageLoad, handlers, session, sends } = createFakeSession();
+
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+        return { frameId: 'main', loaderId: 'loader-1' };
+      });
 
       const result = await runPageBrowserTool(
         'kilo_browser_navigate',
@@ -436,10 +441,17 @@ describe('browser-tool-page-actions', () => {
       expect(readyStateReads()).toBe(0);
     });
 
-    it('performs one readyState check for a navigation response without loaderId', async () => {
-      const { handlers, readyStateReads, session } = createFakeSession();
+    it('waits for the within-document event instead of sampling readyState for a loaderId-less response', async () => {
+      const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
 
-      handlers.set('Page.navigate', () => ({ frameId: 'main' }));
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({
+          frameId: 'main',
+          kind: 'navigated-within-document',
+          mainFrameId: 'main',
+        });
+        return { frameId: 'main' };
+      });
 
       const result = await runPageBrowserTool(
         'browser_navigate',
@@ -449,29 +461,31 @@ describe('browser-tool-page-actions', () => {
       );
 
       expect(result.ok).toBe(true);
-      expect(readyStateReads()).toBe(1);
+      expect(readyStateReads()).toBe(0);
     });
 
-    it('waits on CDP events when a loaderId-less navigate is still loading', async () => {
-      const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
+    it('does not end a loaderId-less navigation on the previous document readyState', async () => {
+      const { emitPageLoad, handlers, pageLoadListeners, readyStateReads, session } =
+        createFakeSession();
 
       handlers.set('Page.navigate', () => ({ frameId: 'main' }));
-      handlers.set('Runtime.evaluate', (method, params) => {
-        if (params?.['expression'] === 'document.readyState') {
-          return { result: { type: 'string', value: 'loading' } };
-        }
+      let settled = false;
+      const pending = (async () => {
+        const result = await runPageBrowserTool(
+          'browser_navigate',
+          { url: 'https://example.com/next' },
+          session,
+          { tabId: 1, tabsApi: tabsWithOnePage().tabsApi }
+        );
 
-        return defaultEvaluateHandler(method, params);
-      });
-
-      const pending = runPageBrowserTool(
-        'browser_navigate',
-        { url: 'https://example.com/next' },
-        session,
-        { tabId: 1, tabsApi: tabsWithOnePage().tabsApi }
-      );
+        settled = true;
+        return result;
+      })();
 
       await flushTasks();
+      expect(settled).toBe(false);
+      expect(readyStateReads()).toBe(0);
+
       emitPageLoad({
         frameId: 'main',
         kind: 'navigated-within-document',
@@ -480,7 +494,139 @@ describe('browser-tool-page-actions', () => {
       const result = await pending;
 
       expect(result.ok).toBe(true);
-      expect(readyStateReads()).toBe(1);
+      expect(readyStateReads()).toBe(0);
+      expect(pageLoadListeners()).toBe(0);
+    });
+
+    it('ignores subframe events emitted while the main frame id is still unknown', async () => {
+      const { emitPageLoad, handlers, pageLoadListeners, readyStateReads, session } =
+        createFakeSession();
+
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({ frameId: 'child', kind: 'frame-started-loading' });
+        emitPageLoad({ frameId: 'child', kind: 'frame-stopped-loading' });
+        return { frameId: 'main', loaderId: 'loader-1' };
+      });
+
+      let settled = false;
+      const pending = (async () => {
+        const result = await runPageBrowserTool(
+          'browser_navigate',
+          { url: 'https://example.com/next' },
+          session,
+          { tabId: 1, tabsApi: tabsWithOnePage().tabsApi }
+        );
+
+        settled = true;
+        return result;
+      })();
+
+      await flushTasks();
+      expect(settled).toBe(false);
+
+      emitPageLoad({ frameId: 'main', kind: 'frame-stopped-loading', mainFrameId: 'main' });
+      const result = await pending;
+
+      expect(result.ok).toBe(true);
+      expect(readyStateReads()).toBe(0);
+      expect(pageLoadListeners()).toBe(0);
+    });
+
+    it('adopts a completion recorded before the target frame id was known', async () => {
+      const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
+
+      handlers.set('Page.getFrameTree', () => ({ frameTree: { frame: { id: 'main' } } }));
+      handlers.set('Page.navigate', () => {
+        emitPageLoad({ frameId: 'main', kind: 'navigated-within-document' });
+        return {};
+      });
+
+      const result = await runPageBrowserTool(
+        'browser_navigate',
+        { url: 'https://example.com/next' },
+        session,
+        { tabId: 1, tabsApi: tabsWithOnePage().tabsApi }
+      );
+
+      expect(result.ok).toBe(true);
+      expect(readyStateReads()).toBe(0);
+    });
+
+    it('ignores subframe events during navigate_back until the main frame resolves', async () => {
+      const { emitPageLoad, handlers, methods, readyStateReads, session } = createFakeSession();
+
+      handlers.set('Page.getNavigationHistory', () => ({
+        currentIndex: 1,
+        entries: [
+          { id: 11, title: 'A', url: 'https://a.example.com/' },
+          { id: 22, title: 'B', url: 'https://b.example.com/' },
+        ],
+      }));
+      handlers.set('Page.getFrameTree', () => ({ frameTree: { frame: { id: 'main' } } }));
+      handlers.set('Page.navigateToHistoryEntry', () => {
+        emitPageLoad({ frameId: 'child', kind: 'frame-stopped-loading' });
+        return {};
+      });
+
+      let settled = false;
+      const pending = (async () => {
+        const result = await runPageBrowserTool('browser_navigate_back', {}, session, {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+        });
+
+        settled = true;
+        return result;
+      })();
+
+      await flushTasks();
+      expect(settled).toBe(false);
+      expect(methods()).toContain('Page.getFrameTree');
+
+      emitPageLoad({ frameId: 'main', kind: 'frame-stopped-loading' });
+      const result = await pending;
+
+      expect(result.ok).toBe(true);
+      expect(readyStateReads()).toBe(0);
+    });
+
+    it('invalidates a pending stop when a main-frame restart reveals the frame id', async () => {
+      const { emitPageLoad, handlers, readyStateReads, session } = createFakeSession();
+
+      handlers.set('Page.getNavigationHistory', () => ({
+        currentIndex: 1,
+        entries: [
+          { id: 11, title: 'A', url: 'https://a.example.com/' },
+          { id: 22, title: 'B', url: 'https://b.example.com/' },
+        ],
+      }));
+      handlers.set('Page.navigateToHistoryEntry', () => ({}));
+
+      let settled = false;
+      const pending = (async () => {
+        const result = await runPageBrowserTool('browser_navigate_back', {}, session, {
+          tabId: 1,
+          tabsApi: tabsWithOnePage().tabsApi,
+        });
+
+        settled = true;
+        return result;
+      })();
+
+      await flushTasks();
+      emitPageLoad({ frameId: 'main', kind: 'frame-stopped-loading' });
+      await flushTasks();
+      expect(settled).toBe(false);
+
+      emitPageLoad({ frameId: 'main', kind: 'frame-started-loading', mainFrameId: 'main' });
+      await flushTasks();
+      expect(settled).toBe(false);
+
+      emitPageLoad({ kind: 'load', mainFrameId: 'main' });
+      const result = await pending;
+
+      expect(result.ok).toBe(true);
+      expect(readyStateReads()).toBe(0);
     });
 
     it('ends a navigation wait when a dialog opens and unsubscribes', async () => {

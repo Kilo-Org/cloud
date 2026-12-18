@@ -125,6 +125,15 @@ const createFakeDebuggerApi = (
           : { result: { value: { title: 'Example', url: 'https://example.com/' } } };
       }
 
+      if (method === 'Page.navigate') {
+        // A loaderId-less navigate response is a same-document navigation; the browser emits this event.
+        for (const listener of eventListeners) {
+          listener({}, 'Page.navigatedWithinDocument', { frameId: 'main' });
+        }
+
+        return { frameId: 'main' };
+      }
+
       return {};
     },
   };

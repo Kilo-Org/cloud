@@ -128,9 +128,9 @@ export async function collectDeniedAutoRoutingModelIds(
     allowList ? getModelNonTrainingProviderSlugsIndex().catch(() => undefined) : undefined,
   ]);
   const candidates = new Set(candidateModelIdsFromTable(table));
-  if (policy.memberGrant.mode === 'organization_baseline' || allowList) {
-    // The worker may have a newer table. Add exclusions from history and the current catalog,
-    // then use the same evaluator for exemptions. Only evaluate catalog additions the pin excludes.
+  if (usesOrganizationBaseline) {
+    // The worker may have a newer table. Evaluate inherited denials and pinned catalog
+    // exclusions through the same policy so selected grants and exemptions still win.
     const limit = allowList ? candidates.size + MAX_OFF_TABLE_PIN_HINTS : Infinity;
     for (const ids of [policy.organizationModelDenyList, catalog?.keys() ?? []]) {
       for (const id of ids) {

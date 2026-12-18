@@ -1,3 +1,4 @@
+import { rejects } from 'node:assert/strict';
 import { expect, it } from 'bun:test';
 import { createKilo2EventFeed, nativeTurnError, readKilo2Sse } from './kilo2-event-feed.js';
 import { classifyAssistantFailure } from '../../../src/shared/assistant-failure.js';
@@ -1257,24 +1258,15 @@ it('enforces the maximum frame size for completed and unterminated frames', asyn
   expect(frames).toEqual([exact]);
 
   const oversized: string[] = [];
-  await expect(async () => {
-    for await (const frame of readKilo2Sse(
-      sseStream([exact, 'x']),
-      new AbortController().signal
-    )) {
+  const readOversized = async (chunks: (string | Uint8Array)[]) => {
+    for await (const frame of readKilo2Sse(sseStream(chunks), new AbortController().signal)) {
       oversized.push(frame);
     }
-  }).toThrow('Kilo v2 event exceeded its bounded window');
+  };
+  await rejects(readOversized([exact, 'x']), /Kilo v2 event exceeded its bounded window/);
   expect(oversized).toEqual([]);
 
-  await expect(async () => {
-    for await (const frame of readKilo2Sse(
-      sseStream([`${exact}x\n\n`]),
-      new AbortController().signal
-    )) {
-      oversized.push(frame);
-    }
-  }).toThrow('Kilo v2 event exceeded its bounded window');
+  await rejects(readOversized([`${exact}x\n\n`]), /Kilo v2 event exceeded its bounded window/);
 });
 
 it('stops reading when aborted and cancels the reader', async () => {
@@ -1341,10 +1333,7 @@ it('performs linear string work when parsing many frames', async () => {
       this: string,
       ...args: unknown[]
     ) => unknown,
-    indexOf: String.prototype.indexOf as unknown as (
-      this: string,
-      ...args: unknown[]
-    ) => unknown,
+    indexOf: String.prototype.indexOf as unknown as (this: string, ...args: unknown[]) => unknown,
     slice: String.prototype.slice as unknown as (this: string, ...args: unknown[]) => unknown,
   };
   let measuring = false;

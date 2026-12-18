@@ -55,9 +55,11 @@ import { deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization } from '@
 import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/review-family-cleanup';
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
+  cleanupRemovedMemberInstances,
   invalidateMemberSessionAccess,
   organizationMembershipRemoval,
   removeUserFromOrganization,
+  type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
@@ -1924,6 +1926,10 @@ export async function revokeAllDirectoryMemberships(
     held = false
   ) => {
     const revoked: string[] = [];
+    const removedInstances: Array<{
+      organizationId: string;
+      destroyedInstances: readonly RemovedMemberInstance[];
+    }> = [];
     const effects: UserAuthorityEvent[] = [];
 
     for (const organizationId of [...groups, ...parents]) {
@@ -1934,16 +1940,19 @@ export async function revokeAllDirectoryMemberships(
         txn,
         held
       );
-      if (removal.rowCount > 0) revoked.push(organizationId);
+      if (removal.rowCount > 0) {
+        revoked.push(organizationId);
+        removedInstances.push({ organizationId, destroyedInstances: removal.destroyedInstances });
+      }
       effects.push(...removal.effects);
     }
 
-    return { revoked, effects };
+    return { revoked, removedInstances, effects };
   };
   // An enrolled account's removals commit under one prepared hold: one `membership-removed`
   // effect per membership the plan names, in the order `revoke` deletes them.
   let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
-  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
+  const revocation = (await requiresWebAuthorityHold(user.id))
     ? ((await runHeldWebAuthorityMutation({
         subject: user.id,
         async plan(tx) {
@@ -1977,17 +1986,22 @@ export async function revokeAllDirectoryMemberships(
         },
         async apply(tx) {
           if (!heldPlan) throw new WebAuthorityHoldUnavailable();
-          const { revoked, effects } = await revoke(tx, heldPlan, true);
-          return { value: revoked, effects };
+          const { revoked, removedInstances, effects } = await revoke(tx, heldPlan, true);
+          return { value: { revoked, removedInstances }, effects };
         },
-      })) ?? [])
-    : (await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx)))).revoked;
+      })) ?? { revoked: [], removedInstances: [] })
+    : await withWebAuthorityWriter(async tx => {
+        const { revoked, removedInstances } = await revoke(tx, await lockAndRead(tx));
+        return { revoked, removedInstances };
+      });
+  const revokedOrganizationIds = revocation.revoked;
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
   // above because a `txn` was passed.
-  for (const organizationId of revokedOrganizationIds) {
+  for (const { organizationId, destroyedInstances } of revocation.removedInstances) {
     await invalidateMemberSessionAccess(organizationId, user.id);
+    await cleanupRemovedMemberInstances(user.id, organizationId, destroyedInstances);
   }
   if (revokedOrganizationIds.length > 0) {
     await runAfterResponse(async () => {

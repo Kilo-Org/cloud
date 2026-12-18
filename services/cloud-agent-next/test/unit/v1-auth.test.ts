@@ -731,6 +731,49 @@ it('returns retryable 503 on Factory chat operations when the Session metadata r
   expect((await http(token, 'GET', chatPath, undefined, factoryHeaders)).status).toBe(404);
 });
 
+it.each([
+  { name: 'absent', body: undefined, error: null },
+  { name: 'explicitly empty', body: '', error: null },
+  { name: 'whitespace-only', body: ' \t\r\n ', error: null },
+  { name: 'an empty JSON object', body: {}, error: null },
+  { name: 'a nonempty JSON object', body: { unexpected: true }, error: 'invalid_request' },
+  { name: 'JSON null', body: 'null', error: 'invalid_request' },
+  { name: 'a JSON array', body: [], error: 'invalid_request' },
+  { name: 'malformed JSON', body: '{', error: 'invalid_json' },
+  { name: 'oversized whitespace', body: ' '.repeat(64 * 1024 + 1), error: 'payload_too_large' },
+])('validates a body that is $name on Factory stop and delete routes', async ({ body, error }) => {
+  liveGrant();
+  const { control } = installWorkspace();
+  const stopFactoryMessages = vi
+    .fn<ChatsModule.ChatHandle['stub']['stopFactoryMessages']>()
+    .mockResolvedValue({ type: 'stopped', dropped: 0, interrupted: false });
+  mocks.requireChat.mockResolvedValue({ stub: { stopFactoryMessages } });
+  const token = await workflow();
+  const headers = {
+    ...factoryHeaders,
+    'idempotency-key': 'cleanup',
+    'content-type': 'application/json',
+  };
+
+  const sandboxStop = await http(token, 'POST', `${SANDBOX}/stop`, body, headers);
+  const sandboxDelete = await http(token, 'DELETE', SANDBOX, body, headers);
+  const chatStop = await http(token, 'POST', `${CHAT}/stop`, body, headers);
+  const responses = [sandboxStop, sandboxDelete, chatStop];
+  const mutations = [control.stopFactoryWorkspace, mocks.deleteSandbox, stopFactoryMessages];
+
+  if (error === null) {
+    expect(responses.map(response => response.status)).toEqual([200, 202, 200]);
+    for (const mutate of mutations) expect(mutate).toHaveBeenCalledOnce();
+  } else {
+    const status = error === 'payload_too_large' ? 413 : 400;
+    for (const response of responses) {
+      expect(response.status).toBe(status);
+      await expect(response.json()).resolves.toMatchObject({ error: { code: error } });
+    }
+    for (const mutate of mutations) expect(mutate).not.toHaveBeenCalled();
+  }
+});
+
 it('routes renewed Factory tokens through exact chat claims and the questions-only API', async () => {
   const verifier = liveGrant();
   const { handle } = installWorkspace();
@@ -853,6 +896,13 @@ it('routes renewed Factory tokens through exact chat claims and the questions-on
     error: { code: 'byoc_or_paid_compute_required' },
   });
   expect(answerFactoryQuestion).toHaveBeenCalledTimes(2);
+  for (const body of [undefined, '', ' \t\r\n ']) {
+    const missingObject = await http(fresh, 'POST', rejectPath, body, key('reject'));
+    expect(missingObject.status).toBe(400);
+    await expect(missingObject.json()).resolves.toMatchObject({
+      error: { code: 'invalid_request' },
+    });
+  }
   const rejected = await http(fresh, 'POST', rejectPath, {}, key('reject'));
   expect(rejected.status).toBe(200);
   await expect(rejected.json()).resolves.toMatchObject({ rejected: true });
@@ -916,6 +966,9 @@ function installWorkspace() {
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
     }),
     stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
+    stopFactoryWorkspace: vi
+      .fn<SandboxHandle['control']['stopFactoryWorkspace']>()
+      .mockResolvedValue('confirmed'),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),

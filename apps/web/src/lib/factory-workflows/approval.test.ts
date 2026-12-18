@@ -36,6 +36,7 @@ import {
   type Approval,
   type ApprovalBinding,
   readApproval,
+  revokeApproval,
   transitionApproval,
 } from './approval-state';
 
@@ -404,6 +405,36 @@ it('reconciles a lost issuer response without issuing from a second browser POST
   });
 });
 
+it.each([false, true])(
+  'does not publish a recovered grant after the Redis record is replaced (binding changed: %s)',
+  async changedBinding => {
+    jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    expect((await handoff('begin')).status).toBe(200);
+    expect((await browserSubmit('approve')).status).toBe(303);
+    const original = binding;
+    const key = approvalKey(appOrigin, setup.deployment, original.factory.activationVersion);
+    const initial = await readApproval(key);
+    if (!initial) throw new Error('Expected an approved record');
+    jest.mocked(recoverFactoryGrant).mockImplementationOnce(async () => {
+      mockRedisData.clear();
+      if (changedBinding)
+        binding = { ...original, workflowRevision: original.workflowRevision + 1 };
+      expect((await handoff('begin')).status).toBe(200);
+      expect((await browserSubmit('approve')).status).toBe(303);
+      expect(await readApproval(key)).toMatchObject({
+        idempotencyKey: initial.idempotencyKey,
+        expiresAt: initial.expiresAt,
+        phase: 'approved',
+      });
+      return grantId;
+    });
+
+    const response = await handoff('status');
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({ status: 'unconfirmed' });
+  }
+);
+
 it('reports a definitive issuer refusal instead of presenting it as pending', async () => {
   expect((await handoff('begin')).status).toBe(200);
   createGrant.mockResolvedValueOnce({
@@ -456,6 +487,21 @@ it('revokes the original UTS grant after losing the Redis approval record', asyn
   await expect(confirmed.json()).resolves.toEqual({ status: 'revoked' });
   expect(revoke).toHaveBeenCalledTimes(2);
   expect((await handoff('begin')).status).toBe(409);
+});
+
+it('does not retarget revocation to a different binding after a lost Redis transition', async () => {
+  expect((await handoff('begin')).status).toBe(200);
+  const key = approvalKey(appOrigin, setup.deployment, binding.factory.activationVersion);
+  const original = await readApproval(key);
+  if (!original) throw new Error('Expected a pending approval');
+  mockRedisData.clear();
+  const replacement = { ...binding, workflowRevision: binding.workflowRevision + 1 };
+  expect((await handoff('begin', replacement)).status).toBe(200);
+
+  const revoke = jest.mocked(revokeFactoryGrant);
+  await expect(revokeApproval(key, original, row => revoke(setup, row))).resolves.toBe('revoking');
+  expect(revoke).not.toHaveBeenCalled();
+  expect(await readApproval(key)).toMatchObject({ binding: replacement, phase: 'pending' });
 });
 
 it('invalidates a consent form when its Redis approval record is recreated', async () => {

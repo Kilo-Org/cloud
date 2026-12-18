@@ -18,6 +18,7 @@ import {
   canonicalUuid,
   readApproval,
   revokeApproval,
+  sameBinding,
   transitionApproval,
 } from '@/lib/factory-workflows/approval-state';
 
@@ -106,7 +107,7 @@ export async function POST(request: Request) {
     });
     if (result.kind === 'ok' && !(await transitionApproval(key, issuing, 'approved'))) {
       const latest = await readApproval(key);
-      if (latest?.phase === 'revoking')
+      if (latest?.phase === 'revoking' && sameBinding(latest.binding, issuing.binding))
         await revokeApproval(key, latest, row => revokeFactoryGrant(setup, row));
     } else if (
       result.kind === 'invalid_session' ||

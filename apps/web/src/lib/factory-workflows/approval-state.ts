@@ -156,6 +156,7 @@ export async function revokeApproval(
     }
     const changed = await transitionApproval(key, record, 'revoking');
     record = changed ?? (await readApproval(key));
+    if (record && !sameBinding(record.binding, approval.binding)) return 'revoking';
   }
   return 'revoking';
 }

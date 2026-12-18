@@ -50,18 +50,23 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
     );
   }
   const grantId = await recoverFactoryGrant(setup, record);
-  if (grantId !== null && record.phase === 'issuing')
-    await transitionApproval(key, record, 'approved');
+  const verifiedApproval =
+    grantId !== null && record.phase === 'issuing'
+      ? await transitionApproval(key, record, 'approved')
+      : record;
   const currentApproval = await readApproval(key);
-  if (currentApproval?.phase === 'revoking') {
+  if (!currentApproval || !sameBinding(currentApproval.binding, record.binding)) {
+    return reply({ status: 'unconfirmed' });
+  }
+  if (currentApproval.phase === 'revoking') {
     return reportRevocation(
       await revokeApproval(key, currentApproval, row => revokeFactoryGrant(setup, row))
     );
   }
-  if (currentApproval?.phase === 'revoked') return reply({ status: 'revoked' });
+  if (currentApproval.phase === 'revoked') return reply({ status: 'revoked' });
   if (grantId === null) {
     const status =
-      currentApproval?.phase === 'refused'
+      currentApproval.phase === 'refused'
         ? 'refused'
         : record.phase === 'approved'
           ? 'inactive'
@@ -71,12 +76,15 @@ async function approvalStatus(setup: FactoryApprovalSetup, key: string, record: 
     return reply({ status });
   }
   if (
-    currentApproval?.phase !== 'approved' ||
-    currentApproval.idempotencyKey !== record.idempotencyKey
+    !verifiedApproval ||
+    currentApproval.phase !== 'approved' ||
+    currentApproval.revision !== verifiedApproval.revision ||
+    currentApproval.expiresAt !== verifiedApproval.expiresAt ||
+    currentApproval.idempotencyKey !== verifiedApproval.idempotencyKey
   ) {
     return reply({ status: 'unconfirmed' });
   }
-  const { organizationId, factory, workflowRevision } = currentApproval.binding;
+  const { organizationId, factory, workflowRevision } = record.binding;
   return reply({ status: 'approved', grantId, organizationId, factory, workflowRevision });
 }
 

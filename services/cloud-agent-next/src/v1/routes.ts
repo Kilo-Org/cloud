@@ -146,8 +146,8 @@ function mutationKey(request: Request, auth: V1Auth): string | null {
 }
 
 async function validateFactoryEmptyBody(request: Request): Promise<void> {
-  if (request.body !== null)
-    parseBody(rejectInteractionSchema, await readJsonBody(request, SANDBOX_BODY_BYTES));
+  const body = await readJsonBody(request, SANDBOX_BODY_BYTES);
+  if (body !== undefined) parseBody(rejectInteractionSchema, body);
 }
 
 function factoryOperationId(hash: string): string {

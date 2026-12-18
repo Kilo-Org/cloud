@@ -1,4 +1,10 @@
-import { TokenResponseSchema, UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import {
+  TokenResponseSchema,
+  UTS_ACR_AAL1,
+  UTS_ACR_AAL2,
+  UTS_ENDPOINTS,
+  UtsAccessTokenClaimsSchema,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import type { UtsConfig } from '../../src/env';
 import type { Minted } from '../../src/grants/store';
@@ -168,6 +174,44 @@ describe('the sso_org claim', () => {
       NOW
     );
     expect(claimSet).not.toHaveProperty('sso_org');
+  });
+});
+
+describe('the acr claim', () => {
+  it('is left out while the switch is off or unset', () => {
+    const [claimSet] = accessTokenClaims(config, 'kilo-cli', grantId, minted(), NOW);
+    expect(claimSet).not.toHaveProperty('acr');
+  });
+
+  it('states aal2 for a passkey proof and aal1 for any other sign-in once the switch is on', () => {
+    const on: UtsConfig = { ...config, emitAcrClaim: true };
+    const [passkey] = accessTokenClaims(on, 'kilo-cli', grantId, minted(), NOW);
+    const [stepUp] = accessTokenClaims(
+      on,
+      'kilo-cli',
+      grantId,
+      minted({ amr: ['oauth', 'passkey', 'device_grant'] }),
+      NOW
+    );
+    const [oauth] = accessTokenClaims(on, 'kilo-cli', grantId, minted({ amr: ['oauth'] }), NOW);
+    const [sso] = accessTokenClaims(on, 'kilo-cli', grantId, minted({ amr: ['sso'] }), NOW);
+    expect([passkey.acr, stepUp.acr, oauth.acr, sso.acr]).toEqual([
+      UTS_ACR_AAL2,
+      UTS_ACR_AAL2,
+      UTS_ACR_AAL1,
+      UTS_ACR_AAL1,
+    ]);
+    for (const claimSet of [passkey, stepUp, oauth, sso]) {
+      expect(SignableClaimsSchema.safeParse(claimSet).success).toBe(true);
+    }
+  });
+
+  it('accepts a level a later issuer adds, so a new level never breaks a verifier', () => {
+    const [claimSet] = accessTokenClaims(config, 'kilo-cli', grantId, minted(), NOW);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...claimSet, acr: 'urn:kilocode:acr:aal3' }).success
+    ).toBe(true);
+    expect(UtsAccessTokenClaimsSchema.safeParse({ ...claimSet, acr: '' }).success).toBe(false);
   });
 });
 

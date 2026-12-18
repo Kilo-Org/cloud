@@ -7,6 +7,7 @@ import {
   OIDC_BACKCHANNEL_LOGOUT_EVENT,
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
+  acrOfAmr,
   audienceOfScope,
   plainRpcResult,
   utsScopeEntry,
@@ -93,6 +94,8 @@ export function accessTokenClaims(
         : { authorization_details: minted.authorizationDetails }),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
+      // Only while the switch is on: a verifier on older contracts refuses a claim it does not know.
+      ...(config.emitAcrClaim === true ? { acr: acrOfAmr(minted.amr) } : {}),
       env: config.environment,
     })
   );
@@ -181,6 +184,7 @@ export async function idTokenClaims(
     exp: nowSeconds + UTS_MAX_ID_TOKEN_LIFETIME_SECONDS,
     auth_time: Math.floor(minted.authTime.getTime() / 1000),
     amr: minted.amr,
+    ...(config.emitAcrClaim === true ? { acr: acrOfAmr(minted.amr) } : {}),
     ...(oidc?.nonce == null ? {} : { nonce: oidc.nonce }),
     at_hash: base64url(digest.subarray(0, 32)),
     ...(oidc?.email == null

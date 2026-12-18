@@ -103,7 +103,6 @@ import {
   spend_alert_settings,
   spend_alert_rules,
   spend_alert_rule_state,
-  spend_alert_hourly,
   spend_alert_deliveries,
   user_data_export_object_deletions,
   security_advisor_scans,
@@ -9073,7 +9072,7 @@ describe('User', () => {
       }
     });
 
-    it('should delete personal spend alert settings, rules, counters, and deliveries', async () => {
+    it('should delete personal spend alert settings, rules, state, and deliveries', async () => {
       const user = await insertTestUser();
       const scopeKey = `user:${user.id}`;
       const [settings] = await db
@@ -9089,11 +9088,6 @@ describe('User', () => {
         })
         .returning();
       await db.insert(spend_alert_rule_state).values({ rule_id: rule.id, firing: true });
-      await db.insert(spend_alert_hourly).values({
-        scope_key: scopeKey,
-        hour_start: new Date().toISOString(),
-        cost_microdollars: 4_200_000,
-      });
       await db.insert(spend_alert_deliveries).values({
         dedupe_key: `spend-alert-test-${crypto.randomUUID()}`,
         scope_key: scopeKey,
@@ -9119,11 +9113,6 @@ describe('User', () => {
         .from(spend_alert_rule_state)
         .where(eq(spend_alert_rule_state.rule_id, rule.id));
       expect(ruleStateRows).toHaveLength(0);
-      const hourlyRows = await db
-        .select()
-        .from(spend_alert_hourly)
-        .where(eq(spend_alert_hourly.scope_key, scopeKey));
-      expect(hourlyRows).toHaveLength(0);
       const deliveryRows = await db
         .select()
         .from(spend_alert_deliveries)

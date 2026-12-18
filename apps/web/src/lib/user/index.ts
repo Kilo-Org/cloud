@@ -155,7 +155,6 @@ import {
   user_notification_preferences,
   user_notification_history,
   spend_alert_settings,
-  spend_alert_hourly,
   spend_alert_deliveries,
   contributor_champion_events,
   contributor_champion_memberships,
@@ -2036,10 +2035,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   cleared, and `created_by` keeps the record of who connected it, so the
  *   organization's shared connection reports that it needs a reconnect until an
  *   owner reconnects it
- * - spend alert settings and their rules/state, the personal-scope hourly
- *   counters, and the personal-scope deliveries (recipients contain billing
- *   contact PII); organization-scoped alert rows are retained, with the deleted
- *   member's id and address removed from their delivery recipients
+ * - personal spend alert settings, rules, state, and deliveries. Organization
+ *   alerts are retained, with the deleted member's id and address removed
+ *   from their delivery recipients
  * - operation_ledgers (keyed by kilo_user_id)
  * - analytics_event_outbox (keyed by distinct_id: the user's email or, when the
  *   writer's email lookup failed, the user id)
@@ -2821,18 +2819,10 @@ export async function anonymizeCloudUserData(
   await tx
     .delete(agent_briefing_preferences)
     .where(eq(agent_briefing_preferences.kilo_user_id, userId));
-  // Spend alerts are account-owned configuration, counters, and delivery
-  // payloads; delivery recipients carry billing contact PII. Personal scope
-  // keys use `user:<id>`, and deleting the settings row cascades to its rules
-  // and per-rule state. Organization-scoped alert rows belong to the
-  // organization, not the deleted member, but the member's own id and address
-  // are copied into those rows' recipients when they are a billing contact:
-  // strip both there so the deleted user's PII does not survive in the outbox.
+  // Deleting personal settings cascades to rules and state. Deliveries store
+  // their own recipients, so also remove the user from organization deliveries.
   const personalSpendAlertScopeKey = `user:${userId}`;
   await tx.delete(spend_alert_settings).where(eq(spend_alert_settings.kilo_user_id, userId));
-  await tx
-    .delete(spend_alert_hourly)
-    .where(eq(spend_alert_hourly.scope_key, personalSpendAlertScopeKey));
   await tx
     .delete(spend_alert_deliveries)
     .where(eq(spend_alert_deliveries.scope_key, personalSpendAlertScopeKey));

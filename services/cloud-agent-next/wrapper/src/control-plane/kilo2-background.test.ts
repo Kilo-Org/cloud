@@ -237,12 +237,11 @@ test('starts the root session read concurrently with jobs, questions, and permis
     '/workspace/app',
     new AbortController().signal
   );
-  expect(events.indexOf('start:root')).toBeGreaterThanOrEqual(0);
-  for (const kind of ['jobs', 'questions', 'permissions']) {
-    const ended = events.indexOf(`end:${kind}`);
-    expect(ended).toBeGreaterThanOrEqual(0);
-    expect(events.indexOf('start:root')).toBeLessThan(ended);
-  }
+  const starts = ['root', 'jobs', 'questions', 'permissions'].map(kind =>
+    events.indexOf(`start:${kind}`)
+  );
+  expect(starts.every(index => index >= 0)).toBe(true);
+  expect(Math.max(...starts)).toBeLessThan(events.findIndex(event => event.startsWith('end:')));
 });
 
 test('stops resolving waits once the inventory limit is reached', async () => {
@@ -442,4 +441,60 @@ test('caps session lookups at the inventory limit while preserving the owned pre
     Array.from({ length: result.jobs.length }, (_, index) => `job_${index}`)
   );
   expect(result.sessions.some(session => session.id === 'ses_parent_0')).toBe(true);
+});
+
+test('keeps eight session lookups in flight near the lookup cap', async () => {
+  const jobs = Array.from({ length: 255 }, (_, index) => ({
+    ...shell,
+    id: `job_${index}`,
+    sessionID: `ses_leaf_${index}`,
+    shellID: `sh_${index}`,
+  }));
+  const lookups = new Map<string, number>();
+  let active = 0;
+  let started = 0;
+  let maxActive = 0;
+  let maxTailActive = 0;
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) return jobs;
+      if (path.startsWith('/api/shell?'))
+        return jobs.map(job => ({ id: job.shellID, status: 'running' }));
+      if (path.startsWith('/api/form?')) return [];
+      if (path.startsWith('/api/permission/request?')) return [];
+      const id = path.split('/').at(-1) ?? '';
+      if (id === 'ses_root')
+        return {
+          id,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      lookups.set(id, (lookups.get(id) ?? 0) + 1);
+      started += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (started > 200) maxTailActive = Math.max(maxTailActive, active);
+      await Promise.resolve();
+      active -= 1;
+      return {
+        id,
+        parentID: 'ses_root',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      };
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(result.jobs).toHaveLength(255);
+  expect([...lookups.values()].every(count => count === 1)).toBe(true);
+  expect(maxActive).toBe(8);
+  expect(maxTailActive).toBeGreaterThan(1);
 });

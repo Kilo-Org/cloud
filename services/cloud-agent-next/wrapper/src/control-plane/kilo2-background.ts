@@ -138,34 +138,16 @@ export async function readKilo2BackgroundActivity(
     return (await resolveOwnershipDepth(id)) !== null;
   }
 
-  function takeChunk<T>(
-    items: readonly T[],
-    start: number,
-    maxItems: number,
-    reserveFor: (item: T) => number
-  ): T[] {
-    const chunk: T[] = [];
-    let reservedHere = 0;
-    for (
-      let index = start;
-      index < items.length && chunk.length < SESSION_LOOKUP_CHUNK && chunk.length < maxItems;
-      index++
-    ) {
-      const item = items[index];
-      const reserve = reserveFor(item);
-      const budget = LIMIT - fetched - reservedHere;
-      if (chunk.length > 0 && reserve > budget) break;
-      chunk.push(item);
-      reservedHere += reserve;
-    }
-    return chunk;
+  function takeChunk<T>(items: readonly T[], start: number, maxItems: number): T[] {
+    const remaining = LIMIT - fetched;
+    const budgeted = remaining > 0 ? remaining : SESSION_LOOKUP_CHUNK;
+    const size = Math.min(SESSION_LOOKUP_CHUNK, maxItems, items.length - start, budgeted);
+    return items.slice(start, start + size);
   }
 
   const jobs: typeof readable = [];
-  for (let index = 0; index < readable.length && jobs.length < LIMIT; ) {
-    const chunk = takeChunk(readable, index, LIMIT - jobs.length, job =>
-      job.kind === 'subagent' ? MAX_OWNERSHIP_DEPTH * 2 : MAX_OWNERSHIP_DEPTH
-    );
+  for (let index = 0; index < readable.length && jobs.length < LIMIT;) {
+    const chunk = takeChunk(readable, index, LIMIT - jobs.length);
     index += chunk.length;
     const accepted = await Promise.all(
       chunk.map(async job => {
@@ -185,8 +167,8 @@ export async function readKilo2BackgroundActivity(
     ...permissions.map(request => ({ sessionID: request.sessionID, kind: 'permission' as const })),
   ];
   const waits: Array<{ sessionID: string; kind: 'question' | 'permission' }> = [];
-  for (let index = 0; index < waitRequests.length && waits.length < LIMIT; ) {
-    const chunk = takeChunk(waitRequests, index, LIMIT - waits.length, () => MAX_OWNERSHIP_DEPTH);
+  for (let index = 0; index < waitRequests.length && waits.length < LIMIT;) {
+    const chunk = takeChunk(waitRequests, index, LIMIT - waits.length);
     index += chunk.length;
     const accepted = await Promise.all(chunk.map(request => owns(request.sessionID)));
     for (let offset = 0; offset < chunk.length && waits.length < LIMIT; offset++) {

@@ -194,3 +194,307 @@ test('does not turn a failed native read into an empty inventory', async () => {
     )
   ).toContain('runtime unavailable');
 });
+
+test('starts the root session read concurrently with jobs, questions, and permissions', async () => {
+  const events: string[] = [];
+  function record(kind: string) {
+    events.push(`start:${kind}`);
+    return Promise.resolve().then(() => {
+      events.push(`end:${kind}`);
+    });
+  }
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) {
+        await record('jobs');
+        return [];
+      }
+      if (path.startsWith('/api/form?')) {
+        await record('questions');
+        return [];
+      }
+      if (path.startsWith('/api/permission/request?')) {
+        await record('permissions');
+        return [];
+      }
+      if (path === '/api/session/ses_root') {
+        await record('root');
+        return {
+          id: 'ses_root',
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      }
+      throw new Error(`Unexpected data path ${path}`);
+    },
+  };
+  await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  const starts = ['root', 'jobs', 'questions', 'permissions'].map(kind =>
+    events.indexOf(`start:${kind}`)
+  );
+  expect(starts.every(index => index >= 0)).toBe(true);
+  expect(Math.max(...starts)).toBeLessThan(events.findIndex(event => event.startsWith('end:')));
+});
+
+test('stops resolving waits once the inventory limit is reached', async () => {
+  const sessionRequests: string[] = [];
+  const questions = Array.from({ length: 256 }, (_, index) => ({
+    id: `form_${index}`,
+    sessionID: 'ses_child',
+    title: `Question ${index}`,
+    fields: [],
+  }));
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) return [];
+      if (path.startsWith('/api/form?')) return questions;
+      if (path.startsWith('/api/permission/request?'))
+        return [
+          {
+            id: 'permission_extra',
+            sessionID: 'ses_extra',
+            action: 'shell',
+            resources: [],
+            save: [],
+          },
+        ];
+      const id = path.split('/').at(-1) ?? '';
+      sessionRequests.push(id);
+      if (id === 'ses_child')
+        return {
+          id,
+          parentID: 'ses_root',
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      if (id === 'ses_root')
+        return {
+          id,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      throw new Error(`Unexpected session ${id}`);
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(result.waits).toHaveLength(256);
+  expect(result.waits.every(wait => wait.sessionID === 'ses_child')).toBe(true);
+  expect(sessionRequests).toEqual(['ses_root', 'ses_child']);
+});
+
+test('rejects a root session outside the requested directory', async () => {
+  const api = apiFor([]);
+  const data = api.data;
+  api.data = async (path, options) => {
+    if (path === '/api/session/ses_root')
+      return {
+        id: 'ses_root',
+        location: { directory: '/workspace/other' },
+        time: { created: 1, updated: 2 },
+      };
+    return data(path, options);
+  };
+  expect(
+    await errorMessage(
+      readKilo2BackgroundActivity(api, 'ses_root', '/workspace/app', new AbortController().signal)
+    )
+  ).toBe('Background activity directory mismatch');
+});
+
+test('rejects cyclic parent chains without hanging', async () => {
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?'))
+        return [{ ...shell, id: 'job_a', sessionID: 'ses_a', shellID: 'sh_a' }];
+      if (path.startsWith('/api/shell?')) return [{ id: 'sh_a', status: 'running' }];
+      if (path.startsWith('/api/form?')) return [];
+      if (path.startsWith('/api/permission/request?')) return [];
+      const id = path.split('/').at(-1) ?? '';
+      if (id === 'ses_root')
+        return {
+          id,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      if (id === 'ses_a')
+        return {
+          id,
+          parentID: 'ses_b',
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      if (id === 'ses_b')
+        return {
+          id,
+          parentID: 'ses_a',
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      throw new Error(`Unexpected session ${id}`);
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(result.jobs).toEqual([]);
+  expect(result.sessions).toEqual([{ id: 'ses_root' }]);
+});
+
+test('enforces the 32-hop ownership boundary', async () => {
+  const depth32 = { ...shell, id: 'job_32', sessionID: 'ses_32', shellID: 'sh_32' };
+  const depth33 = { ...shell, id: 'job_33', sessionID: 'ses_33', shellID: 'sh_33' };
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) return [depth32, depth33];
+      if (path.startsWith('/api/shell?'))
+        return [
+          { id: 'sh_32', status: 'running' },
+          { id: 'sh_33', status: 'running' },
+        ];
+      if (path.startsWith('/api/form?')) return [];
+      if (path.startsWith('/api/permission/request?')) return [];
+      const id = path.split('/').at(-1) ?? '';
+      const location = { directory: '/workspace/app' };
+      const time = { created: 1, updated: 2 };
+      if (id === 'ses_root') return { id, location, time };
+      const match = /^ses_(\d+)$/.exec(id);
+      if (!match) throw new Error(`Unexpected session ${id}`);
+      const depth = Number(match[1]);
+      return { id, parentID: depth === 1 ? 'ses_root' : `ses_${depth - 1}`, location, time };
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(result.jobs.map(job => job.id)).toEqual(['job_32']);
+  expect(result.sessions).toHaveLength(33);
+  expect(result.sessions.map(session => session.id)).not.toContain('ses_33');
+});
+
+test('caps session lookups at the inventory limit while preserving the owned prefix', async () => {
+  const sessionRequests = new Map<string, number>();
+  const jobs = Array.from({ length: 200 }, (_, index) => ({
+    ...shell,
+    id: `job_${index}`,
+    sessionID: `ses_leaf_${index}`,
+    shellID: `sh_${index}`,
+  }));
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) return jobs;
+      if (path.startsWith('/api/shell?'))
+        return jobs.map(job => ({ id: job.shellID, status: 'running' }));
+      if (path.startsWith('/api/form?')) return [];
+      if (path.startsWith('/api/permission/request?')) return [];
+      const id = path.split('/').at(-1) ?? '';
+      sessionRequests.set(id, (sessionRequests.get(id) ?? 0) + 1);
+      const location = { directory: '/workspace/app' };
+      const time = { created: 1, updated: 2 };
+      if (id === 'ses_root') return { id, location, time };
+      if (id.startsWith('ses_leaf_'))
+        return { id, parentID: id.replace('leaf', 'parent'), location, time };
+      if (id.startsWith('ses_parent_')) return { id, parentID: 'ses_root', location, time };
+      throw new Error(`Unexpected session ${id}`);
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(sessionRequests.size).toBeLessThanOrEqual(256);
+  expect([...sessionRequests.values()].every(count => count === 1)).toBe(true);
+  expect(result.jobs.length).toBeGreaterThan(0);
+  expect(result.jobs.map(job => job.id)).toEqual(
+    Array.from({ length: result.jobs.length }, (_, index) => `job_${index}`)
+  );
+  expect(result.sessions.some(session => session.id === 'ses_parent_0')).toBe(true);
+});
+
+test('keeps eight session lookups in flight near the lookup cap', async () => {
+  const jobs = Array.from({ length: 255 }, (_, index) => ({
+    ...shell,
+    id: `job_${index}`,
+    sessionID: `ses_leaf_${index}`,
+    shellID: `sh_${index}`,
+  }));
+  const lookups = new Map<string, number>();
+  let active = 0;
+  let started = 0;
+  let maxActive = 0;
+  let maxTailActive = 0;
+  const api: Kilo2Api = {
+    request: async () => {
+      throw new Error('Unexpected session enumeration');
+    },
+    data: async path => {
+      if (path.startsWith('/api/experimental/job?')) return jobs;
+      if (path.startsWith('/api/shell?'))
+        return jobs.map(job => ({ id: job.shellID, status: 'running' }));
+      if (path.startsWith('/api/form?')) return [];
+      if (path.startsWith('/api/permission/request?')) return [];
+      const id = path.split('/').at(-1) ?? '';
+      if (id === 'ses_root')
+        return {
+          id,
+          location: { directory: '/workspace/app' },
+          time: { created: 1, updated: 2 },
+        };
+      lookups.set(id, (lookups.get(id) ?? 0) + 1);
+      started += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (started > 200) maxTailActive = Math.max(maxTailActive, active);
+      await Promise.resolve();
+      active -= 1;
+      return {
+        id,
+        parentID: 'ses_root',
+        location: { directory: '/workspace/app' },
+        time: { created: 1, updated: 2 },
+      };
+    },
+  };
+  const result = await readKilo2BackgroundActivity(
+    api,
+    'ses_root',
+    '/workspace/app',
+    new AbortController().signal
+  );
+  expect(result.jobs).toHaveLength(255);
+  expect([...lookups.values()].every(count => count === 1)).toBe(true);
+  expect(maxActive).toBe(8);
+  expect(maxTailActive).toBeGreaterThan(1);
+});

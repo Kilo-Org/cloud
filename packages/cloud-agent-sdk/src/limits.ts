@@ -84,10 +84,10 @@ export const NATIVE_SYNC_TICKET_MINT_DEADLINE_MS = 15_000;
 export const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES = 1000;
 
 /**
- * Retained memory of cached native message projections, in UTF-16 bytes, counting the cached
- * native message and projected display parts the entry keeps alive. Large attachment payloads
- * can otherwise retain many times their own size across idle sessions, so entries are evicted
- * oldest-first once this budget is exceeded.
+ * Retained memory of cached native message projections, in UTF-16 bytes, counting unique
+ * retained values across the cached native message and projected display parts the entry keeps
+ * alive. Large attachment payloads can otherwise retain many times their own size across idle
+ * sessions, so entries are evicted oldest-first once this budget is exceeded.
  */
 export const NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES = 32 * 1024 * 1024;
 

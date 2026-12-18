@@ -1717,3 +1717,199 @@ test('projection cache preserves cached tail across repeated reads of an over-ca
     invalidateNativeConversationCache();
   }
 });
+
+test('projection cache validates each cached message once on a warm read', () => {
+  const cacheSession = { ...session, id: 'ses_stream_single_lookup' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const uri = `media:${'1'.repeat(64)}`;
+  const messageID = 'msg_single_lookup';
+  const key = kilo2AssetKey(`${messageID}_000001`, uri, 'image/png');
+  const bytes = 'data:image/png;base64,AQID';
+  let reads = 0;
+  const assetURLs: Record<string, string> = {};
+  Object.defineProperty(assetURLs, key, {
+    enumerable: true,
+    get() {
+      reads++;
+      return bytes;
+    },
+  });
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: messageID,
+        type: 'user',
+        time: { created: 1 },
+        text: 'Attached',
+        files: [{ uri, mime: 'image/png', source: { type: 'uri', uri: bytes } }],
+      },
+    },
+  ];
+  const base = { ...state, session: cacheSession, messages, assetURLs };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages[0]?.parts[1]).toMatchObject({ type: 'file', url: bytes });
+    reads = 0;
+    const second = readNativeConversation(base);
+    expect(second.messages[0]).toBe(first.messages[0]);
+    expect(reads).toBe(1);
+  } finally {
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('projection cache counts a shared resolved asset URL once', () => {
+  const cacheSession = { ...session, id: 'ses_stream_shared_url' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const uri = `media:${'2'.repeat(64)}`;
+  const messageID = 'msg_shared_url';
+  const key = kilo2AssetKey(`${messageID}_000001`, uri, 'image/png');
+  const base64 = 'A'.repeat(Math.ceil(NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES / 4));
+  const bytes = `data:image/png;base64,${base64}`;
+  const messages: NativeSnapshotMessage[] = [
+    {
+      seq: 1,
+      message: {
+        id: messageID,
+        type: 'user',
+        time: { created: 1 },
+        text: 'Attached',
+        files: [{ uri, mime: 'image/png', source: { type: 'inline' } }],
+      },
+    },
+  ];
+  const base = { ...state, session: cacheSession, messages, assetURLs: { [key]: bytes } };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages[0]?.parts[1]).toMatchObject({ type: 'file', url: bytes });
+    expect(readNativeConversation(base).messages[0]).toBe(first.messages[0]);
+  } finally {
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('projection cache keeps small entries cached beside a large trailing entry', () => {
+  const cacheSession = { ...session, id: 'ses_stream_large_tail' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const payload = 'B'.repeat(
+    Math.floor((NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES - 8 * 1024) / 4)
+  );
+  const large: NativeSnapshotMessage = {
+    seq: 121,
+    message: {
+      id: 'msg_large_tail',
+      type: 'user',
+      time: { created: 120 },
+      text: 'Large',
+      files: [{ mime: 'image/png', data: payload, source: { type: 'inline' } }],
+    },
+  };
+  const smalls: NativeSnapshotMessage[] = [];
+  for (let index = 0; index < 120; index++) {
+    smalls.push({
+      seq: index + 1,
+      message: {
+        id: `msg_small_tail_${index}`,
+        type: 'assistant',
+        time: { created: index },
+        content: [{ type: 'text', text: `small ${index}` }],
+      },
+    });
+  }
+  const base = { ...state, session: cacheSession, messages: [...smalls, large] };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages).toHaveLength(smalls.length + 1);
+    const second = readNativeConversation(base);
+    expect(second.messages[0]).toBe(first.messages[0]);
+    expect(second.messages[smalls.length - 1]).toBe(first.messages[smalls.length - 1]);
+
+    invalidateNativeConversationCache(cacheSession.id);
+    const seeded = readNativeConversation({ ...base, messages: [large] });
+    expect(readNativeConversation({ ...base, messages: [large] }).messages[0]).toBe(
+      seeded.messages[0]
+    );
+    const warmed = readNativeConversation(base);
+    expect(warmed.messages).toHaveLength(smalls.length + 1);
+    const again = readNativeConversation(base);
+    expect(again.messages[0]).toBe(warmed.messages[0]);
+    expect(again.messages[smalls.length - 1]).toBe(warmed.messages[smalls.length - 1]);
+  } finally {
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('projection cache admits a larger message when only the entry count is full', () => {
+  const cacheSession = { ...session, id: 'ses_stream_count_larger' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const messages: NativeSnapshotMessage[] = [];
+  for (let index = 0; index < NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES; index++) {
+    messages.push({
+      seq: index + 1,
+      message: {
+        id: `msg_count_larger_${index}`,
+        type: 'assistant',
+        time: { created: index },
+        content: [{ type: 'text', text: `${index}` }],
+      },
+    });
+  }
+  const response: NativeSnapshotMessage = {
+    seq: messages.length + 1,
+    message: {
+      id: 'msg_count_larger_response',
+      type: 'assistant',
+      time: { created: messages.length },
+      content: [{ type: 'text', text: 'R'.repeat(4096) }],
+    },
+  };
+  const base = { ...state, session: cacheSession, messages: [...messages, response] };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages).toHaveLength(messages.length + 1);
+    const second = readNativeConversation(base);
+    expect(second.messages[0]).not.toBe(first.messages[0]);
+    expect(second.messages.at(-1)).toBe(first.messages.at(-1));
+    const third = readNativeConversation(base);
+    expect(third.messages.at(-1)).toBe(first.messages.at(-1));
+  } finally {
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});
+
+test('projection cache admits a message that needs several smaller evictions', () => {
+  const cacheSession = { ...session, id: 'ses_stream_byte_batch' };
+  invalidateNativeConversationCache(cacheSession.id);
+  const filler = 'F'.repeat(200_000);
+  const messages: NativeSnapshotMessage[] = [];
+  for (let index = 0; index < 100; index++) {
+    messages.push({
+      seq: index + 1,
+      message: {
+        id: `msg_byte_batch_${index}`,
+        type: 'assistant',
+        time: { created: index },
+        content: [{ type: 'text', text: filler }],
+      },
+    });
+  }
+  const response: NativeSnapshotMessage = {
+    seq: messages.length + 1,
+    message: {
+      id: 'msg_byte_batch_response',
+      type: 'assistant',
+      time: { created: messages.length },
+      content: [{ type: 'text', text: 'G'.repeat(1_000_000) }],
+    },
+  };
+  const base = { ...state, session: cacheSession, messages: [...messages, response] };
+  try {
+    const first = readNativeConversation(base);
+    expect(first.messages).toHaveLength(messages.length + 1);
+    const second = readNativeConversation(base);
+    expect(second.messages.at(-1)).toBe(first.messages.at(-1));
+  } finally {
+    invalidateNativeConversationCache(cacheSession.id);
+  }
+});

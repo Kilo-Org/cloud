@@ -296,33 +296,46 @@ let nextProjectionExpiryAt = Number.POSITIVE_INFINITY;
 
 function isExpiredProjection(entry: CachedMessageProjection, now: number): boolean {
   return (
-    entry.createdAt > now ||
-    now - entry.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS
+    entry.createdAt > now || now - entry.createdAt >= NATIVE_CONVERSATION_PROJECTION_CACHE_TTL_MS
   );
 }
 
 function estimateRetainedValueBytes(value: unknown): number {
   let bytes = 0;
+  const seenObjects = new Set<object>();
+  const seenStrings = new Set<string>();
+  const addString = (text: string): void => {
+    if (seenStrings.has(text)) return;
+    seenStrings.add(text);
+    bytes += text.length * 2 + 16;
+  };
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const current = stack.pop();
     if (typeof current === 'string') {
-      bytes += current.length * 2 + 16;
+      addString(current);
     } else if (typeof current === 'number') {
       bytes += 8;
     } else if (current === null || current === undefined || typeof current === 'boolean') {
       bytes += 4;
-    } else if (Array.isArray(current)) {
-      const items: readonly unknown[] = current;
-      bytes += 32 + items.length * 8;
-      for (const item of items) stack.push(item);
     } else if (typeof current === 'object') {
-      const record = current as Record<string, unknown>;
-      bytes += 32;
-      const keys = Object.keys(record);
-      for (const key of keys) {
-        bytes += key.length * 2 + 16;
-        stack.push(record[key]);
+      // The projection reuses strings and objects from the native message, its
+      // resolved asset state, and its display parts; charge each retained value once.
+      const object = current as object;
+      if (seenObjects.has(object)) continue;
+      seenObjects.add(object);
+      if (Array.isArray(current)) {
+        const items: readonly unknown[] = current;
+        bytes += 32 + items.length * 8;
+        for (const item of items) stack.push(item);
+      } else {
+        const record = current as Record<string, unknown>;
+        bytes += 32;
+        const keys = Object.keys(record);
+        for (const key of keys) {
+          addString(key);
+          stack.push(record[key]);
+        }
       }
     }
   }
@@ -371,7 +384,6 @@ function snapshotAssetState(
 function cachedProjectionMatches(
   entry: CachedMessageProjection,
   message: Kilo2Message,
-  parentID: string | undefined,
   inputs: SessionProjectionInputs,
   assetURLs: Readonly<Record<string, string>> | undefined,
   unavailable: ReadonlySet<string> | undefined,
@@ -379,9 +391,6 @@ function cachedProjectionMatches(
 ): boolean {
   if (isExpiredProjection(entry, now)) return false;
   if (entry.message !== message) return false;
-  // An unresolved entry retains no projection, so classification does not depend on
-  // the parent its siblings assigned; every other entry is parent-sensitive.
-  if (parentID !== undefined && !entry.unresolved && entry.parentID !== parentID) return false;
   if (!sameSessionProjectionInputs(entry.inputs, inputs)) return false;
   for (const [index, key] of entry.assetKeys.entries()) {
     if (assetURLs?.[key] !== entry.assetURLs[index]) return false;
@@ -432,7 +441,7 @@ function maybePruneExpiredProjections(now: number): void {
   pruneExpiredProjections(now);
 }
 
-function evictCachedProjection(activeSessionID: string, generation: number): boolean {
+function evictInactiveCachedProjection(activeSessionID: string): boolean {
   // Prefer the oldest entry from an inactive session so the transcript being streamed
   // keeps its settled projections.
   for (const [sessionID, bucket] of projectionCache) {
@@ -442,16 +451,93 @@ function evictCachedProjection(activeSessionID: string, generation: number): boo
     removeCachedProjection(sessionID, bucket, oldest);
     return true;
   }
-  const bucket = projectionCache.get(activeSessionID);
-  if (!bucket) return false;
-  // Only an entry the current pass already served is safe to evict; evicting a later
-  // message would make every repeated pass miss the whole transcript again.
+  return false;
+}
+
+function evictOldestActiveCachedProjection(
+  sessionID: string,
+  bucket: Map<string, CachedMessageProjection>,
+  generation: number
+): boolean {
+  // A current-generation entry was already served in this pass, so evicting it cannot
+  // cause a later miss in the same pass. Keep stale entries that this pass will still
+  // reach rather than trading one future hit for a new entry.
   for (const [messageID, entry] of bucket) {
     if (entry.generation !== generation) continue;
-    removeCachedProjection(activeSessionID, bucket, messageID);
+    removeCachedProjection(sessionID, bucket, messageID);
     return true;
   }
   return false;
+}
+
+function evictForByteBudget(
+  sessionID: string,
+  bucket: Map<string, CachedMessageProjection>,
+  generation: number,
+  incomingBytes: number,
+  requiredBytes: number,
+  requiredCount: number
+): boolean {
+  const selected: [string, CachedMessageProjection][] = [];
+  let freedBytes = 0;
+  const select = (matches: (entry: CachedMessageProjection) => boolean): void => {
+    for (const [messageID, entry] of bucket) {
+      if (freedBytes >= requiredBytes && selected.length >= requiredCount) return;
+      if (!matches(entry)) continue;
+      selected.push([messageID, entry]);
+      freedBytes += entry.retainedBytes;
+    }
+  };
+  // Reclaim an oversized stale entry before it pins the smaller active working set.
+  select(entry => entry.generation !== generation && entry.retainedBytes > incomingBytes * 2);
+  // Entries the current pass already served are safe to evict without a later miss.
+  select(entry => entry.generation === generation);
+  // Fall back to any remaining stale entry when the served entries cannot make room.
+  select(entry => entry.generation !== generation && entry.retainedBytes <= incomingBytes * 2);
+  if (freedBytes < requiredBytes || selected.length < requiredCount) return false;
+  // Gate admission on the total working set displaced rather than on each entry:
+  // one huge message must not trade a cacheful of much smaller projections for
+  // itself, while a modest entry may displace several smaller entries together.
+  if (freedBytes * 4 < incomingBytes) return false;
+  for (const [messageID] of selected) {
+    removeCachedProjection(sessionID, bucket, messageID);
+  }
+  return true;
+}
+
+function ensureProjectionCacheRoom(
+  sessionID: string,
+  generation: number,
+  incomingBytes: number
+): boolean {
+  while (
+    projectionCacheSize >= NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES ||
+    projectionCacheBytes + incomingBytes > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES
+  ) {
+    if (evictInactiveCachedProjection(sessionID)) continue;
+    const bucket = projectionCache.get(sessionID);
+    if (!bucket || bucket.size === 0) return false;
+    const requiredBytes =
+      projectionCacheBytes + incomingBytes - NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES;
+    if (requiredBytes <= 0) {
+      if (!evictOldestActiveCachedProjection(sessionID, bucket, generation)) return false;
+      continue;
+    }
+    const requiredCount =
+      projectionCacheSize - NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES + 1;
+    if (
+      !evictForByteBudget(
+        sessionID,
+        bucket,
+        generation,
+        incomingBytes,
+        requiredBytes,
+        Math.max(requiredCount, 0)
+      )
+    )
+      return false;
+  }
+  return true;
 }
 
 function storeCachedProjection(
@@ -467,15 +553,9 @@ function storeCachedProjection(
     return;
   const retainedBytes = estimateRetainedValueBytes(entry);
   const existingBucket = projectionCache.get(sessionID);
-  if (existingBucket?.has(messageID))
-    removeCachedProjection(sessionID, existingBucket, messageID);
+  if (existingBucket?.has(messageID)) removeCachedProjection(sessionID, existingBucket, messageID);
   if (retainedBytes > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES) return;
-  while (
-    projectionCacheSize >= NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_ENTRIES ||
-    projectionCacheBytes + retainedBytes > NATIVE_CONVERSATION_PROJECTION_CACHE_MAX_BYTES
-  ) {
-    if (!evictCachedProjection(sessionID, generation)) return;
-  }
+  if (!ensureProjectionCacheRoom(sessionID, generation, retainedBytes)) return;
   let bucket = projectionCache.get(sessionID);
   if (!bucket) {
     bucket = new Map();
@@ -500,7 +580,6 @@ function pruneSessionProjections(sessionID: string, generation: number): void {
 function readCachedProjection(
   sessionID: string,
   message: Kilo2Message,
-  parentID: string | undefined,
   inputs: SessionProjectionInputs,
   assetURLs: Readonly<Record<string, string>> | undefined,
   unavailable: ReadonlySet<string> | undefined,
@@ -508,17 +587,9 @@ function readCachedProjection(
 ): CachedMessageProjection | undefined {
   const existing = projectionCache.get(sessionID)?.get(message.id);
   if (!existing) return undefined;
-  if (
-    cachedProjectionMatches(
-      existing,
-      message,
-      parentID,
-      inputs,
-      assetURLs,
-      unavailable,
-      now
-    )
-  )
+  // The parent is assigned by earlier siblings later in the pass, so only the
+  // parent-independent parts of the entry are validated here.
+  if (cachedProjectionMatches(existing, message, inputs, assetURLs, unavailable, now))
     return existing;
   if (isExpiredProjection(existing, now)) deleteCachedProjection(sessionID, message.id);
   return undefined;
@@ -547,6 +618,12 @@ type PendingClassification = {
   incomplete: boolean;
 };
 
+type ClassifiedMessage = CachedMessageProjection | PendingClassification;
+
+function isPendingClassification(value: ClassifiedMessage): value is PendingClassification {
+  return 'inspected' in value;
+}
+
 /** Shared native display boundary. It never opens a socket or owns replay/recovery. */
 export function readNativeConversation(state: NativeSessionState): NativeConversation {
   const now = Date.now();
@@ -569,7 +646,7 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
   // snapshot declared that key unavailable.
   const blockedIDs = new Set<string>();
   const incompleteReferencedIDs: string[] = [];
-  const pendingByMessage = new Map<Kilo2Message, PendingClassification>();
+  const classifications: ClassifiedMessage[] = [];
   // Classify every complete message before projecting any, so a message ID repeated
   // beside an unresolved sibling withholds both entries.
   for (const item of state.messages) {
@@ -583,7 +660,6 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
         ? readCachedProjection(
             cacheSessionID,
             nativeMessage,
-            undefined,
             inputs,
             state.assetURLs,
             unavailable,
@@ -593,6 +669,7 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
     let unresolved: boolean;
     let incomplete: boolean;
     if (cached) {
+      classifications.push(cached);
       unresolved = cached.unresolved;
       incomplete = cached.incomplete;
     } else {
@@ -602,7 +679,7 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
         state.assetURLs,
         unavailable
       );
-      pendingByMessage.set(nativeMessage, {
+      classifications.push({
         inspected,
         unresolved: classification.unresolved,
         incomplete: classification.incomplete,
@@ -619,32 +696,31 @@ export function readNativeConversation(state: NativeSessionState): NativeConvers
   let projectionFailed = false;
   let parentID = '';
   if (session && inputs && cacheSessionID !== undefined) {
+    let classificationIndex = 0;
     for (const item of state.messages) {
       const nativeMessage = item.message;
       if (item.incomplete) continue;
-      const cached = readCachedProjection(
-        cacheSessionID,
-        nativeMessage,
-        parentID,
-        inputs,
-        state.assetURLs,
-        unavailable,
-        now
-      );
-      const pending = pendingByMessage.get(nativeMessage);
-      let inspected = pending?.inspected;
-      let unresolved = cached ? cached.unresolved : (pending?.unresolved ?? false);
-      let incomplete = cached ? cached.incomplete : (pending?.incomplete ?? false);
-      if (!cached && !pending) {
-        if (!inspected) inspected = inspectKilo2Message(nativeMessage);
-        const classification = classifyKilo2Assets(
-          inspected.references,
-          state.assetURLs,
-          unavailable
-        );
-        unresolved = classification.unresolved;
-        incomplete = classification.incomplete;
+      const recorded = classifications[classificationIndex++];
+      let recordedCached: CachedMessageProjection | undefined;
+      let inspected: Kilo2InspectedMessage | undefined;
+      let unresolved: boolean;
+      let incomplete: boolean;
+      if (isPendingClassification(recorded)) {
+        inspected = recorded.inspected;
+        unresolved = recorded.unresolved;
+        incomplete = recorded.incomplete;
+      } else {
+        recordedCached = recorded;
+        unresolved = recorded.unresolved;
+        incomplete = recorded.incomplete;
       }
+      // The pass-1 lookup already validated message identity, session inputs, expiry
+      // and asset keys; only the sibling-assigned parent can still differ.
+      const cached =
+        recordedCached !== undefined &&
+        (recordedCached.unresolved || recordedCached.parentID === parentID)
+          ? recordedCached
+          : undefined;
       if (blockedIDs.has(nativeMessage.id)) {
         if (cached) {
           cached.generation = generation;

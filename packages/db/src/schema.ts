@@ -8173,6 +8173,16 @@ export const cli_sessions_v2 = pgTable(
     index('IDX_cli_sessions_v2_git_url_pr_number')
       .on(table.git_url, table.pr_number)
       .concurrently(),
+    // Supports the live-roster read and organization claim invalidation queries.
+    // Both filter by `kilo_user_id`, the exact `organization_id`, and
+    // `live_roster_claim_incarnation IS NOT NULL` without a `session_id`, so
+    // without this partial index PostgreSQL scans the user's full session
+    // history and heap-fetches every row. Unclaimed history stays out of the
+    // index. Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_live_roster')
+      .on(table.kilo_user_id, table.organization_id, table.live_roster_lease_expires_at)
+      .where(sql`${table.live_roster_claim_incarnation} IS NOT NULL`)
+      .concurrently(),
   ]
 );
 

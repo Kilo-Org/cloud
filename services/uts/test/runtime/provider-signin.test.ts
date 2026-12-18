@@ -2077,18 +2077,15 @@ describe('IdP-initiated SSO', () => {
   /** The card's form binding for `view` and the browser session the card was shown to. */
   function bindingFor(
     request: Request,
-    view: { connectionId: string; organizationId: string; domains: readonly string[] },
+    view: {
+      connectionId: string;
+      organizationId: string;
+      domains: readonly string[];
+      appOrganizationId: string;
+    },
     sessionId = 'anonymous'
   ): Promise<string> {
-    return idpConfirmationBinding(
-      {
-        connectionId: view.connectionId,
-        sessionId,
-        organizationId: view.organizationId,
-        domains: view.domains,
-      },
-      request
-    );
+    return idpConfirmationBinding({ ...view, sessionId }, request);
   }
 
   it('shows the connection card on a GET, with no session and no start', async () => {
@@ -2130,7 +2127,7 @@ describe('IdP-initiated SSO', () => {
     expect(location.origin + location.pathname).toBe('https://api.workos.com/sso/authorize');
     expect(location.searchParams.get('connection')).toBe('conn_1');
     expect(setCookies(result.response)[0]).toMatch(/^__Host-uts_flow_[0-9a-f]{16}=/);
-    expect(authorityReads).toBe(1);
+    expect(authorityReads).toBe(0);
     expect(calls).toMatchObject([
       {
         method: 'startFlow',
@@ -2138,12 +2135,13 @@ describe('IdP-initiated SSO', () => {
           provider: 'workos',
           ssoDomain: null,
           ssoConnectionId: CONNECTION,
-          ssoAuthority: authority,
           ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
           intent: { kind: 'sign_in' },
         },
       },
     ]);
+    const startInput = calls[0]?.input as Record<string, unknown> | undefined;
+    expect(startInput).not.toHaveProperty('ssoAuthority');
   });
 
   it('re-renders the card for a POST whose confirmation does not bind', async () => {
@@ -2215,9 +2213,7 @@ describe('IdP-initiated SSO', () => {
     };
     const { handoff, calls } = handoffWith({
       ssoAuthorityOf: async () => currentAuthority,
-      startFlow: async () => {
-        throw new Error('a stale card starts nothing');
-      },
+      startFlow: async () => ({ outcome: 'sso_changed' }),
     });
     const stale = await bindingFor(posted('203.0.113.28'), current);
     Object.assign(current, { organizationId: 'org_2', domains: ['new.example'] });
@@ -2229,7 +2225,12 @@ describe('IdP-initiated SSO', () => {
     if (result.status !== 'interaction') throw new Error('expected a fresh confirmation card');
     expect(result.response.status).toBe(200);
     expect(await result.response.text()).toContain('Continue with new.example SSO');
-    expect(calls).toEqual([]);
+    expect(calls).toMatchObject([
+      {
+        method: 'startFlow',
+        input: { ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] } },
+      },
+    ]);
   });
 
   it('starts nothing for a confirmation posted from another site', async () => {
@@ -2888,7 +2889,7 @@ describe('IdP-initiated SSO', () => {
     const { handoff, calls } = handoffWith({
       ssoAuthorityOf: async () => {
         cardReads += 1;
-        return cardReads === 1 ? authority : changedAuthority;
+        return changedAuthority;
       },
       startFlow: async () => ({ outcome: 'sso_changed' }),
     });
@@ -2899,6 +2900,7 @@ describe('IdP-initiated SSO', () => {
     const html = await result.response.text();
     expect(html).toContain('Continue with new.example SSO');
     expect(html).not.toContain(`Continue with ${DOMAIN} SSO`);
+    expect(cardReads).toBe(1);
     expect(result.response.headers.get('Set-Cookie')).toBeNull();
     expect(calls).toMatchObject([
       {

@@ -67,12 +67,6 @@ export type StartFlowInput = {
    */
   ssoConnectionId: string | null;
   /**
-   * The live authority the confirmation card was derived from, when the caller already read it for
-   * this request. Reused instead of a second identical live read; omitted by direct callers, which
-   * still resolve the connection's authority themselves.
-   */
-  ssoAuthority?: OrgAuthority | null;
-  /**
    * What that connection's confirmation card showed: the organization and verified domains the
    * employee confirmed. Re-checked inside the start's own statement; null for every start that
    * shows no card.
@@ -503,10 +497,8 @@ async function startAuthority(
   if (input.provider !== 'workos') return null;
   if (input.intent.kind === 'sign_in' && input.intent.cliOrgSso !== undefined) return null;
   if (sso === null) return { kind: 'unavailable' };
-  if (input.ssoConnectionId !== null) {
-    if (input.ssoAuthority !== undefined) return input.ssoAuthority;
+  if (input.ssoConnectionId !== null)
     return await ssoAuthorityForConnection(sso, input.ssoConnectionId);
-  }
   if (input.ssoDomain !== null) return await ssoAuthorityForDomain(sso, input.ssoDomain);
   return null;
 }

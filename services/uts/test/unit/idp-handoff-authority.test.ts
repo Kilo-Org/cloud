@@ -87,7 +87,10 @@ function postRequest(ip: string, binding: string): Request {
   });
 }
 
-function handoffWith(ssoAuthorityOf: (connectionId: string) => Promise<OrgAuthority | null>): {
+function handoffWith(
+  ssoAuthorityOf: (connectionId: string) => Promise<OrgAuthority | null>,
+  startFlow?: ProviderSignInStore['startFlow']
+): {
   handoff: ReturnType<typeof signInHandoff>;
   starts: StartFlowInput[];
 } {
@@ -95,7 +98,9 @@ function handoffWith(ssoAuthorityOf: (connectionId: string) => Promise<OrgAuthor
   const store: Partial<ProviderSignInStore> = {
     startFlow: async input => {
       starts.push(input);
-      return { outcome: 'started', workosConnectionId: CONNECTION };
+      return startFlow === undefined
+        ? { outcome: 'started', workosConnectionId: CONNECTION }
+        : await startFlow(input);
     },
   };
   const methods: SignInMethods = {
@@ -115,8 +120,33 @@ function handoffWith(ssoAuthorityOf: (connectionId: string) => Promise<OrgAuthor
   return { handoff: signInHandoff(deps, null), starts };
 }
 
+function rawSsoOf(current: () => OrgAuthority): SsoAuthority {
+  const sso: SsoAuthority = async () => {
+    const authority = current();
+    if (authority.kind !== 'ok') return { outcome: 'not_found' };
+    return {
+      outcome: 'ok',
+      appOrganizationId: authority.appOrganizationId,
+      orgName: authority.orgName,
+      workosOrganizationId: authority.workosOrganizationId,
+      workosConnectionIds: [...authority.workosConnectionIds],
+      workosConnectionId: authority.workosConnectionId,
+      verifiedDomains: [...authority.verifiedDomains],
+      enforcement: authority.enforcement,
+    };
+  };
+  return sso;
+}
+
+function identityStore(): IdentityStore {
+  return {
+    transaction: async <Result>(work: (tx: unknown) => Promise<Result>): Promise<Result> =>
+      work({ execute: async () => ({ rows: [] }) }),
+  } as unknown as IdentityStore;
+}
+
 describe('IdP-initiated SSO handoff authority', () => {
-  it('reuses the single live authority read on a valid confirmation POST', async () => {
+  it('verifies a valid confirmation POST without a pre-start authority read', async () => {
     let reads = 0;
     const { handoff, starts } = handoffWith(async () => {
       reads += 1;
@@ -132,23 +162,25 @@ describe('IdP-initiated SSO handoff authority', () => {
     const started = await handoff(postRequest('203.0.113.10', binding), pending);
     expect(started.status).toBe('interaction');
     if (started.status === 'interaction') expect(started.response.status).toBe(200);
-    expect(reads).toBe(1);
+    expect(reads).toBe(0);
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({
       provider: 'workos',
       ssoConnectionId: CONNECTION,
-      ssoAuthority: authority,
       ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
     });
+    expect(starts[0]).not.toHaveProperty('ssoAuthority');
   });
 
-  it('re-renders the fresh card when authority changes between the GET and the POST', async () => {
-    let current = authority;
-    let reads = 0;
-    const { handoff, starts } = handoffWith(async () => {
-      reads += 1;
+  it('re-renders the fresh card when the live authority changed before the start', async () => {
+    let current: OrgAuthority = authority;
+    let startRpcReads = 0;
+    const sso = rawSsoOf(() => {
+      startRpcReads += 1;
       return current;
     });
+    const providerStore = identityStoreProviderSignIn(identityStore(), sso);
+    const { handoff, starts } = handoffWith(async () => current, providerStore.startFlow);
     const shown = await handoff(getRequest('203.0.113.11'), pending);
     if (shown.status !== 'interaction') throw new Error('expected the confirmation card');
     const html = await shown.response.text();
@@ -156,15 +188,18 @@ describe('IdP-initiated SSO handoff authority', () => {
     if (binding === undefined) throw new Error('expected a confirmation binding');
 
     current = changedAuthority;
-    reads = 0;
+    startRpcReads = 0;
     const result = await handoff(postRequest('203.0.113.11', binding), pending);
     if (result.status !== 'interaction') throw new Error('expected the fresh card');
     expect(result.response.status).toBe(200);
     const fresh = await result.response.text();
     expect(fresh).toContain('Continue with new.example SSO');
     expect(fresh).not.toContain(`Continue with ${DOMAIN} SSO`);
-    expect(reads).toBe(1);
-    expect(starts).toEqual([]);
+    expect(startRpcReads).toBe(1);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]).toMatchObject({
+      ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
+    });
   });
 
   const fallbackCases: [string, OrgAuthority | null][] = [
@@ -197,26 +232,14 @@ describe('IdP-initiated SSO handoff authority', () => {
     expect(ssoConnectionCardOf({ kind: 'absent' }, CONNECTION)).toBeUndefined();
   });
 
-  it('falls back to a live authority read when startFlow omits ssoAuthority', async () => {
+  it('checks confirmations against the live authority on every start', async () => {
+    let current: OrgAuthority = authority;
     let rpcCalls = 0;
-    const sso: SsoAuthority = async () => {
+    const sso = rawSsoOf(() => {
       rpcCalls += 1;
-      return {
-        outcome: 'ok',
-        appOrganizationId: APP_ORG,
-        orgName: 'Example',
-        workosOrganizationId: 'org_1',
-        workosConnectionIds: [CONNECTION],
-        workosConnectionId: CONNECTION,
-        verifiedDomains: [DOMAIN],
-        enforcement: 'required',
-      };
-    };
-    const store = {
-      transaction: async <Result>(work: (tx: unknown) => Promise<Result>): Promise<Result> =>
-        work({ execute: async () => ({ rows: [] }) }),
-    } as unknown as IdentityStore;
-    const providerStore = identityStoreProviderSignIn(store, sso);
+      return current;
+    });
+    const providerStore = identityStoreProviderSignIn(identityStore(), sso);
     const base: StartFlowInput = {
       environment: config.environment,
       stateHash: new Uint8Array(32).fill(1),
@@ -225,17 +248,21 @@ describe('IdP-initiated SSO handoff authority', () => {
       intent: { kind: 'sign_in' },
       ssoDomain: null,
       ssoConnectionId: CONNECTION,
-      ssoConfirmed: null,
+      ssoConfirmed: { organizationId: 'org_1', domains: [DOMAIN] },
       returnTo: '/authorize?client_id=kilo-web',
     };
 
     expect((await providerStore.startFlow(base)).outcome).toBe('started');
     expect(rpcCalls).toBe(1);
 
-    rpcCalls = 0;
-    expect((await providerStore.startFlow({ ...base, ssoAuthority: authority })).outcome).toBe(
-      'started'
-    );
-    expect(rpcCalls).toBe(0);
+    for (const changed of [
+      changedAuthority,
+      { ...authority, verifiedDomains: [DOMAIN, 'new.example'] },
+    ]) {
+      current = changed;
+      rpcCalls = 0;
+      expect((await providerStore.startFlow(base)).outcome).toBe('sso_changed');
+      expect(rpcCalls).toBe(1);
+    }
   });
 });

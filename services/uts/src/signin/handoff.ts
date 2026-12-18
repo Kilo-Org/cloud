@@ -14,7 +14,6 @@ import {
 import type { AuthorizationHandoff, HandoffResult, PendingAuthorization } from '../oauth/authorize';
 import { classifyFailure } from '../oauth/errors';
 import { readBoundedText } from '../request-body';
-import type { OrgAuthority } from '../sso-authority/ports';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
 import { sha256 } from '../token/credentials';
 import type { SignInDeps } from './deps';
@@ -33,7 +32,12 @@ import {
 } from './pages';
 import type { SsoConfig } from './providers/config';
 import { type SsoConnectionCard, ssoConnectionCardOf } from './providers/flow-store';
-import { authorizationFormBinding, idpConfirmationBinding, isSameOriginPost } from './requests';
+import {
+  authorizationFormBinding,
+  idpConfirmationBinding,
+  isSameOriginPost,
+  readIdpConfirmation,
+} from './requests';
 import { sessionCookieValue } from './session';
 import { bindSignupJa4Cookie } from './signup/ja4';
 import type { BrowserSession } from './store';
@@ -54,10 +58,15 @@ export async function requestSession(
   return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
 }
 
+/**
+ * The generous bound on a card's form body: the token carries the organization's up to 100
+ * verified domains so the start can check them against the live authority.
+ */
+const IDP_CONFIRMATION_BODY_MAX = 64 * 1024;
+
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
 type IdpChoice = {
   card: SsoConnectionCard;
-  authority: OrgAuthority;
   binding: string;
   alternative: string;
 };
@@ -89,13 +98,10 @@ async function idpChoice(
     alternative.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
     return {
       card,
-      authority,
       binding: await idpConfirmationBinding(
         {
-          connectionId,
+          ...card,
           sessionId: session?.sessionId ?? 'anonymous',
-          organizationId: card.organizationId,
-          domains: card.domains,
         },
         request
       ),
@@ -118,69 +124,72 @@ function sessionMatchesConnection(session: BrowserSession, card: SsoConnectionCa
   );
 }
 
-/**
- * The answer a named connection shows before anything starts: a same-origin confirmation card on
- * a GET, and on its form's POST a re-validated start of exactly that connection's SSO flow. The
- * start re-checks the organization and verified domains the card showed: a change there re-renders
- * the card instead of starting WorkOS for authority the employee never confirmed.
- *
- * A POST whose confirmation does not bind re-renders the card for the state read now: the browser
- * signed into another issuer account, or the connection's organization or domains changed, between
- * the card and the click. Nothing starts from a stale card.
- *
- * A tile click reaches the issuer as a cross-site GET, so nothing starts without this page: a
- * third-party page cannot plant an attacker-organization session.
- */
-async function idpResponse(
-  request: Request,
-  deps: SignInDeps,
-  sso: Extract<SsoConfig, { status: 'on' }>,
-  choice: IdpChoice,
-  returnTo: string,
-  session: BrowserSession | null
-): Promise<Response | null> {
-  const signedIn = session !== null;
-  if (request.method === 'POST') {
-    if (!isSameOriginPost(request)) return null;
-    const body = await readBoundedText(request.body, 256);
-    const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
-    if (values.length === 1 && values[0] === choice.binding) {
-      const started = await beginConnectionFlow(
-        request,
-        deps.methods,
-        sso,
-        choice.card,
-        returnTo,
-        'page',
-        { authority: choice.authority }
-      );
-      if (started.kind === 'started') return started.response;
-      if (started.kind !== 'changed') return null;
-      // Authority sync changed the organization or domains between the card and its POST: show
-      // the card for what the connection is now, never start WorkOS for unshown authority.
-      const fresh = await idpChoice(request, deps, choice.card.connectionId, session);
-      if (fresh === null) return null;
-      return idpSsoPage({
-        domains: fresh.card.domains,
-        binding: fresh.binding,
-        alternative: fresh.alternative,
-        signedIn,
-      });
-    }
-    return idpSsoPage({
-      domains: choice.card.domains,
-      binding: choice.binding,
-      alternative: choice.alternative,
-      signedIn,
-    });
-  }
-  if (request.method !== 'GET') return null;
+function idpCardPage(choice: IdpChoice, signedIn: boolean): Response {
   return idpSsoPage({
     domains: choice.card.domains,
     binding: choice.binding,
     alternative: choice.alternative,
     signedIn,
   });
+}
+
+/**
+ * The confirmation card on a GET of a named connection's authorization request. A tile click
+ * reaches the issuer as a cross-site GET, so nothing starts without this page.
+ */
+function idpResponse(
+  request: Request,
+  choice: IdpChoice,
+  session: BrowserSession | null
+): Response | null {
+  if (request.method !== 'GET') return null;
+  return idpCardPage(choice, session !== null);
+}
+
+/**
+ * The same-origin POST of the IdP confirmation card. The posted token carries the card the
+ * employee saw, so the start re-reads the connection's live authority and checks the card against
+ * it: a change in organization or verified domains answers `changed` and re-renders the current
+ * card instead of starting WorkOS for authority the employee never confirmed. A token that no
+ * longer binds this request or session, or a card whose authority changed, shows the current card;
+ * any other start refusal reveals nothing.
+ *
+ * A tile click reaches the issuer as a cross-site GET, so nothing starts without this page: a
+ * third-party page cannot plant an attacker-organization session.
+ */
+async function idpPostResponse(
+  request: Request,
+  deps: SignInDeps,
+  sso: Extract<SsoConfig, { status: 'on' }>,
+  connectionId: string,
+  returnTo: string,
+  session: BrowserSession | null
+): Promise<Response | null> {
+  if (!isSameOriginPost(request)) return null;
+  const body = await readBoundedText(request.body, IDP_CONFIRMATION_BODY_MAX);
+  const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
+  if (values.length === 1) {
+    const confirmed = await readIdpConfirmation(
+      values[0],
+      session?.sessionId ?? 'anonymous',
+      request
+    );
+    if (confirmed !== null && confirmed.connectionId === connectionId) {
+      const started = await beginConnectionFlow(
+        request,
+        deps.methods,
+        sso,
+        confirmed,
+        returnTo,
+        'page'
+      );
+      if (started.kind === 'started') return started.response;
+      if (started.kind !== 'changed') return null;
+    }
+  }
+  const fresh = await idpChoice(request, deps, connectionId, session);
+  if (fresh === null) return null;
+  return idpCardPage(fresh, session !== null);
 }
 
 /**
@@ -459,8 +468,11 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
         anonymousWriteRetryAfter(address, 'sso_connection_lookup') === null
       );
     };
+    const cardLookupAllowed =
+      namedConnection !== undefined && ssoOn !== null && !namedPostRejected && cardLookupCharged();
+    const cardPostDeferred = cardLookupAllowed && cardPost;
     const choice =
-      namedConnection !== undefined && ssoOn !== null && !namedPostRejected && cardLookupCharged()
+      cardLookupAllowed && namedConnection !== undefined && !cardPost
         ? await idpChoice(request, deps, namedConnection, session)
         : null;
     // The named connection is authoritative: a session is reused only when it signed in through
@@ -472,7 +484,7 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
     const ordinaryOnly =
       explicitChoice ||
       namedPostRejected ||
-      (pending.ssoConnectionId !== undefined && choice === null);
+      (pending.ssoConnectionId !== undefined && !cardPostDeferred && choice === null);
     // Exactly one `mode=signup` asks for the create wording; anything else is dropped, before any
     // return path is built, so an invalid or repeated value never reaches it.
     const modes = url.searchParams.getAll(UTS_SIGNIN_MODE_PARAM);
@@ -528,14 +540,19 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
       !reuse ||
       (ssoFormHint !== null && pending.client.kind === 'first_party')
     ) {
-      if (!ordinaryOnly && choice !== null && ssoOn !== null) {
+      if (!ordinaryOnly && ssoOn !== null && (choice !== null || cardPostDeferred)) {
         // Keep `prompt=consent` in the stored flow so a cancelled or failed WorkOS attempt still
         // re-opens the confirmation card; `completedReturnPath` drops it only once sign-in succeeds.
         const requested = `${url.pathname}${url.search}`;
         const returnTo = returnPathOf(requested);
         if (returnTo !== requested)
           return tooLongSignInRequest(appSignInHref(deps.config.environment));
-        const response = await idpResponse(request, deps, ssoOn, choice, returnTo, session);
+        const response =
+          cardPostDeferred && namedConnection !== undefined
+            ? await idpPostResponse(request, deps, ssoOn, namedConnection, returnTo, session)
+            : choice === null
+              ? null
+              : idpResponse(request, choice, session);
         if (response !== null) return signInInteraction(request, pending, deps, returnTo, response);
       }
       // The ordinary page's own return target is this request without the connection hint, the

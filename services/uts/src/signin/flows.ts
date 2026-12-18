@@ -799,8 +799,7 @@ export async function beginConnectionFlow(
   sso: Extract<SsoConfig, { status: 'on' }>,
   target: SsoConnectionCard | CliOrgSsoBinding,
   returnTo: string,
-  answer: 'redirect' | 'page' = 'redirect',
-  options: { authority?: OrgAuthority | null } = {}
+  answer: 'redirect' | 'page' = 'redirect'
 ): Promise<ConnectionStart> {
   let start: FlowStart;
   if ('connectionId' in target) {
@@ -809,7 +808,6 @@ export async function beginConnectionFlow(
       intent: { kind: 'sign_in' },
       ssoDomain: null,
       ssoConnectionId: target.connectionId,
-      ssoAuthority: options.authority,
       ssoConfirmed: { organizationId: target.organizationId, domains: target.domains },
     });
   } else {
@@ -887,8 +885,6 @@ async function startStoredFlow(
     intent: FlowIntent;
     ssoDomain: string | null;
     ssoConnectionId: string | null;
-    /** The live authority the card was read from, reused by the store for this start. */
-    ssoAuthority?: OrgAuthority | null;
     /** The confirmed card's authority, re-checked by the store; null when no card was shown. */
     ssoConfirmed: { organizationId: string; domains: readonly string[] } | null;
   }
@@ -912,7 +908,6 @@ async function startStoredFlow(
         intent: params.intent,
         ssoDomain: params.ssoDomain,
         ssoConnectionId: params.ssoConnectionId,
-        ...(params.ssoAuthority === undefined ? {} : { ssoAuthority: params.ssoAuthority }),
         ssoConfirmed: params.ssoConfirmed,
         returnTo: params.returnTo,
       })

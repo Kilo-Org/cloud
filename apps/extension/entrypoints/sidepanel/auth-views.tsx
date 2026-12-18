@@ -121,7 +121,8 @@ export const SignedInView = ({
     grant.subject,
     grant.grantId,
     agentsOrgId,
-    mode === 'agents'
+    mode === 'agents',
+    auth.email
   );
 
   // Hydrate persisted panel mode on mount (async WXT storage).

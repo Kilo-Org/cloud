@@ -62,7 +62,8 @@ export const useOrgGrant = (
   accountId: string,
   personalGrantId: string,
   organizationId: string | null,
-  active = true
+  active = true,
+  loginHint?: string
 ): OrgGrantHandle => {
   const identityKey = organizationGrantKey(target, accountId, organizationId);
   const [result, setResult] = useState<OrgGrantResult>(() => ({
@@ -184,7 +185,8 @@ export const useOrgGrant = (
             } catch {
               return true;
             }
-          }
+          },
+          loginHint
         );
         if (capture.signal.aborted) {
           return;
@@ -214,7 +216,7 @@ export const useOrgGrant = (
         }
       }
     })();
-  }, [accountId, identityKey, organizationId, personalGrantId, target]);
+  }, [accountId, identityKey, loginHint, organizationId, personalGrantId, target]);
 
   return { grant: current.grant, onAuthorize, state: current.state };
 };

@@ -128,13 +128,14 @@ export function authorizationCode(
   return result.data.code;
 }
 
-// eslint-disable-next-line max-params -- the target, browser identity, device key, organization and abort signal are separate boundary inputs
+// eslint-disable-next-line max-params -- the target, browser identity, device key, organization, abort signal and login hint are separate boundary inputs
 export async function authorize(
   target: UtsTarget,
   identity: IdentityApi,
   keys: DeviceKeys,
   signal: AbortSignal,
-  organizationId?: string
+  organizationId?: string,
+  loginHint?: string
 ) {
   const redirect = identity.getRedirectURL(KILO_EXTENSION_CALLBACK_PATH);
   if (!acceptsCallback(target, redirect)) {
@@ -160,6 +161,10 @@ export async function authorize(
   }).toString();
   for (const resource of targetResources(target, scopes)) {
     url.searchParams.append('resource', resource);
+  }
+  const hint = loginHint?.trim();
+  if (hint !== undefined && hint !== '') {
+    url.searchParams.set('login_hint', hint);
   }
   signal.throwIfAborted();
   const callback = await identity

@@ -43,14 +43,21 @@ function callbackFor(target: UtsTarget, redirect: string) {
   };
 }
 
-async function authorizationUrl(target: UtsTarget, redirect: string, organizationId?: string) {
+// eslint-disable-next-line max-params -- mirrors authorize's optional organization and login hint
+async function authorizationUrl(
+  target: UtsTarget,
+  redirect: string,
+  organizationId?: string,
+  loginHint?: string
+) {
   const launch = vi.fn(callbackFor(target, redirect));
   const result = await authorize(
     target,
     { getRedirectURL: () => redirect, launchWebAuthFlow: launch },
     await generateDeviceKey(),
     new AbortController().signal,
-    organizationId
+    organizationId,
+    loginHint
   );
   const sent = new URL(String(launch.mock.calls[0]?.[0].url));
   return { launch, result, sent };
@@ -252,6 +259,23 @@ describe('browser authorization', () => {
     expect(sent.searchParams.getAll('resource')).toStrictEqual([
       ...targetResources(production, EXTENSION_ORG_AGENT_SCOPES),
     ]);
+  });
+
+  it('names the signed-in address as the login hint, trimmed', async () => {
+    const { sent } = await authorizationUrl(
+      production,
+      releaseChrome,
+      crypto.randomUUID(),
+      '  user@example.com '
+    );
+
+    expect(sent.searchParams.get('login_hint')).toBe('user@example.com');
+  });
+
+  it.each([undefined, '', '   '])('omits the login hint for %j', async loginHint => {
+    const { sent } = await authorizationUrl(production, releaseChrome, undefined, loginHint);
+
+    expect(sent.searchParams.has('login_hint')).toBe(false);
   });
 
   it('refuses the other environment’s callback identity before launching a browser', async () => {

@@ -2,7 +2,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { utsOrgAccessToken } from './uts-org-session';
 import { utsAccessToken } from './uts-session';
-import { cloudAgentScopeFor, trpcScopeFor, utsCredential } from './account-credential';
+import {
+  ORGANIZATION_STREAM_TICKET_PATH,
+  cloudAgentScopeFor,
+  trpcScopeFor,
+  utsCredential,
+} from './account-credential';
 import { UTS_TARGETS } from './uts-target';
 
 vi.mock('./uts-org-session', () => ({
@@ -76,6 +81,80 @@ describe('account credential', () => {
       UTS_TARGETS.production,
       'kilo-api:cloud-agent.sessions.read',
       expect.objectContaining({ account: { grantId: 'grant-1', subject: 'subject-1' } })
+    );
+  });
+
+  const organizationCredential = () =>
+    utsCredential(UTS_TARGETS.production, { grantId: 'grant-1', subject: 'subject-1' }, undefined, {
+      account: { grantId: 'org-grant-1', subject: 'subject-1' },
+      organizationId: '9a1f4c3e-6d82-4b57-8e90-2c3d4e5f6a7b',
+    });
+
+  it.each([
+    ['organizations.cloudAgentNext.getSession', 'kilo-api:cloud-agent.sessions.read'],
+    ['activeSessions.list', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.list', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.search', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.recentRepositories', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.get', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getWithRuntimeState', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getSessionMessages', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getSessionMessagesPage', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.rename', 'kilo-api:cloud-agent.sessions.write'],
+    ['cliSessionsV2.share', 'kilo-api:cloud-agent.sessions.write'],
+    ['cliSessionsV2.unshare', 'kilo-api:cloud-agent.sessions.write'],
+  ] as const)(
+    'sends the organization grant with exact scope for %s',
+    async (path, expectedScope) => {
+      expect(trpcScopeFor(path)).toBe(expectedScope);
+      await expect(organizationCredential().tokenFor(expectedScope, path)).resolves.toBe(
+        'org-token'
+      );
+    }
+  );
+
+  it('sends the organization grant with read scope for the stream ticket path', async () => {
+    await expect(
+      organizationCredential().tokenFor(
+        'kilo-api:cloud-agent.sessions.read',
+        ORGANIZATION_STREAM_TICKET_PATH
+      )
+    ).resolves.toBe('org-token');
+  });
+
+  it.each([
+    undefined,
+    'activeSessions.createWebTicket',
+    'activeSessions.listInstances',
+    'cliSessionsV2.delete',
+    'cliSessionsV2.getSharedSession',
+    'cloudAgentNext.getSession',
+    'modelPreferences.get',
+    'modelPreferences.setFavorites',
+  ])('keeps the personal grant for the personal-only %s', async path => {
+    await expect(
+      organizationCredential().tokenFor('kilo-api:cloud-agent.sessions.read', path)
+    ).resolves.toBe('personal-token');
+  });
+
+  it('keeps the personal grant for organization-bound paths without a selected organization', async () => {
+    const credential = utsCredential(UTS_TARGETS.production, {
+      grantId: 'grant-1',
+      subject: 'subject-1',
+    });
+    for (const path of [
+      'activeSessions.list',
+      'cliSessionsV2.list',
+      ORGANIZATION_STREAM_TICKET_PATH,
+    ]) {
+      // eslint-disable-next-line no-await-in-loop -- each assertion names its own path
+      await expect(credential.tokenFor(trpcScopeFor(path), path)).resolves.toBe('personal-token');
+    }
+  });
+
+  it('reads the organization-bound transcript page with the read scope', () => {
+    expect(trpcScopeFor('cliSessionsV2.getSessionMessagesPage')).toBe(
+      'kilo-api:cloud-agent.sessions.read'
     );
   });
 });

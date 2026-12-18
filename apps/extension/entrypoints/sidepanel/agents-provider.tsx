@@ -4,6 +4,7 @@ import type { JSX, ReactNode } from 'react';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { ExtensionUtsScope } from '@/src/shared/uts-scopes';
+import { ORGANIZATION_STREAM_TICKET_PATH } from '@/src/shared/account-credential';
 import type { AccountCredential } from '@/src/shared/account-credential';
 import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
@@ -53,7 +54,10 @@ export const ExtensionAgentsProvider = ({
   const ref = useRef<ExtensionAgentsBaseContextValue | null>(null);
   if (ref.current === null && isActive) {
     const store = createStore();
-    const getToken = (scope: ExtensionUtsScope): Promise<string> => credential.tokenFor(scope);
+    // An organization session's stream ticket is checked against that organization's grant.
+    const streamTicketPath = organizationId === null ? undefined : ORGANIZATION_STREAM_TICKET_PATH;
+    const getToken = (scope: ExtensionUtsScope): Promise<string> =>
+      credential.tokenFor(scope, streamTicketPath);
 
     const trpcClient = createExtensionTrpcClient({ apiBaseUrl, credential });
 

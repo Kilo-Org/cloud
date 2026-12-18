@@ -655,6 +655,40 @@ describe('MessageBubble failure footer', () => {
     expect(footerOf(tree)).not.toBeNull();
   });
 
+  it('states a first-send GitHub credential denial under the failed response', async () => {
+    const copy = 'GitHub did not issue a repository credential. Try again shortly.';
+    const tree = await renderBubbleWithHandlers(userMessage('m-github-denied'), {
+      deliveryState: { status: 'failed', error: copy, reason: 'execution' },
+      onRetryMessage: vi.fn<(message: StoredMessage) => void>(),
+      onCopyToComposer: vi.fn<(text: string) => void>(),
+    });
+
+    // No preparation row exists for a first send, so the footer is the only
+    // surface that can name the denial.
+    expect(findText(tree, t => t === copy)).toBe(true);
+    expect(findText(tree, t => t === 'The agent could not run this message.')).toBe(false);
+    expect(findElementByType(tree, 'Button', p => p.accessibilityLabel === 'Retry')).not.toBeNull();
+    expect(
+      findElementByType(tree, 'Button', p => p.accessibilityLabel === 'Copy to composer')
+    ).not.toBeNull();
+  });
+
+  it('leaves the denial to the failed preparation group that already states it', async () => {
+    const copy = 'GitHub did not issue a repository credential. Try again shortly.';
+    const tree = await renderBubbleWithHandlers(userMessage('m-github-denied-prep'), {
+      deliveryState: { status: 'failed', error: copy, reason: 'execution' },
+      failedPreparation: { ...FAILED_PREPARATION, safeError: copy },
+      onRetryMessage: vi.fn<(message: StoredMessage) => void>(),
+      onCopyToComposer: vi.fn<(text: string) => void>(),
+    });
+
+    // The group states the denial, so the footer keeps only its actions.
+    expect(findText(tree, t => t === copy)).toBe(false);
+    expect(findText(tree, t => t === 'Response failed')).toBe(false);
+    expect(findElementByType(tree, 'Button', p => p.accessibilityLabel === 'Retry')).not.toBeNull();
+    expect(footerOf(tree)).not.toBeNull();
+  });
+
   it('draws the failed preparation before the actions that recover from it', async () => {
     const tree = await renderBubbleWithHandlers(userMessage('m-prep-order'), {
       deliveryState: { status: 'failed', error: 'boom', reason: 'execution' },

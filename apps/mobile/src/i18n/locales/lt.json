@@ -2844,6 +2844,7 @@
       "errorPreparationTimeout": "Baigėsi aplinkos parengimo laikas",
       "errorWorkspaceSetupFailed": "Nepavyko sukonfigūruoti darbo srities",
       "errorCredentialUpgradeRequired": "Šiai sesijai trūksta reikiamos kredencialų atnaujinimo. Jei norite tęsti, pradėkite naują sesiją.",
+      "errorGithubInstallationTokenRejected": "GitHub neišdavė saugyklos kredencialo. Netrukus bandykite dar kartą.",
       "errorAgentUnavailable": "Agentas tapo neprieinamas",
       "errorBillingBlocked": "Smėliadėžės apmokėjimui reikia papildomų kreditų",
       "errorBillingUnavailable": "Smėliadėžės apmokėjimo ar pajėgumo patikra neprieinama. Netrukus bandykite dar kartą.",

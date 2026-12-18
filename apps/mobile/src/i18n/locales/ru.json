@@ -2230,6 +2230,7 @@
       "errorPreparationTimeout": "Истекло время подготовки окружения",
       "errorWorkspaceSetupFailed": "Не удалось настроить рабочее пространство",
       "errorCredentialUpgradeRequired": "В этом сеансе отсутствует необходимое обновление учётных данных. Начните новый сеанс, чтобы продолжить.",
+      "errorGithubInstallationTokenRejected": "GitHub не выдал учётные данные для репозитория. Повторите попытку позже.",
       "errorAgentUnavailable": "Агент стал недоступен",
       "errorBillingBlocked": "Для оплаты песочницы требуются дополнительные кредиты",
       "errorBillingUnavailable": "Проверка оплаты или ресурсов песочницы недоступна. Повторите попытку позже.",

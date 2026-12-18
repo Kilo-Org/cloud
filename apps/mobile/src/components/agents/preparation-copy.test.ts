@@ -152,6 +152,12 @@ describe('preparationErrorText', () => {
     expect(preparationErrorText('repository_access_failed', t)).toBe('Workspace setup failed');
   });
 
+  it('names a GitHub credential denial by its reason and by the sentence the API returns', () => {
+    const copy = 'GitHub did not issue a repository credential. Try again shortly.';
+    expect(preparationErrorText('github_installation_token_rejected', t)).toBe(copy);
+    expect(preparationErrorText(copy, t)).toBe(copy);
+  });
+
   it('names an unanswered sandbox service with existing connection copy, not its raw code', () => {
     expect(preparationErrorText('sandbox_unreachable', t)).toBe('The sandbox connection was lost');
   });
@@ -225,6 +231,10 @@ describe('splitFailureSentence', () => {
     for (const [code, key] of [
       ['container_limit_reached', 'agentChat.preparation.errorContainerLimitReached'],
       ['credential_upgrade_required', 'agentChat.preparation.errorCredentialUpgradeRequired'],
+      [
+        'github_installation_token_rejected',
+        'agentChat.preparation.errorGithubInstallationTokenRejected',
+      ],
     ] as const) {
       const catalogValue = i18n.getResource(tag, 'translation', key);
       expect(catalogValue, `${tag} did not load its own catalog`).toBeTypeOf('string');

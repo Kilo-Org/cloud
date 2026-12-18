@@ -2791,6 +2791,7 @@
       "errorPreparationTimeout": "Pregătirea mediului a expirat",
       "errorWorkspaceSetupFailed": "Configurarea spațiului de lucru a eșuat",
       "errorCredentialUpgradeRequired": "Această sesiune nu are o actualizare de credențial necesară. Porniți o sesiune nouă pentru a continua.",
+      "errorGithubInstallationTokenRejected": "GitHub nu a emis o credențial pentru depozit. Încercați din nou în scurt timp.",
       "errorAgentUnavailable": "Agentul a devenit indisponibil",
       "errorBillingBlocked": "Facturarea sandbox-ului necesită credite suplimentare",
       "errorBillingUnavailable": "Verificarea facturării sau a capacității sandbox-ului nu este disponibilă. Încercați din nou în scurt timp.",

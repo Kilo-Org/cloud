@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Undirbúningur umhverfis rann út á tíma",
       "errorWorkspaceSetupFailed": "Uppsetning vinnusvæðis mistókst",
       "errorCredentialUpgradeRequired": "Þessari setu vantar nauðsynlega uppfærslu á auðkennisréttindum. Byrjaðu nýja setu til að halda áfram.",
+      "errorGithubInstallationTokenRejected": "GitHub gaf ekki út auðkenni fyrir geymsluna. Reyndu aftur fljótlega.",
       "errorAgentUnavailable": "Agentinn varð ekki tiltækur",
       "errorBillingBlocked": "Greiðslur sandkassa krefjast viðbótarkredíta",
       "errorBillingUnavailable": "Ekki tókst að staðfesta greiðslu eða rýmd sandkassa. Reyndu aftur fljótlega.",

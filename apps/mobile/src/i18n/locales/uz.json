@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Muhitni tayyorlash vaqti tugadi",
       "errorWorkspaceSetupFailed": "Workspace sozlashda xatolik yuz berdi",
       "errorCredentialUpgradeRequired": "Bu sessiyada zarur kredensial yangilanishi yetishmayapti. Davom etish uchun yangi sessiya boshlang.",
+      "errorGithubInstallationTokenRejected": "GitHub repozitoriy uchun kredensial bermadi. Tez orada yana urinib ko'ring.",
       "errorAgentUnavailable": "Agent mavjud bo'lmay qoldi",
       "errorBillingBlocked": "Sandbox hisob-kitobi uchun qo'shimcha kreditlar talab qilinadi",
       "errorBillingUnavailable": "Sandbox hisob-kitobi yoki sig'imni tekshirish mavjud emas. Tez orada yana urinib ko'ring.",

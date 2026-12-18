@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Tidsgränsen för förberedelserna överskreds",
       "errorWorkspaceSetupFailed": "Konfigurationen av arbetsytan misslyckades",
       "errorCredentialUpgradeRequired": "Den här sessionen saknar en nödvändig uppgradering av inloggningsuppgifter. Starta en ny session för att fortsätta.",
+      "errorGithubInstallationTokenRejected": "GitHub utfärdade inga inloggningsuppgifter för repot. Försök igen inom kort.",
       "errorAgentUnavailable": "Agenten är inte längre tillgänglig",
       "errorBillingBlocked": "Fakturering för sandlådan kräver fler krediter",
       "errorBillingUnavailable": "Verifiering av fakturering eller kapacitet för sandlådan är inte tillgänglig. Försök igen inom kort.",

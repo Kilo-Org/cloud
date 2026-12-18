@@ -3,6 +3,8 @@ import { z } from 'zod';
 
 import { i18n } from '@/i18n';
 
+import { GITHUB_CREDENTIAL_DENIAL_KEY, isGithubCredentialDenial } from './preparation-copy';
+
 /**
  * Fixed, safe copy for a failed user-message delivery, keyed by the delivery
  * `reason`. Never surfaces raw provider or transport text.
@@ -409,9 +411,18 @@ export function selectMessageFailure(input: {
    * Defaults to true.
    */
   retryAvailable?: boolean;
+  /**
+   * Whether a failed preparation row for this turn already states the GitHub
+   * credential denial, so the footer does not show the same sentence twice.
+   * A first-send denial returns before any preparation row exists, so it
+   * defaults to false.
+   */
+  preparationStatesGithubCredentialDenial?: boolean;
 }): MessageFailure | null {
   const { deliveryState, info } = input;
   const retryAvailable = input.retryAvailable ?? true;
+  const preparationStatesGithubCredentialDenial =
+    input.preparationStatesGithubCredentialDenial ?? false;
 
   // A chat's own statements (a failed answer, a refused send) can also hang off
   // the words an answer had reached before it ended, which is an assistant row:
@@ -432,10 +443,20 @@ export function selectMessageFailure(input: {
     ) {
       const credits = deliveryState.reason === CREDITS_DELIVERY_REASON;
       const copy = DELIVERY_FAILURE_ROW[deliveryState.reason];
-      const detailKey =
-        deliveryState.reason === CHAT_RESPONSE_DELIVERY_REASON
-          ? deliveryState.detailKey
-          : copy.detailKey;
+      // The control plane names this denial in the failed send's own error. A
+      // first send fails before any preparation row exists, so the footer is
+      // the only place the sentence can appear there; when a preparation row
+      // already states it, the generic line stays and that row keeps the copy.
+      const namesGithubCredentialDenial =
+        deliveryState.reason === AGENT_EXECUTION_DELIVERY_REASON &&
+        !preparationStatesGithubCredentialDenial &&
+        isGithubCredentialDenial(deliveryState.error);
+      let detailKey: string | null = copy.detailKey;
+      if (deliveryState.reason === CHAT_RESPONSE_DELIVERY_REASON) {
+        detailKey = deliveryState.detailKey;
+      } else if (namesGithubCredentialDenial) {
+        detailKey = GITHUB_CREDENTIAL_DENIAL_KEY;
+      }
       return {
         kind: 'delivery',
         // Under an answer's words the row stays in the answer's column.

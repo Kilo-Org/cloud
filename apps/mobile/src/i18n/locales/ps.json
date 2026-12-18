@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "د چاپېریال چمتو کولو وخت تېر شو",
       "errorWorkspaceSetupFailed": "کار ځای چمتو کول ناکام شو",
       "errorCredentialUpgradeRequired": "دا ناسته د ننوتلو د معلوماتو اړین تازه کول نه لري. د دوام لپاره نوې ناسته پیل کړئ.",
+      "errorGithubInstallationTokenRejected": "GitHub د زېرمتون لپاره د ننوتلو معلومات ورنکړل. ډېر ژر بیا هڅه وکړئ.",
       "errorAgentUnavailable": "اجنټ د لاسرسي وړ نه شو",
       "errorBillingBlocked": "د سینډ بکس بیلینګ نور کریډیټونه غواړي",
       "errorBillingUnavailable": "د سینډ بکس بیلینګ یا ظرفیت تصدیق د لاسرسي وړ نه دی. ډېر ژر بیا هڅه وکړئ.",

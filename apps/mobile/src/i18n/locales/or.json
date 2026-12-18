@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "ପରିବେଶ ପ୍ରସ୍ତୁତିର ସମୟ ସମାପ୍ତ ହୋଇଗଲା",
       "errorWorkspaceSetupFailed": "ୱାର୍କସ୍ପେସ୍ ସେଟଅପ୍ ବିଫଳ ହେଲା",
       "errorCredentialUpgradeRequired": "ଏହି ସେସନ୍‌ରେ ଆବଶ୍ୟକୀୟ କ୍ରେଡେନ୍ସିଆଲ୍ ଅପଗ୍ରେଡ୍ ନାହିଁ। ଜାରି ରଖିବା ପାଇଁ ଏକ ନୂଆ ସେସନ୍ ଆରମ୍ଭ କରନ୍ତୁ।",
+      "errorGithubInstallationTokenRejected": "GitHub ରିପୋଜିଟୋରୀ ପାଇଁ କ୍ରେଡେନ୍ସିଆଲ୍ ଦେଇନାହିଁ। କିଛି ସମୟ ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",
       "errorAgentUnavailable": "ଏଜେଣ୍ଟ୍ ଉପଲବ୍ଧ ହେଲା ନାହିଁ",
       "errorBillingBlocked": "ସାଣ୍ଡବକ୍ସ ବିଲିଂ ପାଇଁ ଅତିରିକ୍ତ କ୍ରେଡିଟ୍ ଆବଶ୍ୟକ",
       "errorBillingUnavailable": "ସାଣ୍ଡବକ୍ସ ବିଲିଂ କିମ୍ବା କ୍ଷମତା ଯାଞ୍ଚ ଉପଲବ୍ଧ ନାହିଁ। କିଛି ସମୟ ପରେ ପୁଣି ଚେଷ୍ଟା କରନ୍ତୁ।",

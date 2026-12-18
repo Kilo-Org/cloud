@@ -2791,6 +2791,7 @@
       "errorPreparationTimeout": "La preparació de l'entorn ha excedit el temps",
       "errorWorkspaceSetupFailed": "Ha fallat la configuració de l'espai de treball",
       "errorCredentialUpgradeRequired": "Aquesta sessió no té una actualització de credencials necessària. Inicieu una sessió nova per continuar.",
+      "errorGithubInstallationTokenRejected": "GitHub no ha emès cap credencial per al dipòsit. Proveu-ho de nou d'aquí poc.",
       "errorAgentUnavailable": "L'agent ha deixat d'estar disponible",
       "errorBillingBlocked": "La facturació de l'entorn aïllat requereix crèdits addicionals",
       "errorBillingUnavailable": "La verificació de facturació o capacitat de l'entorn aïllat no està disponible. Proveu-ho de nou d'aquí poc.",

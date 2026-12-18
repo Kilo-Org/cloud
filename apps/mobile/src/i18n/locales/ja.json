@@ -2150,6 +2150,7 @@
       "errorPreparationTimeout": "環境の準備がタイムアウトしました",
       "errorWorkspaceSetupFailed": "ワークスペースのセットアップに失敗しました",
       "errorCredentialUpgradeRequired": "このセッションには必要な認証情報のアップグレードがありません。続行するには新しいセッションを開始してください。",
+      "errorGithubInstallationTokenRejected": "GitHub はリポジトリの認証情報を発行しませんでした。しばらくしてから再試行してください。",
       "errorAgentUnavailable": "エージェントが利用できなくなりました",
       "errorBillingBlocked": "サンドボックスの課金には追加クレジットが必要です",
       "errorBillingUnavailable": "サンドボックスの課金またはキャパシティの確認が利用できません。しばらくしてから再試行してください。",

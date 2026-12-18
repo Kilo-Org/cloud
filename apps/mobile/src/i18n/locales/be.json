@@ -2844,6 +2844,7 @@
       "errorPreparationTimeout": "Час падрыхтоўкі асяроддзя сышоў",
       "errorWorkspaceSetupFailed": "Памылка налады працоўнай прасторы",
       "errorCredentialUpgradeRequired": "У гэтым сеансе адсутнічае патрэбнае абнаўленне ўліковых дадзеных. Пачніце новы сеанс, каб працягнуць.",
+      "errorGithubInstallationTokenRejected": "GitHub не выдаў уліковыя даныя для рэпазітара. Паспрабуйце зноў праз хвіліну.",
       "errorAgentUnavailable": "Агент стаў недаступным",
       "errorBillingBlocked": "Аплата пясочніцы патрабуе дадатковых крэдытаў",
       "errorBillingUnavailable": "Праверка аплаты або ёмістасці пясочніцы недаступная. Паспрабуйце зноў праз хвіліну.",

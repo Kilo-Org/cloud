@@ -2695,6 +2695,7 @@
       "errorPreparationTimeout": "Ìmúrasílẹ̀ àyíká iṣẹ́ ti kọjá àkókò",
       "errorWorkspaceSetupFailed": "Ìṣètò ibi-iṣẹ́ kùnà",
       "errorCredentialUpgradeRequired": "Ìpàdé yìí kò ní ìgbéga ẹ̀rí-ìdánimọ̀ tí ó ṣe pàtàkì. Bẹ̀rẹ̀ ìpàdé tuntun láti tẹ̀síwájú.",
+      "errorGithubInstallationTokenRejected": "GitHub kò pèsè ẹ̀rí-ìdánimọ̀ fún ilé-ipamọ́. Tún gbìyànjú lẹ́yìn bí ọ̀kán díẹ̀.",
       "errorAgentUnavailable": "Agẹ́nti náà kò sí mọ́",
       "errorBillingBlocked": "Ìsanwó sandbox ń béèrè kiredì àfikún",
       "errorBillingUnavailable": "Ìsanwó sandbox tàbí ìfọwọ́sí agbára kò sí. Tún gbìyànjú lẹ́yìn bí ọ̀kán díẹ̀.",

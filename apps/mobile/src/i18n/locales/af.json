@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Omgewingsvoorbereiding se tyd het uitgeloop",
       "errorWorkspaceSetupFailed": "Werkruimte-opstelling het misluk",
       "errorCredentialUpgradeRequired": "Hierdie sessie kort 'n vereiste geloofsbriefopgradering. Begin 'n nuwe sessie om voort te gaan.",
+      "errorGithubInstallationTokenRejected": "GitHub het nie 'n bewaarplekgeloofsbrief uitgereik nie. Probeer binnekort weer.",
       "errorAgentUnavailable": "Die agent is nie meer beskikbaar nie",
       "errorBillingBlocked": "Sandbox-fakturering vereis addisionele krediete",
       "errorBillingUnavailable": "Sandbox-fakturering of kapasiteitsverifikasie is nie beskikbaar nie. Probeer binnekort weer.",

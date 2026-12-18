@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Qophiin naannoo yeroon dhaafe",
       "errorWorkspaceSetupFailed": "Qophiin iddoo hojii hin milkoofne",
       "errorCredentialUpgradeRequired": "Sessiin kun fooyyessaa ragaa barbaachisaa dhaba. Itti fufuuf sessii haaraa banadhu.",
+      "errorGithubInstallationTokenRejected": "GitHub ragaa mirkaneessaa repozitorii hin kennine. Xiqqoo booda irra deebi'ii yaali.",
       "errorAgentUnavailable": "Ageentiin hin argamu ta'e",
       "errorBillingBlocked": "Kaffaltiin saandiboksi kiridiitii dabalataa barbaachisa",
       "errorBillingUnavailable": "Mirkaneessiin kaffaltii ykn dandeettii saandiboksi hin argamu. Xiqqoo booda irra deebi'ii yaali.",

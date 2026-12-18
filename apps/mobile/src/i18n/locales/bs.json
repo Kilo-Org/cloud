@@ -2791,6 +2791,7 @@
       "errorPreparationTimeout": "Vrijeme za pripremu okruženja je isteklo",
       "errorWorkspaceSetupFailed": "Podešavanje radnog prostora nije uspjelo",
       "errorCredentialUpgradeRequired": "Ovoj sesiji nedostaje potrebna nadogradnja vjerodajnica. Pokrenite novu sesiju za nastavak.",
+      "errorGithubInstallationTokenRejected": "GitHub nije izdao vjerodajnicu za repozitorij. Pokušajte ponovo uskoro.",
       "errorAgentUnavailable": "Agent više nije dostupan",
       "errorBillingBlocked": "Naplata sandboxa zahtijeva dodatne kredite",
       "errorBillingUnavailable": "Provjera naplate ili kapaciteta sandboxa nije dostupna. Pokušajte ponovo uskoro.",

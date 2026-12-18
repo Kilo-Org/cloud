@@ -32,6 +32,7 @@ import {
 import { partRendersContent, userBubbleRendersContent } from './message-visibility';
 import { PartRenderer } from './part-renderer';
 import { firstHumanText, humanTextParts, isFilePart } from './part-types';
+import { isGithubCredentialDenial } from './preparation-copy';
 import { PreparationGroup } from './preparation-group';
 import { groupMessageParts } from './session-tool-run';
 import { CondensedToolRunRow } from './tool-run-rows';
@@ -219,7 +220,12 @@ function MessageBubbleImpl({
   // failure, Add credits. A caller that already knows the session cannot accept
   // a re-send passes `retryAvailable: false`: the footer then still states the
   // failure, with no action that could not act.
-  const failure = selectMessageFailure({ deliveryState, info: message.info, retryAvailable });
+  const failure = selectMessageFailure({
+    deliveryState,
+    info: message.info,
+    retryAvailable,
+    preparationStatesGithubCredentialDenial: isGithubCredentialDenial(failedPreparation?.safeError),
+  });
   // A turn whose preparation failed states that failure in its preparation
   // group, with the stage and the reason. The generic response-failure
   // statement would state the same turn again, so only the statement goes: the

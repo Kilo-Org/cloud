@@ -2844,6 +2844,7 @@
       "errorPreparationTimeout": "Vypršal časový limit prípravy prostredia",
       "errorWorkspaceSetupFailed": "Nastavenie pracovného priestoru zlyhalo",
       "errorCredentialUpgradeRequired": "Táto relácia nemá vyžadované zvýšenie poverení. Pokračujte spustením novej relácie.",
+      "errorGithubInstallationTokenRejected": "GitHub nevydal poverenie pre repozitár. Skúste to znova o chvíľu.",
       "errorAgentUnavailable": "Agent prestal byť dostupný",
       "errorBillingBlocked": "Vyúčtovanie sandboxu vyžaduje ďalšie kredity",
       "errorBillingUnavailable": "Overenie vyúčtovania alebo kapacity sandboxu nie je dostupné. Skúste to znova o chvíľu.",

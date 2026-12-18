@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "مهلت آماده‌سازی محیط به پایان رسید",
       "errorWorkspaceSetupFailed": "راه‌اندازی فضای کار ناموفق بود",
       "errorCredentialUpgradeRequired": "برای این نشست ارتقای احراز هویت مورد نیاز است. برای ادامه، نشست جدیدی را شروع کنید.",
+      "errorGithubInstallationTokenRejected": "GitHub برای مخزن اعتبارنامه‌ای صادر نکرد. به‌زودی دوباره تلاش کنید.",
       "errorAgentUnavailable": "دستیار در دسترس نیست",
       "errorBillingBlocked": "صورتحساب سندباکس نیازمند اعتبار بیشتر است",
       "errorBillingUnavailable": "بررسی صورتحساب یا ظرفیت سندباکس در دسترس نیست. به‌زودی دوباره تلاش کنید.",

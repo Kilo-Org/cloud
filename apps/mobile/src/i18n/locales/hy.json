@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "Միջավայրի նախապատրաստման ժամանակը սպառվեց",
       "errorWorkspaceSetupFailed": "Աշխատատարածքի կարգավորումը ձախողվեց",
       "errorCredentialUpgradeRequired": "Այս նստաշրջանը չունի պահանջվող հավատարմագրի թարմացումը։ Շարունակելու համար սկսեք նոր նստաշրջան։",
+      "errorGithubInstallationTokenRejected": "GitHub-ը ռեպոզիտորիայի համար հավատարմագիր չի տրամադրել։ Փորձեք կրկին շուտով։",
       "errorAgentUnavailable": "Գործակալը անհասանելի դարձավ",
       "errorBillingBlocked": "Ավազարկղի վճարման համար լրացուցիչ կրեդիտներ են անհրաժեշտ",
       "errorBillingUnavailable": "Ավազարկղի վճարման կամ հզորության ստուգումը անհասանելի է։ Փորձեք կրկին շուտով։",

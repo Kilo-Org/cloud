@@ -2690,6 +2690,7 @@
       "errorPreparationTimeout": "การเตรียมสภาพแวดล้อมหมดเวลา",
       "errorWorkspaceSetupFailed": "ตั้งค่าพื้นที่ทำงานไม่สำเร็จ",
       "errorCredentialUpgradeRequired": "เซสชันนี้ขาดการอัปเกรดข้อมูลรับรองที่จำเป็น เริ่มเซสชันใหม่เพื่อดำเนินการต่อ",
+      "errorGithubInstallationTokenRejected": "GitHub ไม่ได้ออกข้อมูลรับรองสำหรับรีโพซิทอรี ลองอีกครั้งในอีกไม่ช้า",
       "errorAgentUnavailable": "เอเจนต์ไม่พร้อมใช้งาน",
       "errorBillingBlocked": "การเรียกเก็บเครดิตแซนด์บ็อกซ์ต้องใช้เครดิตเพิ่มเติม",
       "errorBillingUnavailable": "ไม่สามารถตรวจสอบการเรียกเก็บเครดิตหรือความจุของแซนด์บ็อกซ์ได้ ลองอีกครั้งในอีกไม่ช้า",

@@ -2095,6 +2095,7 @@
       "errorPreparationTimeout": "Délai de préparation de l'environnement dépassé",
       "errorWorkspaceSetupFailed": "Échec de la configuration de l'espace de travail",
       "errorCredentialUpgradeRequired": "Cette session nécessite une mise à niveau d'identifiants. Démarrez une nouvelle session pour continuer.",
+      "errorGithubInstallationTokenRejected": "GitHub n'a pas émis d'identifiant pour le dépôt. Réessayez dans quelques instants.",
       "errorAgentUnavailable": "L'agent n'est plus disponible",
       "errorBillingBlocked": "La facturation du bac à sable nécessite des crédits supplémentaires",
       "errorBillingUnavailable": "La vérification de la facturation ou de la capacité du bac à sable est indisponible. Réessayez dans quelques instants.",

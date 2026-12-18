@@ -100,6 +100,7 @@ const CLOUD_AGENT_READ_PROCEDURES = {
   'cliSessionsV2.getSessionMessagesPage': true,
   'cliSessionsV2.getWithRuntimeState': true,
   'cliSessionsV2.list': true,
+  'cliSessionsV2.recentRepositories': true,
   'cliSessionsV2.search': true,
   'cloudAgentNext.getSession': true,
   'cloudAgentNext.getSessionMessages': true,

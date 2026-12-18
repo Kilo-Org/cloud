@@ -91,26 +91,35 @@ describe('account credential', () => {
     });
 
   it.each([
-    'organizations.cloudAgentNext.getSession',
-    'activeSessions.list',
-    'cliSessionsV2.list',
-    'cliSessionsV2.search',
-    'cliSessionsV2.recentRepositories',
-    'cliSessionsV2.get',
-    'cliSessionsV2.getWithRuntimeState',
-    'cliSessionsV2.getSessionMessages',
-    'cliSessionsV2.getSessionMessagesPage',
-    'cliSessionsV2.rename',
-    'cliSessionsV2.share',
-    'cliSessionsV2.unshare',
-    ORGANIZATION_STREAM_TICKET_PATH,
-  ])('sends the organization grant for the organization-bound %s', async path => {
-    await expect(organizationCredential().tokenFor(trpcScopeFor(path), path)).resolves.toBe(
-      'org-token'
-    );
-    expect(['kilo-api:cloud-agent.sessions.read', 'kilo-api:cloud-agent.sessions.write']).toContain(
-      trpcScopeFor(path)
-    );
+    ['organizations.cloudAgentNext.getSession', 'kilo-api:cloud-agent.sessions.read'],
+    ['activeSessions.list', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.list', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.search', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.recentRepositories', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.get', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getWithRuntimeState', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getSessionMessages', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.getSessionMessagesPage', 'kilo-api:cloud-agent.sessions.read'],
+    ['cliSessionsV2.rename', 'kilo-api:cloud-agent.sessions.write'],
+    ['cliSessionsV2.share', 'kilo-api:cloud-agent.sessions.write'],
+    ['cliSessionsV2.unshare', 'kilo-api:cloud-agent.sessions.write'],
+  ] as const)(
+    'sends the organization grant with exact scope for %s',
+    async (path, expectedScope) => {
+      expect(trpcScopeFor(path)).toBe(expectedScope);
+      await expect(organizationCredential().tokenFor(expectedScope, path)).resolves.toBe(
+        'org-token'
+      );
+    }
+  );
+
+  it('sends the organization grant with read scope for the stream ticket path', async () => {
+    await expect(
+      organizationCredential().tokenFor(
+        'kilo-api:cloud-agent.sessions.read',
+        ORGANIZATION_STREAM_TICKET_PATH
+      )
+    ).resolves.toBe('org-token');
   });
 
   it.each([

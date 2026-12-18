@@ -11,6 +11,7 @@ import {
   statfsSync,
   writeFileSync,
 } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type {
   ControlDiagnosticFields,
@@ -1143,6 +1144,50 @@ export function writeOomScoreAdj(pid: number, value: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function isGoneProcessError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    'code' in error &&
+    (error.code === 'ENOENT' || error.code === 'ESRCH')
+  );
+}
+
+/**
+ * Keeps the OOM score at `value` without rewriting steady-state processes.
+ * Returns false only for a real failure; a process that disappeared mid-sweep
+ * is treated as already settled so the sweep does not report a spurious error.
+ */
+export async function ensureOomScoreAdj(
+  pid: number,
+  value: string,
+  options: string | { procRoot?: string; verify?: () => Promise<boolean> } = '/proc'
+): Promise<boolean> {
+  const procRoot = typeof options === 'string' ? options : (options.procRoot ?? '/proc');
+  const verify = typeof options === 'string' ? undefined : options.verify;
+  const file = path.join(procRoot, String(pid), 'oom_score_adj');
+  try {
+    if ((await readFile(file, 'utf8')).trim() === value) return true;
+  } catch (error) {
+    return isGoneProcessError(error);
+  }
+  if (verify) {
+    let matches = false;
+    try {
+      matches = await verify();
+    } catch {
+      matches = false;
+    }
+    if (!matches) return true;
+  }
+  try {
+    await writeFile(file, value);
+    return true;
+  } catch (error) {
+    return isGoneProcessError(error);
   }
 }
 

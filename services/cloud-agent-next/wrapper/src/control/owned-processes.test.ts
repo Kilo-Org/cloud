@@ -1,6 +1,11 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  confirmedWorkloadMembers,
   isKernelThread,
+  migrateWorkloadProcesses,
   PF_KTHREAD,
   processIdentity,
   scanProcessIdentities,
@@ -99,6 +104,117 @@ describe('process identity scan', () => {
         readFile: async () => '1 (node) malformed',
       })
     ).rejects.toThrow('Process identity unavailable');
+  });
+});
+
+describe('workload process migration', () => {
+  const entry = (pid: number) => ({ pid, ppid: 1, argv: ['tool'] });
+
+  it('confirms a batch of migrated pids with one cgroup.procs read', async () => {
+    const written: number[] = [];
+    let reads = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12, 13],
+      table: new Map([11, 12, 13].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: pid => written.push(pid),
+      readMembers: async () => {
+        reads += 1;
+        return written;
+      },
+      identityMatches: async () => true,
+    });
+
+    expect(written).toEqual([11, 12, 13]);
+    expect(reads).toBe(1);
+    expect(migrated).toBe(3);
+  });
+
+  it('reads no membership when no pid was written', async () => {
+    let reads = 0;
+    let writes = 0;
+    const migrated = await migrateWorkloadProcesses({
+      pids: [11, 12],
+      table: new Map([11, 12].map(pid => [pid, entry(pid)])),
+      members: new Set(),
+      procRoot: '/proc',
+      write: () => {
+        writes += 1;
+      },
+      readMembers: async () => {
+        reads += 1;
+        return [];
+      },
+      identityMatches: async () => false,
+    });
+
+    expect(reads).toBe(0);
+    expect(writes).toBe(0);
+    expect(migrated).toBe(0);
+  });
+
+  it('re-checks identity freshly after an awaited OOM score update before writing', async () => {
+    const procRoot = mkdtempSync(join(tmpdir(), 'owned-processes-'));
+    try {
+      const dir = join(procRoot, '11');
+      mkdirSync(dir);
+      writeFileSync(join(dir, 'oom_score_adj'), '-1000\n');
+      let checks = 0;
+      const written: number[] = [];
+      await migrateWorkloadProcesses({
+        pids: [11],
+        table: new Map([[11, entry(11)]]),
+        members: new Set(),
+        procRoot,
+        write: pid => written.push(pid),
+        readMembers: async () => [],
+        identityMatches: async () => {
+          checks += 1;
+          return checks === 1;
+        },
+        oomScoreAdj: '0',
+      });
+
+      expect(checks).toBe(2);
+      expect(written).toEqual([]);
+    } finally {
+      rmSync(procRoot, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('confirmed workload members', () => {
+  const entry = (pid: number, argv: string[]) => ({ pid, ppid: 1, argv });
+
+  it('drops a recycled pid that left the cgroup before the process table was read', () => {
+    const table = new Map([
+      [10, entry(10, ['root'])],
+      [20, entry(20, ['unrelated'])],
+      [21, entry(21, ['tool'])],
+    ]);
+    const confirmed = confirmedWorkloadMembers({
+      pids: [10, 20, 21],
+      confirmedPids: new Set([10, 21]),
+      table,
+      rootPid: 10,
+    });
+
+    expect(confirmed.pids).toEqual([10, 21]);
+    expect([...confirmed.table.keys()]).toEqual([10, 21]);
+  });
+
+  it('keeps the root even when it is not itself a cgroup member', () => {
+    const table = new Map([[21, entry(21, ['tool'])]]);
+    const confirmed = confirmedWorkloadMembers({
+      pids: [10, 21],
+      confirmedPids: new Set([21]),
+      table,
+      rootPid: 10,
+    });
+
+    expect(confirmed.pids).toEqual([10, 21]);
+    expect([...confirmed.table.keys()]).toEqual([21]);
   });
 });
 

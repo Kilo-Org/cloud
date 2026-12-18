@@ -8,11 +8,13 @@ import {
   parseToolCgroupConfig,
   pidStillMatches,
   readMemTotalBytes,
+  readProcessEntries,
   readProcessTable,
   startToolCgroup,
   ToolCgroupManager,
   type ToolCgroupConfig,
 } from './tool-cgroup';
+import { ensureOomScoreAdj } from './control/workload-cgroup';
 
 const MEM_TOTAL_KB = 6333912;
 
@@ -199,6 +201,69 @@ describe('isKiloServerProcess', () => {
     // 'serve' must immediately follow the binary, not just appear somewhere in argv
     expect(isKiloServerProcess(['/usr/local/bin/kilo', '--flag', 'serve'])).toBe(false);
     expect(isKiloServerProcess([])).toBe(false);
+  });
+});
+
+describe('readProcessEntries', () => {
+  it('reads only the requested pids', async () => {
+    const table = await readProcessEntries(makeProcRoot(PROCESS_TREE), [103, 105]);
+    expect([...table.keys()].sort((a, b) => a - b)).toEqual([103, 105]);
+    expect(table.get(105)).toEqual({ pid: 105, ppid: 100, argv: ['git', 'commit', '-m', 'x'] });
+  });
+
+  it('does no filesystem work for an empty pid list', async () => {
+    expect((await readProcessEntries(join(makeTempDir(), 'missing'), [])).size).toBe(0);
+  });
+});
+
+describe('ensureOomScoreAdj', () => {
+  it('writes asynchronously only when the value changes', async () => {
+    const procRoot = makeTempDir();
+    const dir = join(procRoot, '42');
+    mkdirSync(dir);
+    const file = join(dir, 'oom_score_adj');
+    writeFileSync(file, '-1000\n');
+    let verifies = 0;
+
+    expect(
+      await ensureOomScoreAdj(42, '-1000', {
+        procRoot,
+        verify: async () => {
+          verifies += 1;
+          return true;
+        },
+      })
+    ).toBe(true);
+    expect(verifies).toBe(0);
+    expect(readFileSync(file, 'utf8')).toBe('-1000\n');
+
+    expect(
+      await ensureOomScoreAdj(42, '0', {
+        procRoot,
+        verify: async () => {
+          verifies += 1;
+          return true;
+        },
+      })
+    ).toBe(true);
+    expect(verifies).toBe(1);
+    expect(readFileSync(file, 'utf8')).toBe('0');
+  });
+
+  it('does not write when identity verification fails', async () => {
+    const procRoot = makeTempDir();
+    const dir = join(procRoot, '42');
+    mkdirSync(dir);
+    const file = join(dir, 'oom_score_adj');
+    writeFileSync(file, '-1000\n');
+
+    expect(
+      await ensureOomScoreAdj(42, '0', {
+        procRoot,
+        verify: async () => false,
+      })
+    ).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe('-1000\n');
   });
 });
 

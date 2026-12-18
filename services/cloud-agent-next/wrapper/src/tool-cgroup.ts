@@ -204,21 +204,30 @@ async function readProcessEntry(procRoot: string, pid: number): Promise<ProcessE
   }
 }
 
-/** Async so the periodic sweep never blocks the wrapper's single event-loop thread. */
-export async function readProcessTable(procRoot: string): Promise<Map<number, ProcessEntry>> {
+/** Reads only the requested process entries, avoiding a container-wide /proc scan. */
+export async function readProcessEntries(
+  procRoot: string,
+  pids: Iterable<number>
+): Promise<Map<number, ProcessEntry>> {
   const table = new Map<number, ProcessEntry>();
-  let names: string[];
-  try {
-    names = await readdir(procRoot);
-  } catch {
-    return table;
-  }
-  const pids = names.filter(name => /^\d+$/.test(name)).map(name => parseInt(name, 10));
-  const entries = await Promise.all(pids.map(pid => readProcessEntry(procRoot, pid)));
+  const uniquePids = [...new Set(pids)];
+  const entries = await Promise.all(uniquePids.map(pid => readProcessEntry(procRoot, pid)));
   for (const entry of entries) {
     if (entry) table.set(entry.pid, entry);
   }
   return table;
+}
+
+/** Async so the periodic sweep never blocks the wrapper's single event-loop thread. */
+export async function readProcessTable(procRoot: string): Promise<Map<number, ProcessEntry>> {
+  let names: string[];
+  try {
+    names = await readdir(procRoot);
+  } catch {
+    return new Map();
+  }
+  const pids = names.filter(name => /^\d+$/.test(name)).map(name => parseInt(name, 10));
+  return readProcessEntries(procRoot, pids);
 }
 
 /** Basenames of the real kilo server entrypoint (script or re-exec shim). */

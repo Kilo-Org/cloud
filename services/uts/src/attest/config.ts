@@ -14,21 +14,24 @@ import {
 } from './play-integrity';
 
 /**
- * Attestation configuration from the Worker's vars and one runtime secret (names only here; README
- * "Mobile attestation" gives where each value comes from). `kilo-mobile` is served only where every
- * value is set and valid. Anything less refuses the client: in production whatever is
+ * Attestation configuration from the Worker's vars plus Play Integrity auth (names only here;
+ * README "Mobile attestation" gives where each value comes from). `kilo-mobile` is served only
+ * where every value is set and valid. Anything less refuses the client: in production whatever is
  * set, and in development as soon as one var is set. The vars are the switch: development with
  * none of them set serves the client without attestation, for the local tests (decision Q67),
- * whatever the secret holds. With a var set and no usable STS bundle the config is `unavailable`:
- * the client is still sent to sign in, and its code exchange answers 503 until the bundle comes
- * back.
+ * whatever the secret holds. Production prefers the `PLAY_INTEGRITY_GCP` Cloudflare
+ * `federated_credentials` binding without requiring an STS bundle; without that binding (dev/test
+ * stand-ins or fallback), a var set with no usable STS bundle makes the config `unavailable` (the
+ * client is sent to sign in, and its code exchange answers 503 until the bundle comes back).
  *
  * Vars (plain): `ATTEST_APPLE_TEAM_ID`, `ATTEST_APPLE_BUNDLE_ID`,
  * `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`, `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` (comma-separated
  * SHA-256 digests of the accepted app signing certificates).
- * Secret: `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` (the service account's JSON key file), from
- * the UTS STS bundle (src/secrets.ts).
- * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin.
+ * Binding (production): `PLAY_INTEGRITY_GCP` Cloudflare GCP Workload Identity Federation binding.
+ * Secret (non-federated fallback / local stand-in): `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`
+ * (the service account's JSON key file), from the UTS STS bundle (src/secrets.ts).
+ * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin
+ * (refused whenever `PLAY_INTEGRITY_GCP` is bound).
  */
 
 const REQUIRED_VAR_NAMES = [

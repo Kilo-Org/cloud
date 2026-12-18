@@ -282,12 +282,23 @@ export function playIntegrityDecoder(deps: {
         GOOGLE_CALL_TIMEOUT_MS
       );
     } catch (error) {
+      const federatedCode =
+        auth.kind === 'federated' && error instanceof Error
+          ? (/^(gcp_[a-z0-9_]+)/.exec(error.message)?.[1] ?? null)
+          : null;
       console.error(
         JSON.stringify({
           event: 'uts.attestation.play_decode_failed',
           error: error instanceof Error ? error.name : 'unknown',
+          ...(federatedCode !== null ? { code: federatedCode } : {}),
         })
       );
+      if (
+        federatedCode !== null &&
+        (federatedCode.endsWith('_denied') || federatedCode === 'gcp_identity_provider_invalid')
+      ) {
+        return { status: 'unavailable', reason: 'credential' };
+      }
       return { status: 'unavailable', reason: 'upstream' };
     }
     // Every non-200 answer is decided by its status alone: cancel the unread body before

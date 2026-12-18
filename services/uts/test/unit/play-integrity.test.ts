@@ -608,4 +608,27 @@ describe('playIntegrityDecoder', () => {
     expect(await decode(playIntegrityToken())).toMatchObject({ status: 'decoded' });
     expect(idx).toBe(5);
   });
+
+  it.each([
+    ['gcp_exchange_denied: invalid_grant', 'credential'],
+    ['gcp_impersonation_denied: permission denied', 'credential'],
+    ['gcp_identity_provider_invalid: bad provider', 'credential'],
+    ['gcp_unavailable: temporary failure', 'upstream'],
+  ] as const)('classifies thrown federated binding error %s as %s', async (message, reason) => {
+    const decode = playIntegrityDecoder({
+      auth: {
+        kind: 'federated',
+        binding: {
+          fetch: async () => {
+            throw new Error(message);
+          },
+        },
+      },
+      packageName: PACKAGE,
+      endpoints,
+      fetcher: vi.fn<typeof fetch>(),
+      now: Date.now,
+    });
+    expect(await decode(playIntegrityToken())).toEqual({ status: 'unavailable', reason });
+  });
 });

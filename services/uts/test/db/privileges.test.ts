@@ -1822,7 +1822,7 @@ describe('functions', () => {
       'uts.is_audit_event(jsonb)',
       'uts.is_current_credential_reset(text,text)',
       'uts.is_current_web_invalidation_receipt(uuid,text,bigint)',
-      'uts.is_current_workos_relink(text,text,text)',
+      'uts.is_current_workos_relink(text,text)',
       'uts.is_resource_set(text[])',
       'uts.is_scope_set(text[])',
       'uts.is_scope(text)',

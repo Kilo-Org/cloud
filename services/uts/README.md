@@ -1780,7 +1780,10 @@ of the domain policy, where it decides the outcome, answers `503` and writes not
 provider_subject, verified_email, workos_connection_id, delete_passkeys }`, applies Web's relink of
 an account to one verified WorkOS identity. It removes every sign-in method except the `workos`
 method of `provider_subject`, and every passkey when `delete_passkeys`, and adds that method when
-the account lacks it. The method is kept or added only when the connection serves the domain of
+the account lacks it. An added method names no verified email, as Web mirrors every WorkOS method,
+so the next copy adopts it without narrowing it. A relink that loses the identity to another
+account between its read and its insert answers `503`; the retry then quarantines it. The method
+is kept or added only when the connection serves the domain of
 `verified_email` as the live authority answers it, that address is the account's own primary
 address with no mailbox move pending, and no other account holds the identity; otherwise it is
 removed too and the account is quarantined (`409 refused credential_recovery_required`). A null

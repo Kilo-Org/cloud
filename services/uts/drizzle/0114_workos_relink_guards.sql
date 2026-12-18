@@ -2,8 +2,9 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 
 -- A WorkOS relink adds its `workos` method to a managed account only in the transaction whose relink
--- audit says it adds it for that connection, and only for the account's own primary address.
-CREATE FUNCTION uts.is_current_workos_relink(p_account text, p_email text, p_connection text)
+-- audit says it adds it for that connection. The row names no mailbox, as Web mirrors every WorkOS
+-- method: WorkOS proves the SSO tie, not an address.
+CREATE FUNCTION uts.is_current_workos_relink(p_account text, p_connection text)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
   SELECT EXISTS (
     SELECT 1 FROM uts.accounts AS target
@@ -11,13 +12,13 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalo
       AND event.txid = pg_current_xact_id() AND event.event_type = 'ai.kilo.uts.workos_relink.synced'
       AND event.event #>> '{data,attributes,workosAdded}' = 'true'
       AND event.event #>> '{data,attributes,workosConnectionId}' = p_connection
-    WHERE target.id = p_account AND target.primary_email = p_email AND target.imported_at IS NOT NULL
+    WHERE target.id = p_account AND target.imported_at IS NOT NULL
   )
 $$;
 --> statement-breakpoint
-REVOKE ALL ON FUNCTION uts.is_current_workos_relink(text, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION uts.is_current_workos_relink(text, text) FROM PUBLIC;
 --> statement-breakpoint
-GRANT EXECUTE ON FUNCTION uts.is_current_workos_relink(text, text, text) TO uts_app;
+GRANT EXECUTE ON FUNCTION uts.is_current_workos_relink(text, text) TO uts_app;
 --> statement-breakpoint
 -- Acquire ACCESS EXCLUSIVE on sign_in_methods, which ALTER POLICY needs, with bounded NOWAIT
 -- retries so live sign-ins never queue behind this DDL.
@@ -47,8 +48,8 @@ ALTER POLICY web_managed_sign_in_methods ON uts.sign_in_methods WITH CHECK (
     SELECT 1 FROM uts.accounts AS account WHERE account.id = account_id AND account.imported_at IS NULL
   ) OR (provider = 'email' AND legacy_credential_ref IS NULL AND verified_email = provider_subject
     AND uts.is_current_credential_reset(account_id, provider_subject))
-  OR (provider = 'workos' AND legacy_credential_ref IS NULL AND verified_email IS NOT NULL
-    AND uts.is_current_workos_relink(account_id, verified_email, workos_connection_id))
+  OR (provider = 'workos' AND legacy_credential_ref IS NULL AND verified_email IS NULL
+    AND uts.is_current_workos_relink(account_id, workos_connection_id))
 );
 --> statement-breakpoint
 
@@ -180,9 +181,9 @@ END
 $$;
 --> statement-breakpoint
 
--- A relink may add only its own `workos` method, with no proof of its own: its receipt names that
--- identity, its audit says it added it for that connection, and the address is the account's own
--- primary address, in the same transaction.
+-- A relink may add only its own `workos` method, naming no mailbox and with no proof of its own: its
+-- receipt names that identity and its audit says it added it for that connection, in the same
+-- transaction.
 CREATE OR REPLACE FUNCTION uts.check_sign_in_method_proof() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -240,11 +241,11 @@ BEGIN
     RETURN NEW;
   END IF;
   IF TG_OP = 'INSERT' AND NEW.provider = 'workos' AND NEW.legacy_credential_ref IS NULL
+    AND NEW.verified_email IS NULL
     AND NEW.provider_flow_hash IS NULL AND NEW.gate_pass_id IS NULL AND NEW.email_code_id IS NULL
     AND EXISTS (
       SELECT 1 FROM uts.subject_operations AS receipt
-      JOIN uts.accounts AS a ON a.id = receipt.target AND a.primary_email = NEW.verified_email
-        AND a.imported_at IS NOT NULL
+      JOIN uts.accounts AS a ON a.id = receipt.target AND a.imported_at IS NOT NULL
       JOIN uts.audit_events AS event ON event.account_id = receipt.target AND event.created_at = now()
         AND event.txid = pg_current_xact_id() AND event.event_type = 'ai.kilo.uts.workos_relink.synced'
         AND event.event #>> '{data,attributes,operationId}' = receipt.operation_id::text

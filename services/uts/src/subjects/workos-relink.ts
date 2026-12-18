@@ -237,8 +237,8 @@ export async function syncWorkosRelink(
   const eventId = await auditRelink(tx, input, operationId, attributes);
   if (attributes.workosAdded)
     await tx.execute(sql`
-      INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id, added_at)
-      VALUES (${subject}, 'workos', ${providerSubject}, ${email}, ${connectionId}, now())
+      INSERT INTO ${m} (account_id, provider, provider_subject, workos_connection_id, added_at)
+      VALUES (${subject}, 'workos', ${providerSubject}, ${connectionId}, now())
     `);
   if (removed)
     await tx.execute(sql`

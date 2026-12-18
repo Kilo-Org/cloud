@@ -15,7 +15,7 @@ import {
   type WebMirrorImportRequest,
   type WorkosRelinkRequest,
 } from '@kilocode/uts-contracts';
-import type { IdentityStore } from '../db/client';
+import { IdentityStoreError, type IdentityStore } from '../db/client';
 import type { FeedEntry } from '../revocation/entries';
 import type { ImportContinuity } from './import-continuity';
 import { accountEmail } from '../sso-authority/prefetch';
@@ -23,6 +23,7 @@ import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { ssoAuthorityForConnection, ssoAuthorityForOrganization } from '../sso-authority/ports';
 import { abortedImport, importAccountRows } from './account-import';
 import {
+  remainingAuthorityUnavailable,
   requiredSsoOrganization,
   resolveUnmirroredWorkos,
   unmirroredWorkosOf,
@@ -447,17 +448,29 @@ export function identityStoreSubjects(
                 : { kind: 'unavailable' },
               connectionId
             );
-      return await store.transaction(async tx => {
-        const result = await syncWorkosRelink(tx, input, connection);
-        if ('feedEntries' in result)
-          await advanceWebInvalidationFloor(
-            tx,
-            input.request.subject,
-            input.request.source_version,
-            input.request.operation_id
-          );
-        return result;
-      });
+      try {
+        return await store.transaction(async tx => {
+          const result = await syncWorkosRelink(tx, input, connection);
+          if ('feedEntries' in result)
+            await advanceWebInvalidationFloor(
+              tx,
+              input.request.subject,
+              input.request.source_version,
+              input.request.operation_id
+            );
+          return result;
+        });
+      } catch (error) {
+        // Another account took the identity after the relink read its holders. The retry reads
+        // that holder and quarantines this account instead of failing for good.
+        if (
+          error instanceof IdentityStoreError &&
+          error.sqlState === '23505' &&
+          error.constraint === 'sign_in_methods_provider_subject_key'
+        )
+          throw remainingAuthorityUnavailable();
+        throw error;
+      }
     },
 
     // A membership change moves no account authority Web copies, so it advances no floor.

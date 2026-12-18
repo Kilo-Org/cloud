@@ -189,6 +189,161 @@ export async function issueRuntimeCredentialProxyHandle(
 
 export class RuntimeHandleVerificationUnavailable extends Error {}
 
+const UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES = 512;
+/**
+ * Full verification enforces live authorization at UTS (account, sandbox grant, organization
+ * membership, SSO and authority fencing). The positive cache is module-local, so another
+ * isolate's revocation cannot clear it; keep the window short enough that a revocation written
+ * elsewhere reaches every isolate promptly.
+ */
+const UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS = 2_000;
+/** `expiryOnly` bypasses liveness by contract and only diagnoses handle expiry. */
+const UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS = 15_000;
+const UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_MAX_ENTRIES = 512;
+/** Above the longest legitimate STS mint plus UTS fetch, so a cancelled caller cannot leak. */
+const UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_TTL_MS = 20_000;
+const UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_SWEEP_INTERVAL_MS = 1_000;
+
+type UtsRuntimeHandleVerificationCacheEntry = {
+  claims: RuntimeHandleClaims;
+  expiresAt: number;
+  handle: string;
+  sessionId: string;
+};
+
+type UtsRuntimeHandleVerificationInflightEntry = {
+  promise: Promise<RuntimeHandleClaims | null>;
+  handle: string;
+  sessionId?: string;
+  epoch: number;
+  createdAt: number;
+};
+
+const utsRuntimeHandleVerificationCache = new Map<string, UtsRuntimeHandleVerificationCacheEntry>();
+/**
+ * In-flight verifications are scoped to the invocation context that started them: Cloudflare
+ * Workers isolates reject awaits on another request's I/O promise, so coalescing must never cross
+ * execution contexts. Callers without a context (unit tests and non-request callers) never
+ * coalesce, because an omitted context cannot prove a shared execution context.
+ *
+ * The map is bounded and swept by age because workerd can cancel a request and drop its promise
+ * continuation, skipping the creator's `finally`. Use a WeakMap for context identity so a
+ * completed or abandoned context is not retained by a map key.
+ */
+const utsRuntimeHandleVerificationContextIds = new WeakMap<SecretsExecutionContext, number>();
+let nextUtsRuntimeHandleVerificationContextId = 1;
+const utsRuntimeHandleVerificationInflight = new Map<
+  string,
+  UtsRuntimeHandleVerificationInflightEntry
+>();
+let utsRuntimeHandleVerificationInflightNextSweepAt = 0;
+let utsRuntimeHandleVerificationInvalidationEpoch = 0;
+
+function utsRuntimeHandleVerificationKey(
+  environment: string,
+  expiryOnly: boolean,
+  handle: string
+): string {
+  return `${environment}\0${expiryOnly ? '1' : '0'}\0${handle}`;
+}
+
+function utsRuntimeHandleVerificationContextId(ctx: SecretsExecutionContext): number {
+  const existing = utsRuntimeHandleVerificationContextIds.get(ctx);
+  if (existing !== undefined) return existing;
+  const id = nextUtsRuntimeHandleVerificationContextId++;
+  utsRuntimeHandleVerificationContextIds.set(ctx, id);
+  return id;
+}
+
+function utsRuntimeHandleVerificationInflightKey(
+  ctx: SecretsExecutionContext,
+  key: string
+): string {
+  return `${utsRuntimeHandleVerificationContextId(ctx)}\0${key}`;
+}
+
+function sweepUtsRuntimeHandleVerificationInflight(now: number): void {
+  if (now < utsRuntimeHandleVerificationInflightNextSweepAt) return;
+  utsRuntimeHandleVerificationInflightNextSweepAt =
+    now + UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_SWEEP_INTERVAL_MS;
+  for (const [key, entry] of utsRuntimeHandleVerificationInflight) {
+    if (now - entry.createdAt >= UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_TTL_MS)
+      utsRuntimeHandleVerificationInflight.delete(key);
+  }
+}
+
+function trackUtsRuntimeHandleVerificationInflight(
+  key: string,
+  entry: UtsRuntimeHandleVerificationInflightEntry,
+  now: number
+): void {
+  sweepUtsRuntimeHandleVerificationInflight(now);
+  if (utsRuntimeHandleVerificationInflight.size >= UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_MAX_ENTRIES) {
+    let oldestKey: string | undefined;
+    let oldestCreatedAt = Infinity;
+    for (const [candidateKey, candidate] of utsRuntimeHandleVerificationInflight) {
+      if (candidate.createdAt < oldestCreatedAt) {
+        oldestCreatedAt = candidate.createdAt;
+        oldestKey = candidateKey;
+      }
+    }
+    if (oldestKey !== undefined) utsRuntimeHandleVerificationInflight.delete(oldestKey);
+  }
+  utsRuntimeHandleVerificationInflight.set(key, entry);
+}
+
+function utsRuntimeHandleEnvironmentKey(env: UtsLocalCredentialsEnv): string {
+  return typeof env.ENVIRONMENT === 'string' ? env.ENVIRONMENT : '';
+}
+
+function decodedUtsRuntimeHandleSessionId(handle: string): string | null {
+  try {
+    const decoded = jwt.decode(handle);
+    if (
+      decoded !== null &&
+      typeof decoded === 'object' &&
+      'sessionId' in decoded &&
+      typeof decoded.sessionId === 'string'
+    )
+      return decoded.sessionId;
+  } catch {
+    // An unreadable handle simply does not match a session invalidation.
+  }
+  return null;
+}
+
+/**
+ * Clears cached UTS runtime handle verifications globally, for one handle, or for one session.
+ * The monotonic epoch prevents requests already in flight from repopulating stale entries.
+ */
+export function invalidateUtsRuntimeHandleVerificationCache(
+  target?: string | { handle?: string; sessionId?: string }
+): void {
+  utsRuntimeHandleVerificationInvalidationEpoch += 1;
+  const handle = typeof target === 'string' ? target : target?.handle;
+  const sessionId = typeof target === 'string' ? target : target?.sessionId;
+  if (handle === undefined && sessionId === undefined) {
+    utsRuntimeHandleVerificationCache.clear();
+    utsRuntimeHandleVerificationInflight.clear();
+    return;
+  }
+  for (const [key, entry] of utsRuntimeHandleVerificationCache) {
+    if (
+      (handle !== undefined && entry.handle === handle) ||
+      (sessionId !== undefined && entry.sessionId === sessionId)
+    )
+      utsRuntimeHandleVerificationCache.delete(key);
+  }
+  for (const [key, entry] of utsRuntimeHandleVerificationInflight) {
+    if (
+      (handle !== undefined && entry.handle === handle) ||
+      (sessionId !== undefined &&
+        (entry.sessionId ?? decodedUtsRuntimeHandleSessionId(entry.handle)) === sessionId)
+    )
+      utsRuntimeHandleVerificationInflight.delete(key);
+  }
+}
+
 export function isUtsRuntimeHandle(value: string): boolean {
   if (typeof value !== 'string' || value.length > 4096) return false;
   try {
@@ -233,22 +388,95 @@ async function verifyUtsRuntimeHandle(
   expiryOnly = false
 ): Promise<RuntimeHandleClaims | null> {
   if (!isUtsRuntimeHandle(value)) return null;
-  const result = await requestUtsLocalCredential(
-    env,
-    UTS_RUNTIME_HANDLE_VERIFY_PATH,
-    UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
-    { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) },
-    ctx
-  );
-  if (result.status === 'unavailable') {
-    throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+  const environment = utsRuntimeHandleEnvironmentKey(env);
+  const key = utsRuntimeHandleVerificationKey(environment, expiryOnly, value);
+  const now = Date.now();
+  const cached = utsRuntimeHandleVerificationCache.get(key);
+  if (cached) {
+    if (cached.expiresAt > now && (expiryOnly || cached.claims.exp * 1000 > now)) {
+      // Refresh recency for LRU eviction.
+      utsRuntimeHandleVerificationCache.delete(key);
+      utsRuntimeHandleVerificationCache.set(key, cached);
+      return cached.claims;
+    }
+    utsRuntimeHandleVerificationCache.delete(key);
   }
-  if (result.status !== 'ok') return null;
-  const claims = RuntimeHandleClaimsSchema.safeParse(result.body);
-  if (!claims.success) {
-    throw new RuntimeHandleVerificationUnavailable('Invalid runtime verifier response');
+  sweepUtsRuntimeHandleVerificationInflight(now);
+  const epoch = utsRuntimeHandleVerificationInvalidationEpoch;
+  const inflightKey =
+    ctx === undefined ? undefined : utsRuntimeHandleVerificationInflightKey(ctx, key);
+  const inflight =
+    inflightKey === undefined ? undefined : utsRuntimeHandleVerificationInflight.get(inflightKey);
+  if (inflight !== undefined) {
+    if (
+      inflight.epoch === epoch &&
+      now - inflight.createdAt < UTS_RUNTIME_HANDLE_VERIFY_INFLIGHT_TTL_MS
+    )
+      return inflight.promise;
+    if (inflightKey !== undefined) utsRuntimeHandleVerificationInflight.delete(inflightKey);
   }
-  return expiryOnly || claims.data.exp * 1000 > Date.now() ? claims.data : null;
+  const entry: UtsRuntimeHandleVerificationInflightEntry = {
+    promise: Promise.resolve(null),
+    handle: value,
+    epoch,
+    createdAt: now,
+  };
+  const promise = (async (): Promise<RuntimeHandleClaims | null> => {
+    const result = await requestUtsLocalCredential(
+      env,
+      UTS_RUNTIME_HANDLE_VERIFY_PATH,
+      UTS_RUNTIME_HANDLE_VERIFY_SCOPE,
+      { credential: value, ...(expiryOnly ? { expiryOnly: true } : {}) },
+      ctx
+    );
+    if (result.status === 'unavailable') {
+      throw new RuntimeHandleVerificationUnavailable('Runtime handle verification unavailable');
+    }
+    if (result.status !== 'ok') return null;
+    const claims = RuntimeHandleClaimsSchema.safeParse(result.body);
+    if (!claims.success) {
+      throw new RuntimeHandleVerificationUnavailable('Invalid runtime verifier response');
+    }
+    const verifiedAt = Date.now();
+    if (!expiryOnly && claims.data.exp * 1000 <= verifiedAt) return null;
+    if (utsRuntimeHandleVerificationInvalidationEpoch === epoch) {
+      const expiresAt = expiryOnly
+        ? verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_EXPIRY_ONLY_CACHE_TTL_MS
+        : Math.min(
+            verifiedAt + UTS_RUNTIME_HANDLE_VERIFY_FULL_CACHE_TTL_MS,
+            claims.data.exp * 1000
+          );
+      if (expiresAt > verifiedAt) {
+        utsRuntimeHandleVerificationCache.delete(key);
+        utsRuntimeHandleVerificationCache.set(key, {
+          claims: claims.data,
+          expiresAt,
+          handle: value,
+          sessionId: claims.data.sessionId,
+        });
+        while (
+          utsRuntimeHandleVerificationCache.size > UTS_RUNTIME_HANDLE_VERIFY_CACHE_MAX_ENTRIES
+        ) {
+          const oldest = utsRuntimeHandleVerificationCache.keys().next().value;
+          if (oldest === undefined) break;
+          utsRuntimeHandleVerificationCache.delete(oldest);
+        }
+      }
+    }
+    return claims.data;
+  })();
+  entry.promise = promise;
+  entry.sessionId = decodedUtsRuntimeHandleSessionId(value) ?? undefined;
+  if (inflightKey !== undefined) trackUtsRuntimeHandleVerificationInflight(inflightKey, entry, now);
+  try {
+    return await promise;
+  } finally {
+    if (
+      inflightKey !== undefined &&
+      utsRuntimeHandleVerificationInflight.get(inflightKey)?.promise === promise
+    )
+      utsRuntimeHandleVerificationInflight.delete(inflightKey);
+  }
 }
 
 export async function verifyRuntimeCredentialProxyHandleWithSecretReader(

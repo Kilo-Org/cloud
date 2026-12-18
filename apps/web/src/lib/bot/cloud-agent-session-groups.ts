@@ -207,10 +207,7 @@ export async function tryClaimBotRequestCloudAgentSessionGroupContinuation(param
       and(
         eq(bot_request_cloud_agent_sessions.bot_request_id, params.botRequestId),
         group.triggerSession.spawn_group_id
-          ? eq(
-              bot_request_cloud_agent_sessions.spawn_group_id,
-              group.triggerSession.spawn_group_id
-            )
+          ? eq(bot_request_cloud_agent_sessions.spawn_group_id, group.triggerSession.spawn_group_id)
           : eq(
               bot_request_cloud_agent_sessions.cloud_agent_session_id,
               group.triggerSession.cloud_agent_session_id

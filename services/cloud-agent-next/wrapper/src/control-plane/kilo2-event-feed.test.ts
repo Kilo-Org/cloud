@@ -985,6 +985,134 @@ it.each([
   ).toEqual({ responsibility: owner, reason });
 });
 
+it('skips re-hashing and activity projection for unchanged settled assistant messages', async () => {
+  const directory = '/workspace';
+  const sessionID = 'ses_local';
+  const events: KiloFeedEvent[] = [];
+  let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let messageReads = 0;
+  const messages: Record<string, unknown>[] = [
+    { id: 'msg_user', type: 'user', time: { created: 1 }, text: 'hello' },
+    {
+      id: 'msg_done',
+      type: 'assistant',
+      time: { created: 2, completed: 3 },
+      content: [
+        { type: 'text', text: 'answer' },
+        {
+          type: 'tool',
+          id: 'call_old',
+          name: 'shell',
+          state: {
+            status: 'completed',
+            input: { command: 'pwd' },
+            content: [
+              { type: 'text', text: 'output one' },
+              { type: 'text', text: 'output two' },
+            ],
+          },
+        },
+      ],
+    },
+  ];
+  const frame = (type: string, data: Record<string, unknown>) =>
+    new TextEncoder().encode(
+      `data: ${JSON.stringify({ id: `evt_${type}`, type, data, created: 10, location: { directory } })}\n\n`
+    );
+  const native = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      if (pathname === '/api/event')
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(stream) {
+              controller = stream;
+              stream.enqueue(frame('server.connected', {}));
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        );
+      if (pathname.endsWith('/message')) {
+        messageReads++;
+        return Response.json({ data: messages, cursor: { next: null } });
+      }
+      return Response.json({
+        data: { id: sessionID, location: { directory }, time: { created: 0, updated: 20 } },
+      });
+    },
+  });
+  const feed = createKilo2EventFeed({
+    source: { server: { url: native.url.origin }, directory, nativeRuntimeId: 'runtime_local' },
+    signal: AbortSignal.timeout(5000),
+    onEvent: event => events.push(event),
+    onFailure() {},
+  });
+  async function until(predicate: () => boolean) {
+    const deadline = Date.now() + 2000;
+    while (!predicate()) {
+      if (Date.now() > deadline) throw new Error('Native event did not arrive');
+      await Bun.sleep(5);
+    }
+  }
+  const renamedCount = () => events.filter(event => event.type === 'session.updated').length;
+  const projectedMessages = () =>
+    events.filter(event => event.type === 'conversation.message.updated');
+  const originalStringify = JSON.stringify;
+  const originalJoin = Array.prototype.join;
+  let hashInputs = 0;
+  let toolOutputJoins = 0;
+  try {
+    await feed.open();
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 1);
+    expect(messageReads).toBe(1);
+    expect(projectedMessages()).toHaveLength(1);
+
+    JSON.stringify = ((value: unknown, ...rest: unknown[]) => {
+      if (value && typeof value === 'object' && 'message' in value && 'parentID' in value)
+        hashInputs++;
+      return originalStringify(value, rest[0] as never, rest[1] as never);
+    }) as typeof JSON.stringify;
+    Array.prototype.join = function (this: unknown[], separator?: string) {
+      const values = Array.from(this);
+      if (
+        separator === '\n' &&
+        values.length === 2 &&
+        values[0] === 'output one' &&
+        values[1] === 'output two'
+      )
+        toolOutputJoins++;
+      return originalJoin.call(this, separator);
+    } as typeof Array.prototype.join;
+
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 2);
+    expect(messageReads).toBe(2);
+    expect(hashInputs).toBe(0);
+    expect(toolOutputJoins).toBe(0);
+    expect(projectedMessages()).toHaveLength(1);
+
+    messages[1] = { ...messages[1], time: { created: 2, completed: 4 } };
+    hashInputs = 0;
+    toolOutputJoins = 0;
+    controller?.enqueue(frame('session.execution.updated', { sessionID }));
+    controller?.enqueue(frame('session.renamed', { sessionID }));
+    await until(() => renamedCount() === 3);
+    expect(hashInputs).toBe(1);
+    expect(toolOutputJoins).toBe(1);
+    expect(projectedMessages()).toHaveLength(2);
+  } finally {
+    JSON.stringify = originalStringify;
+    Array.prototype.join = originalJoin;
+    feed.close();
+    await native.stop(true);
+  }
+});
+
 it('restricts step starts to their message and emits each pending permission once', async () => {
   const directory = '/workspace';
   const sessionID = 'ses_local';

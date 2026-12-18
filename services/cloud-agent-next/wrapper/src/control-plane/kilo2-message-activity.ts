@@ -44,6 +44,18 @@ function toolActivity(
 }
 
 /**
+ * Classifies a native v2 message into the role its activity snapshot carries.
+ * Returns nothing for messages that carry no conversation turn, such as a
+ * compaction still in progress.
+ */
+export function kilo2MessageRole(message: Kilo2Message): 'user' | 'assistant' | undefined {
+  if (message.type === 'user' || message.type === 'synthetic') return 'user';
+  if (message.type === 'compaction')
+    return message.status === 'completed' ? 'assistant' : undefined;
+  if (message.type === 'assistant') return 'assistant';
+}
+
+/**
  * Reads the model work in one native v2 message. Returns nothing for messages
  * that carry no conversation turn, such as a compaction still in progress.
  */
@@ -51,9 +63,10 @@ export function kilo2MessageActivity(
   sessionId: string,
   message: Kilo2Message
 ): ActivitySnapshotMessage | undefined {
+  const role = kilo2MessageRole(message);
+  if (!role) return;
   const base = { sessionId, id: message.id };
-  if (message.type === 'user' || message.type === 'synthetic')
-    return { ...base, role: 'user', time: message.time, parts: [] };
+  if (role === 'user') return { ...base, role: 'user', time: message.time, parts: [] };
   const identity = (kind: string, ordinal: string | number) => ({
     sessionId,
     messageId: message.id,
@@ -71,7 +84,6 @@ export function kilo2MessageActivity(
       parts: [{ ...identity('text', 0), kind: 'text', text: message.summary ?? '' }],
     };
   }
-  if (message.type !== 'assistant') return;
   const parts: ActivityPart[] = [];
   const ordinals = new Map<string, number>();
   for (const item of message.content ?? []) {

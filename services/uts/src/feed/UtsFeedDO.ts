@@ -153,7 +153,7 @@ export class UtsFeedDO extends DurableObject<Env> {
   #phase: Phase = { status: 'loading' };
   readonly #ledger = new FeedLedger();
   #unboundLogged = false;
-  /** The first backfill started on load; a cold head may wait for it within its RPC budget. */
+  /** The first backfill started on load; a cold head or publish may wait for it, within budget. */
   #initialBackfill: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -455,9 +455,10 @@ export class UtsFeedDO extends DurableObject<Env> {
     // Start the first backfill outside the load gate: a restarted object holds no ledger, and
     // relying on a due alarm to backfill first lets an incoming head answer unavailable while
     // both feed objects restart together on a deploy. The backfill runs in the background so
-    // publicKeys, list reads and publication stay available; head waits for it only within
-    // HEAD_BACKFILL_WAIT_MS. An alarm set an hour out while the store was unbound also moves
-    // into the regular interval, so the deploy that binds the store does not wait for it.
+    // publicKeys and list reads stay available; head waits for it only within
+    // HEAD_BACKFILL_WAIT_MS and publish within PUBLISH_BACKFILL_WAIT_MS. An alarm set an hour
+    // out while the store was unbound also moves into the regular interval, so the deploy that
+    // binds the store does not wait for it.
     const interval = feedAlarmIntervalMs(identityStoreBinding(this.env));
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm === null || alarm > now + interval) {

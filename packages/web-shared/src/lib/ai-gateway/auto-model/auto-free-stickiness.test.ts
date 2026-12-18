@@ -4,10 +4,8 @@ import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import {
   AUTO_FREE_STICKY_TTL_SECONDS,
   autoFreeStickyKey,
-  createAutoFreeStreamObserver,
-  forgetAutoFreeStickyModel,
+  createAutoFreePinLifecycle,
   readAutoFreeStickyModel,
-  recordAutoFreeAnswer,
 } from './auto-free-stickiness';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
@@ -72,14 +70,14 @@ async function finishResponse() {
   await task();
 }
 
-describe('recordAutoFreeAnswer', () => {
+describe('createAutoFreePinLifecycle', () => {
   const key = autoFreeStickyKey('task-1');
   const model = 'acme/model:free';
 
   function startAnswer(signal = new AbortController().signal) {
-    const observer = createAutoFreeStreamObserver(signal);
-    recordAutoFreeAnswer({ key, model }, observer);
-    return observer;
+    const pin = createAutoFreePinLifecycle({ key, model }, signal);
+    pin.onResponse(new Response(), new Response());
+    return pin.streamObserver;
   }
 
   it('stores the model after the response with a fresh TTL', async () => {
@@ -136,20 +134,27 @@ describe('recordAutoFreeAnswer', () => {
     expect(mockedSet).not.toHaveBeenCalled();
     expect(deferredRedisClient.eval).not.toHaveBeenCalled();
   });
-});
 
-describe('forgetAutoFreeStickyModel', () => {
-  it('schedules a conditional delete for the failed model after the response', async () => {
-    const key = autoFreeStickyKey('task-1');
-    forgetAutoFreeStickyModel({ key, model: 'acme/model:free' });
+  it('retains a stream error observed before the proxy returns the headers', async () => {
+    const pin = createAutoFreePinLifecycle({ key, model }, new AbortController().signal);
+    pin.streamObserver.onError({ code: 500 });
+    pin.onResponse(new Response(), new Response());
     expect(deferredRedisClient.eval).not.toHaveBeenCalled();
-
     await finishResponse();
+    expect(mockedSet).not.toHaveBeenCalled();
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(expect.any(String), [key], [model]);
+  });
 
-    expect(deferredRedisClient.eval).toHaveBeenCalledWith(
-      expect.any(String),
-      [key],
-      ['acme/model:free']
-    );
+  it('evicts a failed upstream even if the client gets a 200', async () => {
+    const pin = createAutoFreePinLifecycle({ key, model }, new AbortController().signal);
+    pin.onResponse(new Response(), new Response(null, { status: 502 }));
+    await finishResponse();
+    expect(deferredRedisClient.eval).toHaveBeenCalledWith(expect.any(String), [key], [model]);
+  });
+
+  it('preserves the pin when the client receives a 429 instead of the upstream error', () => {
+    const pin = createAutoFreePinLifecycle({ key, model }, new AbortController().signal);
+    pin.onResponse(new Response(null, { status: 429 }), new Response(null, { status: 500 }));
+    expect(mockedAfter).not.toHaveBeenCalled();
   });
 });

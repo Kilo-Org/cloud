@@ -20,6 +20,8 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
 import type Stripe from 'stripe';
+import { invalidatePaymentMethodInfoCache } from '@/lib/stripePaymentMethodInfo';
+import { getOrganizationAutoTopUpConfigRow } from '@/routers/organizations/organization-auto-top-up-router';
 
 // Mock Stripe client to avoid API calls in tests
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
@@ -96,6 +98,7 @@ describe('organization auto-top-up router', () => {
   });
 
   beforeEach(async () => {
+    invalidatePaymentMethodInfoCache();
     // Reset org state
     await db
       .update(organizations)
@@ -162,6 +165,53 @@ describe('organization auto-top-up router', () => {
         linkEmail: null,
         stripePaymentMethodId: 'pm_test_config_123',
       });
+    });
+
+    it('caches the payment method lookup across repeat config reads', async () => {
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_cached_config',
+        amount_cents: 10000,
+        threshold_cents: 10000,
+      });
+      const retrieveMock = jest.mocked(client.paymentMethods.retrieve);
+      retrieveMock.mockClear();
+      retrieveMock.mockResolvedValue({
+        id: 'pm_test_cached_config',
+        type: 'card',
+        card: { last4: '4242', brand: 'visa' },
+        link: null,
+      } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+      const caller = await createCallerForUser(ownerUser.id);
+      const first = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      const second = await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+
+      expect(retrieveMock).toHaveBeenCalledTimes(1);
+      expect(second).toEqual(first);
+    });
+
+    it('throws NOT_FOUND for a soft-deleted organization and excludes it from the direct query', async () => {
+      await db
+        .update(organizations)
+        .set({ deleted_at: new Date().toISOString() })
+        .where(eq(organizations.id, testOrg.id));
+      try {
+        // organizationBillingProcedure rejects the deleted organization before getConfig runs,
+        // so assert the query's `deleted_at IS NULL` predicate directly as well.
+        await expect(getOrganizationAutoTopUpConfigRow(testOrg.id)).resolves.toBeUndefined();
+
+        const caller = await createCallerForUser(ownerUser.id);
+        await expect(
+          caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      } finally {
+        await db
+          .update(organizations)
+          .set({ deleted_at: null })
+          .where(eq(organizations.id, testOrg.id));
+      }
     });
 
     it('throws UNAUTHORIZED for non-owner members', async () => {
@@ -525,6 +575,41 @@ describe('organization auto-top-up router', () => {
         where: eq(organizations.id, testOrg.id),
       });
       expect(org?.auto_top_up_enabled).toBe(false);
+    });
+
+    it('invalidates the cached payment method info when removing', async () => {
+      const retrieveMock = jest.mocked(client.paymentMethods.retrieve);
+      retrieveMock.mockClear();
+      retrieveMock.mockResolvedValue({
+        id: 'pm_test_remove_cached',
+        type: 'card',
+        card: { last4: '4242', brand: 'visa' },
+        link: null,
+      } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_remove_cached',
+        amount_cents: 5000,
+      });
+
+      const caller = await createCallerForUser(ownerUser.id);
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      retrieveMock.mockClear();
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      expect(retrieveMock).not.toHaveBeenCalled();
+
+      await caller.organizations.autoTopUp.removePaymentMethod({ organizationId: testOrg.id });
+
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: testOrg.id,
+        owned_by_user_id: null,
+        stripe_payment_method_id: 'pm_test_remove_cached',
+        amount_cents: 5000,
+      });
+      await caller.organizations.autoTopUp.getConfig({ organizationId: testOrg.id });
+      expect(retrieveMock).toHaveBeenCalledTimes(1);
     });
   });
 

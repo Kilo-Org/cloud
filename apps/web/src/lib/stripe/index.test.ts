@@ -97,6 +97,10 @@ import {
   getStripeSeatsCheckoutUrl,
 } from '@/lib/stripe';
 import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import {
+  invalidatePaymentMethodInfoCache,
+  retrievePaymentMethodInfo,
+} from '@/lib/stripePaymentMethodInfo';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { chargeDecide, deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import * as kiloPassOrgStripe from '@/lib/kilo-pass-org/stripe-adapter';
@@ -974,6 +978,38 @@ describe('processStripePaymentEventHook', () => {
       where: eq(payment_methods.stripe_id, mockStripePaymentMethod.id),
     });
     expect(replayedPaymentMethod?.deleted_at).not.toBeNull();
+  });
+
+  test('should invalidate cached payment method info on payment method updates', async () => {
+    const paymentMethodId = `pm_cache_updated_${Math.random()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+    try {
+      await retrievePaymentMethodInfo(paymentMethodId);
+      retrieveSpy.mockClear();
+
+      const event: Stripe.Event = {
+        ...baseStripeEvent(),
+        data: {
+          object: { ...mockStripePaymentMethod, id: paymentMethodId },
+          previous_attributes: {},
+        },
+        type: 'payment_method.updated',
+      };
+      await processStripePaymentEventHook(event);
+
+      await retrievePaymentMethodInfo(paymentMethodId);
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      expect(retrieveSpy).toHaveBeenCalledWith(paymentMethodId);
+    } finally {
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
   });
 
   test('radar.early_fraud_warning.created persists a personal observation', async () => {
@@ -3504,6 +3540,51 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     expect(configAfterSecond?.disabled_reason).toBeNull();
   });
 
+  test('auto-topup-setup: invalidates cached payment method info', async () => {
+    await cleanupDbForTest();
+
+    const user = await insertTestUser();
+    const paymentMethodId = `pm_auto_topup_cache_${Math.random()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+    const charge = makeCharge({
+      id: `ch_auto_topup_cache_${Math.random()}`,
+      amount: 1500,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent: Stripe.PaymentIntent = {
+      id: `pi_auto_topup_cache_${Math.random()}`,
+      object: 'payment_intent',
+      status: 'succeeded',
+      payment_method: paymentMethodId,
+      metadata: {
+        type: 'auto-topup-setup',
+        kiloUserId: user.id,
+        amountCents: '2000',
+        serviceFeePrincipalMinor: '2000',
+      },
+    } as unknown as Stripe.PaymentIntent;
+
+    try {
+      await retrievePaymentMethodInfo(paymentMethodId);
+      retrieveSpy.mockClear();
+
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+      await retrievePaymentMethodInfo(paymentMethodId);
+      expect(retrieveSpy).toHaveBeenCalledTimes(1);
+      expect(retrieveSpy).toHaveBeenCalledWith(paymentMethodId);
+    } finally {
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
+    }
+  });
+
   test('org-auto-topup-setup: persists auto_top_up_configs via partial-unique-index upsert (requires targetWhere)', async () => {
     await cleanupDbForTest();
 
@@ -3598,6 +3679,57 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       expect(configAfterSecond?.disabled_reason).toBeNull();
     } finally {
       retrieveSpy.mockRestore();
+    }
+  });
+
+  test('org-auto-topup-setup: invalidates cached payment method info', async () => {
+    await cleanupDbForTest();
+
+    const user = await insertTestUser();
+    const org = await createOrganization('Org Auto Topup Cache Invalidation', user.id);
+    const paymentMethodId = `pm_org_auto_topup_cache_${Math.random()}`;
+    const retrieveSpy = jest.spyOn(client.paymentMethods, 'retrieve').mockResolvedValue({
+      id: paymentMethodId,
+      type: 'card',
+      card: { last4: '4242', brand: 'visa' },
+      link: null,
+    } as unknown as Stripe.Response<Stripe.PaymentMethod>);
+
+    const charge = makeCharge({
+      id: `ch_org_auto_topup_cache_${Math.random()}`,
+      amount: 1500,
+      customer: user.stripe_customer_id,
+    });
+    const paymentIntent: Stripe.PaymentIntent = {
+      id: `pi_org_auto_topup_cache_${Math.random()}`,
+      object: 'payment_intent',
+      status: 'succeeded',
+      payment_method: paymentMethodId,
+      metadata: {
+        type: 'org-auto-topup-setup',
+        kiloUserId: user.id,
+        organizationId: org.id,
+        amountCents: '2000',
+        thresholdCents: '10000',
+        serviceFeePrincipalMinor: '2000',
+      },
+    } as unknown as Stripe.PaymentIntent;
+
+    try {
+      await retrievePaymentMethodInfo(paymentMethodId);
+      retrieveSpy.mockClear();
+
+      await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+      // The org setup flow also retrieves the payment method directly to store it; that direct
+      // call must not satisfy the cache read after the setup invalidation.
+      const directRetrieveCalls = retrieveSpy.mock.calls.length;
+      await retrievePaymentMethodInfo(paymentMethodId);
+
+      expect(retrieveSpy).toHaveBeenCalledTimes(directRetrieveCalls + 1);
+      expect(retrieveSpy).toHaveBeenLastCalledWith(paymentMethodId);
+    } finally {
+      retrieveSpy.mockRestore();
+      invalidatePaymentMethodInfoCache(paymentMethodId);
     }
   });
 

@@ -10,7 +10,16 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Avatar, AvatarImage, AvatarFallback } from '@radix-ui/react-avatar';
-import { ChevronsUpDown, Factory, FileDown, LogOut, Monitor, Trash2, UserCog } from 'lucide-react';
+import {
+  ChevronsUpDown,
+  Factory,
+  FileDown,
+  KeyRound,
+  LogOut,
+  Monitor,
+  Trash2,
+  UserCog,
+} from 'lucide-react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
@@ -135,6 +144,10 @@ export function SidebarUserFooterView({
             side="top"
             sideOffset={4}
           >
+            <DropdownMenuItem onClick={() => router.push('/profile')}>
+              <KeyRound className="h-4 w-4" />
+              Profile &amp; API Keys
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={() => router.push('/connected-accounts')}>
               <UserCog className="h-4 w-4" />
               Connected Accounts

@@ -14,7 +14,7 @@ const row = (index: number) => ({
   ended_at: index + 1,
   exit_code: 0,
   signal: null,
-  timed_out: 0,
+  timed_out: false,
   error: null,
   last_seq: 0,
   pending_signal: null,
@@ -27,7 +27,7 @@ function extractPid(condition: unknown): string | undefined {
   const chunks = (condition as { queryChunks?: unknown[] } | null)?.queryChunks ?? [];
   for (const chunk of chunks) {
     const value = (chunk as { value?: unknown } | null)?.value;
-    if (typeof value === 'string' && /^p-\d+$/.test(value)) return value;
+    if (typeof value === 'string' && /^p-/.test(value)) return value;
   }
   return undefined;
 }

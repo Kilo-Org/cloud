@@ -724,16 +724,21 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
     400
   );
   const processId = crypto.randomUUID();
+  const missingProcessId = crypto.randomUUID();
   const signal = `${SANDBOX}/processes/${processId}/signal`;
-  control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
-  control.getWorkspaceProcess.mockResolvedValue({
+  const processRecord = {
     pid: processId,
     status: 'exited',
     exitCode: 0,
-  });
-  control.getWorkspaceProcesses.mockResolvedValue([
-    { pid: processId, status: 'exited', exitCode: 0 },
-  ]);
+    signal: null,
+    startedAt: 1000,
+    endedAt: 2000,
+  };
+  control.startWorkspaceProcess.mockResolvedValue({ ok: true, processId });
+  control.getWorkspaceProcess.mockImplementation(async (pid: string) =>
+    pid === processId ? processRecord : null
+  );
+  control.getWorkspaceProcesses.mockResolvedValue([processRecord]);
   control.signalWorkspaceProcess
     .mockResolvedValueOnce({
       ok: false,
@@ -773,6 +778,22 @@ it('matches the HTTP request and response contract in OpenAPI', async () => {
       { accept: 'application/x-ndjson' },
     ],
     ['POST', `${CHAT}/messages`, '/v1/chats/{id}/messages', TURN, 200, 'application/json'],
+    [
+      'GET',
+      `${SANDBOX}/processes/${processId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      200,
+      'application/json',
+    ],
+    [
+      'GET',
+      `${SANDBOX}/processes/${missingProcessId}`,
+      `${base}/processes/{pid}`,
+      undefined,
+      404,
+      'application/json',
+    ],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 409, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 202, 'application/json'],
     ['POST', signal, `${base}/processes/{pid}/signal`, { signal: 'TERM' }, 200, 'application/json'],

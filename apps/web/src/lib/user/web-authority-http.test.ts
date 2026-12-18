@@ -573,7 +573,7 @@ proof('Web primary to local UTS receiver', () => {
       }
     };
 
-    const relink = async (targetConnection: string) => {
+    const relink = async (targetConnection: string | null) => {
       const user = await insertTestUserAndGoogleAuth({
         google_user_email: `${randomUUID()}@${domain}`,
       });
@@ -630,26 +630,31 @@ proof('Web primary to local UTS receiver', () => {
         .where(eq(uts_web_authority_outbox.subject, linked.user.id))
     ).toEqual([]);
 
-    const quarantined = await relink(`conn_${randomUUID().replaceAll('-', '')}`);
-    expect(receiverState(quarantined.user.id)).toEqual({
-      status: 'blocked',
-      recovery: true,
-      methods: [],
-      passkeys: 0,
-    });
-    expect(
-      await db
-        .select({
-          kind: uts_web_authority_outbox.kind,
-          dead_reason: uts_web_authority_outbox.dead_reason,
-        })
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, quarantined.user.id))
-    ).toEqual([
-      expect.objectContaining({
-        kind: 'workos-relink',
-        dead_reason: 'credential_recovery_required',
-      }),
-    ]);
+    // An unqualified connection, and a SCIM takeover that proved none, both quarantine.
+    for (const unproven of [`conn_${randomUUID().replaceAll('-', '')}`, null]) {
+      const quarantined = await relink(unproven);
+      expect(receiverState(quarantined.user.id)).toEqual({
+        status: 'blocked',
+        recovery: true,
+        methods: [],
+        passkeys: 0,
+      });
+      expect(
+        await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            dead_reason: uts_web_authority_outbox.dead_reason,
+            connection: sql<string | null>`${uts_web_authority_outbox.body}->>'workos_connection_id'`,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, quarantined.user.id))
+      ).toEqual([
+        {
+          kind: 'workos-relink',
+          dead_reason: 'credential_recovery_required',
+          connection: unproven,
+        },
+      ]);
+    }
   });
 });

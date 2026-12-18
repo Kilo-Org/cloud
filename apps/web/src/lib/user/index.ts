@@ -17,7 +17,6 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
   workosRelinkAuthorityEvent,
-  type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
@@ -784,74 +783,20 @@ export type WorkosSettlement = {
   replacedProviders: AuthProviderId[];
   /** The device sessions the settlement revoked; each caller drops them from its cache after commit. */
   revokedDeviceSessionIds: string[];
-  /** The authority events this settlement committed, which a held mutation returns itself. */
-  authorityEvents: UserAuthorityEvent[];
 };
-
-/**
- * A connection id no WorkOS connection can carry, for a settlement whose caller proved none: a
- * SCIM directory takeover replaces an account's methods without an interactive SSO connection.
- * UTS asks the live authority about that connection, finds none, and quarantines the account
- * rather than keeping a method it cannot prove.
- */
-export const UNVERIFIED_WORKOS_CONNECTION_ID = 'unverified-workos-connection';
 
 /** How a settlement treats the methods it replaces. */
 export type WorkosSettlementOptions = {
   /** Stored on the method row this settlement writes. */
   proof?: UtsAuthMethodProof;
   /**
-   * The WorkOS connection the sign-in authenticated through. The UTS resolve route takes it from
-   * the provider proof; an interactive SSO callback takes the connection it verified.
+   * The WorkOS connection the sign-in authenticated through: the UTS resolve route takes it from
+   * the provider proof, an interactive SSO callback from the connection it verified. Null when no
+   * connection was proven (a SCIM directory takeover); UTS then cannot keep the WorkOS method and
+   * quarantines the account.
    */
-  workosConnectionId: string;
-  /** A held mutation commits the returned events itself; the settlement writes no outbox rows. */
-  held?: boolean;
+  workosConnectionId: string | null;
 };
-
-type WorkosReplacedMethod = {
-  provider: AuthProviderId;
-  provider_account_id: string;
-  email: string;
-  hosted_domain: string | null;
-};
-
-/**
- * The authority effects a WorkOS settlement commits, after its `revoke` and session end: UTS
- * replaces the account's method set with the relinked WorkOS identity, removing every other
- * method and, when Web deleted them too, every passkey. The relink follows the revocation and
- * session end so a delayed effect never ends the sessions the replacement issues.
- */
-export function workosSettlementAuthorityEvents(
-  args: Pick<CreateOrUpdateUserArgs, 'provider' | 'provider_account_id'>,
-  userEmail: string,
-  removed: readonly WorkosReplacedMethod[],
-  workosConnectionId: string
-): UserAuthorityEvent[] {
-  const actor = 'system:workos-relink';
-  const alreadyLinked = removed.some(
-    row => row.provider === args.provider && row.provider_account_id === args.provider_account_id
-  );
-  const claimsUnprovenAccount =
-    !alreadyLinked &&
-    (removed.length === 0 ||
-      removed.some(row => !hasPagesVerifiedPrimaryAddress(userEmail, [row])));
-  return [
-    ...(claimsUnprovenAccount
-      ? [{ kind: 'revoke', body: { actor, reason: 'account_reset' } } as const]
-      : []),
-    { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } } as const,
-    workosRelinkAuthorityEvent(
-      {
-        providerSubject: args.provider_account_id,
-        verifiedEmail: userEmail,
-        workosConnectionId,
-        deletePasskeys: claimsUnprovenAccount,
-      },
-      actor
-    ),
-  ];
-}
 
 /**
  * Settles a verified WorkOS identity onto an existing account inside the caller's transaction.
@@ -868,7 +813,7 @@ export async function settleWorkosMethod(
   tx: DrizzleTransaction,
   user: User,
   args: CreateOrUpdateUserArgs,
-  { proof, workosConnectionId, held = false }: WorkosSettlementOptions
+  { proof, workosConnectionId }: WorkosSettlementOptions
 ): Promise<WorkosSettlement> {
   const removed = await tx
     .delete(user_auth_provider)
@@ -932,6 +877,7 @@ export async function settleWorkosMethod(
   if (!updatedUser || !linked) {
     throw new Error('Failed to rotate web sessions for WorkOS user');
   }
+  const actor = 'system:workos-relink';
   let revokedDeviceSessionIds: string[] = [];
   if (claimsUnprovenAccount) {
     revokedDeviceSessionIds = await revokeUserSessions(tx, user.id, {
@@ -971,13 +917,23 @@ export async function settleWorkosMethod(
   // both settled, so a delayed revocation never ends the sessions the replacement method issues.
   // The relink carries the account's whole method set, so no standalone removal is queued.
   // Without the authority switch, the events still retire the account's read-proxy tokens.
-  const authorityEvents = workosSettlementAuthorityEvents(
-    args,
-    user.google_user_email,
-    removed,
-    workosConnectionId
+  await enqueueUserAuthority(
+    tx,
+    updatedUser.id,
+    ...(claimsUnprovenAccount
+      ? [{ kind: 'revoke', body: { actor, reason: 'account_reset' } } as const]
+      : []),
+    { kind: 'end-browser-sessions', body: { actor, reason: 'workos_relink' } },
+    workosRelinkAuthorityEvent(
+      {
+        providerSubject: args.provider_account_id,
+        verifiedEmail: user.google_user_email,
+        workosConnectionId,
+        deletePasskeys: claimsUnprovenAccount,
+      },
+      actor
+    )
   );
-  if (!held) await enqueueUserAuthority(tx, updatedUser.id, ...authorityEvents);
   return {
     outcome: 'settled',
     user: updatedUser,
@@ -988,7 +944,6 @@ export async function settleWorkosMethod(
       ...new Set(removed.map(row => row.provider).filter(provider => provider !== 'workos')),
     ].sort(),
     revokedDeviceSessionIds,
-    authorityEvents,
   };
 }
 
@@ -1178,7 +1133,7 @@ export async function createOrUpdateUser(
         if (isBlockedAccount(userByEmail)) {
           return failureResult('BLOCKED');
         }
-        const heldWorkos = await requiresWebAuthorityHold(userByEmail.id);
+        if (await requiresWebAuthorityHold(userByEmail.id)) throw new WebAuthorityHoldUnavailable();
         // A sign-in that settles onto the WorkOS row it already has is a
         // no-op re-link, which stays silent (.specs/account-linking.md).
         const isNewWorkosLink = !existingProviders.some(
@@ -1189,11 +1144,9 @@ export async function createOrUpdateUser(
         const precomputedWorkosHmac = await precomputeDeletionEmailHmac(
           userByEmail.google_user_email
         );
-        const workosConnectionId = args.connection_id ?? UNVERIFIED_WORKOS_CONNECTION_ID;
         // The settlement locks the account row before it replaces its methods, matching the UTS
-        // resolve path, and re-checks the status and deletion fence on the locked row. A held
-        // account commits through the prepared hold, whose plan must name the same effects.
-        const settle = async (tx: DrizzleTransaction, held: boolean) => {
+        // resolve path, and re-checks the status and deletion fence on the locked row.
+        const settled = await withWebAuthorityWriter(async tx => {
           const [locked] = await tx
             .select()
             .from(kilocode_users)
@@ -1223,89 +1176,12 @@ export async function createOrUpdateUser(
             )
               return { outcome: 'refused' } as const;
           }
-          return settleWorkosMethod(tx, locked, args, { workosConnectionId, held });
-        };
-        const settled = heldWorkos
-          ? await runHeldWebAuthorityMutation({
-              subject: userByEmail.id,
-              async plan(tx) {
-                const [locked] = await tx
-                  .select()
-                  .from(kilocode_users)
-                  .where(eq(kilocode_users.id, userByEmail.id))
-                  .for('update');
-                if (!locked || isBlockedAccount(locked)) return null;
-                const fence = await deletionFenceVerdict({
-                  email: locked.google_user_email,
-                  userId: locked.id,
-                  executor: tx,
-                  precomputed: precomputedWorkosHmac,
-                });
-                if (fence === 'unavailable') throw new WebAuthorityHoldUnavailable();
-                if (fence === 'active') return null;
-                if (args.organization_id) {
-                  const domain = getLowerDomainFromEmail(locked.google_user_email);
-                  if (!domain) return null;
-                  await lockSsoDomainAuthorities(tx, [domain]);
-                  const authority = await resolveSsoAuthorityForDomain(domain, tx);
-                  if (
-                    authority.status !== 'required' ||
-                    authority.workosOrganizationId !== args.organization_id
-                  )
-                    return null;
-                }
-                const providers = await tx
-                  .select({
-                    provider: user_auth_provider.provider,
-                    provider_account_id: user_auth_provider.provider_account_id,
-                    email: user_auth_provider.email,
-                    hosted_domain: user_auth_provider.hosted_domain,
-                  })
-                  .from(user_auth_provider)
-                  .where(eq(user_auth_provider.kilo_user_id, userByEmail.id))
-                  .orderBy(user_auth_provider.provider, user_auth_provider.provider_account_id)
-                  .for('update');
-                return {
-                  mutation: [
-                    'workos-settle',
-                    locked.id,
-                    locked.google_user_email,
-                    locked.web_session_pepper ?? null,
-                    args.provider,
-                    args.provider_account_id,
-                    args.google_user_email,
-                    args.google_user_name,
-                    args.google_user_image_url,
-                    args.hosted_domain,
-                    args.display_name ?? null,
-                    args.organization_id ?? null,
-                    workosConnectionId,
-                    ...providers.flatMap(row => [
-                      row.provider,
-                      row.provider_account_id,
-                      row.email,
-                      row.hosted_domain,
-                    ]),
-                  ],
-                  effects: workosSettlementAuthorityEvents(
-                    args,
-                    locked.google_user_email,
-                    providers,
-                    workosConnectionId
-                  ),
-                };
-              },
-              async apply(tx) {
-                const value = await settle(tx, true);
-                return {
-                  value,
-                  effects: value.outcome === 'settled' ? value.authorityEvents : [],
-                };
-              },
-            })
-          : await withWebAuthorityWriter(tx => settle(tx, false));
-        if (!settled || settled.outcome === 'refused') return failureResult('BLOCKED');
+          return settleWorkosMethod(tx, locked, args, {
+            workosConnectionId: args.connection_id ?? null,
+          });
+        });
         if (settled.outcome === 'unavailable') return failureResult('SIGNUP-UNAVAILABLE');
+        if (settled.outcome === 'refused') return failureResult('BLOCKED');
         linkedUser = settled.user;
         await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);

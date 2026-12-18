@@ -76,22 +76,22 @@ function allowsProtectedBranch(
 }
 
 /**
- * The push Git runs for an auto-commit. The explicit URL, refspec and
- * non-force mode are pinned: a checkout can carry a push remote, a push URL,
- * a URL rewrite, a push refspec or a force setting that the origin check does
- * not see.
+ * The push Git runs for an auto-commit. The explicit URL, source commit,
+ * target refspec and non-force mode are pinned: a checkout can carry a push
+ * remote, a push URL, a URL rewrite, a push refspec or a force setting that the
+ * origin check does not see.
  */
 function pinnedPushArgs(
   url: string,
-  branch: string,
+  sourceCommit: string,
   targetBranch: string,
   setUpstream: boolean
 ): string[] {
-  const refspec = `refs/heads/${branch}:refs/heads/${targetBranch}`;
+  const refspec = `${sourceCommit}:refs/heads/${targetBranch}`;
   return ['push', '--no-force', ...(setUpstream ? ['-u'] : []), '--', url, refspec];
 }
 
-type PushDestination = { url: string } | { error: string };
+type PushDestination = { url: string } | { aborted: true } | { error: string };
 
 type ConfigEntry = { key: string; value: string };
 
@@ -112,6 +112,17 @@ function parseNullConfigEntries(output: string): ConfigEntry[] | undefined {
  * passes the URL explicitly, so `remote.origin.url` and `remote.origin.pushurl`
  * cannot redirect it.
  */
+function configRemoteShadowsUrl(url: string, entries: readonly ConfigEntry[]): boolean {
+  for (const { key } of entries) {
+    if (!key.startsWith('remote.')) continue;
+    const nameAndVariable = key.slice('remote.'.length);
+    const separator = nameAndVariable.lastIndexOf('.');
+    if (separator <= 0) continue;
+    if (nameAndVariable.slice(0, separator) === url) return true;
+  }
+  return false;
+}
+
 function rewriteRedirectsUrl(url: string, entries: readonly ConfigEntry[]): boolean {
   for (const { key, value } of entries) {
     if (!key.startsWith('url.')) continue;
@@ -340,6 +351,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   }
 
   async function resolvePushDestination(): Promise<PushDestination> {
+    if (signal?.aborted) return { aborted: true };
     const localOptions = {
       cwd: workspacePath,
       ...(env ? { env, inheritEnv: false } : {}),
@@ -351,6 +363,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       rawUrl = opts.remoteUrl.trim();
     } else {
       const origin = await git(['config', '--get-all', 'remote.origin.url'], localOptions);
+      if (origin.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
       if (origin.exitCode !== 0 || origin.terminationReason || origin.stdoutTruncated) {
         return { error: 'could not resolve the origin remote URL' };
       }
@@ -368,9 +381,10 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       return { error: 'the origin remote URL is not valid' };
     }
     const rewrites = await git(
-      ['config', '--null', '--get-regexp', '^url\\..*\\.(push)?insteadof$'],
+      ['config', '--null', '--get-regexp', '^(remote\\.|url\\..*\\.(push)?insteadof$)'],
       localOptions
     );
+    if (rewrites.terminationReason === 'abort' || signal?.aborted) return { aborted: true };
     if (
       rewrites.terminationReason ||
       rewrites.stdoutTruncated ||
@@ -380,7 +394,11 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
     if (rewrites.exitCode === 0) {
       const entries = parseNullConfigEntries(rewrites.stdout);
-      if (entries === undefined || rewriteRedirectsUrl(url, entries)) {
+      if (
+        entries === undefined ||
+        configRemoteShadowsUrl(url, entries) ||
+        rewriteRedirectsUrl(url, entries)
+      ) {
         return { error: 'the origin push URL is redirected by local configuration' };
       }
     }
@@ -390,7 +408,8 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
   async function recordPushTracking(
     sourceBranch: string,
     targetBranch: string,
-    setUpstream: boolean
+    setUpstream: boolean,
+    pushedCommit: string
   ): Promise<void> {
     const localOptions = {
       cwd: workspacePath,
@@ -400,11 +419,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     };
     try {
       const update = await git(
-        [
-          'update-ref',
-          `refs/remotes/origin/${targetBranch}`,
-          evidence?.commitHash ?? `refs/heads/${sourceBranch}`,
-        ],
+        ['update-ref', `refs/remotes/origin/${targetBranch}`, pushedCommit],
         localOptions
       );
       if (update.exitCode !== 0 || update.terminationReason) {
@@ -740,11 +755,28 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       }
       pushTarget = upstreamBranch;
     }
+
+    // Resolve the trusted destination before publication: the signed-commit
+    // path also reads from and publishes to this URL, never to the repository's
+    // mutable remote configuration.
+    if (signal?.aborted) return completeLocalCommit('Changes committed (push not attempted)');
+    const destination = await resolvePushDestination();
+    if ('aborted' in destination) {
+      return completeLocalCommit('Changes committed (push not attempted)');
+    }
+    if ('error' in destination) {
+      const msg = `Changes committed (push failed: ${destination.error})`;
+      logToFile(`auto-commit: ${msg}`);
+      pushStatus = 'failed';
+      return completeLocalCommit(msg);
+    }
+
     if (personalSigning) {
       logToFile('auto-commit: personal signing is active; pushing the signed commit');
     } else {
       const publication = await publishSignedCommit({
         workspacePath,
+        remoteUrl: destination.url,
         branch,
         trackingUpstream,
         ...(env === undefined ? {} : { env }),
@@ -777,16 +809,31 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
     }
 
     // Push. Every push uses the resolved origin URL as an explicit destination,
-    // with an explicit refspec and without force, so local push settings cannot
-    // redirect it or overwrite another branch.
-    const destination = await resolvePushDestination();
-    if ('error' in destination) {
-      const msg = `Changes committed (push failed: ${destination.error})`;
+    // pinned to the exact commit and target refspec, without force, so local
+    // push settings cannot redirect it or overwrite another branch.
+    let sourceCommit = evidence?.commitHash;
+    if (sourceCommit === undefined) {
+      const tip = await git(['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], {
+        cwd: workspacePath,
+        ...(env ? { env, inheritEnv: false } : {}),
+        timeoutMs: GIT_LOCAL_TIMEOUT_MS,
+        signal,
+      });
+      if (tip.terminationReason === 'abort' || signal?.aborted) {
+        return completeLocalCommit('Changes committed (push not attempted)');
+      }
+      const value = tip.exitCode === 0 ? tip.stdout.trim() : '';
+      if (!tip.terminationReason && !tip.stdoutTruncated && FULL_COMMIT_HASH.test(value)) {
+        sourceCommit = value;
+      }
+    }
+    if (sourceCommit === undefined) {
+      const msg = 'Changes committed (push failed: could not resolve the commit to push)';
       logToFile(`auto-commit: ${msg}`);
       pushStatus = 'failed';
       return completeLocalCommit(msg);
     }
-    const pushArgs = pinnedPushArgs(destination.url, branch, pushTarget, !trackingUpstream);
+    const pushArgs = pinnedPushArgs(destination.url, sourceCommit, pushTarget, !trackingUpstream);
     logToFile(`auto-commit: pushing with args: git ${pushArgs.join(' ')}`);
     const pushResult = await git(pushArgs, {
       cwd: workspacePath,
@@ -808,7 +855,7 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
       );
     }
 
-    await recordPushTracking(branch, pushTarget, !trackingUpstream);
+    await recordPushTracking(branch, pushTarget, !trackingUpstream, sourceCommit);
     await rememberPushedRemote(branch, trackingUpstream);
     logToFile('auto-commit: push command completed');
     logToFile('auto-commit: completed successfully');

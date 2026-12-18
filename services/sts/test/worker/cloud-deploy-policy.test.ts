@@ -921,6 +921,7 @@ describe('deploy-workers.yml caller pins', () => {
       repository_owner_id: '201822503',
       environment,
       ref: 'refs/heads/main',
+      ref_protected: 'true',
       event_name: 'workflow_dispatch',
       job_workflow_ref: DEPLOY_WORKERS,
       workflow_ref: `${WORKFLOWS}/${caller}.yml@refs/heads/main`,

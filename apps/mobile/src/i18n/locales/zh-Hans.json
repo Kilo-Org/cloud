@@ -3825,7 +3825,8 @@
     "signInTimedOut": "登录超时。请重试。",
     "tooManySignInAttempts": "登录尝试次数过多。请稍等片刻再试。",
     "emailLinkSent": "我们已向你的邮箱发送了登录链接。打开链接即可登录，或使用“$t(login.moreSignInOptions)”。",
-    "emailCodesStopped": "该邮箱的验证码暂时无法使用。请使用收件箱中的登录链接，或使用“$t(login.moreSignInOptions)”。"
+    "emailCodesStopped": "该邮箱的验证码暂时无法使用。请使用收件箱中的登录链接，或使用“$t(login.moreSignInOptions)”。",
+    "grantLimit": "活跃登录会话过多。请前往 app.kilo.ai/account/sessions 退出一台设备的登录，并在约 20 分钟后再试。"
   },
   "models": {
     "auto": {

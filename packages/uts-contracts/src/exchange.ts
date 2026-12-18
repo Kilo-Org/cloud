@@ -22,7 +22,10 @@ export const UTS_TOKEN_EXCHANGE_ACTOR = 'kilo-mcp';
 
 /**
  * The RFC 8693 form parameter naming the one catalog procedure a `kilo-api:mcp.call` exchange is
- * for. The issuer signs only non-guarded targets; no other scope accepts it.
+ * for. The issuer signs only non-guarded targets; on access-token exchanges only
+ * `kilo-api:mcp.call` accepts `target` (one non-guarded catalog procedure; other access-token
+ * scopes reject it). Work-grant exchanges (`UTS_WORK_GRANT_TOKEN_TYPE`) require `target` to name
+ * the grant's exact persisted resource target across work-grant scopes.
  */
 export const UTS_TOKEN_EXCHANGE_TARGET_PARAM = 'target';
 export const UTS_RUNTIME_DELEGATION_ACTOR = 'cloud-agent-next';

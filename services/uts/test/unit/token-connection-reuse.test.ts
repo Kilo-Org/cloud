@@ -172,6 +172,7 @@ function grantsAccessFor(
     introspect: unexpected('introspect'),
     exchangeDelegated: unexpected('exchangeDelegated'),
     exchangeHomeWidget: unexpected('exchangeHomeWidget'),
+    consumeJti: unexpected('consumeJti'),
     ...handlers,
   };
   return work =>

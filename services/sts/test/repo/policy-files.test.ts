@@ -86,6 +86,24 @@ describe('policy files', () => {
     expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
   });
 
+  it('keeps the identity digest of a policy that requires a protected ref', async () => {
+    const sources = shippedPolicySources();
+    const source = sources['ci-deploy-sts.yaml'];
+    if (source === undefined) throw new Error('missing ci-deploy-sts.yaml');
+    const unpinned = source.replace('  requireRefProtected: true\n', '');
+    expect(unpinned).not.toBe(source);
+    const digest = async (text: string) => {
+      const policy = loadPolicies({ ...sources, 'ci-deploy-sts.yaml': text }).get(
+        'production',
+        'ci-deploy-sts'
+      );
+      if (policy === null) throw new Error('missing ci-deploy-sts');
+      return policyIdentityDigest(policy);
+    };
+    // A digest change would revoke every live deploy token minted under the policy.
+    expect(await digest(source)).toBe(await digest(unpinned));
+  });
+
   it('hashes the compiled policies exactly as the YAML sources hash', async () => {
     const fromSources = loadPolicies(shippedPolicySources());
     const workloads = fromSources.all().map(policy => policy.workload);

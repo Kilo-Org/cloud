@@ -4029,7 +4029,8 @@
     "signInTimedOut": "Prisijungimui skirtas laikas baigėsi. Bandyk dar kartą.",
     "tooManySignInAttempts": "Per daug bandymų prisijungti. Palauk ir bandyk dar kartą.",
     "emailLinkSent": "Išsiuntėme prisijungimo nuorodą į tavo el. paštą. Atidaryk ją, kad prisijungtum, arba naudok „$t(login.moreSignInOptions)“.",
-    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“."
+    "emailCodesStopped": "Prisijungimo kodai šiuo metu nepasiekiami šiam el. pašto adresui. Naudok prisijungimo nuorodą savo pašto dėžutėje arba „$t(login.moreSignInOptions)“.",
+    "grantLimit": "Per daug aktyvių prisijungimų. Atsijunk nuo įrenginio adresu app.kilo.ai/account/sessions ir bandyk dar kartą maždaug po 20 minučių."
   },
   "models": {
     "auto": {

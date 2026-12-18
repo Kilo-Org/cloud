@@ -25,7 +25,7 @@ export function ResetAPITokenDialog() {
     trpc.user.resetAPIKey.mutationOptions({
       onSuccess: async () => {
         toast.success(
-          'API token reset and all sessions signed out. Redirecting to sign-in page...'
+          'All API tokens revoked and all sessions signed out. Redirecting to sign-in page...'
         );
         await signOutBrowser({ callbackUrl: '/users/sign_in' });
       },
@@ -57,9 +57,11 @@ export function ResetAPITokenDialog() {
             <strong className="text-foreground">This action cannot be undone.</strong>
             <br />
             <br />
-            Resetting your API token will invalidate all existing CLI, VS Code, JetBrains, and other
-            API tokens. It also signs you out of every browser and the mobile app, including this
-            one, so you will need to sign in again.
+            Resetting API tokens immediately revokes all Personal Access Tokens (PATs), all
+            unexpired legacy API keys (JWTs), and existing CLI, VS Code, JetBrains, and other API
+            tokens. It also signs out every browser and mobile session, including this one, so you
+            will need to sign in again. To revoke a single Personal Access Token without resetting
+            all tokens or signing out, revoke it in the Personal access tokens section instead.
           </DialogDescription>
           {resetAPIKeyMutation.isError &&
             resetAPIKeyMutation.error.data?.code !== 'UNAUTHORIZED' && (

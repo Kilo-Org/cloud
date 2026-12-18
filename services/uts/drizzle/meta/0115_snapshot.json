@@ -1,5 +1,5 @@
 {
-  "id": "10e3ffed-a080-4267-9284-a831df078337",
+  "id": "9bbc3aa3-b3d7-4d65-8f94-9226a813678d",
   "prevId": "eeceb28b-baf8-40fa-9396-743c4fa94f24",
   "version": "7",
   "dialect": "postgresql",
@@ -7672,6 +7672,12 @@
           "primaryKey": false,
           "notNull": true,
           "default": "false"
+        },
+        "request_digest": {
+          "name": "request_digest",
+          "type": "bytea",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {
@@ -7732,6 +7738,10 @@
         "subject_operations_retention": {
           "name": "subject_operations_retention",
           "value": "(expires_at = (created_at + '7 days'::interval))"
+        },
+        "subject_operations_request_digest_check": {
+          "name": "subject_operations_request_digest_check",
+          "value": "((request_digest IS NULL) OR (octet_length(request_digest) = 32))"
         }
       },
       "isRLSEnabled": false
@@ -10006,8 +10016,7 @@
         "sessions_revoked",
         "suspicious_sign_in",
         "sign_in_code_stopped",
-        "bot_key_flagged",
-        "credential_leaked"
+        "bot_key_flagged"
       ]
     },
     "uts.revocation_kind": {
@@ -10123,7 +10132,8 @@
         "membership_sync",
         "sso_organization_sync",
         "credential_removal_sync",
-        "credential_reset_sync"
+        "credential_reset_sync",
+        "workos_relink_sync"
       ]
     },
     "uts.ticket_purpose": {

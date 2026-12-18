@@ -1,12 +1,10 @@
-import { useId, useRef, useState } from 'react';
-import { Search } from 'lucide-react';
-import { Input } from '@/components/ui/input';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
   DefaultRuleRow,
-  OsFilter,
   PermissionPatternRulesTable,
+  PermissionRulesToolbar,
   PermissionTable,
   permissionActions,
   type PermissionPatternRow,
@@ -113,10 +111,12 @@ function withToolEntry(
 export function PermissionRulesEditor({
   document,
   disabled,
+  toolbarAction,
   onChange,
 }: {
   document: AgentPermissionsV2Document;
   disabled: boolean;
+  toolbarAction?: ReactNode;
   onChange: (document: AgentPermissionsV2Document) => void;
 }) {
   const id = useId();
@@ -245,6 +245,7 @@ export function PermissionRulesEditor({
         <PermissionPatternRulesTable
           name={tool.label}
           noun={tool.noun}
+          createRule={() => ({ pattern: '', action: 'ask' })}
           rules={rows}
           order={patternOrder[tool.key] ?? []}
           filter={filter}
@@ -343,49 +344,24 @@ export function PermissionRulesEditor({
 
   return (
     <div className="grid min-w-0 gap-4">
-      <div className="bg-surface-raised sticky top-0 z-10 -my-2 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 py-2">
-        <div className="relative min-w-0">
-          <Label htmlFor={`${id}-search`} className="sr-only">
-            Search rules
-          </Label>
-          <Search
-            aria-hidden="true"
-            className="text-muted-foreground pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2"
-          />
-          <Input
-            ref={searchInput}
-            id={`${id}-search`}
-            type="search"
-            className="h-8 pl-8 pointer-coarse:h-11"
-            placeholder="Search by tool, pattern, or action"
-            value={search}
-            onChange={event => {
-              setSearch(event.target.value);
-              setEditedRule(null);
-            }}
-          />
-        </div>
-        <div>
-          <Label htmlFor={`${id}-os`} className="sr-only">
-            Operating system
-          </Label>
-          <OsFilter
-            id={`${id}-os`}
-            value={filter}
-            disabled={disabled}
-            onChange={scope => {
-              setMoveError(null);
-              setEditedRule(null);
-              setFilter(scope);
-            }}
-          />
-        </div>
-        {moveError && (
-          <p role="alert" className="type-label text-status-destructive col-span-full">
-            {moveError}
-          </p>
-        )}
-      </div>
+      <PermissionRulesToolbar
+        id={id}
+        search={search}
+        scope={filter}
+        disabled={disabled}
+        searchRef={searchInput}
+        action={toolbarAction}
+        error={moveError}
+        onSearchChange={value => {
+          setSearch(value);
+          setEditedRule(null);
+        }}
+        onScopeChange={scope => {
+          setMoveError(null);
+          setEditedRule(null);
+          setFilter(scope);
+        }}
+      />
 
       {patternSections[0]}
       {showShell && (

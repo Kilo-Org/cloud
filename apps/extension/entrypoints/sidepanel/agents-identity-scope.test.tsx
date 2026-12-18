@@ -78,6 +78,7 @@ vi.mock('./account-credential-context', () => ({
 
 vi.mock('./agents-provider', () => ({
   useExtensionAgents: () => ({
+    isActive: true,
     manager: {},
     organizationId: scope.organizationId,
     store: {},

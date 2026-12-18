@@ -572,6 +572,28 @@ describe('organization model producer publication', () => {
     });
   });
 
+  it('starts the direct BYOK catalog serving check while the catalog fetch is pending', async () => {
+    const { getEnhancedOpenRouterModels } = jest.requireMock<{
+      getEnhancedOpenRouterModels: jest.Mock;
+    }>('@kilocode/web-shared/lib/ai-gateway/providers/openrouter');
+    const catalog = Promise.withResolvers<typeof mockCatalog>();
+    const serving = Promise.withResolvers<DirectByokCatalogServing>();
+    getEnhancedOpenRouterModels.mockImplementationOnce(() => catalog.promise);
+    mockDirectByokCatalogServing.mockImplementationOnce(() => serving.promise);
+
+    const response = resultFor();
+    for (let i = 0; i < 20 && mockDirectByokCatalogServing.mock.calls.length === 0; i++) {
+      await Promise.resolve();
+    }
+    const startedBeforeCatalog = mockDirectByokCatalogServing.mock.calls.length === 1;
+
+    serving.resolve(mockCatalogServing);
+    catalog.resolve(mockCatalog);
+    await response;
+
+    expect(startedBeforeCatalog).toBe(true);
+  });
+
   it('builds the public and private custom LLM lists for the requester country', async () => {
     await producer.getAvailableModelsForOrganization('fixture-org', subject, 'member', {
       countryCode: 'CU',

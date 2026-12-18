@@ -102,15 +102,19 @@ export async function getAvailableModelsForOrganization(
   // inference re-resolves the policy and the keys per request, so the lag cannot
   // change what a request may use. Threading `fromDb` would instead put the read on
   // the primary for list data alone.
-  const [responseData, byokKeys] = await Promise.all([
+  const [responseData, { byokKeys, directByokCatalogServing }] = await Promise.all([
     getEnhancedOpenRouterModels({ countryCode, fromDb }),
-    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }),
+    getEnabledByokProviders(readDb, { type: 'organization', id: organizationId }).then(
+      async byokKeys => ({
+        byokKeys,
+        directByokCatalogServing: await getAllowedDirectByokCatalogServing(
+          organizationId,
+          policy,
+          byokKeys
+        ),
+      })
+    ),
   ]);
-  const directByokCatalogServing = await getAllowedDirectByokCatalogServing(
-    organizationId,
-    policy,
-    byokKeys
-  );
   const byokProviderIds = byokKeys.map(key => key.providerId);
   const { filteredModels, allowedProvidersByModel } = await applyModelPolicyToCatalog(
     policy,

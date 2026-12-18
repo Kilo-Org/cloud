@@ -494,7 +494,7 @@ The API emits:
 
 **1. `streamEventType: 'kilocode'` - Kilocode CLI Events**
 
-Wraps JSON events from the Kilocode CLI, preserving all original fields:
+Wraps events from the Kilo CLI / control plane as `{ type, event, properties }`, where `event` repeats `type` and `properties` holds the event payload:
 
 ```typescript
 {
@@ -504,17 +504,27 @@ Wraps JSON events from the Kilocode CLI, preserving all original fields:
   streamEventType: 'kilocode',
   timestamp: '2025-11-03T22:00:00.000Z',
   data: {
-    event: 'session_created',
-    sessionId: 'kilo-session-uuid',
-    // Other CLI event fields are preserved verbatim
+    type: 'session.created',
+    event: 'session.created',
+    properties: {
+      info: {
+        id: 'kilo-session-uuid',
+        // Other session fields...
+      }
+    }
   }
 }
 ```
 
+There is no top-level `sessionId` field inside `data`. The Kilo session ID lives in `properties` (for example `properties.info.id` on session events or `properties.sessionID` on conversation events).
+
 Common `data.event` values:
 
-- `'session_created'` - Kilo CLI session created
-- `'token_usage'` - Token usage update
+- `'session.created'`, `'session.updated'` - Kilo CLI session created or updated
+- `'message.part.updated'` - Message part update (streaming text, reasoning, tool state)
+- `'session.idle'`, `'session.status'`, `'session.error'` - Session lifecycle and status updates
+- `'conversation.message.updated'` - Projected conversation message update
+- `'autocommit_started'`, `'autocommit_completed'` - Auto-commit lifecycle
 - See [Kilocode CLI documentation](https://github.com/kilocode/kilocode) for complete event types
 
 **2. `streamEventType: 'status'` - System Status**

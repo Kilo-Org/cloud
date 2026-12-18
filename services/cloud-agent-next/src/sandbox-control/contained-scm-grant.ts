@@ -61,7 +61,7 @@ export function addContainedScmEntryIssues(
       alias.purpose !== entry.scm.purpose ||
       (entry.repository.type === 'github' &&
         (entry.repository.authentication !== 'managed' ||
-          (purpose === 'workflow' &&
+          ((purpose === 'workflow' || entry.repository.hostedRepositoryId !== undefined) &&
             (entry.repository.accessPurpose !== 'workflow' ||
               entry.repository.allowUserAuthorization))))
     )

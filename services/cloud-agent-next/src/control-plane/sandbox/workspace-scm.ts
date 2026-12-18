@@ -203,7 +203,7 @@ export function createWorkspaceScm(
       // Failed routes retain their rows for diagnostics. Only a live member can keep access.
       const scope = listScopeGrants(db).find(candidate => matchesWebWorkspace(grant, candidate));
       if (
-        workspace !== null ||
+        isSandboxV1Workspace(workspace) ||
         !scope ||
         scope.expiresAt <= Date.now() ||
         readScopeGrantView(db, scope).memberRoots.length === 0

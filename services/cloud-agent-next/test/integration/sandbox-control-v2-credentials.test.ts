@@ -806,7 +806,11 @@ describe('SandboxControlV2 credentials (B3)', () => {
         { ...credentialsSource(sessionId), scopeId: workspaceId, workspaceId },
         { ...routeSpec(sessionId), directory: '/workspace/shared' }
       );
-    const { prepareFrame, allocationId } = await prepareWarmRoute(stub, provider, input(SESSION));
+    const { prepareFrame, allocationId, wrapper } = await prepareWarmRoute(
+      stub,
+      provider,
+      input(SESSION)
+    );
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing prepare');
     const alias = prepareFrame.credentials?.git?.token;
     expect(alias).toMatch(/^kcp1\./);
@@ -814,6 +818,10 @@ describe('SandboxControlV2 credentials (B3)', () => {
     mismatch.credentials.repository = { type: 'github', repo: 'o/other' };
     expect((await stub.prepare(mismatch)).state).toBe('failed');
     expect((await stub.prepare(input(SESSION_NEXT))).state).toBe('preparing');
+    expect(await wrapper.next()).toMatchObject({
+      type: 'session.prepare',
+      spec: { sessionId: SESSION_NEXT },
+    });
     await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       expect(readWorkspaceScmGrant(db)).toMatchObject({

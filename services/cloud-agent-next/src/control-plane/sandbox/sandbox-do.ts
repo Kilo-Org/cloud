@@ -193,6 +193,7 @@ import type { Platform } from './platform.js';
 import { matchesWebWorkspace } from './web-workspace-scm.js';
 import { createWorkspaceScm } from './workspace-scm.js';
 import {
+  readWorkspaceScmGrant,
   resolveWorkspaceScmCredential,
   workspaceScmClaims,
   type WorkspaceScmGrant,
@@ -1972,6 +1973,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const repository = grant.repository;
     if (outboundContainerId === undefined || repository === undefined || repository.type === 'git')
       return grant;
+    // The route overlays workspace credentials even when the lease is stale.
+    // A bound route must never fall back to session authority.
+    const stored = readWorkspaceScmGrant(this.db);
+    const webBound = stored !== null && matchesWebWorkspace(stored, grant);
+    if (webBound && !(await this.workspaceScmAuthority())) return null;
     const capability = grant.scm?.capability;
     if (
       capability !== undefined &&
@@ -2002,9 +2008,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         return null;
       }
-      const workspace = await this.workspaceScmAuthority();
-      if (workspace && matchesWebWorkspace(workspace, grant)) {
-        if (workspace.scm.alias !== scm.alias) return null;
+      if (webBound) {
+        const workspace = await this.workspaceScmAuthority();
+        if (
+          !workspace ||
+          !matchesWebWorkspace(workspace, grant) ||
+          workspace.scm.alias !== scm.alias
+        )
+          return null;
         this.owners.workspaceScm.persist({ ...workspace, scm });
       } else {
         writeScopeGrant(this.db, refreshed.data);

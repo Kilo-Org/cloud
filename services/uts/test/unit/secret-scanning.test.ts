@@ -238,6 +238,34 @@ describe('the GitHub partner key set', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it('does not let a late-resolving older fetch overwrite a newer key set', async () => {
+    const rotated = await toPem(otherPair.publicKey);
+    const slowOld = Promise.withResolvers<Response>();
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockImplementationOnce(() => slowOld.promise)
+      .mockResolvedValueOnce(
+        keysResponse([
+          { key_identifier: KEY_ID, key: pem },
+          { key_identifier: 'rotated', key: rotated },
+        ])
+      );
+    const cache = githubKeyCache();
+
+    const first = githubPublicKey(KEY_ID, cache, fetcher, 0);
+    // Lease expires and a newer request fetches the rotated key set.
+    expect(
+      (await githubPublicKey('rotated', cache, fetcher, KEYS_FETCH_TIMEOUT_MS)).status
+    ).toBe('key');
+    // The slow older fetch finally resolves with the stale key set; it must not clobber 'rotated'.
+    slowOld.resolve(keysResponse([{ key_identifier: KEY_ID, key: pem }]));
+    expect((await first).status).toBe('key');
+    expect(
+      (await githubPublicKey('rotated', cache, fetcher, KEYS_FETCH_TIMEOUT_MS + 1)).status
+    ).toBe('key');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it('fails closed as unavailable when GitHub does not answer and nothing is cached', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetcher = vi.fn(async () => new Response('nope', { status: 500 }));
@@ -428,18 +456,22 @@ describe('POST /webhooks/github/secret-scanning', () => {
   });
 
   it('answers 200 when the notice delivery fails after the revocation', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const { deps, background } = harness({
-      deliver: async () => {
-        throw new Error('mail down');
-      },
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const deliver = vi.fn(async () => {
+      throw new Error('mail down');
     });
+    const { deps, background } = harness({ deliver });
     const response = await handleGithubSecretScanning(
       await signedRequest(JSON.stringify([alert(createPatString())])),
       deps
     );
     expect(response.status).toBe(200);
-    await expect(Promise.all(background)).resolves.toBeDefined();
+    expect(background).toHaveLength(1);
+    await Promise.all(background);
+    expect(deliver).toHaveBeenCalledTimes(1);
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining('"event":"uts.secret_scanning.notice_failed"')
+    );
   });
 
   it('labels an already revoked credential true_positive and republishes its live entry', async () => {

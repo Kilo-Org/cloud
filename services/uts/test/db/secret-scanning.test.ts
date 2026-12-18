@@ -205,6 +205,44 @@ describe('the secret scanning revocation', () => {
     expect(await leakNotices('patId', patId)).toHaveLength(1);
   });
 
+  it('rolls back only a permanently refused leak to its savepoint while committing sibling leaks', async () => {
+    const goodBefore = createSecret('pat');
+    const goodBeforeId = await insertPat(goodBefore);
+    const refusedSecret = createSecret('pat');
+    const refusedId = await insertPat(refusedSecret);
+    const goodAfter = createSecret('pat');
+    const goodAfterId = await insertPat(goodAfter);
+
+    // Pre-insert an already-expired revocation row for `refusedId` so `recordRevocation`'s
+    // `ON CONFLICT DO NOTHING` leaves no live feed entry and the deferred lifecycle trigger
+    // refuses `refusedId` inside `isolatedLeak`'s `SET CONSTRAINTS ... IMMEDIATE`.
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+       VALUES ('pat', $1, now() - interval '20 minutes', now() - interval '5 minutes')`,
+      [refusedId]
+    );
+
+    const outcomes = await identityStoreLeakRevocation(
+      db.url('uts_app_a'),
+      { waitUntil: () => undefined },
+      'development'
+    )([
+      await leakOf('pat', goodBefore),
+      await leakOf('pat', refusedSecret),
+      await leakOf('pat', goodAfter),
+    ]);
+
+    expect(outcomes.map(outcome => outcome.status)).toEqual(['revoked', 'failed', 'revoked']);
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      `SELECT id, status FROM uts.personal_access_tokens WHERE id = ANY($1::uuid[])`,
+      [[goodBeforeId, refusedId, goodAfterId]]
+    );
+    const statusById = new Map(rows.map(row => [row.id, row.status]));
+    expect(statusById.get(goodBeforeId)).toBe('revoked');
+    expect(statusById.get(refusedId)).toBe('active');
+    expect(statusById.get(goodAfterId)).toBe('revoked');
+  });
+
   it('finds nothing for a valid-format credential that was never stored', async () => {
     expect(await revoke(await leakOf('pat', createSecret('pat')))).toEqual({
       status: 'not_found',

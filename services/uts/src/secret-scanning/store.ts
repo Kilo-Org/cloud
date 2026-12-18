@@ -50,7 +50,7 @@ export type LeakOutcome = {
 export type LeakRevocation = (leaks: readonly Leak[]) => Promise<LeakOutcome[]>;
 
 /** Leaks one transaction revokes at most: a chunk stays far inside its 10-second bound. */
-export const LEAK_CHUNK_SIZE = 50;
+export const LEAK_CHUNK_SIZE = 20;
 const FAILED: LeakOutcome = { status: 'failed', feedEntries: [], noticeId: null };
 
 const now = sql`now()`;
@@ -227,41 +227,60 @@ async function isolatedLeak(
   }
 }
 
-/** The identity-store port: one connection and one transaction per chunk of leaks. */
+/**
+ * The identity-store port: one `pg.Client` per request, committing leaks in bounded transactions
+ * of `LEAK_CHUNK_SIZE`. Stops immediately on a retryable identity-store outage so a large batch
+ * fails fast (503) instead of exhausting the webhook timeout on doomed retries.
+ */
 export function identityStoreLeakRevocation(
   connectionString: string,
   context: WaitUntil,
   environment: UtsEnvironment
 ): LeakRevocation {
   return async leaks => {
+    if (leaks.length === 0) return [];
     const outcomes: LeakOutcome[] = [];
-    for (let start = 0; start < leaks.length; start += LEAK_CHUNK_SIZE) {
-      const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
-      try {
-        outcomes.push(
-          ...(await withIdentityStore(connectionString, context, store =>
-            store.transaction(async tx => {
-              const chunkOutcomes: LeakOutcome[] = [];
-              for (const leak of chunk) {
-                chunkOutcomes.push(await isolatedLeak(tx, environment, leak));
-              }
-              return chunkOutcomes;
-            })
-          ))
-        );
-      } catch (error) {
-        if (!(error instanceof IdentityStoreError)) throw error;
-        console.error(
-          JSON.stringify({
-            event: 'uts.secret_scanning.chunk_failed',
-            leaks: chunk.length,
-            failure: error.failure,
-            sqlState: error.sqlState,
-          })
-        );
-        outcomes.push(...chunk.map(() => FAILED));
-      }
+    try {
+      await withIdentityStore(connectionString, context, async store => {
+        for (let start = 0; start < leaks.length; start += LEAK_CHUNK_SIZE) {
+          const chunk = leaks.slice(start, start + LEAK_CHUNK_SIZE);
+          try {
+            outcomes.push(
+              ...(await store.transaction(async tx => {
+                const chunkOutcomes: LeakOutcome[] = [];
+                for (const leak of chunk) {
+                  chunkOutcomes.push(await isolatedLeak(tx, environment, leak));
+                }
+                return chunkOutcomes;
+              }))
+            );
+          } catch (error) {
+            if (!(error instanceof IdentityStoreError)) throw error;
+            console.error(
+              JSON.stringify({
+                event: 'uts.secret_scanning.chunk_failed',
+                leaks: chunk.length,
+                failure: error.failure,
+                sqlState: error.sqlState,
+              })
+            );
+            outcomes.push(...chunk.map(() => FAILED));
+            if (error.failure === 'retryable') break;
+          }
+        }
+      });
+    } catch (error) {
+      if (!(error instanceof IdentityStoreError)) throw error;
+      console.error(
+        JSON.stringify({
+          event: 'uts.secret_scanning.chunk_failed',
+          leaks: leaks.length - outcomes.length,
+          failure: error.failure,
+          sqlState: error.sqlState,
+        })
+      );
     }
+    while (outcomes.length < leaks.length) outcomes.push(FAILED);
     return outcomes;
   };
 }

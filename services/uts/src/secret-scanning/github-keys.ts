@@ -173,13 +173,15 @@ export async function githubPublicKey(
     );
     return withoutGithub;
   }
-  if (fetched.status === 'keys') {
-    cache.keys = fetched.keys;
-    cache.etag = fetched.etag;
+  if (now >= cache.fetchedAt) {
+    if (fetched.status === 'keys') {
+      cache.keys = fetched.keys;
+      cache.etag = fetched.etag;
+    }
+    cache.fetchedAt = now;
+    cache.unknownRefreshedAt = now;
+    cache.failedAt = Number.NEGATIVE_INFINITY;
   }
-  cache.fetchedAt = now;
-  cache.unknownRefreshedAt = now;
-  cache.failedAt = Number.NEGATIVE_INFINITY;
   if (cache.fetchingUntil === leaseUntil) cache.fetchingUntil = Number.NEGATIVE_INFINITY;
   const key = cache.keys?.get(identifier);
   return key === undefined ? { status: 'unknown' } : { status: 'key', key };

@@ -174,7 +174,6 @@ jest.mock('@/lib/organizations/organization-billing', () => ({
 }));
 
 jest.mock('@/lib/organizations/organization-member-removal', () => ({
-  cleanupRemovedMemberInstances: jest.fn(),
   invalidateMemberSessionAccess: jest.fn(),
   organizationMembershipRemoval: jest.fn(),
   removeUserFromOrganization: jest.fn(),

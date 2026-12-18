@@ -4,6 +4,7 @@ import {
   cleanupRemovedMemberInstances,
   organizationMembershipRemoval,
   removeUserFromOrganization,
+  type RemovedMemberInstance,
 } from '@/lib/organizations/organization-member-removal';
 import {
   membershipRemovedEvent,
@@ -627,6 +628,10 @@ export const organizationsMembersRouter = createTRPCRouter({
 
             const added = new Set<string>();
             const removed: string[] = [];
+            const removedInstances: Array<{
+              organizationId: string;
+              destroyedInstances: readonly RemovedMemberInstance[];
+            }> = [];
             const effects: UserAuthorityEvent[] = [];
 
             for (const childOrganizationId of childIds) {
@@ -671,6 +676,10 @@ export const organizationsMembersRouter = createTRPCRouter({
               );
               if (result.rowCount === 0) continue;
               effects.push(...result.effects);
+              removedInstances.push({
+                organizationId: childOrganizationId,
+                destroyedInstances: result.destroyedInstances,
+              });
               await createAuditLog({
                 action: 'organization.member.remove',
                 actor_email: user.google_user_email,
@@ -688,7 +697,12 @@ export const organizationsMembersRouter = createTRPCRouter({
               removed.push(childOrganizationId);
             }
 
-            return { added: childOrganizationIds.filter(id => added.has(id)), removed, effects };
+            return {
+              added: childOrganizationIds.filter(id => added.has(id)),
+              removed,
+              removedInstances,
+              effects,
+            };
           };
 
           // An enrolled member's removals commit under one prepared hold, one effect per
@@ -743,14 +757,19 @@ export const organizationsMembersRouter = createTRPCRouter({
                 },
               })
             : null;
-          const { added, removed } =
+          const { added, removed, removedInstances } =
             heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
 
-          for (const childOrganizationId of removed) {
+          for (const removal of removedInstances) {
+            const childOrganizationId = removal.organizationId;
             await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
               () => undefined
             );
-            await cleanupRemovedMemberInstances(memberId, childOrganizationId);
+            await cleanupRemovedMemberInstances(
+              memberId,
+              childOrganizationId,
+              removal.destroyedInstances
+            );
           }
           if (removed.length > 0) {
             await runAfterResponse(async () => {

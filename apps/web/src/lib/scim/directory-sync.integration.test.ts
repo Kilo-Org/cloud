@@ -209,9 +209,7 @@ afterEach(async () => {
     createdOrganizationIds.length = 0;
   }
   if (createdUserIds.length > 0) {
-    await db
-      .delete(kiloclaw_instances)
-      .where(inArray(kiloclaw_instances.user_id, createdUserIds));
+    await db.delete(kiloclaw_instances).where(inArray(kiloclaw_instances.user_id, createdUserIds));
     // A takeover links WorkOS over the account's other sign-in methods, which
     // sends the owner a security notice whose outbox row references the user.
     await deleteTransactionalEmailLogForUsers(createdUserIds);
@@ -2250,16 +2248,8 @@ describe('directory membership', () => {
     const [childInstance, parentInstance, personalInstance] = await db
       .insert(kiloclaw_instances)
       .values([
-        {
-          user_id: userId,
-          sandbox_id: `child-${crypto.randomUUID()}`,
-          organization_id: childId,
-        },
-        {
-          user_id: userId,
-          sandbox_id: `parent-${crypto.randomUUID()}`,
-          organization_id: parentId,
-        },
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
         { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
       ])
       .returning({ id: kiloclaw_instances.id });
@@ -2271,11 +2261,7 @@ describe('directory membership', () => {
       .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
       .from(kiloclaw_instances)
       .where(
-        inArray(kiloclaw_instances.id, [
-          childInstance.id,
-          parentInstance.id,
-          personalInstance.id,
-        ])
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
       );
     const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
     expect(destroyedAt.get(childInstance.id)).not.toBeNull();
@@ -2309,16 +2295,8 @@ describe('directory membership', () => {
     const [childInstance, parentInstance, siblingInstance] = await db
       .insert(kiloclaw_instances)
       .values([
-        {
-          user_id: userId,
-          sandbox_id: `child-${crypto.randomUUID()}`,
-          organization_id: childId,
-        },
-        {
-          user_id: userId,
-          sandbox_id: `parent-${crypto.randomUUID()}`,
-          organization_id: parentId,
-        },
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
         {
           user_id: userId,
           sandbox_id: `sibling-${crypto.randomUUID()}`,
@@ -2334,11 +2312,7 @@ describe('directory membership', () => {
       .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
       .from(kiloclaw_instances)
       .where(
-        inArray(kiloclaw_instances.id, [
-          childInstance.id,
-          parentInstance.id,
-          siblingInstance.id,
-        ])
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, siblingInstance.id])
       );
     const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
     expect(destroyedAt.get(childInstance.id)).not.toBeNull();
@@ -2730,16 +2704,8 @@ describe('revokeAllDirectoryMemberships', () => {
     const [childInstance, parentInstance, personalInstance] = await db
       .insert(kiloclaw_instances)
       .values([
-        {
-          user_id: userId,
-          sandbox_id: `child-${crypto.randomUUID()}`,
-          organization_id: childId,
-        },
-        {
-          user_id: userId,
-          sandbox_id: `parent-${crypto.randomUUID()}`,
-          organization_id: parentId,
-        },
+        { user_id: userId, sandbox_id: `child-${crypto.randomUUID()}`, organization_id: childId },
+        { user_id: userId, sandbox_id: `parent-${crypto.randomUUID()}`, organization_id: parentId },
         { user_id: userId, sandbox_id: `personal-${crypto.randomUUID()}` },
       ])
       .returning({ id: kiloclaw_instances.id });
@@ -2751,11 +2717,7 @@ describe('revokeAllDirectoryMemberships', () => {
       .select({ id: kiloclaw_instances.id, destroyedAt: kiloclaw_instances.destroyed_at })
       .from(kiloclaw_instances)
       .where(
-        inArray(kiloclaw_instances.id, [
-          childInstance.id,
-          parentInstance.id,
-          personalInstance.id,
-        ])
+        inArray(kiloclaw_instances.id, [childInstance.id, parentInstance.id, personalInstance.id])
       );
     const destroyedAt = new Map(rows.map(row => [row.id, row.destroyedAt]));
     expect(destroyedAt.get(childInstance.id)).not.toBeNull();

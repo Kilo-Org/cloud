@@ -57,6 +57,18 @@ describe('pages-member-search-proof', () => {
     });
   });
 
+  test('a proof carries the interactive SSO amr fallback', async () => {
+    const proof = await createPagesMemberSearchProof({
+      ...subject,
+      browserSso: { amr: ['sso'] },
+    });
+
+    expect(await verifyPagesMemberSearchProof(proof, subject)).toEqual({
+      ...subject,
+      browserSso: { amr: ['sso'] },
+    });
+  });
+
   test('a proof minted without provenance answers with an empty browserSso', async () => {
     const proof = await createPagesMemberSearchProof(subject);
 
@@ -85,6 +97,10 @@ describe('pages-member-search-proof', () => {
     { browserSso: { ssoOrganizationId: 7 } },
     { browserSso: { workosOrganizationId: '' } },
     { browserSso: { workosOrganizationId: 7 } },
+    { browserSso: { amr: 'sso' } },
+    { browserSso: { amr: [] } },
+    { browserSso: { amr: [''] } },
+    { browserSso: { amr: [7] } },
   ])('a signed proof with an unusable browserSso is refused: %j', async payload => {
     const proof = await createSignedToken({
       purpose: 'pages-member-search',

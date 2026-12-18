@@ -19,6 +19,11 @@ const PROOF_PURPOSE = 'pages-member-search';
 export type PagesMemberSearchBrowserSso = {
   ssoOrganizationId?: string;
   workosOrganizationId?: string;
+  /**
+   * The interactive credential's `amr`, carried as an SSO fallback when a UTS
+   * access token predates the `sso_org` claim.
+   */
+  amr?: readonly string[];
 };
 
 export type PagesMemberSearchProof = {
@@ -43,6 +48,15 @@ function parseBrowserSso(value: unknown): PagesMemberSearchBrowserSso | null {
       return null;
     }
   }
+  const amr = record.amr;
+  if (
+    amr !== undefined &&
+    (!Array.isArray(amr) ||
+      amr.length === 0 ||
+      !amr.every(method => typeof method === 'string' && method.length > 0))
+  ) {
+    return null;
+  }
   return {
     ...(record.ssoOrganizationId === undefined
       ? {}
@@ -50,6 +64,7 @@ function parseBrowserSso(value: unknown): PagesMemberSearchBrowserSso | null {
     ...(record.workosOrganizationId === undefined
       ? {}
       : { workosOrganizationId: record.workosOrganizationId as string }),
+    ...(amr === undefined ? {} : { amr: amr as string[] }),
   };
 }
 

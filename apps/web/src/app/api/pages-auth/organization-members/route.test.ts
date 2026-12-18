@@ -411,6 +411,48 @@ describe('POST /api/pages-auth/organization-members', () => {
   });
 
   describe('organization SSO policy', () => {
+    test('admits a UTS proof whose amr records SSO without an sso_org claim', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { amr: ['sso'] },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockAssertOrganizationSso).toHaveBeenCalledWith(
+        {
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: ['sso'] },
+        },
+        ssoOrganization.id
+      );
+    });
+
+    test('refuses a UTS proof whose amr does not record SSO', async () => {
+      const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
+
+      const response = await call(
+        await searchBody({
+          organization_id: ssoOrganization.id,
+          proof: await createPagesMemberSearchProof({
+            userId: searcher.id,
+            audience: PAGES_DEV,
+            browserSso: { amr: ['oauth'] },
+          }),
+        })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'sso_required' });
+    });
+
     test('refuses a non-SSO proof for an SSO-required organization with 403 sso_required', async () => {
       const { organization: ssoOrganization } = await createSsoOrganization(searcher.id);
 

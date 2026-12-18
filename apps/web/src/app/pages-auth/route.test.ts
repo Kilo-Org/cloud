@@ -37,6 +37,7 @@ describe('GET /pages-auth', () => {
   test('sends a signed-in person to the fixed callback with a code for them', async () => {
     const response = await enter(queryOf(PAGES_DEV, STATE));
 
+    expect(mockedGetUser).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
     expect(response.status).toBe(303);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('referrer-policy')).toBe('no-referrer');

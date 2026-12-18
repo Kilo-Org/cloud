@@ -6,7 +6,10 @@ import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observ
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  assertOrganizationSso,
+  type InteractiveOrganizationSsoContext,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   checkFirewallRateLimit,
   firewallRateLimitHeaders,
@@ -159,8 +162,21 @@ export const POST = withRestTiming(
       return refuse(403, 'not_a_member');
     }
 
+    const browserSso = verifiedProof.browserSso;
+    const ssoContext: InteractiveOrganizationSsoContext =
+      browserSso.amr === undefined
+        ? { browserSso }
+        : {
+            userBearerFamily: 'uts',
+            utsInteractiveSso: {
+              amr: browserSso.amr,
+              ...(browserSso.workosOrganizationId === undefined
+                ? {}
+                : { ssoOrganizationId: browserSso.workosOrganizationId }),
+            },
+          };
     try {
-      await assertOrganizationSso({ browserSso: verifiedProof.browserSso }, organizationId);
+      await assertOrganizationSso(ssoContext, organizationId);
     } catch (error) {
       if (!(error instanceof TRPCError)) throw error;
       if (error.code === 'FORBIDDEN') return refuse(403, 'sso_required');

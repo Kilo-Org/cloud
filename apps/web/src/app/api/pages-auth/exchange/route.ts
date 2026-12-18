@@ -218,12 +218,11 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
       uts?.kind === 'user' ? uts.userId : await userIdFromPagesToken(exchange.token, audience);
     if (!tokenUserId) return refuse(400, 'invalid_token');
     userId = tokenUserId;
-    if (
-      uts?.kind === 'user' &&
-      uts.utsInteractiveSso.amr?.includes('sso') === true &&
-      uts.utsInteractiveSso.ssoOrganizationId !== undefined
-    ) {
-      browserSso = { workosOrganizationId: uts.utsInteractiveSso.ssoOrganizationId };
+    if (uts?.kind === 'user' && uts.utsInteractiveSso.amr?.includes('sso') === true) {
+      browserSso =
+        uts.utsInteractiveSso.ssoOrganizationId === undefined
+          ? { amr: uts.utsInteractiveSso.amr }
+          : { workosOrganizationId: uts.utsInteractiveSso.ssoOrganizationId };
     }
   }
 

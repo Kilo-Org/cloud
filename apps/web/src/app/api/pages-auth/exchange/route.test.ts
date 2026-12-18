@@ -1025,6 +1025,36 @@ describe('POST /api/pages-auth/exchange', () => {
         browserSso: {},
       });
     });
+
+    test('ignores sso_org on a non-SSO UTS token', async () => {
+      const token = await issuer.token(claims({ amr: ['oauth'], sso_org: 'workos-org' }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: {},
+      });
+    });
+
+    test('carries the amr SSO fallback when a UTS token omits sso_org', async () => {
+      const token = await issuer.token(claims({ amr: ['sso'] }));
+      const response = await exchangeUts(token);
+      expect(response.status).toBe(200);
+      const { member_search_proof: proof } = await response.json();
+
+      expect(
+        await verifyPagesMemberSearchProof(proof, { userId: 'user-1', audience: PAGES_DEV })
+      ).toEqual({
+        userId: 'user-1',
+        audience: PAGES_DEV,
+        browserSso: { amr: ['sso'] },
+      });
+    });
   });
 });
 

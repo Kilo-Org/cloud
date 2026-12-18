@@ -14,11 +14,12 @@ vi.mock('./workspaces.js', () => ({
   requireRunning: mocks.requireRunning,
 }));
 vi.mock('../sandbox-control/stub.js', async importOriginal => ({
-  ...(await importOriginal<typeof import('../sandbox-control/stub.js')>()),
+  ...(await importOriginal<typeof SandboxControlStubModule>()),
   getSandboxControlStub: mocks.getSandboxControlStub,
 }));
 
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
+import type * as SandboxControlStubModule from '../sandbox-control/stub.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
 import { rememberAuth } from './http.js';

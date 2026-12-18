@@ -137,6 +137,7 @@ import {
 import {
   BitbucketSessionCapabilityCodec,
   BitbucketSessionCapabilityError,
+  type BitbucketReviewScope,
   type BitbucketSessionCapabilityFailureReason,
 } from './bitbucket-session-capability.js';
 import {
@@ -398,6 +399,7 @@ export type IssueBitbucketSessionCapabilityParams = {
   workspaceUuid: string;
   repositoryUuid: string;
   repositoryUrl: string;
+  reviewScope?: BitbucketReviewScope;
 };
 type BitbucketTokenFailureReason = Extract<GetBitbucketTokenResult, { success: false }>['reason'];
 export type IssueBitbucketSessionCapabilityResult =
@@ -416,6 +418,7 @@ export type RedeemBitbucketSessionCapabilityFailureReason =
   | 'invalid_upstream_url'
   | 'upstream_origin_not_allowed'
   | 'repository_mismatch'
+  | 'invalid_upstream_request'
   | 'source_unavailable';
 export type RedeemBitbucketSessionCapabilityResult =
   | { success: true; headers: { authorization: string } }
@@ -559,8 +562,10 @@ function validateGitLabCapabilityUpstream(
 }
 
 function validateBitbucketCapabilityUpstream(
+  requestMethod: string,
   requestUrl: string,
-  repositoryFullName: string
+  repositoryFullName: string,
+  reviewScope?: BitbucketReviewScope
 ): { failure: RedeemBitbucketSessionCapabilityFailureReason | null; authSurface: 'git' | 'api' } {
   // Bitbucket smart-HTTP repo paths are /<workspace>/<repo>.git with literal
   // slashes and never carry an encoded slash, so reject %2f outright. This guard
@@ -611,7 +616,45 @@ function validateBitbucketCapabilityUpstream(
   if (url.pathname !== repoPath && !url.pathname.startsWith(`${repoPath}/`)) {
     return { failure: 'repository_mismatch', authSurface };
   }
-  return { failure: null, authSurface };
+  if (reviewScope === undefined) {
+    return { failure: null, authSurface };
+  }
+  const method = requestMethod.toUpperCase();
+  if (authSurface === 'api') {
+    if (method === 'GET' || method === 'HEAD') {
+      return { failure: null, authSurface };
+    }
+    if (reviewScope.pullRequestId !== undefined) {
+      const pullRequestPath = `${repoPath}/pullrequests/${reviewScope.pullRequestId}`;
+      if (method === 'POST' && url.pathname === `${pullRequestPath}/comments`) {
+        return { failure: null, authSurface };
+      }
+      if (method === 'PUT') {
+        const commentPrefix = `${pullRequestPath}/comments/`;
+        const commentId = url.pathname.startsWith(commentPrefix)
+          ? url.pathname.slice(commentPrefix.length)
+          : '';
+        if (/^[0-9]+$/.test(commentId)) {
+          return { failure: null, authSurface };
+        }
+      }
+    }
+    return { failure: 'invalid_upstream_request', authSurface };
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    if (
+      url.searchParams
+        .getAll('service')
+        .some(service => service.toLowerCase() === 'git-receive-pack')
+    ) {
+      return { failure: 'invalid_upstream_request', authSurface };
+    }
+    return { failure: null, authSurface };
+  }
+  if (method === 'POST' && url.pathname === `${repoPath}/git-upload-pack`) {
+    return { failure: null, authSurface };
+  }
+  return { failure: 'invalid_upstream_request', authSurface };
 }
 
 type GitTokenRpcOperation =
@@ -1901,6 +1944,7 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
           repositoryFullName: subject.repositoryFullName,
           tokenDigest: await sha256Hex(subject.token),
           oauthCredentialId: subject.oauthCredentialId,
+          ...(params.reviewScope === undefined ? {} : { reviewScope: params.reviewScope }),
           outboundContainerId: params.outboundContainerId,
         });
         return {
@@ -1945,8 +1989,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
         return { success: false, reason: 'container_mismatch' };
       }
       const upstream = validateBitbucketCapabilityUpstream(
+        params.requestMethod,
         params.requestUrl,
-        claims.repositoryFullName
+        claims.repositoryFullName,
+        claims.reviewScope
       );
       if (upstream.failure) return { success: false, reason: upstream.failure };
 

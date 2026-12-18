@@ -828,8 +828,15 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
       .mockResolvedValue({ success: true, subject });
   });
 
-  async function issueCapability(): Promise<string> {
-    const result = await createService().issueBitbucketSessionCapability(issueParams);
+  async function issueCapability(
+    overrides: Partial<
+      typeof issueParams & { reviewScope: { pullRequestId?: number } }
+    > = {}
+  ): Promise<string> {
+    const result = await createService().issueBitbucketSessionCapability({
+      ...issueParams,
+      ...overrides,
+    });
     if (!result.success) throw new Error(`issue failed: ${result.reason}`);
     return result.capability;
   }
@@ -1205,6 +1212,94 @@ describe('GitTokenRPCEntrypoint Bitbucket session capability', () => {
       success: true,
       headers: { authorization: 'Bearer ATCT-runtime-token' },
     });
+  });
+
+  it('keeps unscoped capabilities allowed to create pull requests', async () => {
+    const capability = await issueCapability();
+    await expect(
+      createService().redeemBitbucketSessionCapability({
+        capability,
+        outboundContainerId: 'outbound-container-1',
+        requestMethod: 'POST',
+        requestUrl: 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests',
+      })
+    ).resolves.toEqual({
+      success: true,
+      headers: { authorization: 'Bearer ATCT-runtime-token' },
+    });
+  });
+
+  it('restricts a review-scoped capability to the bound pull request operations', async () => {
+    const capability = await issueCapability({ reviewScope: { pullRequestId: 42 } });
+    const allowed = [
+      ['GET', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42'],
+      ['HEAD', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42'],
+      [
+        'POST',
+        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments',
+      ],
+      [
+        'PUT',
+        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments/30',
+      ],
+      ['GET', 'https://bitbucket.org/acme/widgets.git/info/refs?service=git-upload-pack'],
+      ['POST', 'https://bitbucket.org/acme/widgets.git/git-upload-pack'],
+    ] as const;
+    for (const [requestMethod, requestUrl] of allowed) {
+      await expect(
+        createService().redeemBitbucketSessionCapability({
+          capability,
+          outboundContainerId: 'outbound-container-1',
+          requestMethod,
+          requestUrl,
+        })
+      ).resolves.toMatchObject({ success: true });
+    }
+    const rejected = [
+      ['POST', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests'],
+      [
+        'POST',
+        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/43/comments',
+      ],
+      [
+        'PUT',
+        'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments/abc',
+      ],
+      ['DELETE', 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42'],
+      ['GET', 'https://bitbucket.org/acme/widgets.git/info/refs?service=git-receive-pack'],
+      ['POST', 'https://bitbucket.org/acme/widgets.git/git-receive-pack'],
+    ] as const;
+    for (const [requestMethod, requestUrl] of rejected) {
+      await expect(
+        createService().redeemBitbucketSessionCapability({
+          capability,
+          outboundContainerId: 'outbound-container-1',
+          requestMethod,
+          requestUrl,
+        })
+      ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
+    }
+  });
+
+  it('allows review-scoped reads but rejects comment mutations without a PR id', async () => {
+    const capability = await issueCapability({ reviewScope: {} });
+    await expect(
+      createService().redeemBitbucketSessionCapability({
+        capability,
+        outboundContainerId: 'outbound-container-1',
+        requestMethod: 'GET',
+        requestUrl: 'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42',
+      })
+    ).resolves.toMatchObject({ success: true });
+    await expect(
+      createService().redeemBitbucketSessionCapability({
+        capability,
+        outboundContainerId: 'outbound-container-1',
+        requestMethod: 'POST',
+        requestUrl:
+          'https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42/comments',
+      })
+    ).resolves.toEqual({ success: false, reason: 'invalid_upstream_request' });
   });
 });
 

@@ -108,14 +108,13 @@ describe('Bitbucket review target projection', () => {
         reviewTarget,
       };
       input.payload.env = { [BITBUCKET_REVIEW_TARGET_ENV]: 'not-trusted' };
+      const issueBitbucketSessionCapability = vi.fn().mockResolvedValue({
+        success: true,
+        capability: `${CURRENT_CAPABILITY_PREFIX.bitbucket}synthetic`,
+        gitUrl,
+      });
       Object.assign(input.env, {
-        GIT_TOKEN_SERVICE: {
-          issueBitbucketSessionCapability: vi.fn().mockResolvedValue({
-            success: true,
-            capability: `${CURRENT_CAPABILITY_PREFIX.bitbucket}synthetic`,
-            gitUrl,
-          }),
-        },
+        GIT_TOKEN_SERVICE: { issueBitbucketSessionCapability },
       });
 
       const { payload } = await prepareCredentialGrant(input);
@@ -123,8 +122,43 @@ describe('Bitbucket review target projection', () => {
       expect(payload.env?.[BITBUCKET_REVIEW_TARGET_ENV]).toBe(
         createdOnPlatform === 'code-review' ? JSON.stringify(reviewTarget) : undefined
       );
+      const issueParams = issueBitbucketSessionCapability.mock.calls[0]?.[0] as
+        | Record<string, unknown>
+        | undefined;
+      if (createdOnPlatform === 'code-review') {
+        expect(issueParams?.reviewScope).toEqual({ pullRequestId: 42 });
+      } else {
+        expect(issueParams).not.toHaveProperty('reviewScope');
+      }
     }
   );
+
+  it('issues an empty review scope for a code review without a pull request target', async () => {
+    const input = localPreparation();
+    const gitUrl = 'https://bitbucket.org/o/r.git';
+    input.source.orgId = 'org-1';
+    input.source.createdOnPlatform = 'code-review';
+    input.source.repository = {
+      type: 'bitbucket',
+      url: gitUrl,
+      workspaceUuid: '33333333-3333-4333-8333-333333333333',
+      repositoryUuid: '44444444-4444-4444-8444-444444444444',
+    };
+    const issueBitbucketSessionCapability = vi.fn().mockResolvedValue({
+      success: true,
+      capability: `${CURRENT_CAPABILITY_PREFIX.bitbucket}synthetic`,
+      gitUrl,
+    });
+    Object.assign(input.env, {
+      GIT_TOKEN_SERVICE: { issueBitbucketSessionCapability },
+    });
+
+    await prepareCredentialGrant(input);
+
+    expect(issueBitbucketSessionCapability.mock.calls[0]?.[0]).toMatchObject({
+      reviewScope: {},
+    });
+  });
 });
 
 describe('credentials with private control-plane upstreams', () => {

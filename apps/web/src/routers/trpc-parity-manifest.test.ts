@@ -42,11 +42,6 @@ const AUTO_ROUTING_CONSTANTS: Readonly<Record<string, string>> = {
  * or an explicit `excluded` reason.
  */
 const GRANDFATHERED_PENDING_WEB_API_ROUTES: Readonly<Record<string, true>> = {
-  '/api/auto-routing/custom-routers': true,
-  '/api/auto-routing/custom-routers/[scope]/[slug]': true,
-  '/api/auto-routing/custom-routers/[scope]/[slug]/client-entries': true,
-  '/api/auto-routing/mode': true,
-  '/api/auto-routing/platform-measurements': true,
   '/api/defaults': true,
   '/api/marketplace/agents': true,
   '/api/marketplace/mcps': true,

@@ -164,32 +164,53 @@ export function useSharePrefill({
   // during an async delivery, and `setParams` asserts readiness. A skipped
   // clear is deferred until readiness returns: leaving `autoSend` on the URL
   // would arm auto-send for a later share delivered to this same route.
-  const pendingClearRef = useRef<{ shareId: string | undefined } | null>(null);
+  const pendingClearRef = useRef<{
+    shareId: string | undefined;
+    clearShareId: boolean;
+  } | null>(null);
+  const applyRouteClear = useCallback(
+    (clearShareId: boolean): void => {
+      router.setParams(
+        clearShareId ? { shareId: undefined, autoSend: undefined } : { autoSend: undefined }
+      );
+    },
+    [router]
+  );
   const clearShareParams = useCallback((): void => {
     if (!navigationRef.isReady()) {
-      pendingClearRef.current = { shareId };
+      pendingClearRef.current = { shareId, clearShareId: true };
       return;
     }
     pendingClearRef.current = null;
-    router.setParams({ shareId: undefined, autoSend: undefined });
-  }, [navigationRef, router, shareId]);
+    applyRouteClear(true);
+  }, [applyRouteClear, navigationRef, shareId]);
   useEffect(() => {
     const pending = pendingClearRef.current;
     if (pending === null) {
       return;
     }
-    // A newer share owns the route params now; its own delivery will clear
-    // them, and this deferred clear must not strip its autoSend first. An
-    // absent share id owns nothing, so the pending clear still runs.
-    if (shareId !== undefined && shareId !== '' && pending.shareId !== shareId) {
-      pendingClearRef.current = null;
-      return;
+    // A newer share owns shareId now, but the older share's autoSend can still
+    // be on the route (a focused delivery sets only shareId/organizationId)
+    // and would arm auto-send for the newer share. Carry only that clear
+    // forward; an absent share id owns nothing, so the full clear still runs.
+    if (
+      pending.clearShareId &&
+      shareId !== undefined &&
+      shareId !== '' &&
+      pending.shareId !== shareId
+    ) {
+      pendingClearRef.current = { shareId: undefined, clearShareId: false };
     }
     if (!navigationReady || !navigationRef.isReady()) {
       return;
     }
-    clearShareParams();
-  }, [clearShareParams, navigationReady, navigationRef, shareId]);
+    const toApply = pendingClearRef.current;
+    if (toApply === null) {
+      return;
+    }
+    pendingClearRef.current = null;
+    applyRouteClear(toApply.clearShareId);
+  }, [applyRouteClear, navigationReady, navigationRef, shareId]);
   // The share whose delivery failed. Keyed on the id so a later share never
   // inherits the row, and a retry of this one still shows it after the state
   // that re-runs the effect moves.

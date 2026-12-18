@@ -65,6 +65,7 @@ type HarnessProps = {
   input: RefObject<PrefillInput | null>;
   addCandidates: (candidates: AgentAttachmentCandidate[]) => Promise<void>;
   onChangeText: (text: string) => void;
+  onDelivered?: () => void;
   onControl: (control: SharePrefillControl) => void;
 };
 
@@ -73,10 +74,18 @@ function Harness({
   input,
   addCandidates,
   onChangeText,
+  onDelivered,
   onControl,
 }: HarnessProps): ReactNode {
   onControl(
-    useSharePrefill({ shareId, inputRef: input, maxLength: 4000, onChangeText, addCandidates })
+    useSharePrefill({
+      shareId,
+      inputRef: input,
+      maxLength: 4000,
+      onChangeText,
+      addCandidates,
+      onDelivered,
+    })
   );
   return null;
 }
@@ -403,7 +412,7 @@ describe('useSharePrefill control', () => {
     });
   });
 
-  it('discards a deferred clear when a newer share takes over the route', async () => {
+  it('clears stale autoSend before delivering when a newer share takes over the route', async () => {
     routerMock.setReady(false);
     const firstId = putSharePayload({
       text: 'first body',
@@ -421,6 +430,7 @@ describe('useSharePrefill control', () => {
     });
     const input = makeInput();
     const changed: string[] = [];
+    const delivered: number[] = [];
 
     const renderer = await mount({
       shareId: firstId,
@@ -446,6 +456,14 @@ describe('useSharePrefill control', () => {
           onChangeText={text => {
             changed.push(text);
           }}
+          onDelivered={() => {
+            delivered.push(1);
+            // The stale autoSend from the first share is already cleared so the
+            // composer cannot arm auto-send for this newer share.
+            expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+              autoSend: undefined,
+            });
+          }}
           onControl={next => {
             control = next;
           }}
@@ -457,11 +475,17 @@ describe('useSharePrefill control', () => {
     });
     await settle();
 
-    expect(routerMock.setParams).not.toHaveBeenCalled();
+    // Only the stale autoSend is cleared; the newer share keeps its shareId.
+    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+      autoSend: undefined,
+    });
+    expect(delivered).toEqual([]);
     resolveAttach();
     await settle();
     expect(changed).toEqual(['first body', 'second body']);
-    expect(routerMock.setParams).toHaveBeenCalledExactlyOnceWith({
+    expect(delivered).toEqual([1]);
+    expect(routerMock.setParams).toHaveBeenCalledTimes(2);
+    expect(routerMock.setParams).toHaveBeenLastCalledWith({
       shareId: undefined,
       autoSend: undefined,
     });

@@ -10,7 +10,7 @@ import {
   onlyRoute,
 } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
-import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import {
   canRouteToVercel,
@@ -371,17 +371,20 @@ describe('getProvider auto small free model routing', () => {
 
   test('routes the auto small free model to OpenRouter', async () => {
     const result = await firstRoute(
-      await getProvider(getProviderInput(providerInput(GEMMA_4_26B_A4B_IT_FREE_ID)))
+      await getProvider(getProviderInput(providerInput(AUTO_SMALL_TARGET_MODELS.free)))
     );
     expect(result.provider).toBe(OPENROUTER);
     expect(result.userByok).toBeNull();
+    expect(result.isFree).toBe(true);
     expect(result.bypassAccessCheck).toBe(false);
   });
 
   test('does not divert the auto small free model to BYOK', async () => {
     jest.mocked(getModelInferenceUserByokProviders).mockResolvedValue(['google']);
 
-    const result = await getProvider(getProviderInput(providerInput(GEMMA_4_26B_A4B_IT_FREE_ID)));
+    const result = await getProvider(
+      getProviderInput(providerInput(AUTO_SMALL_TARGET_MODELS.free))
+    );
 
     expect((await firstRoute(result)).provider).toBe(OPENROUTER);
     expect(getModelInferenceUserByokProviders).not.toHaveBeenCalled();
@@ -389,7 +392,9 @@ describe('getProvider auto small free model routing', () => {
 
   test('preserves Vercel routing eligibility for the auto small free model', async () => {
     jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
-    const result = await getProvider(getProviderInput(providerInput(GEMMA_4_26B_A4B_IT_FREE_ID)));
+    const result = await getProvider(
+      getProviderInput(providerInput(AUTO_SMALL_TARGET_MODELS.free))
+    );
     expect((await firstRoute(result)).provider).toBe(VERCEL_AI_GATEWAY);
   });
 

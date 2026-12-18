@@ -1,4 +1,5 @@
 import 'server-only';
+import { KILO_AUTO_SMALL_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   KILO_AUTO_MODEL_PREFIX,
   normalizeModelId,
@@ -70,8 +71,8 @@ async function getBespokePrivateProviders(
  *
  * - A custom LLM is exempt only for a grantee it is granted to: a Kilo admin
  *   allowlisted that organization or group, which overrides organization policy.
- * - Every `kilo-auto/` id is exempt. A router picks the model and provider per
- *   request, so the policy applies to what it resolves to, not to the router id.
+ * - `kilo-auto/` ids need no catalog grant. The caller checks an explicit Auto Small
+ *   block first, and the resolved model and provider are checked separately.
  * - Every direct-BYOK model is exempt. The owner's own credential pays for the
  *   request; a bespoke id bypasses the route access check, and a catalog-mode key
  *   is decided per key provider by `isModelAllowedForProviderKey`.
@@ -157,6 +158,12 @@ export function createAllowPredicateFromRestrictions(
     ) {
       return true;
     }
+    if (
+      normalizedModelId === KILO_AUTO_SMALL_MODEL.id &&
+      modelDenySet.has(normalizedModelId) &&
+      !modelAllowList?.has(normalizedModelId)
+    )
+      return false;
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
     if (
       modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)

@@ -862,6 +862,21 @@ describe('effective organization model access', () => {
     });
   });
 
+  it('honors an explicit Auto Small block without requiring a virtual id in a concrete model pin', async () => {
+    for (const { settings, allowed } of [
+      { settings: { model_deny_list: ['kilo-auto/small'] }, allowed: false },
+      { settings: { model_allow_list: ['google/gemma-4-26b-a4b-it'] }, allowed: true },
+    ]) {
+      const policy = evaluateEffectiveModelAccessPolicy(
+        context({
+          organization: { ...context().organization, settings },
+          defaultPolicies: [{ type: 'model_access', data: { mode: 'all' } }],
+        })
+      );
+      expect((await getEffectiveModelDecision(policy, 'kilo-auto/small')).allowed).toBe(allowed);
+    }
+  });
+
   describe('virtual routers', () => {
     const ROUTER = 'openrouter/auto';
     const routerLookup = async (modelId: string) =>

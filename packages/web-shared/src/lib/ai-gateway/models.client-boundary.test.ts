@@ -39,7 +39,7 @@ describe('client-safe model imports', () => {
       );
 
       expect(models.isPdfSupportingModel('anthropic/claude-opus-5.5')).toBe(true);
-      expect(autoModel.AUTO_SMALL_TARGET_MODELS.free).toBe(google.GEMMA_4_26B_A4B_IT_FREE_ID);
+      expect(autoModel.AUTO_SMALL_TARGET_MODELS.free).toBe('mistralai/mistral-5-nano:free');
       expect(anthropic.isClaudeModel('anthropic/claude-opus-5.5')).toBe(true);
       expect(google.isGeminiModel('google/gemini-3.8-flash')).toBe(true);
       expect(qwen.isQwenModel('qwen/qwen3.7-plus')).toBe(true);
@@ -55,8 +55,8 @@ describe('client-safe model imports', () => {
         free_models: [],
         expensive_models: [],
       });
-      expect(modelUtils.normalizeModelId(google.GEMMA_4_26B_A4B_IT_FREE_ID)).toBe(
-        google.GEMMA_4_26B_A4B_IT_ID
+      expect(modelUtils.normalizeModelId(autoModel.AUTO_SMALL_TARGET_MODELS.free)).toBe(
+        autoModel.AUTO_SMALL_TARGET_MODELS.paid
       );
     });
   });

@@ -21,7 +21,12 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUnavailableModelIds } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getGatewayOpenCodeSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
-import { AUTO_MODELS, type AutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  AUTO_MODELS,
+  AUTO_SMALL_TARGET_MODELS,
+  KILO_AUTO_SMALL_MODEL,
+  type AutoModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
@@ -139,7 +144,13 @@ export function buildAutoModelCatalogEntry(m: AutoModel): OpenRouterCatalogModel
       internal_reasoning: '0',
     },
     context_length: m.context_length,
-    supported_parameters: ['max_tokens', 'temperature', 'tools', 'reasoning', 'include_reasoning'],
+    supported_parameters: [
+      'max_tokens',
+      ...(m.id === KILO_AUTO_SMALL_MODEL.id ? [] : ['temperature']),
+      'tools',
+      'reasoning',
+      'include_reasoning',
+    ],
     opencode: m.opencode_settings && withLegacyVariants(m.opencode_settings),
   };
 }
@@ -304,7 +315,12 @@ async function listCatalogModels(
     vercelPricingMetadata,
     latestAliasTargets,
   } = inputs;
-  const autoModels = buildAutoModels();
+  const autoModels = buildAutoModels().filter(
+    model =>
+      model.id !== KILO_AUTO_SMALL_MODEL.id ||
+      (!unavailableModelIds.has(model.id) &&
+        !unavailableModelIds.has(AUTO_SMALL_TARGET_MODELS.paid))
+  );
   const modelNamesById = new Map(models.map(model => [model.id, model.name]));
   const publicCustomLlms = [...customLlmsById.values()].filter(
     (customLlm): customLlm is CustomLlm & { definition: PublicCustomLlmDefinition } =>

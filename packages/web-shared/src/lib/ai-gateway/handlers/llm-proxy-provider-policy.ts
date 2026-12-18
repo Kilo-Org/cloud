@@ -66,7 +66,14 @@ import {
   isConfiguredUnavailableModel,
   isUnavailableModel,
 } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { ORG_AUTO_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  KILO_AUTO_SMALL_MODEL,
+  ORG_AUTO_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import {
+  AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
+  isAutoSmallFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { resolveModelProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/model-provider-access';
 import {
@@ -139,7 +146,7 @@ async function resolveAccessCheck(input: ProviderPolicyInput) {
   const { settings } = await input.balanceAndSettingsPromise;
   const { groupDecision, allowedProviders, effectiveProviderConfig, providerPreferencesExhausted } =
     await resolveModelProviderAccess({
-      model: input.model,
+      model: isAutoSmallFreeModel(input.model) ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID : input.model,
       groupPolicy: await input.organizationGroupPolicyPromise,
       settings,
       requestProvider: input.requestProvider,
@@ -386,11 +393,17 @@ export async function resolveProviderAndPolicy(
 
     const unavailableCheck =
       modelResolution.kind === 'direct' ? isUnavailableModel : isConfiguredUnavailableModel;
-    const resolvedUnavailableTarget = await resolveOpenRouterModelAlias(model);
+    const resolvedUnavailableTarget = isAutoSmallFreeModel(model)
+      ? AUTO_SMALL_FREE_MODEL_UPSTREAM_ID
+      : await resolveOpenRouterModelAlias(model);
     const signedEntryModel =
       modelResolution.kind === 'routed' ? modelResolution.signedEntryModel : undefined;
     if (
       (await unavailableCheck(model)) ||
+      (modelResolution.kind === 'routed' &&
+        (modelResolution.autoModel === KILO_AUTO_SMALL_MODEL.id ||
+          orgAutoRouteTarget === KILO_AUTO_SMALL_MODEL.id) &&
+        (await isConfiguredUnavailableModel(KILO_AUTO_SMALL_MODEL.id))) ||
       (resolvedUnavailableTarget !== model &&
         (await unavailableCheck(resolvedUnavailableTarget))) ||
       (signedEntryModel !== undefined &&

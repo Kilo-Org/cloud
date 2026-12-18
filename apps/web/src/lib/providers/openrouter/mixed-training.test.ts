@@ -119,7 +119,7 @@ test('the same snapshot lifts the training warning and restricts only managed Op
       requestToMutate: { kind: 'chat_completions', body },
       extraHeaders: {},
       userByok:
-        gateway.type === 'custom'
+        gateway.type === 'custom' || model === `${id}:free`
           ? null
           : [
               {
@@ -151,7 +151,12 @@ test('the same snapshot lifts the training warning and restricts only managed Op
   });
   expect((await prepare(id)).provider).toEqual({ data_collection: 'deny' });
   expect((await prepare(alias)).provider).toEqual({ data_collection: 'deny' });
-  expect((await prepare(`${id}:free`)).provider).toBeUndefined();
+  // The Auto Small billing alias uses the paid Nano offering and its training restriction.
+  expect(await prepare(`${id}:free`)).toMatchObject({
+    model: id,
+    provider: { data_collection: 'deny' },
+  });
+  expect((await prepare('other/model:free')).provider).toBeUndefined();
   // Check the original restricted ID too: Vercel maps the upstream ID to a different namespace.
   expect(await withOpenRouterTrainingPolicy('vercel', id, preferences)).toEqual(preferences);
   const vercel = await prepare(id, undefined, createUserVercelAiGatewayProvider('test-key'));

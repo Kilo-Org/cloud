@@ -116,7 +116,7 @@ describe('mapModelIdToVercel', () => {
 
   it('maps the auto small free model to the paid model', async () => {
     await expect(mapModelIdToVercel(AUTO_SMALL_TARGET_MODELS.free)).resolves.toBe(
-      AUTO_SMALL_TARGET_MODELS.paid
+      'mistral/mistral-5-nano'
     );
   });
 });

@@ -448,6 +448,28 @@ describe('organization model producer publication', () => {
     });
   });
 
+  it.each([true, false])(
+    'lists Auto Small under a Nano denial only when Gemma is allowed (%s)',
+    async gemmaAllowed => {
+      const nano = 'mistralai/mistral-5-nano';
+      const gemma = 'google/gemma-4-26b-a4b-it';
+      const small = 'kilo-auto/small';
+      mockCatalog.data = [catalogModel(small), catalogModel(nano), catalogModel(gemma)];
+      await mockDecision.withImplementation(
+        async (_, id) =>
+          id === small || (id === gemma && gemmaAllowed)
+            ? { allowed: true, eligibleProviderRoutes: ALLOWED_MODEL_ROUTES }
+            : { allowed: false, denialSource: 'organization_model' },
+        async () => {
+          const result = await resultFor();
+          const entry = result.data.find(model => model.id === small);
+          if (gemmaAllowed) expect(entry?.autoRouting).toEqual({ models: [gemma] });
+          else expect(entry).toBeUndefined();
+        }
+      );
+    }
+  );
+
   it('preserves scoped policy decisions and explicit custom/BYOK access across repeated producer calls', async () => {
     await primeAnnotatedCatalog();
     mockAutoEnabled = true;

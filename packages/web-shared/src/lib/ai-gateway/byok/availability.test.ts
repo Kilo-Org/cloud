@@ -25,7 +25,7 @@ import {
   isValidOpenRouterModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
-import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
+import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
@@ -68,7 +68,7 @@ const metadata: GatewayModelMap = {
   'anthropic/claude-fixture': storedModel('anthropic/claude-fixture', ['anthropic', 'bedrock']),
   'openai/gpt-fixture': storedModel('openai/gpt-fixture', ['openai']),
   'mistral/codestral-fixture': storedModel('mistral/codestral-fixture', ['mistral']),
-  [GEMMA_4_26B_A4B_IT_FREE_ID]: storedModel(GEMMA_4_26B_A4B_IT_FREE_ID, ['anthropic']),
+  [AUTO_SMALL_TARGET_MODELS.free]: storedModel(AUTO_SMALL_TARGET_MODELS.free, ['anthropic']),
 };
 
 beforeEach(() => {
@@ -319,7 +319,7 @@ describe('hasInferenceProviderUserByokForModel', () => {
     mockedGetVercelModelsMetadata.mockResolvedValue(metadata);
 
     await expect(
-      hasInferenceProviderUserByokForModel(GEMMA_4_26B_A4B_IT_FREE_ID, ['anthropic'])
+      hasInferenceProviderUserByokForModel(AUTO_SMALL_TARGET_MODELS.free, ['anthropic'])
     ).resolves.toBe(false);
     expect(mockedGetVercelModelsMetadata).not.toHaveBeenCalled();
   });

@@ -9,6 +9,7 @@ import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { KILO_AUTO_SMALL_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
 import {
   normalizeInferenceProviderId,
   normalizeInferenceProviderIds,
@@ -164,6 +165,14 @@ export async function getEffectiveModelDecision(
   // least one inference provider. Resolving them per model is pure cost.
   if (policy.memberGrant.mode === 'unrestricted') {
     return { allowed: true };
+  }
+  // Auto ids need no catalog grant, but an explicit block on Small applies before choosing a target.
+  if (
+    normalizedModelId === KILO_AUTO_SMALL_MODEL.id &&
+    policy.organizationModelDenyList.includes(normalizedModelId) &&
+    isOrganizationModelDenied()
+  ) {
+    return organizationModelDenial();
   }
   if (await isModelRestrictionExempt(modelId, policy.customLlmGrantee)) {
     return { allowed: true };

@@ -9,13 +9,11 @@ import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/or
 type OrganizationContextWrapperProps = {
   role: OrganizationRole;
   children: ReactNode;
-  isAutoTopUpEnabled?: boolean;
 };
 
 export function OrganizationAdminContextProvider({
   role,
   children,
-  isAutoTopUpEnabled,
 }: OrganizationContextWrapperProps) {
   const { assumedRole } = useRoleTesting();
   const { isAdmin } = useBrowserViewer();
@@ -24,7 +22,7 @@ export function OrganizationAdminContextProvider({
   const isKiloAdmin = assumedRole === 'KILO ADMIN' || isAdmin;
 
   return (
-    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin, isAutoTopUpEnabled }}>
+    <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
       {children}
     </OrganizationContextProvider>
   );

@@ -10,11 +10,7 @@ import {
   canManageOrganizationBilling,
 } from '@kilocode/app-shared/organizations';
 import { useLockableContainerContext } from '@/contexts/LockableContainerContext';
-import {
-  useIsAutoTopUpEnabled,
-  useIsKiloAdmin,
-  useUserOrganizationRole,
-} from './OrganizationContext';
+import { useIsKiloAdmin, useUserOrganizationRole } from './OrganizationContext';
 import type { OrganizationAdminContextProvider as OrganizationAdminContextProviderComponent } from './OrganizationContextWrapper';
 import type { OrganizationTrialWrapper as OrganizationTrialWrapperComponent } from './OrganizationTrialWrapper';
 
@@ -134,17 +130,12 @@ function Permissions() {
     'data-manage-members': canManageOrganization(role),
     'data-manage-billing': canManageOrganizationBilling(role),
     'data-kilo-admin': useIsKiloAdmin(),
-    'data-auto-top-up': useIsAutoTopUpEnabled(),
   });
 }
 
 function renderPermissions(role: OrganizationRole) {
   return renderToStaticMarkup(
-    createElement(OrganizationAdminContextProvider, {
-      role,
-      isAutoTopUpEnabled: true,
-      children: createElement(Permissions),
-    })
+    createElement(OrganizationAdminContextProvider, { role, children: createElement(Permissions) })
   );
 }
 
@@ -183,7 +174,6 @@ describe('OrganizationAdminContextProvider effective roles', () => {
       expect(html).toContain(`data-manage-members="${manageMembers}"`);
       expect(html).toContain(`data-manage-billing="${manageBilling}"`);
       expect(html).toContain('data-kilo-admin="false"');
-      expect(html).toContain('data-auto-top-up="true"');
     }
   );
 

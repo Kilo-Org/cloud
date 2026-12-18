@@ -31,10 +31,9 @@ import { canManageOrganizationBilling } from '@kilocode/app-shared/organizations
 type Props = {
   organizationId: string;
   role: OrganizationRole;
-  isAutoTopUpEnabled: boolean;
 };
 
-export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEnabled }: Props) {
+export function OrganizationPaymentDetails({ organizationId, role }: Props) {
   const [timePeriod, setTimePeriod] = useState<TimePeriod>('year');
   const [isSpendingAlertsModalOpen, setIsSpendingAlertsModalOpen] = useState(false);
   const userRole = role;
@@ -67,7 +66,7 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
   }, [searchParams, pathname, router]);
 
   return (
-    <OrganizationContextProvider value={{ userRole, isKiloAdmin, isAutoTopUpEnabled }}>
+    <OrganizationContextProvider value={{ userRole, isKiloAdmin }}>
       <div className="flex w-full flex-col gap-y-8">
         <OrganizationPageHeader
           organizationId={organizationId}
@@ -125,18 +124,16 @@ export function OrganizationPaymentDetails({ organizationId, role, isAutoTopUpEn
           </Card>
 
           {/* Auto Top-Up Card */}
-          {isAutoTopUpEnabled && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Automatic Top-Up</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <LockableContainer>
-                  <OrganizationAutoTopUpToggle organizationId={organizationId} />
-                </LockableContainer>
-              </CardContent>
-            </Card>
-          )}
+          <Card>
+            <CardHeader>
+              <CardTitle>Automatic Top-Up</CardTitle>
+            </CardHeader>
+            <CardContent>
+              <LockableContainer>
+                <OrganizationAutoTopUpToggle organizationId={organizationId} />
+              </LockableContainer>
+            </CardContent>
+          </Card>
         </div>
 
         {expiringCreditGroups.length > 0 && (

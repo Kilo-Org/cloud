@@ -146,6 +146,84 @@ describe('orderMessageIds', () => {
     expect(orderMessageIds(ids, messages)).toBe(ids);
   });
 
+  test('resolves a chain ending at a self-referencing parent to that parent', () => {
+    const ids = ['child', 'parent'];
+    const messages = new Map([
+      ['parent', timed('parent', 100, 'parent')],
+      ['child', timed('child', 50, 'parent')],
+    ]);
+    expect(orderMessageIds(ids, messages)).toEqual(['parent', 'child']);
+  });
+
+  test('opens a turn for a chain ending at a cross-session parent', () => {
+    const ids = ['parent', 'child'];
+    const messages = new Map([
+      ['parent', { ...timed('parent', 100), sessionID: 'other' } as MessageInfo],
+      ['child', timed('child', 50, 'parent')],
+    ]);
+    expect(orderMessageIds(ids, messages)).toEqual(['child', 'parent']);
+  });
+
+  test('keeps cycle members and chains leading into a cycle on their own turns', () => {
+    const infos = [timed('a', 100, 'b'), timed('b', 200, 'a'), timed('tail', 50, 'a')];
+    const messages = new Map(infos.map(info => [info.id, info]));
+    expect(orderMessageIds(['b', 'tail', 'a'], messages)).toEqual(['tail', 'a', 'b']);
+    expect(orderMessageIds(['a', 'b', 'tail'], messages)).toEqual(['tail', 'a', 'b']);
+  });
+
+  test('reads each message once on deep assistant chains and parent cycles', () => {
+    let parentReads = 0;
+    const tracked = (info: MessageInfo): MessageInfo => {
+      const parentID = 'parentID' in info ? info.parentID : undefined;
+      if (parentID !== undefined) {
+        Object.defineProperty(info, 'parentID', {
+          enumerable: true,
+          get() {
+            parentReads += 1;
+            return parentID;
+          },
+        });
+      }
+      return info;
+    };
+    const chainInfos: MessageInfo[] = [tracked(timed('m0', 0))];
+    for (let i = 1; i < 200; i += 1) {
+      chainInfos.push(tracked(timed(`m${i}`, i, `m${i - 1}`)));
+    }
+    const chainIds = chainInfos.map(info => info.id);
+    const cycleIds = chainIds.map(id => `c${id}`);
+    const cycleInfos: MessageInfo[] = cycleIds.map((id, i) =>
+      tracked(timed(id, i, cycleIds[(i + 1) % cycleIds.length] ?? ''))
+    );
+
+    for (const [ids, infos] of [
+      [chainIds, chainInfos],
+      [cycleIds, cycleInfos],
+    ] as const) {
+      parentReads = 0;
+      const backing = new Map(infos.map(info => [info.id, info]));
+      const read = backing.get.bind(backing);
+      let calls = 0;
+      backing.get = id => {
+        calls += 1;
+        return read(id);
+      };
+      orderMessageIds(ids, backing);
+      expect(calls).toBe(ids.length);
+      expect(parentReads).toBeLessThanOrEqual(ids.length);
+    }
+  });
+
+  test('uses array order when a placed row lacks a time even with unplaced synthetic rows', () => {
+    const infos = [
+      { ...timed('sending', 5), synthetic: true } as MessageInfo,
+      message('timeless'),
+    ];
+    const ids = infos.map(info => info.id);
+    const messages = new Map(infos.map(info => [info.id, info]));
+    expect(orderMessageIds(ids, messages)).toBe(ids);
+  });
+
   describe('turns', () => {
     function unconfirmed(id: string, created: number, queuedAt?: number): MessageInfo {
       return {

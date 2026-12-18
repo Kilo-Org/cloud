@@ -2703,6 +2703,43 @@ describe('revokeAllDirectoryMemberships', () => {
         await clearAuthority(userId);
       }
     });
+
+    test('membership-removed: an enrolled user removal returns the revoked organizations under one prepared hold', async () => {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const result = await removeDirectoryMembership({ directoryGroupId, externalId });
+
+        expect(result).toEqual({
+          organizationId: childId,
+          parentOrganizationId: parentId,
+          kiloUserId: userId,
+          removed: true,
+          revokedParentMembership: true,
+        });
+        await expect(
+          db
+            .select({ organizationId: organization_memberships.organization_id })
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, userId))
+        ).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, userId));
+        expect(version?.source_version).toBe(42);
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
   });
 
   test.each([true, false])(

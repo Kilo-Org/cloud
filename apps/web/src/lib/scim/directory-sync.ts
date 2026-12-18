@@ -45,6 +45,7 @@ import {
   lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
+import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { and, eq, inArray, isNotNull, isNull, ne, type SQL } from 'drizzle-orm';
 
@@ -1583,10 +1584,16 @@ async function assertPrimaryMailboxAvailable(
  * must never receive the group's membership changes. Holding the same advisory
  * and row locks as `setParent` keeps the ownership check atomic with the
  * membership write that follows.
+ *
+ * When the caller will mutate memberships for `userId`, take the membership
+ * mutation and group-policy advisory locks for the candidate organizations
+ * before the organization row locks, matching the order the other membership
+ * writers use.
  */
 async function lockDirectoryGroupBinding(
   tx: DrizzleTransaction,
-  directoryGroupId: string
+  directoryGroupId: string,
+  userId?: string
 ): Promise<{
   group: { id: string; parent: string | null; directoryId: string | null };
   binding: { parentOrganizationId: string; directoryId: string } | null;
@@ -1605,6 +1612,14 @@ async function lockDirectoryGroupBinding(
     ...new Set([candidate.id, candidate.parent].filter((id): id is string => Boolean(id))),
   ].sort();
   await lockOrganizationHierarchyMutations(tx, candidateIds);
+  if (userId) {
+    for (const id of candidateIds) {
+      await lockOrganizationMembershipMutation(tx, id, userId);
+    }
+    for (const id of candidateIds) {
+      await lockOrganizationGroupPolicy(tx, id);
+    }
+  }
 
   const lockedRows = await tx
     .select({
@@ -1657,7 +1672,36 @@ export async function addDirectoryMembership(
   input: DirectoryMembership
 ): Promise<DirectoryMembershipResult> {
   return withWebAuthorityWriter(async tx => {
-    const locked = await lockDirectoryGroupBinding(tx, input.directoryGroupId);
+    const userRows = await tx
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.external_id, input.externalId))
+      .limit(1);
+
+    const user = userRows.at(0);
+    if (!user) {
+      // Re-run the binding check so a missing or misconfigured group still
+      // reports its conflict before `user_not_found`.
+      const locked = await lockDirectoryGroupBinding(tx, input.directoryGroupId);
+      if (!locked) {
+        throw new DirectorySyncConflictError(
+          'sub_organization_not_found',
+          `No live sub-organization is bound to directory group ${input.directoryGroupId}`
+        );
+      }
+      if (!locked.binding) {
+        throw new DirectorySyncConflictError(
+          'sub_organization_bound_to_other_directory',
+          `Directory group ${input.directoryGroupId} is not parented by an organization owning its directory`
+        );
+      }
+      throw new DirectorySyncConflictError(
+        'user_not_found',
+        `No user is bound to directory user ${input.externalId}`
+      );
+    }
+
+    const locked = await lockDirectoryGroupBinding(tx, input.directoryGroupId, user.id);
     if (!locked) {
       throw new DirectorySyncConflictError(
         'sub_organization_not_found',
@@ -1668,20 +1712,6 @@ export async function addDirectoryMembership(
       throw new DirectorySyncConflictError(
         'sub_organization_bound_to_other_directory',
         `Directory group ${input.directoryGroupId} is not parented by an organization owning its directory`
-      );
-    }
-
-    const userRows = await tx
-      .select({ id: kilocode_users.id })
-      .from(kilocode_users)
-      .where(eq(kilocode_users.external_id, input.externalId))
-      .limit(1);
-
-    const user = userRows.at(0);
-    if (!user) {
-      throw new DirectorySyncConflictError(
-        'user_not_found',
-        `No user is bound to directory user ${input.externalId}`
       );
     }
 
@@ -1798,14 +1828,11 @@ export async function removeDirectoryMembership(
     | { kind: 'converge'; result: DirectoryMembershipRemovalResult }
     | ({ kind: 'mutate' } & RemovalPlan)
   > => {
-    const locked = await lockDirectoryGroupBinding(tx, input.directoryGroupId);
+    const locked = await lockDirectoryGroupBinding(tx, input.directoryGroupId, user.id);
     if (!locked || !locked.binding) {
       return { kind: 'converge', result: emptyResult() };
     }
     const { group, binding } = locked;
-    for (const id of [group.id, binding.parentOrganizationId].sort()) {
-      await lockOrganizationMembershipMutation(tx, id, user.id);
-    }
 
     // The group being removed is excluded so this sees only the user's other
     // directory groups under the same parent, exactly as the post-delete
@@ -1829,9 +1856,7 @@ export async function removeDirectoryMembership(
       )
       .limit(1);
 
-    const targetIds = remainingGroup
-      ? [group.id]
-      : [group.id, binding.parentOrganizationId];
+    const targetIds = remainingGroup ? [group.id] : [group.id, binding.parentOrganizationId];
     const memberships = await tx
       .select({ organizationId: organization_memberships.organization_id })
       .from(organization_memberships)
@@ -1919,10 +1944,7 @@ export async function removeDirectoryMembership(
         const effects: UserAuthorityEvent[] = [];
         for (const organizationId of read.membershipOrgIds) {
           effects.push(
-            await membershipRemovedEvent(
-              tx,
-              organizationMembershipRemoval(organizationId, user.id)
-            )
+            await membershipRemovedEvent(tx, organizationMembershipRemoval(organizationId, user.id))
           );
         }
         heldPlan = read;
@@ -1947,8 +1969,8 @@ export async function removeDirectoryMembership(
         return { value, effects };
       },
     });
-    outcome = held ?? {
-      value: {
+    outcome = {
+      value: held ?? {
         result: heldConverged ?? emptyResult(),
         revokedOrganizationIds: [],
       },
@@ -2070,6 +2092,8 @@ export async function revokeAllDirectoryMemberships(
     ].sort();
     if (ids.length === 0) return { current: [], groups: [], parents: [] };
     await lockOrganizationHierarchyMutations(tx, ids);
+    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
+    for (const id of ids) await lockOrganizationGroupPolicy(tx, id);
     const lockedRows = await tx
       .select({
         id: organizations.id,
@@ -2082,7 +2106,6 @@ export async function revokeAllDirectoryMemberships(
       .orderBy(organizations.id)
       .for('update');
     const lockedById = new Map(lockedRows.map(row => [row.id, row]));
-    for (const id of ids) await lockOrganizationMembershipMutation(tx, id, user.id);
 
     const current = await readMemberships(tx);
     const locked = new Set(ids);

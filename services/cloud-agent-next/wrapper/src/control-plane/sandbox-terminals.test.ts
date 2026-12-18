@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import type { Server, ServerWebSocket } from 'bun';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -75,6 +76,51 @@ async function connect(id: string): Promise<Connection> {
 
 function type(connection: Connection, text: string): void {
   connection.socket.sendBinary(new TextEncoder().encode(text));
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+    return state !== 'Z' && state !== 'X';
+  } catch {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function startHupIgnoringShell(id: string) {
+  create(id);
+  const connection = await connect(id);
+  const marker = path.join(workspace, 'marker');
+  type(
+    connection,
+    `trap '' HUP; (while true; do printf x >> "${marker}"; sleep 0.02; done) & echo "KILO_JOB=$!"; echo "KILO_SHELL=$$"\n`
+  );
+  await until(
+    () => /KILO_JOB=\d+/.test(connection.output) && /KILO_SHELL=\d+/.test(connection.output),
+    'the shell and background job'
+  );
+  const shellPid = Number(/KILO_SHELL=(\d+)/.exec(connection.output)?.[1]);
+  const jobPid = Number(/KILO_JOB=(\d+)/.exec(connection.output)?.[1]);
+  await until(() => existsSync(marker), 'the background job to write');
+  return { connection, marker, shellPid, jobPid };
+}
+
+async function expectSessionTerminated(
+  marker: string,
+  shellPid: number,
+  jobPid: number
+): Promise<void> {
+  expect(isRunning(shellPid)).toBe(false);
+  expect(isRunning(jobPid)).toBe(false);
+  const size = statSync(marker).size;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  expect(statSync(marker).size).toBe(size);
 }
 
 beforeEach(async () => {
@@ -246,6 +292,30 @@ describe('SandboxTerminals', () => {
     expect(await connection.closed).toBe(1000);
     const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
     expect(exit.signal).toBe('SIGHUP');
+  });
+
+  it('kills a SIGHUP-ignoring shell session on closeAll before resolving', async () => {
+    startTerminals();
+    const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
+      crypto.randomUUID()
+    );
+    await terminals.closeAll();
+    expect(await connection.closed).toBe(1000);
+    const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+    expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+    await expectSessionTerminated(marker, shellPid, jobPid);
+  });
+
+  it('kills a SIGHUP-ignoring shell session at the lifetime cap', async () => {
+    startTerminals({ maxLifetimeMs: 1500 });
+    const { connection, marker, shellPid, jobPid } = await startHupIgnoringShell(
+      crypto.randomUUID()
+    );
+    await until(() => terminals.live === 0, 'the terminal to reach its lifetime cap');
+    expect(await connection.closed).toBe(1000);
+    const exit = sandboxTerminalExitMessageSchema.parse(JSON.parse(connection.texts[0] ?? '{}'));
+    expect(exit).toEqual({ type: 'exit', exitCode: null, signal: 'SIGKILL' });
+    await expectSessionTerminated(marker, shellPid, jobPid);
   });
 
   it('ends an attached shell with its exit frame before aborting on shutdown', async () => {

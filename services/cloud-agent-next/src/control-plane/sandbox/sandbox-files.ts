@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import {
   SANDBOX_FILE_CHUNK_BYTES,
   SANDBOX_FILE_MAX_BYTES,
@@ -67,42 +68,15 @@ function wrapperFailure(
   };
 }
 
-const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const BASE64_VALIDATION_PATTERN = /^[A-Za-z0-9+/]*=*$/;
 
-/** Base64 without a runtime global, so the DO bundle needs no extra polyfill. */
 function decodeBase64(value: string): Uint8Array {
-  const clean = value.replace(/=+$/, '');
-  const bytes = new Uint8Array(Math.floor((clean.length * 3) / 4));
-  let buffer = 0;
-  let bits = 0;
-  let offset = 0;
-  for (const character of clean) {
-    const index = BASE64_ALPHABET.indexOf(character);
-    if (index < 0) throw new Error('Invalid base64');
-    buffer = (buffer << 6) | index;
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes[offset] = (buffer >> bits) & 0xff;
-      offset += 1;
-    }
-  }
-  return bytes.subarray(0, offset);
+  if (!BASE64_VALIDATION_PATTERN.test(value)) throw new Error('Invalid base64');
+  return Buffer.from(value, 'base64');
 }
 
 function encodeBase64(value: Uint8Array): string {
-  let output = '';
-  for (let offset = 0; offset < value.byteLength; offset += 3) {
-    const first = value[offset] ?? 0;
-    const second = value[offset + 1];
-    const third = value[offset + 2];
-    const triple = (first << 16) | ((second ?? 0) << 8) | (third ?? 0);
-    output += BASE64_ALPHABET[(triple >> 18) & 0x3f];
-    output += BASE64_ALPHABET[(triple >> 12) & 0x3f];
-    output += second === undefined ? '=' : BASE64_ALPHABET[(triple >> 6) & 0x3f];
-    output += third === undefined ? '=' : BASE64_ALPHABET[triple & 0x3f];
-  }
-  return output;
+  return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
 }
 
 function concatChunks(chunks: readonly Uint8Array[], size: number): Uint8Array {

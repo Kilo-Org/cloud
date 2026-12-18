@@ -160,13 +160,13 @@ const createSession = (
     },
     'DOM.resolveNode': params => {
       const id = params?.['backendNodeId'] ?? params?.['nodeId'];
-      const objectId = `obj-${String(id)}`;
       const contextId = params?.['executionContextId'];
+      const world = typeof contextId === 'number' ? (worlds.get(contextId) ?? 'main') : 'main';
+      // Main-world handles keep the stable fixture ids; child worlds get a context-scoped handle so concurrent frame probes cannot collide.
+      const objectId =
+        world === 'main' ? `obj-${String(id)}` : `obj-${String(id)}-${String(contextId)}`;
       // Chrome resolves a node into the requested world's handle even when the node lives in another document; the fake remembers which world that was so the ownership probe can tell them apart.
-      objectWorlds.set(
-        objectId,
-        typeof contextId === 'number' ? (worlds.get(contextId) ?? 'main') : 'main'
-      );
+      objectWorlds.set(objectId, world);
 
       return { object: { objectId } };
     },
@@ -221,7 +221,7 @@ const createSession = (
         typeof functionDeclaration === 'string' &&
         functionDeclaration.includes('ownerDocument')
       ) {
-        const backendNodeId = Number(String(objectId).replace('obj-', ''));
+        const backendNodeId = Number(String(objectId).split('-')[1]);
         const nodeFrame = options.frameIdForBackendNode?.(backendNodeId) ?? 'main';
 
         return { result: { value: nodeFrame === objectWorlds.get(String(objectId)) } };
@@ -1822,6 +1822,138 @@ describe('script calls', () => {
     );
 
     expect(replay.ok).toBe(false);
+  });
+});
+
+/* eslint-disable vitest/no-conditional-in-test -- the concurrent-probe fake branches on CDP ownership probes to measure overlap */
+describe('preflight work deduplication', () => {
+  it('reads the frame tree once when the caller supplies no reader', async () => {
+    const session = createSession();
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'Page.getFrameTree')).toHaveLength(1);
+  });
+
+  it('reuses the main-world node handle for sensitive classification without resolving it twice', async () => {
+    const session = createSession();
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(
+      session.sends.filter(
+        entry => entry.method === 'DOM.resolveNode' && entry.params?.['backendNodeId'] === 5
+      )
+    ).toHaveLength(1);
+  });
+
+  it('probes child frames concurrently while attributing a target', async () => {
+    const base = createSession({
+      frameIdForBackendNode: () => 'f3',
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 41,
+          securityOrigin: 'https://one.example.com',
+          url: 'https://one.example.com/',
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 42,
+          securityOrigin: 'https://two.example.com',
+          url: 'https://two.example.com/',
+        },
+        {
+          frameId: 'f3',
+          ownerBackendNodeId: 43,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+    });
+    let active = 0;
+    let maxActive = 0;
+    const session = {
+      ...base,
+      send: async (
+        method: string,
+        params?: Record<string, unknown>,
+        sessionId?: string
+      ): Promise<Record<string, unknown> | undefined> => {
+        const ownershipProbe =
+          method === 'Runtime.callFunctionOn' &&
+          typeof params?.['functionDeclaration'] === 'string' &&
+          params['functionDeclaration'].includes('ownerDocument');
+
+        if (ownershipProbe) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await Promise.resolve();
+        }
+
+        try {
+          return await base.send(method, params, sessionId);
+        } finally {
+          if (ownershipProbe) {
+            active -= 1;
+          }
+        }
+      },
+    };
+
+    const result = await run({
+      args: { target: 'e5' },
+      session,
+      toolName: 'browser_click',
+    });
+
+    expect(result).toMatchObject({
+      ok: true,
+      origin: 'https://pay.example.com',
+      targetOriginFrame: true,
+    });
+    expect(maxActive).toBeGreaterThan(1);
+  });
+
+  it('reads frame owners once for several iframe targets in one preflight', async () => {
+    const session = createSession({
+      nestedFrames: [
+        {
+          frameId: 'f1',
+          ownerBackendNodeId: 12,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+        {
+          frameId: 'f2',
+          ownerBackendNodeId: 13,
+          securityOrigin: 'https://pay.example.com',
+          url: FRAME_URL,
+        },
+      ],
+      targetNodeName: 'IFRAME',
+    });
+    const result = await run({
+      args: {
+        fields: [
+          { name: 'A', target: 'e12', type: 'textbox', value: 'a' },
+          { name: 'B', target: 'e13', type: 'textbox', value: 'b' },
+        ],
+      },
+      session,
+      toolName: 'browser_fill_form',
+    });
+
+    expect(result.ok).toBe(true);
+    expect(session.sends.filter(entry => entry.method === 'DOM.getFrameOwner')).toHaveLength(2);
   });
 });
 

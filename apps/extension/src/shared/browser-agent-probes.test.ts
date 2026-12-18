@@ -761,6 +761,65 @@ describe('isolated-world caching', () => {
     expect(resolves).toBe(0);
   });
 
+  it('classifies a pre-resolved ref handle without resolving the node again', async () => {
+    const { sends, session } = createSession(targetHandlers());
+
+    await expect(
+      classifyTargetElement(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        objectId: 'obj-pre-resolved',
+        ref: 'e12',
+      })
+    ).resolves.toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.filter(entry => entry.method === 'DOM.resolveNode')).toStrictEqual([]);
+    expect(sends.filter(entry => entry.method === 'Page.createIsolatedWorld')).toStrictEqual([]);
+    expect(sends.filter(entry => entry.method === 'Runtime.callFunctionOn')).toMatchObject([
+      { method: 'Runtime.callFunctionOn', params: { objectId: 'obj-pre-resolved' } },
+    ]);
+  });
+
+  it('fails closed on a malformed pre-resolved probe payload without retrying', async () => {
+    const { sends, session } = createSession(
+      targetHandlers({ 'Runtime.callFunctionOn': () => ({ result: { value: 42 } }) })
+    );
+
+    await expect(
+      classifyTargetElement(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        objectId: 'obj-pre-resolved',
+        ref: 'e12',
+      })
+    ).resolves.toStrictEqual({ cause: 'the probe returned no text', kind: 'unknown' });
+    expect(sends.filter(entry => entry.method === 'DOM.resolveNode')).toStrictEqual([]);
+    expect(sends.filter(entry => entry.method === 'Runtime.callFunctionOn')).toHaveLength(1);
+  });
+
+  it('falls back to resolving the node when the pre-resolved handle call throws', async () => {
+    const { sends, session } = createSession({
+      ...targetHandlers(),
+      'Runtime.callFunctionOn': params => {
+        if (params?.['objectId'] === 'obj-pre-resolved') {
+          throw new Error('stale handle');
+        }
+
+        return { result: { value: PASSWORD } };
+      },
+    });
+
+    await expect(
+      classifyTargetElement(session, 'e12', 'main', {
+        backendNodeId: 12,
+        kind: 'ref',
+        objectId: 'obj-pre-resolved',
+        ref: 'e12',
+      })
+    ).resolves.toStrictEqual({ kind: 'sensitive', reason: 'typing a password' });
+    expect(sends.filter(entry => entry.method === 'DOM.resolveNode')).toHaveLength(1);
+    expect(sends.filter(entry => entry.method === 'Runtime.callFunctionOn')).toHaveLength(2);
+  });
+
   it('scopes context invalidation to the session that reported the context', async () => {
     const cache = createIsolatedWorldCache();
     const create = () => Promise.resolve(42);

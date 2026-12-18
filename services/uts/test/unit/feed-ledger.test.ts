@@ -532,14 +532,11 @@ describe('sizeReport', () => {
   it('reports the size once per interval with the shards replaced since the last report', () => {
     const first = [grant('g-1'), grant('g-2')];
     const ledger = backfilled(first);
-    const empty = serializeShards([]);
-    const firstChanged = serializeShards(first).filter(
-      (shard, index) => shard.hash !== empty[index]?.hash
-    ).length;
+    // The first backfill's load into the empty ledger is not churn.
     expect(ledger.sizeReport(T0)).toEqual({
       entries: 2,
       listBytes: serializeList(first).bytes,
-      shardsChanged: firstChanged,
+      shardsChanged: 0,
     });
 
     backfill(ledger, T0 + 1_000, [grant('g-3')]);

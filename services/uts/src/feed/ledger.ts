@@ -209,11 +209,15 @@ export class FeedLedger {
    */
   endBackfill(startedAt: number, result: BackfillResult | null, now: number): void {
     if (result !== null) {
+      const first = this.#lastGoodBackfillAt === null;
       this.take(result.entries, now);
       if (result.rev > this.#rev) this.#rev = result.rev;
       if (this.#lastGoodBackfillAt === null || startedAt > this.#lastGoodBackfillAt) {
         this.#lastGoodBackfillAt = startedAt;
       }
+      // The first good backfill loads the feed into an empty ledger: verifiers already hold
+      // those shards, so the load is not churn.
+      if (first) this.#shardsChanged = 0;
     }
     const current = this.#backfill;
     if (current.status === 'reading' && current.startedAt === startedAt) {

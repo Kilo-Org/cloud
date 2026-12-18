@@ -133,6 +133,7 @@ export type ContainersBuilderLaunchInput = {
   instance: ContainerInstanceSize;
   command: ProviderStartupCommand;
   deadlineAt: number;
+  egressAllowlist?: string[];
 };
 
 export type ContainersLaunchResult = {
@@ -524,6 +525,10 @@ export class SandboxContainers extends DurableObject<Env> {
    * start may still be in flight is confirmed by its main-process identity.
    */
   async launchBuilder(input: ContainersBuilderLaunchInput): Promise<ContainersLaunchResult> {
+    input = {
+      ...input,
+      egressAllowlist: nativeEgressAllowlistSchema.optional().parse(input.egressAllowlist),
+    };
     return this.runLaunch(input.allocationRef, async signal => {
       const ref = input.allocationRef;
       let stored = await this.readRecord();
@@ -533,9 +538,19 @@ export class SandboxContainers extends DurableObject<Env> {
       if (stored.allocationRef !== null && stored.allocationRef !== ref) {
         stored = await this.releaseSupersededAllocation(stored);
       }
+      const persistedPolicy = nativeEgressPolicySchema.optional().parse(stored.egressPolicy);
+      if (stored.allocationRef === ref || persistedPolicy?.allocationRef === ref) {
+        if (
+          (persistedPolicy !== undefined && persistedPolicy.allocationRef !== ref) ||
+          JSON.stringify(persistedPolicy?.allowlist) !== JSON.stringify(input.egressAllowlist) ||
+          persistedPolicy?.egressAudit === true
+        ) {
+          throw new Error('Container egress policy cannot change within an allocation');
+        }
+      }
       const container = this.requiredContainer();
       if (stored.allocationRef === ref && stored.state === 'running') {
-        await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, input);
         await this.deliverBuilderRunner(this.requiredContainer(), input.runner, input.deadlineAt);
         return { started: false, startSource: 'image' };
       }
@@ -553,7 +568,7 @@ export class SandboxContainers extends DurableObject<Env> {
         ) {
           throw new Error('Builder container main process is not the environment builder');
         }
-        await this.installOutboundProxy(container, { allocationRef: ref });
+        await this.installOutboundProxy(container, input);
         await this.deliverBuilderRunner(container, input.runner, input.deadlineAt);
         return { started: true, startSource: 'image' };
       }
@@ -561,7 +576,14 @@ export class SandboxContainers extends DurableObject<Env> {
       if (container.running) {
         throw new Error('Cannot start a builder on an unowned running container');
       }
-      const record = await this.installLaunchInstance(stored, input.instance);
+      let record = await this.installLaunchInstance(stored, input.instance);
+      if (input.egressAllowlist !== undefined) {
+        record = {
+          ...record,
+          egressPolicy: { allocationRef: ref, allowlist: input.egressAllowlist },
+        };
+        await this.writeRecord(record);
+      }
       const start = await this.resolveStart(
         {
           env: {},
@@ -569,18 +591,21 @@ export class SandboxContainers extends DurableObject<Env> {
           command: input.command,
           nativeImage: 'runtime-free',
           containment: true,
+          ...(input.egressAllowlist === undefined
+            ? {}
+            : { egressAllowlist: input.egressAllowlist }),
         },
         'environment-builder',
         false
       );
       // Refused starts can retain interception rules: every fresh builder must trust the CA.
-      await this.installOutboundProxy(container, { allocationRef: ref });
+      await this.installOutboundProxy(container, input);
       const result = await this.issueNativeMainProcess(
         record,
         ref,
         start,
         signal,
-        undefined,
+        input,
         input.deadlineAt
       );
       if (result.started) {

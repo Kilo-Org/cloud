@@ -97,6 +97,30 @@ describe('environment builder startup selection', () => {
       })
     );
     expect(launchBuilder.mock.calls[0]?.[0]).toMatchObject({ command, runner, deadlineAt: 100 });
+    expect(launchBuilder.mock.calls[0]?.[0]).not.toHaveProperty('egressAllowlist');
+  });
+
+  it('compiles and forwards the egress allowlist to the Containers builder', async () => {
+    const { provider, launchBuilder } = harness();
+    await provider.bind(allocation).launch(
+      {
+        runner,
+        deadlineAt: 100,
+        egressAllowlist: ['registry.npmjs.org'],
+        networkSecretHosts: ['secrets.example.com'],
+        repositoryUrls: ['https://gitlab.example.com/team/repo.git'],
+      },
+      lifecycle
+    );
+    expect(launchBuilder.mock.calls[0]?.[0]?.egressAllowlist).toEqual(
+      expect.arrayContaining([
+        'registry.npmjs.org',
+        'secrets.example.com',
+        'gitlab.example.com',
+        'github.com',
+        'worker.test',
+      ])
+    );
   });
 
   it('fails the builder launch when the container cannot take the initial lease', async () => {

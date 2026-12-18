@@ -3495,6 +3495,79 @@ describe('SandboxContainers environment builder', () => {
       NODE_EXTRA_CA_CERTS: '/etc/cloudflare/certs/cloudflare-containers-ca.crt',
     });
   });
+  it.each([{ egressAllowlist: [] }, { egressAllowlist: ['Example.COM.'] }])(
+    'restricts a builder start to its egress allowlist: %j',
+    async ({ egressAllowlist }) => {
+      const { instance, container, readRecord } = setup();
+      const outbound = attachOutbound(instance);
+      const expected = egressAllowlist.length === 0 ? [] : ['example.com'];
+
+      await expect(launchBuilder(instance, REF_A, { egressAllowlist })).resolves.toEqual({
+        started: true,
+        startSource: 'image',
+      });
+      expect(container.calls.slice(0, 3)).toEqual(['https-intercept', 'http-intercept', 'start']);
+      expect(container.startCalls[0]).toMatchObject({ enableInternet: false });
+      expect(outbound).toHaveBeenCalledWith({
+        props: { containerId: 'do-id', egressAllowlist: expected },
+      });
+      expect(readRecord().egressPolicy).toEqual({
+        allocationRef: REF_A,
+        allowlist: expected,
+      });
+    }
+  );
+
+  it('reinstalls the builder egress allowlist on a same-allocation retry', async () => {
+    const { instance } = setup({
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: REF_A,
+        instance: 'standard-4',
+        egressPolicy: { allocationRef: REF_A, allowlist: ['example.com'] },
+      },
+      running: true,
+    });
+    const outbound = attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['EXAMPLE.COM.'] })
+    ).resolves.toEqual({ started: false, startSource: 'image' });
+    expect(outbound).toHaveBeenCalledWith({
+      props: { containerId: 'do-id', egressAllowlist: ['example.com'] },
+    });
+  });
+
+  it('rejects a builder egress policy change within the same allocation', async () => {
+    const { instance, container } = setup({
+      record: {
+        ...idleRecord,
+        state: 'running',
+        allocationRef: REF_A,
+        instance: 'standard-4',
+        egressPolicy: { allocationRef: REF_A, allowlist: ['example.com'] },
+      },
+      running: true,
+    });
+    attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['other.example.com'] })
+    ).rejects.toThrow('egress policy cannot change');
+    expect(container.calls).toEqual([]);
+  });
+
+  it('fails closed before any physical call for an invalid builder egress allowlist', async () => {
+    const { instance, container } = setup();
+    attachOutbound(instance);
+
+    await expect(
+      launchBuilder(instance, REF_A, { egressAllowlist: ['*.example.com'] })
+    ).rejects.toThrow();
+    expect(container.calls).toEqual([]);
+  });
+
   it('starts the builder from runtime-free with internet egress', async () => {
     const { instance, container, readRecord } = setup();
     const outbound = attachOutbound(instance);

@@ -48,6 +48,8 @@ const namespace = (env as unknown as { ENVIRONMENT_BUILD: Namespace }).ENVIRONME
 
 type Harness = {
   networkSecrets?: NetworkSecrets;
+  egressMode?: 'allowlist' | 'unrestricted' | null;
+  egressAllowlist?: string[];
   /** Each test gets its own coordinator: `reset()` wipes storage under a reused instance. */
   environmentId: string;
   stub: DurableObjectStub<EnvironmentBuild>;
@@ -58,6 +60,8 @@ type Harness = {
     allocation: BuilderAllocation;
     runner: { url: string; credential: string };
     networkSecretHosts?: string[];
+    egressAllowlist?: string[];
+    repositoryUrls?: string[];
   }>;
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
@@ -146,6 +150,8 @@ async function setup(): Promise<Harness> {
           allocation,
           runner: launch.runner,
           networkSecretHosts: launch.networkSecretHosts,
+          egressAllowlist: launch.egressAllowlist,
+          repositoryUrls: launch.repositoryUrls,
         });
       },
       capture: async captureId => {
@@ -206,7 +212,10 @@ async function setup(): Promise<Harness> {
                 plainVars: { PLAIN: 'value' },
                 networkSecrets: harness.networkSecrets,
                 sandboxAllocation: null,
-                egressMode: null,
+                egressMode: harness.egressMode ?? null,
+                ...(harness.egressAllowlist === undefined
+                  ? {}
+                  : { egressAllowlist: harness.egressAllowlist }),
                 encryptedSecrets: {
                   TOKEN: {
                     encryptedData: 'x',
@@ -331,6 +340,29 @@ async function servedBuild(harness: Harness) {
 
 afterEach(async () => {
   await reset();
+});
+
+describe('environment build egress policy', () => {
+  it('forwards the pinned allowlist and GitLab clone URLs to the builder launch', async () => {
+    const h = await setup();
+    h.egressMode = 'allowlist';
+    h.egressAllowlist = ['registry.npmjs.org'];
+    h.repositories = [
+      {
+        identity: {
+          platform: 'gitlab',
+          cloneUrl: 'https://gitlab.example.com/team/repository.git',
+        },
+        repoFullName: 'team/repository',
+        leaf: 'repository',
+      },
+    ];
+    await readyBuild(h);
+    expect(h.launches[0]?.egressAllowlist).toEqual(['registry.npmjs.org']);
+    expect(h.launches[0]?.repositoryUrls).toEqual([
+      'https://gitlab.example.com/team/repository.git',
+    ]);
+  });
 });
 
 describe('network secrets for environment builds', () => {

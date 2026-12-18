@@ -23,6 +23,7 @@ import { createCloudflareContainersProviderAdapter } from '../sandbox-control/cl
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
 import { leaseAtLeastMs } from '../sandbox-control/deadlines.js';
 import { downloadedStartup } from '../sandbox-control/downloaded-startup.js';
+import { buildNativeEgressAllowlist } from '../sandbox-control/egress-policy.js';
 import { SHA256_PATTERN } from '../sandbox-control/runtime-release.js';
 import type { Env } from '../types.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -64,6 +65,10 @@ import type { BuilderLifecycleState } from './builder-state.js';
 
 export type BuilderLaunch = {
   networkSecretHosts?: string[];
+  /** The pinned allowlist to compile with the builder's required destinations. */
+  egressAllowlist?: string[];
+  /** Self-hosted GitLab clone URLs the builder must reach through interception. */
+  repositoryUrls?: string[];
   /** Delivered to the running builder by exec or write, never as image environment. */
   runner: EnvironmentBuildRunner;
   deadlineAt: number;
@@ -189,12 +194,22 @@ export function createBuilderProvider(deps: {
             if (builderRuntimeUnsupportedReason(deps.env) !== null || !descriptor) {
               throw new ProviderCreationError('invalid_configuration');
             }
+            const egressAllowlist =
+              launch.egressAllowlist === undefined
+                ? undefined
+                : buildNativeEgressAllowlist({
+                    env: deps.env,
+                    allowlist: launch.egressAllowlist,
+                    networkSecretHosts: launch.networkSecretHosts,
+                    repositoryUrls: launch.repositoryUrls,
+                  });
             await stub().launchBuilder({
               allocationRef: ref,
               runner: launch.runner,
               instance: allocation.instance,
               deadlineAt: launch.deadlineAt,
               command: await startup(allocation, launch, descriptor),
+              ...(egressAllowlist === undefined ? {} : { egressAllowlist }),
             });
             await stub().ensureLeaseAtLeast(ref, leaseAtLeastMs());
           },

@@ -20,15 +20,15 @@ const input: EnvironmentBuildInput = {
 };
 
 describe('buildInputRecordOf', () => {
-  it('keeps a Containers build in the shape the previous release reads', () => {
+  it('pins the egress policy for a Containers build so the builder enforces it', () => {
     const target: EnvironmentBuildTarget = {
       provider: 'cloudflare-containers',
       instance: 'standard-4',
     };
-    // The previous release's strict record has exactly these keys.
-    expect(Object.keys(buildInputRecordOf(input, target)).sort()).toEqual(
-      ['commands', 'plainVars', 'reference', 'repoFullName', 'target'].sort()
-    );
+    expect(buildInputRecordOf(input, target).egressPolicy).toEqual({
+      egressMode: 'allowlist',
+      egressAllowlist: ['registry.npmjs.org'],
+    });
   });
 
   it('pins the egress policy for an AWS build, which enforces it in the customer VPC', () => {
@@ -37,5 +37,14 @@ describe('buildInputRecordOf', () => {
       egressMode: 'allowlist',
       egressAllowlist: ['registry.npmjs.org'],
     });
+  });
+
+  it.each([undefined, null])('omits the egress policy when egress mode is %j', egressMode => {
+    const target: EnvironmentBuildTarget = {
+      provider: 'cloudflare-containers',
+      instance: 'standard-4',
+    };
+    const record = buildInputRecordOf({ ...input, egressMode }, target);
+    expect(record).not.toHaveProperty('egressPolicy');
   });
 });

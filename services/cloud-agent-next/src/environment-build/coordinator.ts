@@ -1211,6 +1211,12 @@ export class EnvironmentBuildCoordinator {
     }
     const input = parseBuildInput(build);
     const target = this.targetOf(build, input);
+    const egressAllowlist =
+      input.egressPolicy?.egressMode === 'allowlist'
+        ? (input.egressPolicy.egressAllowlist ?? [])
+        : undefined;
+    const repositoryUrls =
+      egressAllowlist === undefined ? [] : gitlabRepositoryUrls(input.reference);
     // A queued `/v1` build can lose its entitlement (a paid-to-shadow downgrade, a removed
     // BYOC enrollment) after admission; it must not start compute the API would now refuse.
     // An unavailable lookup retries on the alarm instead of starting or stopping.
@@ -1248,6 +1254,12 @@ export class EnvironmentBuildCoordinator {
           networkSecretHosts: readBuildNetworkSecretGrants(build).flatMap(
             secret => secret.allowedHosts
           ),
+          ...(egressAllowlist === undefined
+            ? {}
+            : {
+                egressAllowlist,
+                ...(repositoryUrls.length === 0 ? {} : { repositoryUrls }),
+              }),
           deadlineAt: build.deadline_at,
         },
         state
@@ -1598,6 +1610,16 @@ export class EnvironmentBuildCoordinator {
     });
     if (stopping !== null) await this.deps.armAlarm(this.deps.now());
   }
+}
+
+function gitlabRepositoryUrls(reference: BuildInputRecord['reference']): string[] {
+  if (reference.repositories !== undefined) {
+    return reference.repositories.flatMap(repository =>
+      repository.identity.platform === 'gitlab' ? [repository.identity.cloneUrl] : []
+    );
+  }
+  const repository = reference.repository;
+  return repository?.platform === 'gitlab' ? [repository.cloneUrl] : [];
 }
 
 type StoredCapture = {

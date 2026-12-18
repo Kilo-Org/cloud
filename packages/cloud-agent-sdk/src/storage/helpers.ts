@@ -52,12 +52,12 @@ type PartsSnapshot = Map<string, readonly ReadonlyPart[] | null>;
  * then by part id, so a rebuild only visits the parts of the message it is
  * rebuilding.
  *
- * A view wraps a clone of the part it was built from, so it may be reused only
- * while the part now stored is the very object the view was built from. Every
- * storage path replaces a part object instead of mutating it (`applyTextDeltas`
- * returns a new object and `upsertPart` stores a clone), so a replaced part
- * always misses this cache and is rebuilt, and a reused view can never show
- * content the store has already moved past.
+ * A view wraps the part it was built from, so it may be reused only while the
+ * part now stored is the very object the view was built from. Every storage
+ * path replaces a part object instead of mutating it (`applyTextDeltas`
+ * returns a new object and `upsertPart` stores the incoming reference), so a
+ * replaced part always misses this cache and is rebuilt, and a reused view can
+ * never show content the store has already moved past.
  */
 type PartViewCache = Map<string, Map<string, { source: Part; view: ReadonlyPart }>>;
 
@@ -260,19 +260,16 @@ function upsertPartDroppingStaleSyntheticParts(
   // file placeholders both reconcile to one authoritative part set.
   const shouldDropSynthetic =
     !incomingIsSynthetic && (part.type === 'text' || part.type === 'file');
-  const filtered = shouldDropSynthetic
-    ? arr.filter(
-        existing =>
-          existing.id === part.id ||
-          existing.messageID !== messageId ||
-          existing.type !== part.type ||
-          Reflect.get(existing, 'synthetic') !== true
-      )
-    : arr;
-  const idx = filtered.findIndex(p => p.id === part.id);
+  let idx = -1;
+  for (let i = 0; i < arr.length; i += 1) {
+    if (arr[i]?.id === part.id) {
+      idx = i;
+      break;
+    }
+  }
 
   if (idx >= 0) {
-    const existing = filtered[idx];
+    const existing = arr[idx];
     const storedEventTime =
       existing === undefined ? undefined : storedPartUpdateTime(evidence, messageId, existing.id);
     if (
@@ -285,11 +282,6 @@ function upsertPartDroppingStaleSyntheticParts(
     // A later history page or replay may carry a bounded preview of a tool call
     // this storage already holds in full; keep the complete copy.
     if (existing !== undefined && isPreviewOfStoredTool(existing, part)) return arr;
-    // The rejection paths above drop the incoming part, so they must not pay
-    // for a copy of it.
-    const nextPart = clonePart(part);
-    const nextArr = [...filtered];
-    nextArr[idx] = nextPart;
     // Remember the ordering evidence the accepted update actually won on: its
     // own event time, else the settle time that ordered it here. Dropping that
     // evidence for an older recorded event time would let a later out-of-order
@@ -297,15 +289,56 @@ function upsertPartDroppingStaleSyntheticParts(
     rememberPartUpdateTime(
       evidence,
       messageId,
-      nextPart.id,
-      eventTime ?? partSettledAt(nextPart) ?? storedEventTime
+      part.id,
+      eventTime ?? partSettledAt(part) ?? storedEventTime
     );
+    if (!shouldDropSynthetic) {
+      const nextArr = [...arr];
+      nextArr[idx] = part;
+      return nextArr;
+    }
+    // Replace the stored part and drop the stale placeholders in one pass: a
+    // filtered copy followed by another copy would allocate twice per update.
+    const nextArr: Part[] = [];
+    for (const item of arr) {
+      if (
+        item !== existing &&
+        item.id !== part.id &&
+        item.messageID === messageId &&
+        item.type === part.type &&
+        Reflect.get(item, 'synthetic') === true
+      ) {
+        continue;
+      }
+      nextArr.push(item === existing ? part : item);
+    }
     return nextArr;
   }
 
-  const nextPart = clonePart(part);
-  rememberPartUpdateTime(evidence, messageId, nextPart.id, eventTime);
-  return insertSortedBy(filtered, nextPart, partIdKey);
+  rememberPartUpdateTime(evidence, messageId, part.id, eventTime);
+  if (!shouldDropSynthetic) {
+    return insertSortedBy(arr, part, partIdKey);
+  }
+  // Filter stale placeholders and insert at the sorted position in one pass so
+  // a new authoritative part costs a single output array.
+  const nextArr: Part[] = [];
+  let inserted = false;
+  for (const item of arr) {
+    if (
+      item.messageID === messageId &&
+      item.type === part.type &&
+      Reflect.get(item, 'synthetic') === true
+    ) {
+      continue;
+    }
+    if (!inserted && partIdKey(item) >= partIdKey(part)) {
+      nextArr.push(part);
+      inserted = true;
+    }
+    nextArr.push(item);
+  }
+  if (!inserted) nextArr.push(part);
+  return nextArr;
 }
 
 const SUPPORTED_DELTA_FIELDS = new Set(['text']);
@@ -401,15 +434,15 @@ function publishPartsChanged(
  * One parts read for the whole message: the cached snapshot when this message
  * already has one, `EMPTY_PARTS` when it stores nothing, else the snapshot
  * recorded for later reads, assembled from the immutable views `views` already
- * holds for the parts that did not change and fresh clone-plus-view builds for
- * the ones that did. A `null` marker (a change that dropped the snapshot) is
- * falsy, so it rebuilds.
+ * holds for the parts that did not change and fresh view builds for the ones
+ * that did. A `null` marker (a change that dropped the snapshot) is falsy, so
+ * it rebuilds.
  *
  * The cache is per message, so a rebuild costs one visit to this message's own
  * parts: a part whose stored object is still the one its cached view came from
  * is reused as is, and a streamed delta batch that replaced a single part
- * clones only that part. Entries are swept after each build to the ids the
- * message still stores, so a deleted part cannot leak its view.
+ * rebuilds only that part's view. Entries are swept after each build to the
+ * ids the message still stores, so a deleted part cannot leak its view.
  */
 function readPartsSnapshot(
   messageId: string,
@@ -434,7 +467,7 @@ function readPartsSnapshot(
   const built = arr.map(part => {
     const entry = byPart.get(part.id);
     if (entry && entry.source === part) return entry.view;
-    const view = createReadonlyPartView(clonePart(part));
+    const view = createReadonlyPartView(part);
     byPart.set(part.id, { source: part, view });
     return view;
   });

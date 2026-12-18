@@ -5,6 +5,7 @@ import {
   appendPartTextChunks,
   applyTextDeltas,
   clonePart,
+  createPartViewCache,
   createReadonlyPartView,
   createSeedTextPart,
   createSubscriberRegistry,
@@ -17,6 +18,7 @@ import {
   orderMessageIds,
   partsKey,
   publishPartsChanged,
+  readPartsSnapshot,
   upsertPartDroppingStaleSyntheticParts,
 } from './helpers';
 
@@ -582,10 +584,11 @@ describe('tool part lifecycle ordering', () => {
     expect(result).toBe(arr);
   });
 
-  test('drops a rejected update without reading its payload and copies an accepted one', () => {
-    // The accept path owns the copy. A copy reads every own enumerable
-    // property, so a counting getter on a bulky payload shows whether a
-    // dropped update is read at all.
+  test('drops a rejected update without reading its payload and accepts one without cloning it', () => {
+    // Neither rejections nor acceptances should read the payload eagerly:
+    // storage stores the incoming reference directly and `readPartsSnapshot`
+    // wraps it in a readonly view, so a counting getter on a bulky payload
+    // shows whether an update is touched at all.
     const arr = upsert([], makeToolPart('p-1', 'completed'), 200);
     let payloadReads = 0;
     const withPayload = (part: Part): Part => {
@@ -619,10 +622,47 @@ describe('tool part lifecycle ordering', () => {
     expect(bounded).toBe(arr);
     expect(payloadReads).toBe(0);
 
-    const accepted = upsert(arr, withPayload(makeToolPart('p-2', 'running')), 300);
+    const incoming = withPayload(makeToolPart('p-2', 'running'));
+    const accepted = upsert(arr, incoming, 300);
     expect(accepted).not.toBe(arr);
-    expect(payloadReads).toBe(1);
-    expect(JSON.stringify(accepted.find(part => part.id === 'p-2'))).toContain('xxxxxxxxxx');
+    expect(accepted.find(part => part.id === 'p-2')).toBe(incoming);
+    expect(payloadReads).toBe(0);
+  });
+
+  test('stores accepted parts without structuredClone or a filter copy', () => {
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    const filterSpy = jest.spyOn(Array.prototype, 'filter');
+    const realPart = makePart('prt-real', 'authoritative');
+    const synthetic = { ...makePart('msg-1-text', 'optimistic'), synthetic: true };
+    let cloneCalls = 0;
+    let filterCalls = 0;
+    let dropped: Part[] = [];
+    let replaced: Part[] = [];
+    let inserted: Part[] = [];
+    try {
+      dropped = upsert([synthetic], realPart);
+      const updated = makePart('prt-real', 'updated');
+      replaced = upsert(dropped, updated);
+      // Plain text/file inserts also store the incoming reference directly.
+      const plain = makePart('prt-new', 'new');
+      inserted = upsert(replaced, plain);
+      cloneCalls = cloneSpy.mock.calls.length;
+      filterCalls = filterSpy.mock.calls.length;
+    } finally {
+      cloneSpy.mockRestore();
+      filterSpy.mockRestore();
+    }
+
+    expect(cloneCalls).toBe(0);
+    expect(filterCalls).toBe(0);
+    expect(dropped).toEqual([realPart]);
+    expect(dropped[0]).toBe(realPart);
+    expect((replaced.find(part => part.id === 'prt-real') as Part & { text: string }).text).toBe(
+      'updated'
+    );
+    expect((inserted.find(part => part.id === 'prt-new') as Part & { text: string }).text).toBe(
+      'new'
+    );
   });
 
   test('drops a terminal update that carries no ordering evidence over a live running task', () => {
@@ -808,6 +848,64 @@ describe('isSupportedDeltaField', () => {
 
   test('returns false for unknown fields', () => {
     expect(isSupportedDeltaField('randomField')).toBe(false);
+  });
+});
+
+describe('readPartsSnapshot', () => {
+  test('builds readonly views without cloning or eagerly reading payloads', () => {
+    const cloneSpy = jest.spyOn(globalThis, 'structuredClone');
+    let payloadReads = 0;
+    const stored = makePart('p1', 'hello');
+    Object.defineProperty(stored, 'text', {
+      get() {
+        payloadReads += 1;
+        return 'hello';
+      },
+      enumerable: true,
+      configurable: true,
+    });
+    const snapshot = new Map<string, readonly ReadonlyPart[] | null>();
+    const views = createPartViewCache();
+
+    const result = readPartsSnapshot('m', [stored], snapshot, views);
+    const cloneCalls = cloneSpy.mock.calls.length;
+    cloneSpy.mockRestore();
+
+    expect(cloneCalls).toBe(0);
+    expect(payloadReads).toBe(0);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.id).toBe('p1');
+    expect(result[0]).not.toBe(stored);
+
+    // Top-level writes through the view are blocked and leave the stored part
+    // untouched.
+    (result[0] as Part & { text: string }).text = 'changed';
+    expect((stored as Part & { text: string }).text).toBe('hello');
+  });
+
+  test('reuses cached snapshots and unchanged views while sweeping deleted parts', () => {
+    const snapshot = new Map<string, readonly ReadonlyPart[] | null>();
+    const views = createPartViewCache();
+    const a = makePart('a', 'one');
+    const b = makePart('b', 'two');
+
+    const first = readPartsSnapshot('m', [a, b], snapshot, views);
+    expect(readPartsSnapshot('m', [a, b], snapshot, views)).toBe(first);
+
+    snapshot.set('m', null);
+    const b2 = makePart('b', 'updated');
+    const rebuilt = readPartsSnapshot('m', [a, b2], snapshot, views);
+    expect(rebuilt).not.toBe(first);
+    expect(rebuilt[0]).toBe(first[0]);
+    expect(rebuilt[1]).not.toBe(first[1]);
+    expect((rebuilt[1] as Part & { text: string }).text).toBe('updated');
+    expect(views.get('m')?.size).toBe(2);
+
+    snapshot.set('m', null);
+    const swept = readPartsSnapshot('m', [b2], snapshot, views);
+    expect(swept[0]).toBe(rebuilt[1]);
+    expect(views.get('m')?.size).toBe(1);
+    expect(views.get('m')?.has('a')).toBe(false);
   });
 });
 

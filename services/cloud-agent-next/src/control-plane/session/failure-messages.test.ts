@@ -135,7 +135,6 @@ describe('messageFailureText', () => {
   });
 
   it('keeps the generic stored diagnostic for every other reason', () => {
-
     expect(storedDiagnosticText('workspace_setup_failed')).toBeUndefined();
     expect(storedDiagnosticText('github_ip_allow_list')).toBeUndefined();
     expect(storedDiagnosticText(null)).toBeUndefined();

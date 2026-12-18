@@ -115,7 +115,6 @@ describe('grantIssueFailure', () => {
   });
 
   it('keeps another GitHub broker refusal on the generic workspace failure', () => {
-
     expect(
       grantIssueFailure(
         new ScmCapabilityIssueError('github', 'invalid_grant'),

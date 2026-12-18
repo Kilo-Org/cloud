@@ -132,7 +132,6 @@ const STORED_DIAGNOSTIC_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
 ]);
 
 export function storedDiagnosticText(reason: string | null): string | undefined {
-
   return reason !== null &&
     isControlPlaneFailureReason(reason) &&
     STORED_DIAGNOSTIC_COPY.has(reason)

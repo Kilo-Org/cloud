@@ -519,7 +519,6 @@ function githubDenialFailureReason(
 
 /**
  * The failure reason and diagnostic stage for an error that grant issuance
-
  * threw. A repository of the environment that cannot be accessed has its own
  * reason, and its stage names the repository; an organization membership that
  * refused or could not answer the read has its own stage; the other errors keep

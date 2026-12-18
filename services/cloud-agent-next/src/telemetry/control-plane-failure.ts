@@ -236,7 +236,6 @@ function classifierWorkspaceSubtype(
     case 'github_integration_changed':
       return 'git_authentication_failed';
     default:
-
       return undefined;
   }
 }

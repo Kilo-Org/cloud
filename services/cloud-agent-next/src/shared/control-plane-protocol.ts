@@ -326,7 +326,6 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'github_integration_changed',
   'github_installation_token_rejected',
   'github_ip_allow_list',
-
   'agent_unavailable',
   'billing_blocked',
   'billing_unavailable',

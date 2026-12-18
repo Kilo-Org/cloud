@@ -1,8 +1,8 @@
-/* eslint-disable import/no-namespace, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory and explicit call counts */
+/* eslint-disable import/no-namespace, max-lines, vitest/no-conditional-in-test, vitest/prefer-called-once, vitest/prefer-called-times -- module namespace type for mock factory, explicit call counts, and layout stubs */
 // @vitest-environment jsdom
 
 import { createElement } from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type * as AgentConversationModule from '@/src/shared/agent-conversation';
 import { getConversationScrollKey } from '@/src/shared/agent-conversation';
@@ -23,8 +23,9 @@ vi.mock(import('@/src/shared/agent-conversation'), async importOriginal => {
 afterEach(cleanup);
 
 /*
- * The virtualizer renders no rows under jsdom (see agents-session-view.test.ts),
- * so these tests cover the scroll decision itself, not the DOM scroll.
+ * The pure scroll tests below do not need real row layout. The virtual row
+ * measurement test stubs element sizing and ResizeObserver so the real
+ * virtualizer mounts rows under jsdom.
  */
 
 const atBottom = { clientHeight: 400, scrollHeight: 2000, scrollTop: 1600 };
@@ -169,5 +170,125 @@ describe('isDifferentConversation()', () => {
 
   it('does not report a swap when nothing changed', () => {
     expect(isDifferentConversation(ends, ends)).toBe(false);
+  });
+});
+
+describe('conversation virtual row measurement', () => {
+  interface FakeResizeObserverRecord {
+    callback: ResizeObserverCallback;
+    observed: Set<Element>;
+    observer: ResizeObserver;
+  }
+
+  let observerRecords: FakeResizeObserverRecord[] = [];
+  let rowHeightReads = 0;
+  const originalGlobalResizeObserver = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'ResizeObserver'
+  );
+
+  class FakeResizeObserver implements ResizeObserver {
+    private readonly record: FakeResizeObserverRecord;
+
+    constructor(onResize: ResizeObserverCallback) {
+      this.record = { callback: onResize, observed: new Set(), observer: this };
+      observerRecords.push(this.record);
+    }
+
+    observe(target: Element): void {
+      this.record.observed.add(target);
+    }
+
+    unobserve(target: Element): void {
+      this.record.observed.delete(target);
+    }
+
+    disconnect(): void {
+      this.record.observed.clear();
+    }
+  }
+
+  const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+    HTMLElement.prototype,
+    'offsetHeight'
+  );
+
+  const createMessageItem = (id: string): GroupedConversationItem => ({
+    event: { id, role: 'assistant', text: `message ${id}`, type: 'message' },
+    type: 'event',
+  });
+
+  // eslint-disable-next-line vitest/no-hooks -- stubs isolate each layout test
+  afterEach(() => {
+    cleanup();
+    observerRecords = [];
+    rowHeightReads = 0;
+
+    if (originalGlobalResizeObserver === undefined) {
+      Reflect.deleteProperty(globalThis, 'ResizeObserver');
+    } else {
+      Object.defineProperty(globalThis, 'ResizeObserver', originalGlobalResizeObserver);
+    }
+
+    if (originalOffsetHeight !== undefined) {
+      Object.defineProperty(HTMLElement.prototype, 'offsetHeight', originalOffsetHeight);
+    }
+  });
+
+  it('uses one shared item observer and updates row height without synchronous layout reads', () => {
+    Object.defineProperty(globalThis, 'ResizeObserver', {
+      configurable: true,
+      value: FakeResizeObserver,
+    });
+    Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.tagName === 'SECTION') {
+          return 400;
+        }
+
+        if (this.dataset['index'] !== undefined) {
+          rowHeightReads += 1;
+          return 52;
+        }
+
+        return 0;
+      },
+    });
+
+    const items = [createMessageItem('m1'), createMessageItem('m2'), createMessageItem('m3')];
+    const view = render(createElement(ConversationList, { items }));
+    const rows = [...view.container.querySelectorAll<HTMLElement>('[data-index]')];
+
+    expect(rows).toHaveLength(3);
+    // One observer for the scroll viewport and one shared observer for every row.
+    expect(observerRecords.length).toBeLessThanOrEqual(2);
+    for (const row of rows) {
+      expect(observerRecords.filter(record => record.observed.has(row))).toHaveLength(1);
+    }
+
+    const readsBeforeResize = rowHeightReads;
+    act(() => {
+      for (const record of observerRecords) {
+        const entries: ResizeObserverEntry[] = rows
+          .filter(row => record.observed.has(row))
+          .map(target => ({
+            borderBoxSize: [{ blockSize: 80, inlineSize: 320 }],
+            contentBoxSize: [{ blockSize: 80, inlineSize: 320 }],
+            contentRect: target.getBoundingClientRect(),
+            devicePixelContentBoxSize: [],
+            target,
+          }));
+
+        if (entries.length > 0) {
+          record.callback(entries, record.observer);
+        }
+      }
+    });
+
+    expect(view.container.querySelector<HTMLElement>('.relative.w-full')?.style.height).toBe(
+      '240px'
+    );
+    expect(rowHeightReads).toBe(readsBeforeResize);
   });
 });

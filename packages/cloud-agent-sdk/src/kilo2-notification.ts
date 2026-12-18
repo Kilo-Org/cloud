@@ -22,18 +22,31 @@ function hasPreservedPromptSource(metadata: unknown): boolean {
   return typeof source === 'string' && preservedPromptSources.includes(source);
 }
 
-const reminderBlock = /<system-reminder>([\s\S]*?)<\/system-reminder>/g;
+const reminderOpenTag = '<system-reminder>';
+const reminderCloseTag = '</system-reminder>';
 
 function readSystemReminder(
   message: Kilo2Message
 ): { description: string; output: string } | undefined {
   if (message.type !== 'synthetic' || typeof message.text !== 'string') return undefined;
-  const blocks = [...message.text.matchAll(reminderBlock)];
+  const text = message.text;
+  const blocks: string[] = [];
+  let cursor = 0;
+  while (cursor <= text.length) {
+    const open = text.indexOf(reminderOpenTag, cursor);
+    if (open === -1) break;
+    // Only a whole-message reminder is system context; a prompt with an appended reminder stays user content.
+    if (text.slice(cursor, open).trim() !== '') return undefined;
+    const bodyStart = open + reminderOpenTag.length;
+    const close = text.indexOf(reminderCloseTag, bodyStart);
+    if (close === -1) return undefined;
+    blocks.push(text.slice(bodyStart, close));
+    cursor = close + reminderCloseTag.length;
+  }
   if (blocks.length === 0) return undefined;
-  // Only a whole-message reminder is system context; a prompt with an appended reminder stays user content.
-  if (message.text.replace(reminderBlock, '').trim() !== '') return undefined;
+  if (text.slice(cursor).trim() !== '') return undefined;
   const output = blocks
-    .map(block => (block[1] ?? '').trim())
+    .map(block => block.trim())
     .filter(Boolean)
     .join('\n\n');
   const description =

@@ -182,6 +182,92 @@ describe('AWS stack proxy SCM request', () => {
     });
   });
 
+  it('decodes managed SCM bodies through the fallback when Uint8Array.fromBase64 is unavailable', async () => {
+    gitTokenRpcAuthMock.mockClear();
+    redeemScmCapabilityHeadersMock.mockClear();
+    const original = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      const env = {
+        SANDBOX_CONTROL: {
+          getByName: () => ({
+            admitAwsScm: async () => ({
+              ok: true,
+              authority: {
+                type: 'managed',
+                provider: 'github',
+                capability: 'repo:read',
+                outboundContainerId: 'container-1',
+              },
+            }),
+          }),
+        },
+        GIT_TOKEN_SERVICE: { fake: true },
+      } as unknown as Env;
+      const message = {
+        type: 'scm' as const,
+        id: crypto.randomUUID(),
+        sandboxId: 'sbx_test',
+        allocationId: '11111111-1111-4111-8111-111111111111',
+        method: 'POST',
+        url: 'https://api.github.com/graphql',
+        headers: [],
+        body: { contentType: 'application/json', base64: 'e3\n0' },
+      };
+      const reply = await answerStackProxyRequest(env, grant, message);
+      const forwardedBody = redeemScmCapabilityHeadersMock.mock.calls[0]?.[0].body;
+      expect(forwardedBody).toBeInstanceOf(Uint8Array);
+      expect(forwardedBody?.byteOffset).toBe(0);
+      expect(forwardedBody?.buffer.byteLength).toBe(forwardedBody?.byteLength);
+      expect(Array.from(forwardedBody ?? [])).toEqual([123, 125]);
+      expect(message.body.base64).toBe('');
+      expect(reply).toEqual({
+        type: 'scm_result',
+        id: message.id,
+        result: { kind: 'deny', status: 502 },
+      });
+    } finally {
+      if (original === undefined) delete (Uint8Array as { fromBase64?: unknown }).fromBase64;
+      else Object.defineProperty(Uint8Array, 'fromBase64', original);
+    }
+  });
+
+  it('rejects malformed commit base64 through the fallback when Uint8Array.fromBase64 is unavailable', async () => {
+    const original = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64');
+    Object.defineProperty(Uint8Array, 'fromBase64', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      for (const malformed of ['ab-_', 'AA=', 'AA=A', '====', 'e30\v', 'AA\u012bA']) {
+        verifyRuntimeCredentialProxyHandleMock.mockClear();
+        const message = {
+          type: 'git_sign' as const,
+          id: crypto.randomUUID(),
+          sandboxId: 'sbx_test',
+          allocationId: '11111111-1111-4111-8111-111111111111',
+          handle: 'handle-token',
+          commit: { base64: malformed },
+        };
+        const reply = await answerStackProxyRequest({} as Env, grant, message);
+        expect(reply).toEqual({
+          type: 'git_sign_result',
+          id: message.id,
+          result: { kind: 'deny', status: 400 },
+        });
+        expect(verifyRuntimeCredentialProxyHandleMock).not.toHaveBeenCalled();
+      }
+    } finally {
+      if (original === undefined) delete (Uint8Array as { fromBase64?: unknown }).fromBase64;
+      else Object.defineProperty(Uint8Array, 'fromBase64', original);
+    }
+  });
+
   it('accepts unpadded base64 with ASCII whitespace in managed SCM bodies', async () => {
     gitTokenRpcAuthMock.mockClear();
     redeemScmCapabilityHeadersMock.mockClear();

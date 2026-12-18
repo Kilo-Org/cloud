@@ -1341,10 +1341,177 @@ describe('preview Origin policy', () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
   });
 
-  it('allows an ordinary GET with a foreign Origin', async () => {
+  it.each(['GET', 'HEAD'] as const)(
+    'rejects a %s with a foreign or null Origin before cookie validation or RPC',
+    async method => {
+      for (const origin of ['https://evil.test', 'null', ORIGIN.replace('http:', 'https:')]) {
+        const { deps, validateAccess, resolvePreviewTarget, fetchUpstream } = fixture();
+        const response = await handlePreviewRequest(
+          proxyRequest(null, { method, headers: { Origin: origin } }),
+          env,
+          deps
+        );
+        expect(response.status).toBe(403);
+        await expect(response.text()).resolves.toBe('Cross-origin preview request rejected');
+        expect(validateAccess).not.toHaveBeenCalled();
+        expect(resolvePreviewTarget).not.toHaveBeenCalled();
+        expect(fetchUpstream).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it.each(['same-site', 'cross-site', 'unknown', ''])(
+    'rejects a GET with Sec-Fetch-Site %j unless it is a top-level document navigation',
+    async site => {
+      const { deps, validateAccess, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), { headers: { 'Sec-Fetch-Site': site } }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(403);
+      await expect(response.text()).resolves.toBe('Cross-origin preview request rejected');
+      expect(validateAccess).not.toHaveBeenCalled();
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['same-site', 'cross-site'])(
+    'admits a top-level GET document navigation with Sec-Fetch-Site %s and no Origin',
+    async site => {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          headers: {
+            'Sec-Fetch-Site': site,
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects a cross-site navigation carrying a foreign Origin', async () => {
     const { deps, fetchUpstream } = fixture();
     const response = await handlePreviewRequest(
-      proxyRequest(sessionToken(), { headers: { Origin: 'https://evil.test' } }),
+      proxyRequest(sessionToken(), {
+        headers: {
+          Origin: 'https://other.preview.test',
+          'Sec-Fetch-Site': 'cross-site',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document',
+        },
+      }),
+      env,
+      deps
+    );
+    expect(response.status).toBe(403);
+    expect(fetchUpstream).not.toHaveBeenCalled();
+  });
+
+  it.each(['HEAD', 'GET'])(
+    'rejects %s embedded frame navigations with a cross-site Sec-Fetch-Site',
+    async method => {
+      for (const dest of ['iframe', 'object', 'embed']) {
+        const { deps, fetchUpstream } = fixture();
+        const response = await handlePreviewRequest(
+          proxyRequest(sessionToken(), {
+            method,
+            headers: {
+              'Sec-Fetch-Site': 'same-site',
+              'Sec-Fetch-Mode': 'navigate',
+              'Sec-Fetch-Dest': dest,
+            },
+          }),
+          env,
+          deps
+        );
+        expect(response.status).toBe(403);
+        expect(fetchUpstream).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it('rejects HEAD with same-site or cross-site Sec-Fetch-Site even as a document navigation', async () => {
+    for (const site of ['same-site', 'cross-site']) {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          method: 'HEAD',
+          headers: {
+            'Sec-Fetch-Site': site,
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Dest': 'document',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(403);
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['GET', 'HEAD'] as const)(
+    'permits a non-browser %s without Origin or Sec-Fetch-Site',
+    async method => {
+      const { deps, fetchUpstream } = fixture();
+      const response = await handlePreviewRequest(
+        proxyRequest(sessionToken(), { method }),
+        env,
+        deps
+      );
+      expect(response.status).toBe(200);
+      expect(fetchUpstream).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('rejects non-GET and WebSocket requests with a non-same-origin Sec-Fetch-Site', async () => {
+    for (const site of ['same-site', 'cross-site', 'none', '']) {
+      const { deps: postDeps, fetchUpstream: postFetch } = fixture();
+      const post = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          method: 'POST',
+          body: 'x',
+          headers: { Origin: ORIGIN, 'Sec-Fetch-Site': site },
+        }),
+        env,
+        postDeps
+      );
+      expect(post.status).toBe(403);
+      expect(postFetch).not.toHaveBeenCalled();
+
+      const { deps: wsDeps, fetchUpstream: wsFetch } = fixture();
+      const ws = await handlePreviewRequest(
+        proxyRequest(sessionToken(), {
+          headers: {
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+            Origin: ORIGIN,
+            'Sec-Fetch-Site': site,
+          },
+        }),
+        env,
+        wsDeps
+      );
+      expect(ws.status).toBe(403);
+      expect(wsFetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it('allows a same-origin non-GET request with Sec-Fetch-Site same-origin', async () => {
+    const { deps, fetchUpstream } = fixture();
+    const response = await handlePreviewRequest(
+      proxyRequest(sessionToken(), {
+        method: 'POST',
+        body: 'x',
+        headers: { Origin: ORIGIN, 'Sec-Fetch-Site': 'same-origin' },
+      }),
       env,
       deps
     );
@@ -1355,7 +1522,7 @@ describe('preview Origin policy', () => {
   it('rewrites the upstream Origin to the loopback port only after admission', async () => {
     const { deps, fetchUpstream } = fixture();
     await handlePreviewRequest(
-      proxyRequest(sessionToken(), { headers: { Origin: 'https://evil.test' } }),
+      proxyRequest(sessionToken(), { headers: { Origin: ORIGIN } }),
       env,
       deps
     );
@@ -1363,6 +1530,33 @@ describe('preview Origin policy', () => {
     expect(upstream.headers.get('Origin')).toBe(`http://localhost:${PORT}`);
     expect(upstream.headers.get('Host')).toBe(`localhost:${PORT}`);
     expect(upstream.url).toBe(`http://localhost:${PORT}/page?q=1`);
+  });
+
+  it('sets Cross-Origin-Resource-Policy same-origin on proxied and fixed responses', async () => {
+    const { deps, fetchUpstream } = fixture();
+    fetchUpstream.mockResolvedValueOnce(
+      new Response('ok', {
+        status: 200,
+        headers: {
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          'Access-Control-Allow-Origin': 'https://evil.test',
+          'Access-Control-Allow-Credentials': 'true',
+          'Access-Control-Expose-Headers': 'x-secret',
+        },
+      })
+    );
+    const proxied = await handlePreviewRequest(proxyRequest(sessionToken()), env, deps);
+    expect(proxied.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(proxied.headers.get('x-frame-options')).toBe('DENY');
+    expect(proxied.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    expect(proxied.headers.get('access-control-allow-origin')).toBeNull();
+    expect(proxied.headers.get('access-control-allow-credentials')).toBeNull();
+    expect(proxied.headers.get('access-control-expose-headers')).toBeNull();
+
+    const missingCookie = await handlePreviewRequest(proxyRequest(null), env, deps);
+    expect(missingCookie.status).toBe(401);
+    expect(missingCookie.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(missingCookie.headers.get('cache-control')).toBeNull();
   });
 });
 

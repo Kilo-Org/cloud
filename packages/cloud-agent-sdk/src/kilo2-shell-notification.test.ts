@@ -1,4 +1,5 @@
-import { readKilo2Messages } from './kilo2-source-messages';
+import { readKilo2FileReferences, readKilo2Messages } from './kilo2-source-messages';
+import { projectKilo2Notification } from './kilo2-notification';
 import { applyNativeEvent } from './native-conversation-reducer';
 import { readNativeConversation } from './native-conversation-source';
 import type { NativeEvent, NativeSessionState } from './native-sync';
@@ -115,6 +116,53 @@ test('shows a stopped command without an exit code as a command error', () => {
       },
     },
   });
+});
+
+test('non-synthetic messages return before notification fields or schemas are read', () => {
+  let metadataReads = 0;
+  const message = {
+    id: 'msg_user',
+    type: 'user',
+    time: { created: 1 },
+    text: 'hello',
+    get metadata() {
+      metadataReads += 1;
+      return { source: 'shell', shellID: 'sh_1', state: 'completed' };
+    },
+  };
+  expect(projectKilo2Notification(message as never)).toBe(message);
+  expect(metadataReads).toBe(0);
+});
+
+test('non-file tool content entries are not parsed as file content', () => {
+  let contentReads = 0;
+  const textEntry = {
+    type: 'text',
+    text: 'tool output',
+    get uri() {
+      contentReads += 1;
+      return 'media:///ignored';
+    },
+    get mime() {
+      contentReads += 1;
+      return 'image/png';
+    },
+  };
+  const message = {
+    id: 'msg_tool_content',
+    type: 'assistant',
+    time: { created: 1 },
+    content: [
+      {
+        type: 'tool',
+        id: 'call_1',
+        name: 'shell',
+        state: { status: 'completed', input: {}, content: [textEntry] },
+      },
+    ],
+  };
+  expect(readKilo2FileReferences(message as never)).toEqual([]);
+  expect(contentReads).toBe(0);
 });
 
 test('does not reinterpret user text, other synthetic messages, or malformed notifications', () => {

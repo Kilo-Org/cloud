@@ -5674,7 +5674,10 @@
                 }
               ]
             },
-            {}
+            {
+              "type": "string",
+              "pattern": "^private-[a-z0-9]{10}$"
+            }
           ]
         },
         "api_key": {

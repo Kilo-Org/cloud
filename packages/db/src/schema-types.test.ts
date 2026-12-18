@@ -1,8 +1,10 @@
 import { describe, expect, it } from '@jest/globals';
+import { z } from 'zod';
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
   ByokPrivateProviderConnectionSchema,
   ByokPrivateProviderDefinitionSchema,
+  ByokPrivateProviderIdSchema,
   CodeReviewCouncilConfigSchema,
   CustomLlmApiConfigSchema,
   CustomLlmDefinitionSchema,
@@ -1511,5 +1513,26 @@ describe('CustomLlmApiConfigSchema remove_from_body', () => {
     const result = parse(['usage', path]);
     expect(result.success).toBe(false);
     expect(result.error?.issues.map(issue => issue.path)).toEqual([['remove_from_body', 1]]);
+  });
+});
+
+describe('ByokPrivateProviderIdSchema', () => {
+  it('accepts a private provider id and rejects arbitrary strings', () => {
+    expect(ByokPrivateProviderIdSchema.safeParse('private-a1b2c3d4e5').success).toBe(true);
+    expect(ByokPrivateProviderIdSchema.safeParse('venice').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-short').success).toBe(false);
+    expect(ByokPrivateProviderIdSchema.safeParse('private-UPPER12345').success).toBe(false);
+  });
+
+  it('emits an anchored JSON Schema pattern instead of an unconstrained empty schema', () => {
+    const schema = z
+      .object({ type: z.literal('string'), pattern: z.string() })
+      .parse(z.toJSONSchema(ByokPrivateProviderIdSchema, { io: 'input', unrepresentable: 'any' }));
+    expect(schema.pattern).toBe('^private-[a-z0-9]{10}$');
+    const pattern = new RegExp(schema.pattern);
+    expect(pattern.test('private-a1b2c3d4e5')).toBe(true);
+    expect(pattern.test('venice')).toBe(false);
+    expect(pattern.test('xprivate-a1b2c3d4e5')).toBe(false);
+    expect(pattern.test('private-a1b2c3d4e5x')).toBe(false);
   });
 });

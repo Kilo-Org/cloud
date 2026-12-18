@@ -394,8 +394,10 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
  * the catalog row's `kind`:
  *
  * - `query`: usually `GET {WEB_BASE_URL}/api/trpc/{path}` with `?input=<JSON>`
- *   when input is sent. Request logs use POST to keep project IDs out of URLs.
- *   Query network failures are retryable regardless of transport.
+ *   when input is sent, or `?input={}` when input is omitted for a procedure
+ *   whose schema accepts an empty object. Request logs use POST to keep
+ *   project IDs out of URLs. Query network failures are retryable regardless
+ *   of transport.
  * - `mutation`: `POST` to the same URL with no `input` query parameter,
  *   `Content-Type: application/json`, and a JSON body (`{}` for a procedure
  *   that takes no input). tRPC accepts a mutation only on POST and its
@@ -479,8 +481,19 @@ export async function fetchCatalogCall(options: {
   const sendInput = input !== undefined && input !== null;
   const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
-  if (!postInput && sendInput) {
-    url.searchParams.set('input', JSON.stringify(input));
+  if (!postInput) {
+    if (sendInput) {
+      url.searchParams.set('input', JSON.stringify(input));
+    } else if (
+      // Many tRPC queries declare `z.object({ ...optional })` without outer `.optional()`, so
+      // omitting `?input=` passes `undefined` and fails with HTTP 400. Sending `?input={}` matches
+      // tRPC clients and also satisfies `.optional()` object schemas.
+      !isNoInputSchema(row.inputSchema) &&
+      row.inputSchema['type'] === 'object' &&
+      validatorFor(row.inputSchema).validate({}).valid
+    ) {
+      url.searchParams.set('input', JSON.stringify({}));
+    }
   }
   const headers: Record<string, string> = {
     Accept: 'application/json',

@@ -36,11 +36,14 @@ import type { WebSession } from './store';
 /**
  * The token endpoint for `kilo-web` (design 5.1, 5.3): a request that carries a client assertion.
  * `authorization_code` serves it: the code the browser brought back to the BFF's callback, with its
- * PKCE verifier and no DPoP proof (browser grants are not DPoP-bound). The answer names the browser
- * session and its handle, derived from the code and the verifier, so a retry inside the code's
- * lifetime gets the same session and handle with new access tokens.
+ * PKCE verifier and no DPoP proof (browser grants are not DPoP-bound). `UTS_BROWSER_RECOVERY_GRANT_TYPE`
+ * serves the browser recovery exchange with the same code, PKCE verifier, and no DPoP proof, plus the
+ * signed recovery request whose proof must match the authenticated recovery assertion. The answer
+ * names the browser session and its handle, derived from the code and the verifier, so a retry inside
+ * the code's lifetime gets the same session and handle with new access tokens.
  *
- * Every other grant is `unauthorized_client`: the BFF holds no refresh token.
+ * Every other grant is `unauthorized_client`: the BFF uses only the code and browser recovery
+ * exchanges and holds no refresh token.
  */
 
 /** Browser grants are not DPoP-bound, so a DPoP proof is refused rather than ignored. */

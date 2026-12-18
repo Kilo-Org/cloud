@@ -90,7 +90,7 @@ describe('grantIssueFailure', () => {
     });
   });
 
-  it.each(['no_installation_found', 'repository_not_installed', 'integration_mismatch'] as const)(
+  it.each(['no_installation_found', 'repository_not_installed'] as const)(
     'names GitHub %s as a repository-access denial',
     reason => {
       expect(
@@ -102,7 +102,20 @@ describe('grantIssueFailure', () => {
     }
   );
 
+  it('names GitHub integration_mismatch as a changed-connection denial', () => {
+    expect(
+      grantIssueFailure(
+        new ScmCapabilityIssueError('github', 'integration_mismatch'),
+        'credential_grant_failed'
+      )
+    ).toEqual({
+      reason: 'github_integration_changed',
+      stage: 'credential_grant_failed',
+    });
+  });
+
   it('keeps another GitHub broker refusal on the generic workspace failure', () => {
+
     expect(
       grantIssueFailure(
         new ScmCapabilityIssueError('github', 'invalid_grant'),

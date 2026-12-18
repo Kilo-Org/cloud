@@ -504,18 +504,22 @@ export async function failCurrentAttempt(
 }
 
 /**
- * The route reason for a GitHub denial. The three installation-lookup denials
- * name one account fix, so they share the repository-access reason; the
- * capability denials keep their own reasons.
+ * The route reason for a GitHub denial. A disconnected or replaced integration
+ * pins the old session permanently, so `integration_mismatch` gets its own
+ * reason telling the user to start a new session; the other installation-lookup
+ * denials share the repository-access reason, and capability denials keep their
+ * own reasons.
  */
 function githubDenialFailureReason(
   reason: GitHubCapabilityDenialReason
 ): ControlPlaneFailureReason {
+  if (reason === 'integration_mismatch') return 'github_integration_changed';
   return isGitHubRepositoryAccessDenialReason(reason) ? 'github_repository_access_denied' : reason;
 }
 
 /**
  * The failure reason and diagnostic stage for an error that grant issuance
+
  * threw. A repository of the environment that cannot be accessed has its own
  * reason, and its stage names the repository; an organization membership that
  * refused or could not answer the read has its own stage; the other errors keep

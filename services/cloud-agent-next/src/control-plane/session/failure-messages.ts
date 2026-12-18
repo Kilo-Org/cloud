@@ -29,6 +29,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
     'A workspace repository could not be accessed. Check that the integration covers every repository, then try again.',
   github_repository_access_denied:
     'The Kilo GitHub App cannot access this repository. Check the GitHub connection in Kilo, and check that the app can access this repository on GitHub. Then try again.',
+  github_integration_changed:
+    'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.',
   github_installation_token_rejected:
     'GitHub did not issue a repository credential. Try again shortly.',
   github_ip_allow_list:
@@ -107,6 +109,7 @@ const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'byoc_aws_quota_exceeded',
   'byoc_aws_stack_outdated',
   'github_repository_access_denied',
+  'github_integration_changed',
   'github_installation_token_rejected',
   'github_ip_allow_list',
   'disk_recovery_pending',
@@ -125,9 +128,11 @@ export function immediateFailureText(reason: string): string {
  */
 const STORED_DIAGNOSTIC_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'github_repository_access_denied',
+  'github_integration_changed',
 ]);
 
 export function storedDiagnosticText(reason: string | null): string | undefined {
+
   return reason !== null &&
     isControlPlaneFailureReason(reason) &&
     STORED_DIAGNOSTIC_COPY.has(reason)

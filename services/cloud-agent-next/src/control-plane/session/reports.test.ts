@@ -338,8 +338,29 @@ describe('projectSettledMessageFailure', () => {
     expect(report?.run.workspaceFailureSubtype).toBeUndefined();
   });
 
+  it('attributes a changed GitHub connection denial to the user and stores its sentence', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_integration_changed' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_authentication',
+      diagnostic: {
+        errorMessageRedacted:
+          'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.',
+      },
+    });
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
   it('keeps the wrapper IP allow-list subtype path attributed to the user', () => {
     const report = buildControlPlaneMessageReport({
+
       cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
       message: message({ state: 'failed', reason: 'workspace_setup_failed' }),
       facts: { workspaceSubtype: 'git_ip_allow_list_blocked' },

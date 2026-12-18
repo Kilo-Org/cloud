@@ -44,6 +44,12 @@ describe('immediateFailureText', () => {
     );
   });
 
+  it('shows the changed-connection copy before a message settles', () => {
+    expect(immediateFailureText('github_integration_changed')).toBe(
+      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+    );
+  });
+
   it('keeps other reasons and free text unchanged until settlement', () => {
     expect(immediateFailureText('sandbox_create_failed')).toBe('sandbox_create_failed');
     expect(immediateFailureText('A specific failure')).toBe('A specific failure');
@@ -119,7 +125,17 @@ describe('messageFailureText', () => {
     );
   });
 
+  it('names the changed GitHub connection and tells the user to start a new session', () => {
+    expect(messageFailureText('github_integration_changed')).toBe(
+      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+    );
+    expect(storedDiagnosticText('github_integration_changed')).toBe(
+      'Your GitHub connection changed since this session started. Start a new session to use your current GitHub connection.'
+    );
+  });
+
   it('keeps the generic stored diagnostic for every other reason', () => {
+
     expect(storedDiagnosticText('workspace_setup_failed')).toBeUndefined();
     expect(storedDiagnosticText('github_ip_allow_list')).toBeUndefined();
     expect(storedDiagnosticText(null)).toBeUndefined();

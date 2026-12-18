@@ -3889,7 +3889,8 @@
     "signInTimedOut": "Giriş üçün ayrılmış vaxt bitdi. Yenidən cəhd et.",
     "tooManySignInAttempts": "Həddindən çox giriş cəhdi edilib. Bir az gözlə və yenidən cəhd et.",
     "emailLinkSent": "E-poçtunuza giriş linki göndərdik. Daxil olmaq üçün onu açın və ya “$t(login.moreSignInOptions)” seçimindən istifadə edin.",
-    "emailCodesStopped": "Bu e-poçt üçün giriş kodları müvəqqəti olaraq əlçatan deyil. Poçt qutunuzdakı giriş linkindən və ya “$t(login.moreSignInOptions)” seçimindən istifadə edin."
+    "emailCodesStopped": "Bu e-poçt üçün giriş kodları müvəqqəti olaraq əlçatan deyil. Poçt qutunuzdakı giriş linkindən və ya “$t(login.moreSignInOptions)” seçimindən istifadə edin.",
+    "grantLimit": "Həddindən çox aktiv giriş var. app.kilo.ai/account/sessions ünvanında bir cihazdan çıxış et və təxminən 20 dəqiqə sonra yenidən cəhd et."
   },
   "models": {
     "auto": {

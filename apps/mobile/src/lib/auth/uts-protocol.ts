@@ -72,7 +72,13 @@ async function requestUtsToken<T>(
       if (fresh !== '') {
         serverNonces.set(issuer, fresh);
       }
-      const body: unknown = await response.json();
+      const text = await response.text();
+      let body: unknown = undefined;
+      try {
+        body = JSON.parse(text);
+      } catch {
+        throw new MobileUtsError(response.ok ? 'invalid_response' : 'server_error');
+      }
       return { body, fresh, response };
     };
     const first = await send(serverNonces.get(issuer));

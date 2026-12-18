@@ -179,6 +179,24 @@ export function UsageAnalyticsSidebar({
   const showOrgScopeSelector = isOrgContext && canViewAllOrgUsers && !!pageOrganizationId;
   const pageOrgLabel = pageOrganizationName ?? 'Organization';
 
+  const personalViewLabel =
+    personalView === PERSONAL_VIEW_PERSONAL_ONLY
+      ? 'Personal'
+      : personalView === PERSONAL_VIEW_ALL_USAGE
+        ? 'All Usage'
+        : (organizations.find(o => o.organizationId === personalView)?.organizationName ??
+          'Personal');
+  const orgScopeLabel =
+    orgScope === ORG_SCOPE_SELF
+      ? 'My Usage'
+      : orgScope === ORG_SCOPE_ALL_ORGS
+        ? 'All Organizations'
+        : orgScope === pageOrganizationId
+          ? pageOrgLabel
+          : (childOrganizations.find(o => o.organizationId === orgScope)?.organizationName ??
+            pageOrgLabel);
+  const groupByLabel = groupBy === 'none' ? 'Date' : DIMENSION_LABELS[groupBy];
+
   const groupByOptions: (Dimension | 'none')[] = useMemo(() => {
     const opts: (Dimension | 'none')[] = [
       'none',
@@ -205,7 +223,7 @@ export function UsageAnalyticsSidebar({
           <Section title="Scope">
             <Select value={personalView} onValueChange={onPersonalViewChange}>
               <SelectTrigger className="w-full">
-                <SelectValue />
+                <SelectValue>{personalViewLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={PERSONAL_VIEW_PERSONAL_ONLY}>Personal</SelectItem>
@@ -224,7 +242,7 @@ export function UsageAnalyticsSidebar({
           <Section title="Scope">
             <Select value={orgScope} onValueChange={onOrgScopeChange}>
               <SelectTrigger className="w-full">
-                <SelectValue />
+                <SelectValue>{orgScopeLabel}</SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value={ORG_SCOPE_SELF}>My Usage</SelectItem>
@@ -245,7 +263,7 @@ export function UsageAnalyticsSidebar({
         <Section title="Period">
           <Select value={period} onValueChange={v => onPeriodChange(v as PeriodOption)}>
             <SelectTrigger className="w-full">
-              <SelectValue />
+              <SelectValue>{PERIOD_LABELS[period]}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {(Object.keys(PERIOD_LABELS) as PeriodOption[]).map(p => (
@@ -272,7 +290,7 @@ export function UsageAnalyticsSidebar({
                 onValueChange={v => onGranularityChange(v as Granularity)}
               >
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>{GRANULARITY_LABELS[granularity]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {granularityOptions.map(g => (
@@ -287,7 +305,7 @@ export function UsageAnalyticsSidebar({
             <Section title="Cost">
               <Select value={costSource} onValueChange={v => onCostSourceChange(v as CostSource)}>
                 <SelectTrigger className="w-full">
-                  <SelectValue />
+                  <SelectValue>{COST_SOURCE_LABELS[costSource]}</SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {(Object.keys(COST_SOURCE_LABELS) as CostSource[]).map(source => (
@@ -307,7 +325,7 @@ export function UsageAnalyticsSidebar({
                     onValueChange={v => onChartMetricChange(v as MetricKey)}
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue />
+                      <SelectValue>{metricLabelForCostSource(chartMetric, costSource)}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {metricOptions.map(o => (
@@ -324,7 +342,7 @@ export function UsageAnalyticsSidebar({
                     onValueChange={v => onGroupByChange(v as Dimension | 'none')}
                   >
                     <SelectTrigger className="w-full">
-                      <SelectValue />
+                      <SelectValue>{groupByLabel}</SelectValue>
                     </SelectTrigger>
                     <SelectContent>
                       {groupByOptions.map(o => (

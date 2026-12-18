@@ -8133,6 +8133,13 @@ export const cli_sessions_v2 = pgTable(
     // concurrently — `cli_sessions_v2` is large, so a plain build blocks writes
     // for the whole scan, the same reason the `user_*` indexes below do.
     index('IDX_cli_sessions_v2_profile_id').on(table.profile_id).concurrently(),
+    // Supports `getProfile`'s `max(coalesce(last_activity_at, created_at))` over
+    // one profile's sessions without scanning and heap-fetching all history.
+    // Built concurrently — `cli_sessions_v2` is large.
+    index('IDX_cli_sessions_v2_profile_activity')
+      .on(table.profile_id, sql`coalesce(${table.last_activity_at}, ${table.created_at}) DESC`)
+      .where(sql`${table.profile_id} is not null`)
+      .concurrently(),
     uniqueIndex('UQ_cli_sessions_v2_public_id')
       .on(table.public_id)
       .where(isNotNull(table.public_id)),
@@ -10809,6 +10816,19 @@ export const agent_environment_profile_repo_bindings = pgTable(
     uniqueIndex('UQ_agent_env_profile_repo_bindings_org')
       .on(table.repo_full_name, table.platform, table.owned_by_organization_id)
       .where(isNotNull(table.owned_by_organization_id)),
+    // Supports `selectBindingsWithProfiles` filtering by owner and ordering by
+    // repo_full_name without a cross-tenant scan. Built concurrently.
+    index('IDX_agent_env_profile_repo_bindings_user_repo')
+      .on(table.owned_by_user_id, table.repo_full_name)
+      .where(sql`${table.owned_by_user_id} is not null`)
+      .concurrently(),
+    index('IDX_agent_env_profile_repo_bindings_org_repo')
+      .on(table.owned_by_organization_id, table.repo_full_name)
+      .where(sql`${table.owned_by_organization_id} is not null`)
+      .concurrently(),
+    // Supports profile ON DELETE CASCADE and profile-scoped lookups. Built
+    // concurrently.
+    index('IDX_agent_env_profile_repo_bindings_profile_id').on(table.profile_id).concurrently(),
     // Owner check constraint (exactly one must be set)
     check(
       'agent_env_profile_repo_bindings_owner_check',

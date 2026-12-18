@@ -91,7 +91,7 @@ export async function verifyAssertion(
   deps: SignInDeps,
   ceremony: 'sign_in' | 'step_up',
   expectedOrigins: readonly string[] = deps.config.relyingParty.origins
-): Promise<{ newCount: bigint; backedUp: boolean } | null> {
+): Promise<{ newCount: bigint; backupEligible: boolean; backedUp: boolean } | null> {
   if (ceremony === 'sign_in') {
     const handle = response.response.userHandle;
     if (handle === undefined || handle !== base64url(passkey.userHandle)) return null;
@@ -117,6 +117,8 @@ export async function verifyAssertion(
     if (!verified.verified) return null;
     return {
       newCount: BigInt(verified.authenticationInfo.newCounter),
+      // The assertion's own BE and BS flags (WebAuthn section 6.1), as this ceremony signed them.
+      backupEligible: verified.authenticationInfo.credentialDeviceType === 'multiDevice',
       backedUp: verified.authenticationInfo.credentialBackedUp,
     };
   } catch {

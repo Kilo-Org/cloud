@@ -425,6 +425,15 @@ export async function handleSecretCrudConfirmFinish(
         );
         return 'passkey_refused' as const;
       }
+      if (stepUpRefusesPasskey(deps.config, result)) {
+        await store.recordPasskeyFailure(
+          deps.config.environment,
+          local.passkeyId,
+          'step_up',
+          'hardware passkey required'
+        );
+        return 'hardware_passkey_required' as const;
+      }
       // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
       // this ceremony counts for this one decision alone.
       const code = randomCredential();

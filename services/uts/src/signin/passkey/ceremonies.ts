@@ -358,6 +358,15 @@ async function verifyStepUp(
     );
     return refused('passkey_refused');
   }
+  if (stepUpRefusesPasskey(deps.config, result)) {
+    await store.recordPasskeyFailure(
+      deps.config.environment,
+      local.passkeyId,
+      'step_up',
+      'hardware passkey required'
+    );
+    return refused('hardware_passkey_required');
+  }
   const stepUp = await store.completeStepUp({
     challengeHash: challenge.hash,
     passkeyId: local.passkeyId,

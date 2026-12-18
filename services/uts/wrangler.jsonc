@@ -123,11 +123,6 @@
     // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
     // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
     "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
-    // Every passkey of an account passes a step-up. `on` admits only a device-bound passkey (a
-    // security key or another credential created without the backup-eligible flag) and refuses a
-    // synced one with `hardware_passkey_required` (src/signin/passkey/hardware.ts); flip it only
-    // after every account the step-up gates holds such a passkey.
-    "UTS_STEP_UP_REQUIRE_HARDWARE_PASSKEY": "off",
   },
   "durable_objects": {
     "bindings": [

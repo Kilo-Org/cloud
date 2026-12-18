@@ -2,12 +2,16 @@ import { Buffer } from 'node:buffer';
 import { encode } from 'cbor2';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { UtsSignInResolveResponse } from '@kilocode/uts-contracts';
+import {
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  type UtsSignInResolveResponse,
+} from '@kilocode/uts-contracts';
 import { rawToDerSignature } from '../../scripts/attest-standins';
 import type { UtsConfig } from '../../src/env';
 import { lastMethodCookie } from '../../src/signin/last-method';
 import type { ChallengeResult, PasskeyDescriptor } from '../../src/signin/store';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
+import { handleSecretCrudConfirmFinish } from '../../src/signin/secret-crud-confirm';
 import { fakeSignIn, pageJson } from '../runtime/signin-support';
 import { config, noSignInMethods } from '../runtime/test-env';
 
@@ -32,7 +36,16 @@ function coseKey(x: Uint8Array, y: Uint8Array): Uint8Array {
   );
 }
 
-async function assertionOf(relyingParty: { rpId?: string; origin?: string } = {}) {
+/** User present and verified: the flags of a device-bound assertion. */
+const UP_UV = 0x05;
+/** The backup-eligible (BE) and backup state (BS) flags (WebAuthn section 6.1). */
+const BE = 0x08;
+const BS = 0x10;
+
+async function assertionOf(
+  relyingParty: { rpId?: string; origin?: string } = {},
+  flags: number = UP_UV
+) {
   const { rpId = config.relyingParty.rpId, origin = config.relyingParty.origins[0] } = relyingParty;
   const challenge = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
   const userHandle = crypto.getRandomValues(new Uint8Array(32));
@@ -41,8 +54,8 @@ async function assertionOf(relyingParty: { rpId?: string; origin?: string } = {}
   );
   const authenticatorData = Buffer.concat([
     Buffer.from(await crypto.subtle.digest('SHA-256', encoder.encode(rpId))),
-    // User present and verified, with a sign count of 1.
-    Buffer.from([0x05, 0, 0, 0, 1]),
+    // The flags (user present and verified by default), with a sign count of 1.
+    Buffer.from([flags, 0, 0, 0, 1]),
   ]);
   const signed = Buffer.concat([
     authenticatorData,
@@ -432,8 +445,8 @@ describe('hardware passkey step-up rule', () => {
     return { response, input: store.calls[0]?.input[0] };
   }
 
-  async function stepUpVerify(ruleConfig: UtsConfig, backupEligible: boolean) {
-    const assertion = await assertionOf();
+  async function stepUpVerify(ruleConfig: UtsConfig, backupEligible: boolean, flags = UP_UV) {
+    const assertion = await assertionOf({}, flags);
     const store = fakeSignIn({
       readAssertion: async () => ({
         outcome: 'ok',
@@ -529,6 +542,93 @@ describe('hardware passkey step-up rule', () => {
     expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
     expect(calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
     expect(calls[1]?.input.slice(2)).toEqual(['step_up', 'hardware passkey required']);
+  });
+
+  it.each([
+    ['backup-eligible (BE)', UP_UV | BE],
+    ['backed-up (BE and BS)', UP_UV | BE | BS],
+  ])(
+    'refuses a passkey stored as device-bound whose verified assertion is %s while on',
+    async (_flags, flags) => {
+      const { response, calls } = await stepUpVerify(hardwareConfig, false, flags);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+      // The signature verified, then the signed flags refused it: no step-up is written.
+      expect(calls.map(call => call.method)).toEqual(['readAssertion', 'recordPasskeyFailure']);
+      expect(calls[1]?.input.slice(2)).toEqual(['step_up', 'hardware passkey required']);
+    }
+  );
+
+  it('admits the same backup-eligible assertion while off, as before', async () => {
+    const { response, calls } = await stepUpVerify(config, false, UP_UV | BE | BS);
+    expect(response.status).toBe(200);
+    expect(calls.map(call => call.method)).toEqual(['readAssertion', 'completeStepUp']);
+  });
+
+  it('refuses a backed-up assertion without backup eligibility as invalid', async () => {
+    // BS without BE is malformed (WebAuthn section 6.1): the library refuses the assertion.
+    const { response } = await stepUpVerify(hardwareConfig, false, UP_UV | BS);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: 'passkey_refused' });
+  });
+
+  /** A secret-CRUD confirmation finish of a stored device-bound passkey's assertion. */
+  async function secretCrudFinish(ruleConfig: UtsConfig, flags: number) {
+    const assertion = await assertionOf({}, flags);
+    const requestId = crypto.randomUUID();
+    const nonce = 'n'.repeat(43);
+    const store = fakeSignIn({
+      readSecretCrudConfirmation: async () => ({
+        outcome: 'ok',
+        confirmation: { id: crypto.randomUUID(), action: 'secret_crud_approve', requestId, nonce },
+      }),
+      readAssertion: async () => ({
+        outcome: 'ok',
+        passkeyId: crypto.randomUUID(),
+        accountId: 'account-1',
+        publicKey: assertion.publicKey,
+        signCount: 0n,
+        userHandle: assertion.userHandle,
+        transports: [],
+        backupEligible: false,
+      }),
+      // A completion the test stops at, so the admitted path is visible without a redirect.
+      completeSecretCrudConfirmation: async () => ({ outcome: 'challenge_used' }),
+      recordPasskeyFailure: async () => undefined,
+    });
+    const response = await handleSecretCrudConfirmFinish(
+      pageJson(
+        UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+        { requestId, nonce, response: assertion.body.response },
+        { cookie }
+      ),
+      { ...store.deps, config: ruleConfig }
+    );
+    return { response, calls: store.calls };
+  }
+
+  it.each([UP_UV | BE, UP_UV | BE | BS])(
+    'refuses a secret-CRUD confirmation whose verified assertion has flags %i while on',
+    async flags => {
+      const { response, calls } = await secretCrudFinish(hardwareConfig, flags);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'hardware_passkey_required' });
+      expect(calls.map(call => call.method)).toEqual([
+        'readSecretCrudConfirmation',
+        'readAssertion',
+        'recordPasskeyFailure',
+      ]);
+      expect(calls[2]?.input.slice(2)).toEqual(['step_up', 'hardware passkey required']);
+    }
+  );
+
+  it('completes a secret-CRUD confirmation of a device-bound assertion while on', async () => {
+    const { calls } = await secretCrudFinish(hardwareConfig, UP_UV);
+    expect(calls.map(call => call.method)).toEqual([
+      'readSecretCrudConfirmation',
+      'readAssertion',
+      'completeSecretCrudConfirmation',
+    ]);
   });
 });
 

@@ -5,7 +5,7 @@ import {
   CloudAgentSafeFailureSchema,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
-import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
+import type { AssistantAnswer, TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import type { SessionMessage } from './messages.js';
 import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-payload.js';
 import {
@@ -73,8 +73,7 @@ describe('control-plane callback recent activity', () => {
         callback: { target: { url: 'workspace:new-chat', launchingSessionId } },
       }),
       getCallbackQueue: () => undefined,
-      getAssistantAnswerForUserMessage: () => null,
-      getRecentAssistantAnswersForUserMessage: () => [],
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
     });
     const question = {
       id: 'question-1',
@@ -121,8 +120,7 @@ describe('control-plane callback recent activity', () => {
             return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
           },
         }),
-        getAssistantAnswerForUserMessage: () => null,
-        getRecentAssistantAnswersForUserMessage: () => [],
+        getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
       };
       const message = {
         messageId: 'original_user',
@@ -169,7 +167,10 @@ describe('control-plane callback recent activity', () => {
         { text: 'Checking the build', tools: [{ name: 'bash', status: 'completed' }] },
         { text: finalText, tools: [] },
       ];
-      const getRecentAssistantAnswersForUserMessage = vi.fn(() => recentMessages);
+      const getTurnAssistantAnswersForUserMessage = vi.fn((): TurnAssistantAnswers => ({
+        finalAnswer: recentMessages[1] ?? null,
+        recentAnswers: recentMessages,
+      }));
       const callbacks = createMessageCallbacks({
         storage: {
           kv: {
@@ -183,8 +184,7 @@ describe('control-plane callback recent activity', () => {
         },
         getMetadata: () => metadata,
         getCallbackQueue: () => undefined,
-        getAssistantAnswerForUserMessage: () => recentMessages[1],
-        getRecentAssistantAnswersForUserMessage,
+        getTurnAssistantAnswersForUserMessage,
       });
       const message = {
         messageId: 'original_user',
@@ -204,7 +204,7 @@ describe('control-plane callback recent activity', () => {
         finalText && finalText.length < CALLBACK_QUEUE_MAX_SERIALIZED_BYTES ? finalText : undefined
       );
       if (state === 'completed') {
-        expect(getRecentAssistantAnswersForUserMessage).toHaveBeenCalledWith(
+        expect(getTurnAssistantAnswersForUserMessage).toHaveBeenCalledWith(
           'workspace_activity',
           'ses_root',
           'original_user'
@@ -217,7 +217,7 @@ describe('control-plane callback recent activity', () => {
         });
         expect(activity.messages).toHaveLength(finalText ? 2 : 1);
       } else {
-        expect(getRecentAssistantAnswersForUserMessage).not.toHaveBeenCalled();
+        expect(getTurnAssistantAnswersForUserMessage).not.toHaveBeenCalled();
         expect(payload?.recentActivity).toBeUndefined();
       }
     }
@@ -264,8 +264,6 @@ describe('control-plane callback outbox cache', () => {
   function createHarness(options?: {
     metadata?: SessionMetadata;
     send?: (job: PendingCallbackJob['job']) => Promise<unknown>;
-    recentAnswers?: AssistantAnswer[];
-    getAssistantAnswer?: () => AssistantAnswer | null;
   }) {
     const stored = new Map<string, unknown>();
     const list = vi.fn(() => stored);
@@ -289,8 +287,7 @@ describe('control-plane callback outbox cache', () => {
           return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
         },
       }),
-      getAssistantAnswerForUserMessage: () => options?.getAssistantAnswer?.() ?? null,
-      getRecentAssistantAnswersForUserMessage: () => options?.recentAnswers ?? [],
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
     });
     return { stored, list, sent, callbacks };
   }
@@ -356,7 +353,19 @@ describe('control-plane callback outbox cache', () => {
     expect(sent).toHaveLength(1);
     expect(callbacks.pendingCallbackCount()).toBe(0);
     expect(callbacks.nextCallbackDueAt()).toBeUndefined();
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads storage fresh before repair despite the cached outbox', async () => {
+    const start = useFakeClock();
+    const { callbacks, sent, stored } = createHarness();
+    const key = `${CALLBACK_OUTBOX_PREFIX}msg_cached`;
+    stored.set(key, pendingJob(start + 60_000));
+    expect(callbacks.pendingCallbackCount()).toBe(1);
+
+    stored.set(key, pendingJob(start));
+    await callbacks.repair(start);
+    expect(sent).toHaveLength(1);
   });
 
   it('keeps reserved retry state cached when repair cannot send', async () => {
@@ -379,12 +388,12 @@ describe('control-plane callback outbox cache', () => {
       dueAt: start + CALLBACK_ENQUEUE_RETRY_MS,
     });
     expect(callbacks.nextCallbackDueAt()).toBe(start + CALLBACK_ENQUEUE_RETRY_MS);
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(2);
 
     failSend = false;
     await callbacks.repair(start + CALLBACK_ENQUEUE_RETRY_MS);
     expect(callbacks.pendingCallbackCount()).toBe(0);
-    expect(list).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(3);
   });
 
   it('keeps question callback counts cached and synchronized', () => {
@@ -454,8 +463,10 @@ describe('control-plane callback outbox cache', () => {
       { text: 'Checking the build', tools: [{ name: 'bash', status: 'completed' }] },
       { text: '  Final answer  ', tools: [] },
     ];
-    const getAssistantAnswer = vi.fn(() => ({ text: 'duplicate query', tools: [] }));
-    const getRecentAssistantAnswersForUserMessage = vi.fn(() => recentAnswers);
+    const getTurnAssistantAnswersForUserMessage = vi.fn((): TurnAssistantAnswers => ({
+      finalAnswer: { text: '  Removed final message  ', tools: [] },
+      recentAnswers,
+    }));
     const stored = new Map<string, PendingCallbackJob>();
     const callbacks = createMessageCallbacks({
       storage: {
@@ -470,19 +481,17 @@ describe('control-plane callback outbox cache', () => {
       },
       getMetadata: () => metadata,
       getCallbackQueue: () => undefined,
-      getAssistantAnswerForUserMessage: getAssistantAnswer,
-      getRecentAssistantAnswersForUserMessage,
+      getTurnAssistantAnswersForUserMessage,
     });
     const message = completedMessage();
 
     expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
       true
     );
-    expect(getRecentAssistantAnswersForUserMessage).toHaveBeenCalledTimes(1);
-    expect(getAssistantAnswer).not.toHaveBeenCalled();
+    expect(getTurnAssistantAnswersForUserMessage).toHaveBeenCalledTimes(1);
     const job = stored.get(`${CALLBACK_OUTBOX_PREFIX}${message.messageId}`);
     const payload = job && !('type' in job.job) ? job.job.payload : undefined;
-    expect(payload?.lastAssistantMessageText).toBe('Final answer');
+    expect(payload?.lastAssistantMessageText).toBe('Removed final message');
     const activity = JSON.parse(payload?.recentActivity ?? 'null');
     expect(activity.messages).toHaveLength(2);
     expect(activity.messages[1].text).toBe('Final answer');
@@ -530,8 +539,7 @@ describe('control-plane child question callback bounds', () => {
           return { metadata: { metrics: { backlogCount: 0, backlogBytes: 0 } } };
         },
       }),
-      getAssistantAnswerForUserMessage: () => null,
-      getRecentAssistantAnswersForUserMessage: () => [],
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
     });
     return { stored, sent, callbacks };
   }
@@ -667,8 +675,7 @@ describe('control-plane callback compute account limit', () => {
       getMetadata: () => metadata,
       getCallbackQueue: () => undefined,
       computeAccountLimitCodeEnabled: () => computeAccountLimitCode,
-      getAssistantAnswerForUserMessage: () => null,
-      getRecentAssistantAnswersForUserMessage: () => [],
+      getTurnAssistantAnswersForUserMessage: () => ({ finalAnswer: null, recentAnswers: [] }),
     });
     expect(callbacks.persistDrainedBatchCallback([message], new Set([message.messageId]))).toBe(
       true

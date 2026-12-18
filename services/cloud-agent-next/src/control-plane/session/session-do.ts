@@ -1420,17 +1420,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getCallbackQueue: () => this.env.CALLBACK_QUEUE,
       getWebhookCallbackSenderAuth: () => webhookCallbackSenderAuth(this.env),
       computeAccountLimitCodeEnabled: () => computeAccountLimitCodeEnabled(this.env),
-      getRecentAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
+      getTurnAssistantAnswersForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
         this.partText.flush();
-        return this.eventQueries.getRecentAssistantAnswersForUserMessage(
-          sessionId,
-          kiloSessionId,
-          parentMessageId
-        );
-      },
-      getAssistantAnswerForUserMessage: (sessionId, kiloSessionId, parentMessageId) => {
-        this.partText.flush();
-        return this.eventQueries.getAssistantAnswerForUserMessage(
+        return this.eventQueries.getTurnAssistantAnswersForUserMessage(
           sessionId,
           kiloSessionId,
           parentMessageId

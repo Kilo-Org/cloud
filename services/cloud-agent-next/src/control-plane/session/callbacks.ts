@@ -16,7 +16,7 @@ import { renderRecentActivity } from '../../callbacks/recent-activity.js';
 import { logger } from '../../logger.js';
 import type { SessionMetadata } from '../../persistence/session-metadata.js';
 import { projectTerminalClientError } from '../../session/terminal-error-projector.js';
-import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
+import type { TurnAssistantAnswers } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
@@ -89,16 +89,11 @@ export type MessageCallbacksDependencies = {
   getCallbackQueue: () => CallbackQueue | undefined;
   getWebhookCallbackSenderAuth?: () => string | undefined;
   computeAccountLimitCodeEnabled?: () => boolean;
-  getAssistantAnswerForUserMessage: (
+  getTurnAssistantAnswersForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
     parentMessageId: string
-  ) => AssistantAnswer | null;
-  getRecentAssistantAnswersForUserMessage: (
-    sessionId: string,
-    kiloSessionId: string,
-    parentMessageId: string
-  ) => AssistantAnswer[];
+  ) => TurnAssistantAnswers;
 };
 
 export type MessageCallbacks = {
@@ -237,12 +232,8 @@ type OutboxCache = {
 export function createMessageCallbacks(
   dependencies: MessageCallbacksDependencies
 ): MessageCallbacks {
-  const {
-    storage,
-    getMetadata,
-    getCallbackQueue,
-    getRecentAssistantAnswersForUserMessage,
-  } = dependencies;
+  const { storage, getMetadata, getCallbackQueue, getTurnAssistantAnswersForUserMessage } =
+    dependencies;
   let repairInFlight: Promise<void> | undefined;
   let outboxCache: OutboxCache | undefined;
   let outboxGeneration = 0;
@@ -394,23 +385,23 @@ export function createMessageCallbacks(
     let lastAssistantMessageText: string | undefined;
     let recentActivity: string | undefined;
     if (status === 'completed' && kiloSessionId) {
-      let recentAnswers: AssistantAnswer[] | undefined;
+      let turnAnswers: TurnAssistantAnswers | undefined;
       try {
-        recentAnswers = getRecentAssistantAnswersForUserMessage(
+        turnAnswers = getTurnAssistantAnswersForUserMessage(
           sessionId,
           kiloSessionId,
           message.messageId
         );
-        lastAssistantMessageText = recentAnswers.at(-1)?.text.trim() || undefined;
+        lastAssistantMessageText = turnAnswers.finalAnswer?.text.trim() || undefined;
       } catch {
         lastAssistantMessageText = undefined;
         logger
           .withFields({ sessionId, messageId: message.messageId })
           .warn('Unable to include the assistant answer in the callback snapshot');
       }
-      if (recentAnswers !== undefined) {
+      if (turnAnswers !== undefined) {
         try {
-          recentActivity = renderRecentActivity(recentAnswers);
+          recentActivity = renderRecentActivity(turnAnswers.recentAnswers);
         } catch {
           logger
             .withFields({ sessionId, messageId: message.messageId })
@@ -577,7 +568,12 @@ export function createMessageCallbacks(
 
   async function runRepair(now: number): Promise<void> {
     const generation = outboxGeneration;
-    for (const [key, parsed] of pendingEntries()) {
+    const entries = loadOutboxEntries();
+    outboxCache =
+      entries.length > CALLBACK_OUTBOX_CACHE_MAX_ENTRIES
+        ? undefined
+        : { entries, loadedAt: Date.now(), generation };
+    for (const [key, parsed] of entries) {
       if (!parsed) {
         logger
           .withFields({ keyPrefix: CALLBACK_OUTBOX_PREFIX })

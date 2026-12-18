@@ -707,11 +707,12 @@ export const activeSessionsRouter = createTRPCRouter({
     .input(z.object({ organizationId: z.uuid().nullable() }))
     .output(homeWidgetResponseSchema)
     .query(async ({ ctx, input }) => {
+      // A personal widget never uses the platform-admin elevation path and
+      // never accepts a support grant. The credential's signed organization
+      // decides first, including refusing a null target from an
+      // organization-bound credential before any data read.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId !== null) {
-        // A personal widget never uses the platform-admin elevation bypass and
-        // never accepts a support grant. The credential's signed organization
-        // and its live SSO policy decide first.
-        assertSignedOrganizationTarget(ctx, input.organizationId);
         await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
         await assertOrganizationSso(ctx, input.organizationId);
       }

@@ -1,4 +1,4 @@
-/* eslint-disable init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, promise/avoid-new, vitest/no-conditional-in-test -- globals are off; fetch stub and branching are installed per case */
+/* eslint-disable init-declarations, jest/no-hooks, jest/no-untyped-mock-factory, max-dependencies, max-lines, promise/avoid-new, vitest/no-conditional-in-test, vitest/prefer-called-times -- globals are off; fetch stub and branching are installed per case */
 // @vitest-environment jsdom
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -555,6 +555,112 @@ describe('useModelPreferences hook', () => {
       expect(result.current.status).toBe('ready');
     });
     expect(result.current.toggleError).toBe(false);
+  });
+
+  it('does not fetch or resolve a read token until enabled', async () => {
+    const tokenFor = vi.fn((_scope: string) => Promise.resolve('bearer-token'));
+    const fetchMock = vi.fn(() => Promise.resolve(favoritesResponse(['model-a'])));
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), { ...createCredential(), tokenFor });
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useModelPreferences({
+          auth: signedIn('grant-a'),
+          enabled,
+          organizationId: undefined,
+        }),
+      { initialProps: { enabled: false }, wrapper }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(tokenFor).not.toHaveBeenCalled();
+
+    rerender({ enabled: true });
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(tokenFor).toHaveBeenCalledExactlyOnceWith('kilo-api:model-preferences.read');
+  });
+
+  it('keeps favorites and reuses the loaded preferences across enabled toggles', async () => {
+    const tokenFor = vi.fn((_scope: string) => Promise.resolve('bearer-token'));
+    const fetchMock = vi.fn(() => Promise.resolve(favoritesResponse(['model-a'])));
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), { ...createCredential(), tokenFor });
+    const { result, rerender } = renderHook(
+      ({ enabled }: { enabled: boolean }) =>
+        useModelPreferences({
+          auth: signedIn('grant-a'),
+          enabled,
+          organizationId: undefined,
+        }),
+      { initialProps: { enabled: true }, wrapper }
+    );
+
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    expect(result.current.favorites.has('model-a')).toBe(true);
+
+    rerender({ enabled: false });
+    rerender({ enabled: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(tokenFor).toHaveBeenCalledOnce();
+  });
+
+  it('reuses fresh cached preferences from the shared query key', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const queryClient = createClient();
+    queryClient.setQueryData(['side-panel', 'model-preferences', 'grant-a', 'personal'], {
+      favorites: ['cached-model'],
+    });
+    const wrapper = createWrapper(queryClient, createCredential());
+    const { result } = renderHook(
+      () =>
+        useModelPreferences({
+          auth: signedIn('grant-a'),
+          enabled: true,
+          organizationId: undefined,
+        }),
+      { wrapper }
+    );
+
+    expect(result.current.status).toBe('ready');
+    expect(result.current.favorites.has('cached-model')).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stays idle when no account identity is available', async () => {
+    const tokenFor = vi.fn(() => Promise.resolve('bearer-token'));
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const wrapper = createWrapper(createClient(), { ...createCredential(), tokenFor });
+    renderHook(
+      () =>
+        useModelPreferences({
+          auth: signedIn(''),
+          enabled: true,
+          organizationId: undefined,
+        }),
+      { wrapper }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(tokenFor).not.toHaveBeenCalled();
   });
 });
 

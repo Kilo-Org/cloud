@@ -18,8 +18,8 @@ export async function getSlackAdapter() {
     readServerSecret('SLACK_CLIENT_SECRET'),
     readServerSecret('SLACK_SIGNING_SECRET'),
     readServerSecret('SLACK_ENCRYPTION_KEY'),
-  ]).catch(() => {
-    throw new Error('Slack adapter credentials unavailable');
+  ]).catch(error => {
+    throw new Error('Slack adapter credentials unavailable', { cause: error });
   });
   if (
     cached &&

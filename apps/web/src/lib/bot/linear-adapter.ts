@@ -28,8 +28,8 @@ export async function getLinearAdapter() {
   const [clientSecret, webhookSecret] = await Promise.all([
     readServerSecret('LINEAR_CLIENT_SECRET'),
     readServerSecret('LINEAR_WEBHOOK_SECRET'),
-  ]).catch(() => {
-    throw new Error('Linear adapter credentials unavailable');
+  ]).catch(error => {
+    throw new Error('Linear adapter credentials unavailable', { cause: error });
   });
   if (cached && cached.clientSecret === clientSecret && cached.webhookSecret === webhookSecret) {
     return cached.adapter;

@@ -29,6 +29,7 @@ import { microdollar_usage } from '@kilocode/db/schema';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
+import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { z } from 'zod';
 import type { EventSourceMessage } from 'eventsource-parser';
 import type {
@@ -1155,7 +1156,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             INSERT INTO usage_hourly_late_arrivals (hour)
             SELECT date_trunc('hour', created_at, 'UTC')
             FROM microdollar_usage_ins
-            WHERE created_at < date_trunc('hour', clock_timestamp(), 'UTC')
+            WHERE created_at >= ${USAGE_HOURLY_START}::timestamptz
+              AND created_at < date_trunc('hour', clock_timestamp(), 'UTC')
           )
           , ${createUpsertCTE(sql`http_user_agent`, metadataFields.http_user_agent)}
           , ${createUpsertCTE(sql`http_ip`, metadataFields.http_x_forwarded_for)}

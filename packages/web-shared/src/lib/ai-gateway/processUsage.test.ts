@@ -2436,6 +2436,29 @@ describe('logMicrodollarUsage', () => {
     ).toBeUndefined();
   });
 
+  test.each([
+    ['2025-03-31T23:59:59.999Z', 0],
+    ['2025-04-01T00:00:00.000Z', 1],
+  ] as const)(
+    'usage at %s is recorded and queues %i hourly repairs',
+    async (created_at, expected) => {
+      const user = await insertTestUser();
+      const { core, metadata } = await defineMicrodollarUsage();
+      const result = await insertUsageRecord(
+        { ...core, kilo_user_id: user.id, created_at },
+        { ...metadata, created_at }
+      );
+      expect(result).toMatchObject({ wasRedelivery: false });
+      const hour = new Date(created_at);
+      hour.setUTCMinutes(0, 0, 0);
+      expect(
+        await db.query.usage_hourly_late_arrivals.findMany({
+          where: eq(usage_hourly_late_arrivals.hour, hour.toISOString()),
+        })
+      ).toHaveLength(expected);
+    }
+  );
+
   test('insertUsageRecord records one hourly repair signal per distinct late usage', async () => {
     const user = await insertTestUser();
     const hour = eq(usage_hourly_late_arrivals.hour, '2025-08-15T07:00:00.000Z');

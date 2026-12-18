@@ -3,17 +3,13 @@ import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 
 import { usage_hourly, usage_hourly_hours, usage_hourly_late_arrivals } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { USAGE_HOURLY_START } from '@kilocode/web-shared/lib/usage-rollup';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
 import { resolveLookupIds } from '@kilocode/db/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 
-/**
- * The first hour built into `usage_hourly`. Hours before it are never built.
- * Migration 0399 created the `usage_hourly` partitions from 2025-04; to
- * backfill earlier months, move this back and make sure their partitions exist.
- */
-export const USAGE_HOURLY_START = '2025-04-01T00:00:00.000Z';
+export { USAGE_HOURLY_START };
 
 // Allow routine in-flight writes to finish before the :07 run. Later queue
 // deliveries and replays mark the original UTC hour for repair at ingestion.

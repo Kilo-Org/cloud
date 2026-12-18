@@ -7,6 +7,7 @@ import {
   credit_transactions,
   organizations,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organization_seats_purchases,
   organization_user_usage,
@@ -1539,9 +1540,14 @@ describe('microdollars_used tracking', () => {
         .set({
           free_trial_end_at: facts.freeTrialEndAt,
           ...(facts.createdAt ? { created_at: facts.createdAt } : {}),
-          ...(facts.ssoDomain ? { sso_domain: facts.ssoDomain } : {}),
         })
         .where(eq(organizations.id, parent.id));
+      if (facts.ssoDomain) {
+        await db.insert(organization_sso_domains).values({
+          organization_id: parent.id,
+          domain: facts.ssoDomain,
+        });
+      }
       await db
         .update(organizations)
         .set({ parent_organization_id: parent.id })
@@ -1648,12 +1654,29 @@ describe('microdollars_used tracking', () => {
     test('trusts a parent that proved its domain with SSO without paid purchases', async () => {
       const { member, child } = await familyChildOfParent({
         freeTrialEndAt: TRIAL_ENDED,
-        ssoDomain: 'parent.example.com',
+        ssoDomain: `parent-${crypto.randomUUID()}.example.com`,
       });
 
       const result = await getBalanceForOrganizationUser(child.id, member.id);
 
       expect(result.payer?.bouncer?.trustedOrganization).toBe(true);
+    });
+
+    test('does not trust a parent whose legacy sso_domain has no canonical row', async () => {
+      const { member, parent, child } = await familyChildOfParent({
+        freeTrialEndAt: TRIAL_ENDED,
+      });
+      await db
+        .update(organizations)
+        .set({ sso_domain: 'stale-parent.example.com' })
+        .where(eq(organizations.id, parent.id));
+
+      const result = await getBalanceForOrganizationUser(child.id, member.id);
+
+      expect(result.payer?.bouncer).toMatchObject({
+        rootOrganizationId: parent.id,
+        trustedOrganization: false,
+      });
     });
 
     test.each([

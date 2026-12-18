@@ -37,6 +37,8 @@ const handlers = createSessionQuestionHandlers();
 const router = t.router({
   getPendingInteractions: handlers.getPendingInteractions,
   answerQuestion: handlers.answerQuestion,
+  rejectQuestion: handlers.rejectQuestion,
+  answerPermission: handlers.answerPermission,
 });
 
 const SESSION_ID = 'workspace_12345678-1234-1234-1234-123456789abc';
@@ -44,6 +46,7 @@ const LEGACY_SESSION_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
 function setup(scoped = false) {
   const stub = {
+    getMetadata: vi.fn(),
     getPendingInteractions: vi.fn().mockResolvedValue({ questions: [], permissions: [] }),
     answer: vi.fn().mockResolvedValue('sent'),
     admitAnswerContinuation: vi.fn().mockResolvedValue('sent'),
@@ -192,13 +195,50 @@ describe('answerQuestion', () => {
       caller.answerQuestion({ sessionId: SESSION_ID, questionId: 'q_1', answers: [['yes']] })
     ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
 
-    expect(fetchSessionMetadataMock).toHaveBeenCalledWith(
-      expect.objectContaining({ SANDBOX_SESSION: sandboxSessions }),
-      'user_owner',
-      SESSION_ID
-    );
+    expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
     expect(sandboxSessions.get).toHaveBeenCalledOnce();
     expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it('maps a missing session to NOT_FOUND without reading metadata or preflighting', async () => {
+    const harness = setup();
+    harness.stub.answer.mockResolvedValue('session_not_found');
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const calls = [
+        () =>
+          harness.caller.answerQuestion({
+            sessionId: SESSION_ID,
+            questionId: 'q_1',
+            answers: [['yes']],
+          }),
+        () =>
+          harness.caller.rejectQuestion({
+            sessionId: SESSION_ID,
+            questionId: 'q_1',
+          }),
+        () =>
+          harness.caller.answerPermission({
+            sessionId: SESSION_ID,
+            permissionId: 'perm_1',
+            response: 'once',
+          }),
+      ];
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({
+          code: 'NOT_FOUND',
+          message: 'Session not found',
+        });
+      }
+      expect(harness.stub.answer).toHaveBeenCalledTimes(3);
+      expect(fetchSessionMetadataMock).not.toHaveBeenCalled();
+      expect(harness.stub.getMetadata).not.toHaveBeenCalled();
+      expect(harness.stub.admitAnswerContinuation).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('reports a refused settled answer as the payer balance error', async () => {

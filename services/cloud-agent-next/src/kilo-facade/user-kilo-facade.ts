@@ -1651,6 +1651,7 @@ async function answerHostedNativeInteraction(params: {
     return promptPreflightError(error);
   }
   if (outcome.outcome === 'sent') return Response.json(true);
+  if (outcome.outcome === 'session_not_found') return missingRootKiloSessionResponse();
   if (outcome.outcome === 'balance') {
     // Same projection a prompt uses, so one payer scope failure reads the same
     // on every mutation of the session.

@@ -2047,7 +2047,7 @@ describe('upgraded preview WebSocket revalidation', () => {
     const verify = vi
       .spyOn(utsLocalCredentials, 'requestUtsLocalCredential')
       .mockResolvedValueOnce({ status: 'ok', body: utsBody() })
-      .mockResolvedValueOnce({ status: 'denied' });
+      .mockResolvedValueOnce({ status: 'denied', error: null, description: null });
     try {
       fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
       const response = await handlePreviewRequest(utsUpgradeRequest(), utsEnv, deps);
@@ -2166,6 +2166,68 @@ describe('upgraded preview WebSocket revalidation', () => {
       expect(upstreamSocket.sent).toEqual([]);
       expect(pairs[0]?.server.closes).toEqual([expect.objectContaining({ code: 1008 })]);
       expect(upstreamSocket.closes).toEqual(pairs[0]?.server.closes);
+      expect(proof).toHaveBeenCalledTimes(2);
+    } finally {
+      proof.mockRestore();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('shares one credential revalidation between a socket recheck and an overlapping HTTP request', async () => {
+    vi.useFakeTimers();
+    const pairs = stubPreviewUpgradeRuntime();
+    const generation = 'allocation-1';
+    const credential = {
+      kind: 'pat' as const,
+      patId: 'pat-1',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    };
+    const target: ResolvedPreviewTarget = {
+      status: 'ok',
+      coordinates: FENCE,
+      allocationGeneration: generation,
+    };
+    const { deps, fetchUpstream, resolveWorkspaceTarget } = fixture({ workspaceTarget: target });
+    const upstreamSocket = new FakePreviewSocket();
+    let resolveSecond!: (valid: boolean) => void;
+    const proof = vi
+      .spyOn(sandboxAuth, 'revalidatePreviewCredential')
+      .mockResolvedValueOnce(true)
+      .mockImplementationOnce(
+        () =>
+          new Promise<boolean>(resolve => {
+            resolveSecond = resolve;
+          })
+      );
+    const token = workspaceToken({ allocationGeneration: generation, credential });
+    try {
+      fetchUpstream.mockResolvedValueOnce(upgradedResponse(upstreamSocket));
+      const upgrade = await handlePreviewRequest(
+        new Request(`${WORKTREE_ORIGIN}/ws`, {
+          headers: {
+            Cookie: `${PREVIEW_COOKIE_NAME}=${token}`,
+            Origin: WORKTREE_ORIGIN,
+            Upgrade: 'websocket',
+            Connection: 'Upgrade',
+          },
+        }),
+        env,
+        deps
+      );
+      expect(upgrade.status).toBe(101);
+      expect(pairs).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(UTS_SOCKET_RECHECK_INTERVAL_MS);
+      expect(proof).toHaveBeenCalledTimes(2);
+
+      const http = handlePreviewRequest(workspaceProxyRequest(token), env, deps);
+      for (let i = 0; i < 20 && resolveWorkspaceTarget.mock.calls.length < 2; i += 1) {
+        await Promise.resolve();
+      }
+      expect(resolveWorkspaceTarget).toHaveBeenCalledTimes(2);
+      expect(proof).toHaveBeenCalledTimes(2);
+      resolveSecond(true);
+      expect((await http).status).toBe(200);
       expect(proof).toHaveBeenCalledTimes(2);
     } finally {
       proof.mockRestore();

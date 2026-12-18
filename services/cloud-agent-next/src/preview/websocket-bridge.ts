@@ -226,7 +226,10 @@ type PreviewSocketCheck =
 export function previewSocketGate(options: PreviewSocketGateOptions): SocketRelayGate {
   const intervalMs = options.intervalMs ?? UTS_SOCKET_RECHECK_INTERVAL_MS;
   const { expiresAtMs } = options;
-  let lastCheckedAt = Date.now();
+  // Cadence follows check start time so latency cannot push rechecks to ~2x intervalMs;
+  // the unchecked bound follows confirmed completions.
+  let lastCheckStartedAt = Date.now();
+  let lastConfirmedAt = lastCheckStartedAt;
   let pending: Promise<PreviewSocketCheck> | undefined;
   const close = (closeCode: number, reason: string) => ({
     action: 'close' as const,
@@ -240,11 +243,12 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
       if (expiresAtMs !== undefined && now >= expiresAtMs) {
         return close(1008, 'Preview session expired');
       }
-      if (now - lastCheckedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
+      if (now - lastConfirmedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
         return close(1013, 'Session revalidation required');
       }
-      if (now - lastCheckedAt < intervalMs) return { action: 'allow' };
+      if (now - lastCheckStartedAt < intervalMs) return { action: 'allow' };
       if (pending === undefined) {
+        const checkStartedAt = now;
         const created = Promise.resolve()
           .then(options.check)
           .catch((): UtsSocketRevocationOutcome => 'unavailable')
@@ -253,11 +257,12 @@ export function previewSocketGate(options: PreviewSocketGateOptions): SocketRela
             if (expiresAtMs !== undefined && confirmedAt >= expiresAtMs) {
               return { kind: 'expired' };
             }
-            if (confirmedAt - lastCheckedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
+            if (confirmedAt - lastConfirmedAt > UTS_SOCKET_MAX_UNCHECKED_MS) {
               return { kind: 'unchecked' };
             }
             if (outcome === 'live') {
-              lastCheckedAt = confirmedAt;
+              lastCheckStartedAt = checkStartedAt;
+              lastConfirmedAt = confirmedAt;
               return { kind: 'live' };
             }
             return { kind: outcome === 'revoked' ? 'revoked' : 'unavailable' };

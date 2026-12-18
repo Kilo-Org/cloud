@@ -166,7 +166,8 @@ function verificationKey(
   env: Env,
   credential: string,
   host: string,
-  match: PreviewHostMatch
+  match: PreviewHostMatch,
+  live = false
 ): string {
   return JSON.stringify({
     environment: env.ENVIRONMENT ?? null,
@@ -175,6 +176,7 @@ function verificationKey(
     targetId: previewTargetId(match),
     port: match.port,
     kind: match.worktreeId !== undefined ? 'worktree' : 'session',
+    ...(live ? { live: true } : {}),
   });
 }
 
@@ -305,22 +307,25 @@ export async function verifyUtsPreviewSession(
   if (!bypassCache) {
     const cached = readCachedVerification(key, Date.now());
     if (cached !== undefined) return cached;
-    const existing = verificationInflight.get(key);
-    if (existing !== undefined) return existing.promise;
   }
+  // Live rechecks coalesce with other live rechecks for the same key, but stay separate from
+  // cacheable requests so a live recheck cannot inherit an older in-flight answer.
+  const inflightKey = bypassCache ? verificationKey(env, credential, host, match, true) : key;
+  const existing = verificationInflight.get(inflightKey);
+  if (existing !== undefined) return existing.promise;
   const targetId = previewTargetId(match);
   const captured = {
     globalEpoch: verificationGlobalEpoch,
     targetEpoch: verificationTargetEpoch(targetId),
   };
   let created = verifyUtsPreviewSessionLive(env, credential, host, match, ctx);
+  const invalidation = { invalidated: false };
   if (bypassCache) {
     created = created.then(result => {
       if (result.status === 'denied') evictCachedVerification(key);
       return result;
     });
   } else {
-    const invalidation = { invalidated: false };
     created = created.then(result => {
       if (result.status === 'ok') {
         if (!invalidation.invalidated) {
@@ -331,20 +336,20 @@ export async function verifyUtsPreviewSession(
       }
       return result;
     });
-    const entry: InflightVerification = {
-      promise: created,
-      targetId,
-      ...captured,
-      markInvalidated: () => {
-        invalidation.invalidated = true;
-      },
-    };
-    verificationInflight.set(key, entry);
-    created
-      .finally(() => {
-        if (verificationInflight.get(key) === entry) verificationInflight.delete(key);
-      })
-      .catch(() => {});
   }
+  const entry: InflightVerification = {
+    promise: created,
+    targetId,
+    ...captured,
+    markInvalidated: () => {
+      invalidation.invalidated = true;
+    },
+  };
+  verificationInflight.set(inflightKey, entry);
+  created
+    .finally(() => {
+      if (verificationInflight.get(inflightKey) === entry) verificationInflight.delete(inflightKey);
+    })
+    .catch(() => {});
   return created;
 }

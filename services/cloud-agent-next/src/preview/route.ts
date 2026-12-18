@@ -571,7 +571,7 @@ async function resolveStoredTarget(
 
 function claimsMatchTarget(
   claims: Pick<PreviewClaims, 'logicalSandboxId' | 'allocationRef'> & { provider: string },
-  coordinates: PreviewProviderCoordinates
+  coordinates: { provider: string; logicalSandboxId: string; allocationRef: string }
 ): boolean {
   return (
     claims.provider === coordinates.provider &&
@@ -1006,20 +1006,10 @@ async function handleProxy(
       credentialOutcome = revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
       if (websocket) {
         socketCheck = async () => {
-          try {
-            const valid = await revalidatePreviewCredential(
-              env,
-              {
-                userId: tokenClaims.userId,
-                orgId: tokenClaims.organizationId ?? null,
-              },
-              parentCredential,
-              ctx
-            );
-            return valid ? 'live' : 'revoked';
-          } catch (error) {
-            return error instanceof V1Failure && error.status === 403 ? 'revoked' : 'unavailable';
-          }
+          const outcome = await revalidatePreviewCredentialCoalesced(tokenClaims, env, deps, ctx);
+          if (outcome.status === 'ok') return 'live';
+          if (outcome.status === 'unavailable') return 'unavailable';
+          return 'revoked';
         };
       }
     } else if (websocket && tokenClaims.organizationId !== undefined) {

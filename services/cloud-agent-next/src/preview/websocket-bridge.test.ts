@@ -211,6 +211,36 @@ describe('previewSocketGate', () => {
     }
   });
 
+  it('keeps the idle cadence anchored to check start when verification has latency', async () => {
+    vi.useFakeTimers();
+    try {
+      const start = Date.now();
+      let resolveFirst: ((outcome: 'live') => void) | undefined;
+      const check = vi.fn(
+        () =>
+          new Promise<'live'>(resolve => {
+            resolveFirst = resolve;
+          })
+      );
+      const gate = previewSocketGate({ check });
+      vi.setSystemTime(start + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      const first = gate.check();
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(1);
+
+      vi.setSystemTime(start + UTS_SOCKET_RECHECK_INTERVAL_MS + 100);
+      resolveFirst?.('live');
+      expect(await first).toEqual({ action: 'allow' });
+
+      vi.setSystemTime(start + 2 * UTS_SOCKET_RECHECK_INTERVAL_MS);
+      void gate.check();
+      await Promise.resolve();
+      expect(check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ['revoked', 1008],
     ['unavailable', 1013],

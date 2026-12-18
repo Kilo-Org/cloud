@@ -188,6 +188,35 @@ describe('verifyUtsPreviewSession caching', () => {
     }
   });
 
+  it('coalesces concurrent live rechecks for the same key', async () => {
+    invalidateUtsPreviewSessionCache();
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const verify = mockVerify().mockImplementation(async () => {
+      started.resolve();
+      await gate.promise;
+      return okPayload('live-user', nowSeconds + 60);
+    });
+    try {
+      const first = verifyUtsPreviewSession(env, 'cred-ws-concurrent', HOST, MATCH, undefined, {
+        bypassCache: true,
+      });
+      await started.promise;
+      const second = verifyUtsPreviewSession(env, 'cred-ws-concurrent', HOST, MATCH, undefined, {
+        bypassCache: true,
+      });
+      gate.resolve();
+      const results = await Promise.all([first, second]);
+      expect(results[0]).toEqual(results[1]);
+      expect(results[0]?.status).toBe('ok');
+      expect(verify).toHaveBeenCalledTimes(1);
+    } finally {
+      verify.mockRestore();
+      invalidateUtsPreviewSessionCache();
+    }
+  });
+
   it('bypasses both cache reads and writes for WebSocket upgrades', async () => {
     invalidateUtsPreviewSessionCache();
     const nowSeconds = Math.floor(Date.now() / 1000);

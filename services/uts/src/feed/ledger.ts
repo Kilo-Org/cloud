@@ -54,6 +54,18 @@ export const FEED_MAX_OLD_LIST_BYTES = 16 * 1024 * 1024;
  */
 export const FEED_EXPIRY_INTERVAL_MS = 60 * 1000;
 
+/**
+ * The feed object logs its size at most this often (`sizeReport`), so an alert fires well before
+ * the entry cap stops every head, and the shard churn shows when sharding stops saving downloads.
+ */
+export const FEED_SIZE_REPORT_INTERVAL_MS = 60 * 1000;
+
+/**
+ * The size of the held list: its entries (counted as the cap counts them), its whole-list bytes,
+ * and how many shard lists were replaced since the previous report.
+ */
+export type SizeReport = { entries: number; listBytes: number; shardsChanged: number };
+
 /** The key a head is signed with: the feed object's current key. */
 export type HeadSigner = { kid: string; signingKey: CryptoKey };
 
@@ -136,6 +148,8 @@ export class FeedLedger {
   /** The highest feed revision a good backfill has read; never regresses. */
   #rev = 0;
   #lastExpiryAt = 0;
+  #shardsChanged = 0;
+  #lastSizeReportAt: number | null = null;
 
   /** Adds live entries; returns whether the list changed. */
   take(entries: readonly FeedEntry[], now: number): boolean {
@@ -295,6 +309,24 @@ export class FeedLedger {
     return { status: 'signed', head: signed };
   }
 
+  /**
+   * The size of the held list, at most once per `FEED_SIZE_REPORT_INTERVAL_MS`; null before the
+   * first good backfill, when the empty ledger says nothing about the feed.
+   */
+  sizeReport(now: number): SizeReport | null {
+    if (this.#lastGoodBackfillAt === null) return null;
+    const last = this.#lastSizeReportAt;
+    if (last !== null && now - last < FEED_SIZE_REPORT_INTERVAL_MS) return null;
+    this.#lastSizeReportAt = now;
+    const report = {
+      entries: this.#entries.size,
+      listBytes: this.#list.bytes,
+      shardsChanged: this.#shardsChanged,
+    };
+    this.#shardsChanged = 0;
+    return report;
+  }
+
   /** Drops the oldest replaced generations until their retained bytes fit the memory bound. */
   #pruneOldLists(): void {
     let bytes = this.#oldLists.reduce((total, old) => total + oldListBytes(old), 0);
@@ -317,6 +349,9 @@ export class FeedLedger {
     this.#oldLists = [replaced, ...this.#oldLists];
     this.#pruneOldLists();
     this.#list = list;
+    this.#shardsChanged += shards.filter(
+      (shard, index) => shard.hash !== this.#shards[index]?.hash
+    ).length;
     this.#shards = shards;
     return true;
   }

@@ -210,7 +210,10 @@ only it writes entries. Each one:
   vouching object took its entries, and logs `uts.feed.publish_unvouched` (an alert: the backfill
   is failing) when only objects that vouch for nothing took them. Every write to
   `uts.revocations` is dated with its transaction time by a trigger (migration 0006), which keeps
-  an expiry an update sets.
+  an expiry an update sets;
+- logs `uts.feed.size` at most once a minute after its first good backfill: `entries` (counted
+  as the cap counts them), `list_bytes`, `shards_changed` since the previous line, and `limit`,
+  so an alert fires well before the cap stops every head.
 
 The list is canonical JSON: subject → `revoked_before` (whole seconds, rounded down); grant, third-party
 family, session and sandbox grant → `revoked_sids`; PAT and bot key → `revoked_pat_ids`; `kid` →

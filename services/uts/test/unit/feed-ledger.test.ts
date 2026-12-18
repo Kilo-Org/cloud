@@ -23,6 +23,7 @@ import {
   FEED_LIST_KEEP_MS,
   FEED_MAX_OLD_LIST_BYTES,
   FEED_RECENT_READ_MAX_GAP_MS,
+  FEED_SIZE_REPORT_INTERVAL_MS,
   FeedLedger,
   type HeadSigner,
   type SignedHead,
@@ -518,5 +519,40 @@ describe('shards', () => {
     expect(ledger.list(whole.hash, replacedAt)?.hash).toBe(whole.hash);
     // The rebuilt whole was cached and the cap re-enforced: the generation no longer retained.
     expect(ledger.list(whole.hash, replacedAt)).toBeNull();
+  });
+});
+
+describe('sizeReport', () => {
+  it('reports nothing before the first good backfill', () => {
+    const ledger = new FeedLedger();
+    ledger.take([grant('g-1')], T0);
+    expect(ledger.sizeReport(T0)).toBeNull();
+  });
+
+  it('reports the size once per interval with the shards replaced since the last report', () => {
+    const first = [grant('g-1'), grant('g-2')];
+    const ledger = backfilled(first);
+    const empty = serializeShards([]);
+    const firstChanged = serializeShards(first).filter(
+      (shard, index) => shard.hash !== empty[index]?.hash
+    ).length;
+    expect(ledger.sizeReport(T0)).toEqual({
+      entries: 2,
+      listBytes: serializeList(first).bytes,
+      shardsChanged: firstChanged,
+    });
+
+    backfill(ledger, T0 + 1_000, [grant('g-3')]);
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS - 1)).toBeNull();
+    expect(ledger.sizeReport(T0 + FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 3,
+      listBytes: serializeList([...first, grant('g-3')]).bytes,
+      shardsChanged: 1,
+    });
+    expect(ledger.sizeReport(T0 + 2 * FEED_SIZE_REPORT_INTERVAL_MS)).toEqual({
+      entries: 3,
+      listBytes: serializeList([...first, grant('g-3')]).bytes,
+      shardsChanged: 0,
+    });
   });
 });

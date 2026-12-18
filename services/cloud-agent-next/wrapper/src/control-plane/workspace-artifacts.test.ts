@@ -12,6 +12,7 @@ import {
 } from '../../../src/shared/workspace-artifacts.js';
 import {
   WORKSPACE_ARTIFACT_MAX_SCAN_ENTRIES,
+  WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY,
   createWorkspaceArtifactSync,
   type WorkspaceArtifactSync,
 } from './workspace-artifacts.js';
@@ -58,10 +59,30 @@ function sha256(value: string | Buffer): string {
 }
 
 function replaceFileSystemMethod(
-  name: 'lstat' | 'opendir' | 'readdir' | 'open',
+  name: 'lstat' | 'opendir' | 'readdir' | 'open' | 'writeFile',
   replacement: unknown
 ): void {
   (fsp as unknown as Record<string, unknown>)[name] = replacement;
+}
+
+function countStateWrites(statePath: string): { writes: () => number; restore: () => void } {
+  const originalWriteFile = fsp.writeFile;
+  const writeFile = originalWriteFile as unknown as (
+    file: string,
+    data: string,
+    options?: unknown
+  ) => Promise<void>;
+  const expected = `${statePath}.${process.pid}.tmp`;
+  let writes = 0;
+  replaceFileSystemMethod('writeFile', async (value: string, data: string, options?: unknown) => {
+    if (value === expected) writes += 1;
+    if (options === undefined) return writeFile(value, data);
+    return writeFile(value, data, options);
+  });
+  return {
+    writes: () => writes,
+    restore: () => replaceFileSystemMethod('writeFile', originalWriteFile),
+  };
 }
 
 type LazyDirectoryCounters = { pulled: number; closes: number };
@@ -1002,6 +1023,115 @@ describe('workspace artifact synchronizer bookkeeping', () => {
       expect((await fixture.state()).files[targetName]?.publishedHash).toBe(sha256('data'));
     } finally {
       restore();
+      await fixture.cleanup();
+    }
+  });
+});
+
+describe('workspace artifact synchronizer concurrency', () => {
+  it('bounds concurrent uploads and writes state once per mutating scan', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const client = fakeClient({
+      put: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await Bun.sleep(25);
+        inFlight -= 1;
+        return { status: 'ok', statusCode: 200 };
+      },
+    });
+    const fixture = await createFixture({}, client);
+    const writes = countStateWrites(fixture.statePath);
+    try {
+      const sync = await fixture.startBaseline();
+      await sync.flush(5_000);
+      const baselineWrites = writes.writes();
+      const names = Array.from({ length: 12 }, (_, index) => `artifact-${index}.txt`);
+      await Promise.all(names.map(name => fsp.writeFile(path.join(fixture.artifacts, name), name)));
+
+      await sync.flush(5_000);
+      expect(client.puts).toHaveLength(names.length);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY);
+      expect(writes.writes() - baselineWrites).toBe(1);
+
+      await sync.flush(5_000);
+      expect(client.puts).toHaveLength(names.length);
+      expect(writes.writes() - baselineWrites).toBe(1);
+    } finally {
+      writes.restore();
+      await fixture.cleanup();
+    }
+  });
+
+  it('bounds concurrent deletions and persists the batch once', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const client = fakeClient({
+      delete: async () => {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await Bun.sleep(25);
+        inFlight -= 1;
+        return { status: 'ok', statusCode: 200 };
+      },
+    });
+    const names = Array.from({ length: 12 }, (_, index) => `artifact-${index}.txt`);
+    const files = Object.fromEntries(names.map(name => [name, 'content']));
+    const fixture = await createFixture(files, client);
+    const writes = countStateWrites(fixture.statePath);
+    try {
+      const sync = await fixture.startBaseline();
+      await sync.flush(5_000);
+      const baselineWrites = writes.writes();
+      await Promise.all(names.map(name => fsp.rm(path.join(fixture.artifacts, name))));
+
+      await sync.flush(5_000);
+      expect(client.deletes).toEqual([]);
+      expect(writes.writes() - baselineWrites).toBe(0);
+
+      await sync.flush(5_000);
+      expect(client.deletes).toHaveLength(names.length);
+      expect(peak).toBeGreaterThan(1);
+      expect(peak).toBeLessThanOrEqual(WORKSPACE_ARTIFACT_TRANSFER_CONCURRENCY);
+      expect(writes.writes() - baselineWrites).toBe(1);
+      expect((await fixture.state()).files).toEqual({});
+    } finally {
+      writes.restore();
+      await fixture.cleanup();
+    }
+  });
+
+  it('stops the transfer batch on backoff and persists partial progress in one write', async () => {
+    let puts = 0;
+    const client = fakeClient({
+      put: async () => {
+        puts += 1;
+        return puts === 1
+          ? { status: 'ok', statusCode: 200 }
+          : { status: 'unavailable', reason: 'network' };
+      },
+    });
+    const fixture = await createFixture({}, client);
+    const writes = countStateWrites(fixture.statePath);
+    try {
+      const sync = await fixture.startBaseline();
+      await sync.flush(5_000);
+      const baselineWrites = writes.writes();
+      await Promise.all(
+        ['a.txt', 'b.txt', 'c.txt'].map(name =>
+          fsp.writeFile(path.join(fixture.artifacts, name), name)
+        )
+      );
+
+      await sync.flush(5_000);
+      const state = await fixture.state();
+      expect(Object.keys(state.files)).toHaveLength(1);
+      expect(Object.values(state.files)[0]).toMatchObject({ publishedHash: expect.any(String) });
+      expect(writes.writes() - baselineWrites).toBe(1);
+    } finally {
+      writes.restore();
       await fixture.cleanup();
     }
   });

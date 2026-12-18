@@ -1,7 +1,8 @@
-import type {
-  BillingVercelChargeRow,
-  InternalReadProxyBillingVercelChargesRequest,
-  InternalReadProxyBillingVercelChargesResult,
+import {
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+  type BillingVercelChargeRow,
+  type InternalReadProxyBillingVercelChargesRequest,
+  type InternalReadProxyBillingVercelChargesResult,
 } from '@kilocode/sts-contracts';
 import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
@@ -203,6 +204,11 @@ export async function executeVercelBillingCharges(args: {
       truncated: false,
       durationMs: Math.max(0, Date.now() - startedAtMs),
     };
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const output = encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    if (output.status === 'ok') {
+      // Cap audit metadata only. The encoded response retains the exact row count.
+      output.rowCount = Math.min(result.rowCount, INTERNAL_READ_PROXY_MAX_RESULT_ROWS);
+    }
+    return output;
   });
 }

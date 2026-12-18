@@ -1,6 +1,6 @@
 import {
   AuditEventSchema,
-  INTERNAL_READ_PROXY_BILLING_MAX_ROWS,
+  INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
   INTERNAL_READ_PROXY_PATHS as PATHS,
   InternalReadProxyBillingVercelChargesResultSchema,
   isInternalReadProxyAuditEvent,
@@ -310,7 +310,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
   ])(
     'returns complete Vercel charges or refuses at the byte cap ($expectedStatus)',
     async ({ length, expectedStatus, expectedHttpStatus }) => {
-      const rowCount = INTERNAL_READ_PROXY_BILLING_MAX_ROWS + 1;
+      const rowCount = INTERNAL_READ_PROXY_MAX_RESULT_ROWS + 1;
       const label = '\\'.repeat(length);
       const jsonl = Array.from({ length: rowCount }, (_, index) =>
         JSON.stringify({
@@ -323,7 +323,7 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       ).join('\n');
 
       const fetchMock = vi.fn(async () => new Response(jsonl));
-      const { response, json } = await callRoute(
+      const { response, json, testEnv } = await callRoute(
         PATHS.billingVercelCharges,
         { startDate: '2026-12-01', endDate: '2026-12-01' },
         fetchMock,
@@ -335,6 +335,23 @@ describe('billing & sentry stats IRP routes for kwf-scanner', () => {
       expect(result.status).toBe(expectedStatus);
       if (expectedStatus === 'ok') {
         expect(result).toMatchObject({ rowCount, truncated: false });
+        const events = await runInDurableObject(
+          tokenLedgerStub(testEnv, CONFIG, 'billing'),
+          (_instance, state) =>
+            state.storage.sql
+              .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+              .toArray()
+              .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        );
+        const executed = events.findLast(
+          event =>
+            event.type === 'ai.kilo.internal_read_proxy.query.executed' &&
+            event.data.attributes.operation === 'vercel.charges'
+        );
+        expect(executed?.data.attributes).toMatchObject({
+          rowCount: INTERNAL_READ_PROXY_MAX_RESULT_ROWS,
+          truncated: false,
+        });
       }
     }
   );

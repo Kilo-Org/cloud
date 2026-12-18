@@ -44,7 +44,7 @@ function makeBatch(messages: TestMessage[]): MessageBatch<CallbackQueueJob> {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  const promise = new Promise<T>(res => {
     resolve = res;
   });
   return { promise, resolve };

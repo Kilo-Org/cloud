@@ -35,6 +35,14 @@ const mockFindUserById = jest.fn(
   })
 );
 const mockGetBalanceAndOrgSettings = jest.fn(async () => ({ balance: 10 }));
+const mockIsGatewayModelAvailable = jest.fn<(...args: unknown[]) => Promise<boolean>>(
+  async () => true
+);
+const mockComputeBalanceCheckEligibility = jest.fn<
+  (
+    ...args: unknown[]
+  ) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean; reconnectRequired?: string }>
+>(async () => ({ isFree: false, hasUserByokAvailable: false }));
 type WorkerTriggerResult =
   | { found: true; config: { isActive: boolean; executionUserId: string | null } }
   | { found: false }
@@ -61,6 +69,13 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: () => mockGetBalanceAndOrgSettings(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/handlers/model-validation', () => ({
+  isGatewayModelAvailable: (...args: unknown[]) => mockIsGatewayModelAvailable(...args),
+}));
+jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
+  computeCloudAgentNextBalanceCheckEligibility: (...args: unknown[]) =>
+    mockComputeBalanceCheckEligibility(...args),
+}));
 
 const ORIGIN = 'https://example.test';
 
@@ -76,6 +91,13 @@ beforeEach(() => {
     blocked_reason: null,
   }));
   mockGetBalanceAndOrgSettings.mockResolvedValue({ balance: 10 });
+  mockIsGatewayModelAvailable.mockReset();
+  mockIsGatewayModelAvailable.mockResolvedValue(true);
+  mockComputeBalanceCheckEligibility.mockReset();
+  mockComputeBalanceCheckEligibility.mockResolvedValue({
+    isFree: false,
+    hasUserByokAvailable: false,
+  });
   mockGetWorkerTrigger.mockReset();
   mockGetWorkerTrigger.mockResolvedValue({
     found: true,
@@ -456,8 +478,11 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
     await db.execute(
       sql`UPDATE organizations SET deleted_at = '2024-01-01T00:00:00Z' WHERE id = ${organization.id}`
     );
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: true,
+      config: { isActive: true, executionUserId: owner.id },
+    });
     expect((await postAdmission(body)).status).toBe(403);
-    expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
   } finally {
     await db.execute(sql`UPDATE organizations SET deleted_at = NULL WHERE id = ${organization.id}`);
   }
@@ -467,6 +492,10 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
     `non-member-${randomUUID()}`,
     'org-trigger'
   );
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: true,
+    config: { isActive: true, executionUserId: nonMember.subject },
+  });
   expect(
     (
       await postAdmission({
@@ -476,7 +505,6 @@ it('rejects deleted organizations, non-members, and mismatched creator bindings 
       })
     ).status
   ).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -710,8 +738,11 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     blocked_at: null,
     blocked_reason: null,
   });
+  mockGetWorkerTrigger.mockResolvedValueOnce({
+    found: true,
+    config: { isActive: true, executionUserId: admin.id },
+  });
   expect((await postAdmission(await admission(admin.id))).status).toBe(403);
-  expect(mockGetWorkerTrigger).not.toHaveBeenCalled();
 
   mockGetWorkerTrigger.mockResolvedValueOnce({
     found: true,
@@ -730,4 +761,171 @@ it('rejects bot payers and disallowed membership roles for creator triggers', as
     config: { isActive: true, executionUserId: billing.id },
   });
   expect((await postAdmission(await admission(billing.id))).status).toBe(403);
+});
+
+it('dispatches the independent admission checks concurrently', async () => {
+  authorizeRuntimeAdmission();
+  const owner = await insertTestUser();
+  const organization = await createTestOrganization(`parallel-org-${randomUUID()}`, owner.id, 0);
+  const triggerId = `parallel-trigger-${randomUUID()}`;
+  await db.insert(triggers).values({
+    trigger_id: triggerId,
+    organization_id: organization.id,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = organizationSource(organization.id, owner.id, triggerId);
+  const body = {
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  };
+
+  let releasePayer: (() => void) | undefined;
+  const payerGate = new Promise<void>(resolve => {
+    releasePayer = resolve;
+  });
+  let payerFinished = false;
+  let workerStartedBeforePayerFinished = false;
+  const fallback = setTimeout(() => {
+    payerFinished = true;
+    releasePayer?.();
+  }, 1000);
+  mockFindUserById.mockImplementationOnce(async (id: string) => {
+    await payerGate;
+    payerFinished = true;
+    return { id, is_bot: false, blocked_at: null, blocked_reason: null };
+  });
+  mockGetWorkerTrigger.mockImplementationOnce(async () => {
+    workerStartedBeforePayerFinished = !payerFinished;
+    releasePayer?.();
+    return { found: true, config: { isActive: true, executionUserId: owner.id } };
+  });
+
+  try {
+    expect((await postAdmission(body)).status).toBe(204);
+    expect(workerStartedBeforePayerFinished).toBe(true);
+  } finally {
+    clearTimeout(fallback);
+  }
+});
+
+it('preserves admission precedence over later worker failures and rejections', async () => {
+  authorizeRuntimeAdmission();
+  const owner = await insertTestUser();
+  const organization = await createTestOrganization(`precedence-org-${randomUUID()}`, owner.id, 0);
+  await db.insert(triggers).values({
+    trigger_id: 'precedence-trigger',
+    organization_id: organization.id,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = organizationSource(organization.id, owner.id, 'precedence-trigger');
+  const body = {
+    source,
+    phase: 'prepare',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    repository: { platform: 'github', identity: 'acme/repo' },
+  };
+
+  mockFindUserById.mockResolvedValueOnce({
+    id: owner.id,
+    is_bot: false,
+    blocked_at: '2024-01-01T00:00:00.000Z',
+    blocked_reason: null,
+  });
+  mockGetWorkerTrigger.mockRejectedValueOnce(new Error('worker unavailable'));
+  expect((await postAdmission(body)).status).toBe(403);
+
+  try {
+    await db.execute(
+      sql`UPDATE organizations SET deleted_at = '2024-01-01T00:00:00Z' WHERE id = ${organization.id}`
+    );
+    mockGetWorkerTrigger.mockResolvedValueOnce({
+      found: 'error',
+      error: 'unavailable',
+      status: 500,
+    });
+    expect((await postAdmission(body)).status).toBe(403);
+  } finally {
+    await db.execute(sql`UPDATE organizations SET deleted_at = NULL WHERE id = ${organization.id}`);
+  }
+
+  const missingSource = organizationSource(organization.id, owner.id, 'missing-trigger');
+  mockGetWorkerTrigger.mockResolvedValueOnce({ found: 'error', error: 'unavailable', status: 500 });
+  expect(
+    (
+      await postAdmission({
+        ...body,
+        source: missingSource,
+        cloudAgentSessionId: await automationWorkspaceId(missingSource),
+      })
+    ).status
+  ).toBe(403);
+
+  mockGetWorkerTrigger.mockResolvedValueOnce({ found: 'error', error: 'unavailable', status: 500 });
+  expect((await postAdmission(body)).status).toBe(503);
+});
+
+it('parallelizes model availability and balance-check eligibility while keeping their precedence', async () => {
+  authorizeRuntimeAdmission();
+  const userId = `oauth/model-${randomUUID()}`;
+  await insertTestUser({ id: userId });
+  await db.insert(triggers).values({
+    trigger_id: 'model-trigger',
+    user_id: userId,
+    target_type: 'cloud_agent',
+    github_repo: 'acme/repo',
+    is_active: true,
+  });
+  const source = personalSource(userId, 'model-trigger');
+  const body = {
+    source,
+    phase: 'initiate',
+    cloudAgentSessionId: await automationWorkspaceId(source),
+    modelId: 'anthropic/claude',
+  };
+
+  let releaseModelCheck: (() => void) | undefined;
+  const modelGate = new Promise<void>(resolve => {
+    releaseModelCheck = resolve;
+  });
+  let modelCheckFinished = false;
+  let eligibilityStartedBeforeModelCheckFinished = false;
+  const fallback = setTimeout(() => {
+    modelCheckFinished = true;
+    releaseModelCheck?.();
+  }, 1000);
+  mockIsGatewayModelAvailable.mockImplementationOnce(async () => {
+    await modelGate;
+    modelCheckFinished = true;
+    return true;
+  });
+  mockComputeBalanceCheckEligibility.mockImplementationOnce(async () => {
+    eligibilityStartedBeforeModelCheckFinished = !modelCheckFinished;
+    releaseModelCheck?.();
+    return { isFree: true, hasUserByokAvailable: false };
+  });
+
+  try {
+    expect((await postAdmission(body)).status).toBe(204);
+    expect(eligibilityStartedBeforeModelCheckFinished).toBe(true);
+  } finally {
+    clearTimeout(fallback);
+  }
+
+  mockIsGatewayModelAvailable.mockResolvedValueOnce(false);
+  mockComputeBalanceCheckEligibility.mockRejectedValueOnce(new Error('eligibility failed'));
+  expect((await postAdmission(body)).status).toBe(403);
+
+  mockIsGatewayModelAvailable.mockResolvedValueOnce(true);
+  mockComputeBalanceCheckEligibility.mockResolvedValueOnce({
+    isFree: false,
+    hasUserByokAvailable: false,
+    reconnectRequired: 'claude_billing',
+  });
+  expect((await postAdmission(body)).status).toBe(403);
 });

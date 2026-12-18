@@ -10,17 +10,20 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { normalizeConnectionId } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
 import {
+  hasNextAuthSessionCookie,
+  hasUtsBrowserCookie,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
   browserReservationIsLive,
-  createBrowserBindingWithAuthority,
+  createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
-  type BrowserAuthority,
   type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
 /**
@@ -109,47 +112,62 @@ export async function GET(request: NextRequest): Promise<Response> {
   const connectionId = idpConnectionId(request.nextUrl.searchParams);
   if (connectionId === null) return signInPage(setup);
 
-  // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
-  // overwrites or switches a signed-in session. An unanswerable check starts nothing either.
-  const state = await getBrowserSessionState();
-  if (state.status === 'signed_in') {
-    return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/` });
-  }
-  if (state.status === 'unavailable') {
-    return browserProblemResponse({
-      status: 503,
-      retryAfterSeconds: state.retryAfterSeconds,
-      title: 'Sign-in could not be checked',
-      message: 'Could not check your sign-in. Reload this page to try again.',
-      tone: 'warning',
-      primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-      secondaryAction: {
-        label: 'Sign in with SSO',
-        href: `${setup.appOrigin}/users/sign_in?sso=true`,
-      },
-      appOrigin: setup.appOrigin,
-    });
-  }
-
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  // A browser that already holds a Kilo session keeps it: a cross-site tile click never silently
+  // overwrites or switches a signed-in session. An unanswerable check starts nothing either.
+  // Without a session cookie the answer is signed out, so no authority row is read for liveness.
+  let authorityRead: BrowserAuthorityRead | undefined;
+  if (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader)) {
+    const checked = await getBrowserSessionStateWithAuthority();
+    authorityRead = checked.authorityRead;
+    const state = checked.state;
+    if (state.status === 'signed_in') {
+      return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/` });
+    }
+    if (state.status === 'unavailable') {
+      return browserProblemResponse({
+        status: 503,
+        retryAfterSeconds: state.retryAfterSeconds,
+        title: 'Sign-in could not be checked',
+        message: 'Could not check your sign-in. Reload this page to try again.',
+        tone: 'warning',
+        primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+        secondaryAction: {
+          label: 'Sign in with SSO',
+          href: `${setup.appOrigin}/users/sign_in?sso=true`,
+        },
+        appOrigin: setup.appOrigin,
+      });
+    }
+  }
+
   let expiryCookies: readonly string[] = [];
   try {
-    const selected = await readBrowserAuthority(cookieHeader, secure);
+    const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (selected.kind === 'unavailable') return startUnavailable([], retryHref, setup.appOrigin);
     // Computed before any early answer, so a stray authority cookie whose binding is gone is
-    // expired on every response, not only when a new binding is minted.
-    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
-    // An unbound browser mints its binding row and cookie here and starts the flow in the same
-    // request: the admitted arrival already carries the app origin, so no second hop is needed.
-    let authority: BrowserAuthority;
-    if (selected.kind === 'unbound' || selected.kind === 'stale') {
-      const created = await createBrowserBindingWithAuthority(secure);
-      authority = created.authority;
-      expiryCookies = [...expiryCookies, created.cookie];
-    } else {
-      authority = selected.authority;
+    // expired on every response, not only when a new binding is minted. A cookie-less browser
+    // presents nothing stale to expire.
+    if (cookieHeader !== null || selected.kind !== 'unbound') {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     }
+    // An unbound browser mints its binding row, continuation and cookie in one CTE, after the
+    // sign-in transaction exists: the admitted arrival already carries the app origin, so no
+    // second hop is needed, the cookie is emitted only after the atomic insert succeeds, and there
+    // is no authority row yet whose live reservation could belong to another tab.
+    if (selected.kind === 'unbound' || selected.kind === 'stale') {
+      const started = startBrowserSignIn(setup, null, undefined, connectionId);
+      const created = await createBrowserBindingWithContinuation(secure, started.state, 600);
+      expiryCookies = [...expiryCookies, created.cookie];
+      await registerSignupJa4(request, started.location, setup);
+      return browserSessionResponse({
+        status: 303,
+        location: started.location,
+        setCookies: [started.setCookie, ...expiryCookies],
+      });
+    }
+    const authority = selected.authority;
     const recovering: Extract<BrowserAuthorityRead, { kind: 'recoverable' | 'ended' }> | null =
       selected.kind === 'recoverable'
         ? selected
@@ -157,6 +175,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           ? selected
           : null;
     // Another tab's live sign-in for this browser owns the generation; start nothing for it.
+    // A missing credential has no generation of its own to protect.
     if (
       recovering === null &&
       selected.kind !== 'missing_credential' &&

@@ -2,13 +2,26 @@ import { z } from 'zod';
 import type { EnvironmentBuildGit } from '../shared/environment-build-protocol.js';
 import { builderCredentialScope } from '../network-secrets/builder-scope.js';
 import {
+  activeScopedScmGrants,
   admitScopedScmRequest,
   type ScopedScmAdmissionContext,
 } from '../scm-broker/scoped-admission.js';
 import { encodeCloudflareProviderRef } from '../sandbox-control/provider-ref.js';
+import { grantScmAliases } from '../sandbox-control/session-credential-members.js';
+import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
 import type { Env } from '../types.js';
-import { BuildInactiveError, BuilderStateInvalidError } from './builder-errors.js';
+import {
+  BuildInactiveError,
+  BuilderStateInvalidError,
+  type BuilderRefusal,
+} from './builder-errors.js';
+import type {
+  BuildAuthority,
+  BuildAuthorityChecker,
+  BuildAuthoritySubject,
+} from './build-authority.js';
 import { buildInputMembers } from './build-input.js';
+import { invalidateBuilderNetworkSecretCache } from './network-secrets.js';
 import {
   assertBuildActive,
   createBuildScm,
@@ -52,6 +65,8 @@ export function createNativeBuildScm(deps: {
   environmentId: string;
   /** The environment's builder container name. Its container id is the builder's outbound identity. */
   physicalSandboxId: string;
+  authority: BuildAuthorityChecker;
+  refuse: (buildId: string, reason: BuilderRefusal) => Promise<void>;
   now?: () => number;
 }) {
   const now = deps.now ?? Date.now;
@@ -107,10 +122,39 @@ export function createNativeBuildScm(deps: {
     };
   }
 
+  function authoritySubject(buildId: string): BuildAuthoritySubject {
+    const build = deps.store.build(buildId);
+    if (!build || build.allocation_id === null) throw new BuildInactiveError();
+    const input = parseBuildInput(build);
+    if (input.reference.environmentId !== deps.environmentId) throw new BuilderStateInvalidError();
+    return {
+      buildId: build.id,
+      allocationId: build.allocation_id,
+      actorUserId: build.actor_user_id,
+      trigger: build.trigger,
+      environmentId: deps.environmentId,
+      owner: input.reference.owner,
+      revision: build.revision,
+      deadlineAt: build.deadline_at,
+      reference: input.reference,
+    };
+  }
+  async function recordDenial(buildId: string, reason: BuilderRefusal): Promise<void> {
+    invalidateBuilderNetworkSecretCache(deps.store);
+    if (!scm.admissionExpired()) await deps.refuse(buildId, reason);
+  }
   async function active(buildId: string): Promise<BuildScmTarget> {
     const target = pinned(buildId);
     target.assertActive();
-    return target;
+    const verdict = await deps.authority.check(authoritySubject(buildId));
+    if (!verdict.ok) {
+      await recordDenial(buildId, verdict.reason);
+      throw new BuildInactiveError();
+    }
+    // The Durable Object may have changed while PostgreSQL was checked.
+    const current = pinned(buildId);
+    current.assertActive();
+    return current;
   }
 
   const closed: ScopedScmAdmissionContext<BuildScmGrant> = {
@@ -187,6 +231,39 @@ export function createNativeBuildScm(deps: {
     },
     /** The SCM capability behind an alias of the current build, or null. Exactly `{ credential }`. */
     async resolveCredential(request: OutboundRequest): Promise<{ credential: string } | null> {
+      const alias = parseControlPlaneCredential(request.credential);
+      if (
+        !alias ||
+        alias.purpose === 'secret' ||
+        alias.purpose === 'kilo' ||
+        alias.sandboxId !== scope ||
+        request.outboundContainerId !== outboundContainerId
+      )
+        return null;
+      const local = admissionContext();
+      if (!local.available) return null;
+      const build = deps.store.activeBuild();
+      if (!build?.allocation_id) return null;
+      const buildId = build.id;
+      const aliases = activeScopedScmGrants(local, now(), grant => [grant.buildId]).flatMap(
+        grantScmAliases
+      );
+      if (!aliases.includes(request.credential)) return null;
+
+      let verdict: BuildAuthority;
+      try {
+        verdict = await deps.authority.check(authoritySubject(buildId));
+      } catch {
+        return null;
+      }
+      if (!verdict.ok) {
+        await recordDenial(buildId, verdict.reason);
+        return null;
+      }
+      const afterAuthority = admissionContext();
+      if (!afterAuthority.available || afterAuthority.identityBinding !== local.identityBinding)
+        return null;
+
       const result = await admitScopedScmRequest<BuildScmGrant, typeof closed>(
         {
           target: { url: request.url, method: request.method },
@@ -202,6 +279,16 @@ export function createNativeBuildScm(deps: {
               : { ok: false, status: 403, code: 'invalid_identity' },
           resolve: input => resolveBuildScmCredential({ ...input, env: deps.env, now: now() }),
           persist: grant => scm.persist(pinned(grant.buildId), grant),
+          revalidate: async () => {
+            try {
+              const fresh = await deps.authority.check(authoritySubject(buildId), { fresh: true });
+              if (fresh.ok) return true;
+              await recordDenial(buildId, fresh.reason);
+              return false;
+            } catch {
+              return false;
+            }
+          },
           memberIds: grant => [grant.buildId],
           now,
         }

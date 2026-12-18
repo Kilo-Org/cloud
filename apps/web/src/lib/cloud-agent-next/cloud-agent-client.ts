@@ -882,7 +882,10 @@ type CloudAgentNextTRPCClient = {
     query: (input: GetSessionInput) => Promise<unknown>;
   };
   getPreparationAttempts: {
-    query: (input: GetSessionInput) => Promise<PreparationAttempt[]>;
+    query: (
+      input: GetSessionInput,
+      options?: { context: { organizationId: string } }
+    ) => Promise<PreparationAttempt[]>;
   };
   getEgressAudit: {
     query: (input: GetEgressAuditInput) => Promise<unknown>;
@@ -1423,10 +1426,17 @@ export class CloudAgentNextClient {
   }
 
   /** The session's preparation attempts, as its stream replays them. */
-  async getPreparationAttempts(cloudAgentSessionId: string): Promise<PreparationAttempt[]> {
+  async getPreparationAttempts(
+    cloudAgentSessionId: string,
+    organizationId?: string
+  ): Promise<PreparationAttempt[]> {
     return this.request(
       'getPreparationAttempts',
-      () => this.client.getPreparationAttempts.query({ cloudAgentSessionId }),
+      () =>
+        this.client.getPreparationAttempts.query(
+          { cloudAgentSessionId },
+          organizationId === undefined ? undefined : { context: { organizationId } }
+        ),
       { cloudAgentSessionId }
     );
   }

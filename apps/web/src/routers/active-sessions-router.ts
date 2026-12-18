@@ -18,8 +18,8 @@ import {
   browserSsoProof,
   interactiveSsoProof,
   NO_SSO_PROOF,
+  personalUtsBearerSsoContext,
   resolveEffectiveOrganizationSsoPolicies,
-  resolveEffectiveOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
   type SsoProof,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -805,7 +805,7 @@ export const activeSessionsRouter = createTRPCRouter({
   getToken: baseProcedure.query(({ ctx }) => mintRelayTicket(ctx)),
 
   list: baseProcedure
-    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead })
+    .meta({ uts: KILO_API_UTS_SCOPES.cloudAgentSessionsRead, utsOrganizationBound: true })
     .input(listInputSchema)
     .query(async ({ ctx, input, signal }): Promise<{ sessions: ActiveSession[] }> => {
       const requestedOrganizationId = input?.organizationId;
@@ -856,17 +856,9 @@ export const activeSessionsRouter = createTRPCRouter({
           }
           assertSignedOrganizationTarget(ctx, organizationId);
           await ensureMemberOrganizationAccess(ctx.user, organizationId);
-          if (signedOrganizationId === undefined) {
-            // A personal token carries no SSO context: it never reads an
-            // organization roster that requires SSO, or whose policy cannot
-            // be resolved.
-            const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-            if (sso.status === 'required' || sso.status === 'misconfigured') {
-              throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-            }
-          } else {
-            await assertOrganizationSso(ctx, organizationId);
-          }
+          // A personal token proves SSO only through the interactive sign-in it
+          // carries; without one it never reads a roster that requires SSO.
+          await assertOrganizationSso(personalUtsBearerSsoContext(ctx), organizationId);
         }
         return listActiveSessions({
           userId: ctx.user.id,

@@ -68,7 +68,12 @@ export async function createSessionCallerForUser(
 /** Test-only caller for the mobile app's UTS access-token bearer. */
 export async function createUtsBearerCallerForUser(
   userId: string,
-  opts?: { headers?: Record<string, string>; userBearerClientId?: string }
+  opts?: {
+    headers?: Record<string, string>;
+    userBearerClientId?: string;
+    utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+    signedOrganizationId?: string;
+  }
 ) {
   const user = await findUserById(userId);
   if (!user) {
@@ -81,6 +86,10 @@ export async function createUtsBearerCallerForUser(
     userBearerFamily: 'uts' as const,
     ...(opts?.userBearerClientId !== undefined && {
       userBearerClientId: opts.userBearerClientId,
+    }),
+    ...(opts?.utsInteractiveSso !== undefined && { utsInteractiveSso: opts.utsInteractiveSso }),
+    ...(opts?.signedOrganizationId !== undefined && {
+      signedOrganizationId: opts.signedOrganizationId,
     }),
     headersList: new Headers(
       opts?.headers ?? {

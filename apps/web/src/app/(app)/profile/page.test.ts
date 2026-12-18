@@ -93,9 +93,10 @@ jest.mock('@/lib/contributor-champions/service', () => ({
 describe('ProfilePage', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
-    const { cookies } = await import('next/headers');
+    const { cookies, headers } = await import('next/headers');
     const { isFeatureFlagEnabled } = await import('@kilocode/web-shared/lib/posthog-feature-flags');
     jest.mocked(cookies).mockResolvedValue({ get: jest.fn() } as never);
+    jest.mocked(headers).mockResolvedValue(new Headers());
     jest.mocked(isFeatureFlagEnabled).mockResolvedValue(false);
     mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
     mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
@@ -106,6 +107,9 @@ describe('ProfilePage', () => {
 
   it('redirects from its one session read without issuing an API token', async () => {
     const auth = { user: null };
+    const { headers } = await import('next/headers');
+    const requestHeaders = new Headers({ 'x-pathname': '/profile' });
+    jest.mocked(headers).mockResolvedValue(requestHeaders);
     mockCredentialIssuance.mockResolvedValue(auth);
     const { default: ProfilePage } = await import('./page');
 
@@ -114,23 +118,31 @@ describe('ProfilePage', () => {
     ).rejects.toThrow('NEXT_REDIRECT');
     // A blocked or signed-out account reaches its redirect without a second session read.
     expect(mockCredentialIssuance).toHaveBeenCalledTimes(1);
-    expect(mockCredentialIssuance).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
-    expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in');
+    expect(mockCredentialIssuance).toHaveBeenCalledWith({
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in', { requestHeaders });
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
   });
 
-  it('reads cookies before async I/O when the request enters the after() phase', async () => {
+  it('reads cookies and headers before async I/O when the request enters the after() phase', async () => {
     const user = { id: 'profile-user' };
     const auth = { user };
     const cookieStore = { get: jest.fn() };
-    const { cookies } = await import('next/headers');
+    const requestHeaders = new Headers({ 'x-pathname': '/profile' });
+    const { cookies, headers } = await import('next/headers');
     const { getExtensionUrl } = await import('@/components/auth/getExtensionUrl');
     let phase: 'render' | 'after' = 'render';
 
     jest.mocked(cookies).mockImplementation(async () => {
       if (phase === 'after') throw new Error('cookies() called during after()');
       return cookieStore as never;
+    });
+    jest.mocked(headers).mockImplementation(async () => {
+      if (phase === 'after') throw new Error('headers() called during after()');
+      return requestHeaders;
     });
     mockCredentialIssuance.mockImplementation(async () => {
       phase = 'after';
@@ -147,7 +159,13 @@ describe('ProfilePage', () => {
     });
 
     expect(cookies).toHaveBeenCalledTimes(1);
+    expect(headers).toHaveBeenCalledTimes(1);
     expect(getExtensionUrl).toHaveBeenCalledWith({ source: 'vscode' }, cookieStore);
+    expect(mockCredentialIssuance).toHaveBeenCalledWith({
+      DANGEROUS_allowBlockedUsers: true,
+      requestHeaders,
+    });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in', { requestHeaders });
   });
 
   it.each([undefined, 'vscode'])(

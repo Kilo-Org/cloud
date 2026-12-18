@@ -14,7 +14,7 @@ import {
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
 import { getExtensionUrl } from '@/components/auth/getExtensionUrl';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import CreditPurchaseOptions from '@/components/payment/CreditPurchaseOptions';
 import { MessageErrorBoundary } from '@/components/cloud-agent/MessageErrorBoundary';
 
@@ -46,17 +46,22 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
-  // Read request-scoped cookies and search params before any async I/O so the render does
-  // not touch dynamic request APIs after the response shell has entered the after() phase.
-  const [cookieStore, params] = await Promise.all([cookies(), searchParams]);
+  // Read request-scoped cookies, headers and search params before any async I/O so the render
+  // does not touch dynamic request APIs after the response shell has entered the after() phase.
+  const [cookieStore, requestHeaders, params] = await Promise.all([
+    cookies(),
+    headers(),
+    searchParams,
+  ]);
   const { ideName, logoSrc } = getExtensionUrl(params, cookieStore);
 
   // One read answers the account, its redirect (bearer, retired cookie, blocked, absent or
   // unchecked session) and the credential card's session facts.
   const auth = await getUserFromSessionForCredentialIssuance({
     DANGEROUS_allowBlockedUsers: true,
+    requestHeaders,
   });
-  const user = await userOrRedirect(auth, '/users/sign_in');
+  const user = await userOrRedirect(auth, '/users/sign_in', { requestHeaders });
   const sessionRef = await getCredentialCardReference(user.id, auth);
   const sandboxAccess = await getSandboxCredentialAccess(user.id);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset

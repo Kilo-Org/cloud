@@ -44,12 +44,15 @@ import {
   getUserUUID,
   uuidSchema,
   getUserFromAuth,
+  getUserFromAuthOrRedirect,
   getUserFromSession,
   getUserFromBearerForCredentialExchange,
   getUserFromAccountBearer,
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForCredentialIssuanceOrRedirect,
   getUserFromSessionForStepUp,
+  userOrRedirect,
+  type GetAuthResponse,
 } from './server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -1612,6 +1615,137 @@ describe('credential issuance authentication guards', () => {
     expect(result.authFailedResponse?.status).toBe(403);
   });
 
+  test('reads a legacy session from supplied request headers without ambient request APIs', async () => {
+    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
+    delete process.env.UTS_BROWSER_SESSIONS;
+    try {
+      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read when requestHeaders are supplied');
+      });
+      mockGetServerSession.mockResolvedValue({
+        kiloUserId: user.id,
+        webSessionPepper: 'current-web-session-pepper',
+      });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+        requestHeaders,
+      });
+
+      expect(result.user?.id).toBe(user.id);
+      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+      const call = mockGetServerSession.mock.calls[0] ?? [];
+      // NextAuth's one-argument overload reads ambient headers instead of the captured request.
+      expect(call).toHaveLength(3);
+      expect(call[0]).toMatchObject({
+        headers: { cookie: 'next-auth.session-token=test-session' },
+      });
+    } finally {
+      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+    }
+  });
+
+  test('captures request headers once for a legacy session read without ambient request APIs', async () => {
+    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
+    delete process.env.UTS_BROWSER_SESSIONS;
+    try {
+      const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read after the initial capture');
+      });
+      mockHeaders.mockResolvedValueOnce(requestHeaders);
+      mockGetServerSession.mockResolvedValue({
+        kiloUserId: user.id,
+        webSessionPepper: 'current-web-session-pepper',
+      });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+      });
+
+      expect(result.user?.id).toBe(user.id);
+      expect(mockHeaders).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+      const call = mockGetServerSession.mock.calls[0] ?? [];
+      expect(call).toHaveLength(3);
+      expect(call[0]).toMatchObject({
+        headers: { cookie: 'next-auth.session-token=test-session' },
+      });
+    } finally {
+      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+    }
+  });
+
+  test('treats a retired NextAuth cookie from captured request headers without ambient request APIs', async () => {
+    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockResolvedValueOnce(requestHeaders).mockImplementation(async () => {
+        throw new Error('headers() must not be read after the initial capture');
+      });
+      mockGetServerSession.mockResolvedValue({ kiloUserId: 'unused' });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(mockHeaders).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+    }
+  });
+
+  test('treats a retired NextAuth cookie from supplied request headers without ambient request APIs', async () => {
+    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const requestHeaders = new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/profile',
+      });
+      mockHeaders.mockImplementation(async () => {
+        throw new Error('headers() must not be read when requestHeaders are supplied');
+      });
+      mockGetServerSession.mockResolvedValue({ kiloUserId: 'unused' });
+
+      const result = await getUserFromSessionForCredentialIssuance({
+        DANGEROUS_allowBlockedUsers: true,
+        requestHeaders,
+      });
+
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(401);
+      expect(mockHeaders).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+    }
+  });
+
   test('leaves generic bearer authentication available', async () => {
     const user = await insertTestUser({ api_token_pepper: 'generic-bearer-pepper' });
     mockHeaders.mockResolvedValue(
@@ -2970,5 +3104,80 @@ describe('getUserFromAuth admin_access telemetry (REST)', () => {
 
     expect(result.user?.id).toBe(admin.id);
     expect(events).toHaveLength(0);
+  });
+});
+
+describe('userOrRedirect', () => {
+  test('uses the caller-supplied request headers on the redirect path without reading ambient headers', async () => {
+    const requestHeaders = new Headers({
+      'x-pathname': '/profile',
+      'x-search': '?source=vscode',
+    });
+    const auth = {
+      user: null,
+      authFailedResponse: { status: 401 },
+    } as unknown as GetAuthResponse;
+
+    await expect(userOrRedirect(auth, '/users/sign_in', { requestHeaders })).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile%3Fsource%3Dvscode'
+    );
+    expect(mockHeaders).not.toHaveBeenCalled();
+  });
+
+  test('redirects a supplied retired NextAuth cookie to reconnect without reading ambient headers', async () => {
+    const originalSetting = process.env.UTS_BROWSER_SESSIONS;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    try {
+      const requestHeaders = new Headers({
+        'x-pathname': '/profile',
+        cookie: 'next-auth.session-token=retired-session',
+      });
+      const auth = {
+        user: null,
+        authFailedResponse: { status: 401 },
+      } as unknown as GetAuthResponse;
+
+      await expect(userOrRedirect(auth, '/users/sign_in', { requestHeaders })).rejects.toThrow(
+        'NEXT_REDIRECT:/users/reconnect?callbackPath=%2Fprofile'
+      );
+      expect(mockHeaders).not.toHaveBeenCalled();
+    } finally {
+      if (originalSetting === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = originalSetting;
+    }
+  });
+
+  test('getUserFromAuthOrRedirect captures headers once for auth and redirect', async () => {
+    let headerReads = 0;
+    mockHeaders.mockImplementation(async () => {
+      headerReads += 1;
+      if (headerReads > 1) {
+        throw new Error('headers() must not be read after the auth promise settles');
+      }
+      return new Headers({ 'x-pathname': '/profile' });
+    });
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expect(getUserFromAuthOrRedirect()).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile'
+    );
+    expect(headerReads).toBe(1);
+  });
+
+  test('getUserFromSessionForCredentialIssuanceOrRedirect captures headers once for auth and redirect', async () => {
+    let headerReads = 0;
+    mockHeaders.mockImplementation(async () => {
+      headerReads += 1;
+      if (headerReads > 1) {
+        throw new Error('headers() must not be read after the auth promise settles');
+      }
+      return new Headers({ 'x-pathname': '/profile' });
+    });
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expect(getUserFromSessionForCredentialIssuanceOrRedirect()).rejects.toThrow(
+      'NEXT_REDIRECT:/users/sign_in?callbackPath=%2Fprofile'
+    );
+    expect(headerReads).toBe(1);
   });
 });
